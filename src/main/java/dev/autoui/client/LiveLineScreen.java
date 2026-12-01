@@ -8,6 +8,7 @@ import dev.autoui.logistics.LiveLineNetwork.Result;
 import dev.autoui.logistics.LiveLineNetwork.Status;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.Items;
@@ -27,6 +28,8 @@ final class LiveLineScreen extends Screen {
     private Button recover;
     private Button clear;
     private Button disarm;
+    private Button lower;
+    private Button raise;
     private int left, top, panelWidth, ticks;
 
     LiveLineScreen(Component sourceKey, Component targetKey, Component machineKey) {
@@ -57,6 +60,10 @@ final class LiveLineScreen extends Screen {
                 .bounds(left + panelWidth - buttonWidth - 12, top + 174, buttonWidth, 20).build());
         disarm = addRenderableWidget(Button.builder(t("disarm_relay"), b -> AutoUiClient.send(Action.DISARM_RELAY))
                 .bounds(left + panelWidth - 108, top + 6, 96, 18).build());
+        lower = addRenderableWidget(Button.builder(Component.literal("-"), b -> AutoUiClient.send(Action.LOWER_THRESHOLD))
+                .bounds(left + 12, top + 145, 18, 16).tooltip(Tooltip.create(t("lower_threshold"))).build());
+        raise = addRenderableWidget(Button.builder(Component.literal("+"), b -> AutoUiClient.send(Action.RAISE_THRESHOLD))
+                .bounds(left + panelWidth - 30, top + 145, 18, 16).tooltip(Tooltip.create(t("raise_threshold"))).build());
         AutoUiClient.send(Action.SYNC);
         updateButtons();
     }
@@ -78,6 +85,9 @@ final class LiveLineScreen extends Screen {
         clear.active = clear.visible && !state.running();
         disarm.visible = state != null && state.relay() != null;
         disarm.active = disarm.visible;
+        lower.visible = raise.visible = disarm.visible;
+        lower.active = lower.visible && state.relay().threshold() > 1;
+        raise.active = raise.visible && state.relay().threshold() < 27;
     }
 
     @Override
@@ -131,7 +141,7 @@ final class LiveLineScreen extends Screen {
         }
         if (state != null && state.relay() != null) {
             var relay = state.relay();
-            drawResult(p, t("relay_reading", relay.occupied(), relay.powered() ? 15 : 0), top + 149,
+            drawResult(p, t("relay_reading", relay.occupied(), relay.threshold(), relay.powered() ? 15 : 0), top + 149,
                     relay.powered() ? c(SIGNAL) : c(MUTED));
         }
         super.render(g, mouseX, mouseY, delta);

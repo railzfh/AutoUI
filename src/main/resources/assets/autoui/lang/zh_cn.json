@@ -96,7 +96,9 @@
   "autoui.live.no_product": "暂无成品",
   "autoui.live.clear_machine": "解绑熔炉",
   "autoui.live.disarm_relay": "停用继电器",
-  "autoui.live.relay_reading": "继电器：已占 %s/27 格 · 红石强度 %s",
+  "autoui.live.relay_reading": "继电器：%s/27 格 · 阈值 %s · 红石 %s",
+  "autoui.live.lower_threshold": "降低占用槽阈值",
+  "autoui.live.raise_threshold": "提高占用槽阈值",
   "autoui.live.input": "输入箱",
   "autoui.live.output": "输出箱",
   "autoui.live.position": "%s, %s, %s / %s面",
@@ -139,6 +141,6 @@
   "autoui.relay.permission": "AutoUI：仅有权限的管理员可启用这个继电器。",
   "autoui.relay.busy": "AutoUI：这个继电器已由其他管理员启用。",
   "autoui.relay.bind_first": "AutoUI：请先绑定 128 格以内且可访问的输出箱。",
-  "autoui.relay.on": "AutoUI：继电器已启用。输出箱至少占用 21 格时发出信号。",
+  "autoui.relay.on": "AutoUI：继电器已启用。输出箱至少占用 %s 格时发出信号。",
   "autoui.relay.off": "AutoUI：库存继电器已停用。"
 }
