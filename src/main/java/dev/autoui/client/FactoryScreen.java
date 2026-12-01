@@ -122,6 +122,9 @@ final class FactoryScreen extends Screen {
         } finally {
             g.disableScissor();
         }
+        if (AutoUiClient.hasServer()) {
+            button(p, themeX() - 98, 15, 91, 24, tr("live.open"), c(ACCENT), mx, my);
+        }
         button(p, w - 40, 15, 25, 24, Component.literal("×"), c(MUTED), mx, my);
 
         p.rect(left, HEADER, canvasW(), TOOLBAR, c(BACKGROUND));
@@ -373,6 +376,10 @@ final class FactoryScreen extends Screen {
         double x = rawX / scale, y = rawY / scale;
         if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
             if (inside(x, y, w - 40, 15, 25, 24)) { onClose(); return true; }
+            if (AutoUiClient.hasServer() && inside(x, y, themeX() - 98, 15, 91, 24)) {
+                AutoUiClient.openLive();
+                return true;
+            }
             if (inside(x, y, themeX(), 15, THEME_W, 24)) { switchTheme(); return true; }
             if (inside(x, y, right - 73, HEADER + 6, 61, 23)) { fit(); return true; }
             if (inside(x, y, right - 166, HEADER + 6, FAULTS_W, 23)) { focusFault(); return true; }

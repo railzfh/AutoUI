@@ -39,7 +39,9 @@
 
 - `src/main/java/dev/autoui/canvas/` 管理独立于 Minecraft 的画布状态与坐标转换。
 - `src/main/java/dev/autoui/client/` 注册按键并实现客户端界面；`src/main/resources/assets/autoui/` 包含语言、字体与主题资源。
+- `src/main/java/dev/autoui/logistics/` 实现[真实物品产线](./LIVE-LINE.md)的协议、存档、服务端调度和转移逻辑。
 - `src/test/java/dev/autoui/canvas/` 验证画布规则；`examples/` 提供可选皮肤资源包。
+- `src/gameTest/` 存放真箱子和存档序列化的服务器测试，不进入发布 JAR。
 
 ## 核心数据流与关键接口约定
 

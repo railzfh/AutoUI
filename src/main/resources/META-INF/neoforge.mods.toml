@@ -6,7 +6,7 @@ license="All Rights Reserved"
 modId="autoui"
 version="${file.jarVersion}"
 displayName="AutoUI"
-description='''A node-based factory console. This prototype runs a local demonstration graph.'''
+description='''A factory console with a node-based demonstration canvas and a live chest-to-chest transfer prototype.'''
 
 [[dependencies.autoui]]
 modId="neoforge"
