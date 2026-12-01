@@ -3,6 +3,7 @@ package dev.autoui.client;
 import dev.autoui.canvas.Viewport.Point;
 import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.LiveLineNetwork.Action;
+import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
 import dev.autoui.logistics.LiveLineNetwork.Result;
 import dev.autoui.logistics.LiveLineNetwork.Status;
@@ -121,14 +122,18 @@ final class LiveLineScreen extends Screen {
         int gap = hasMachine ? 18 : 48;
         int cardWidth = hasMachine ? (panelWidth - 24 - 2 * gap) / 3 : (panelWidth - 24 - gap) / 2;
         int first = left + 12, last = left + panelWidth - cardWidth - 12;
-        drawCard(g, p, first, cardWidth, Items.CHEST, t("input"), coords(state == null ? null : state.source()), null);
-        drawCard(g, p, last, cardWidth, Items.CHEST, t("output"), coords(state == null ? null : state.target()), null);
+        var sourceState = state == null ? Availability.UNKNOWN : state.devices().source();
+        var targetState = state == null ? Availability.UNKNOWN : state.devices().target();
+        drawCard(g, p, first, cardWidth, Items.CHEST, t("input"), coords(state == null ? null : state.source()), null,
+                sourceState);
+        drawCard(g, p, last, cardWidth, Items.CHEST, t("output"), coords(state == null ? null : state.target()), null,
+                targetState);
         int outputColor = state == null ? c(MUTED) : statusColor(state.status());
         if (hasMachine) {
             int mid = center - cardWidth / 2;
             var pos = state.machine();
             drawCard(g, p, mid, cardWidth, Items.FURNACE, t("machine"), t("machine_position", pos.getX(), pos.getY(), pos.getZ()),
-                    t("machine_state." + state.machineState().name().toLowerCase(Locale.ROOT)));
+                    t("machine_state." + state.machineState().name().toLowerCase(Locale.ROOT)), state.devices().machine());
             drawWire(p, first + cardWidth + 2, mid - 2, statusColor(state.feed().status()));
             drawWire(p, mid + cardWidth + 2, last - 2, outputColor);
             drawResult(p, t("feed_status", describe(state.feed())), top + 122, statusColor(state.feed().status()));
@@ -150,15 +155,17 @@ final class LiveLineScreen extends Screen {
     }
 
     private void drawCard(GuiGraphics g, UiPainter p, int x, int width, Item icon, Component title,
-                          Component location, Component extra) {
+                          Component location, Component extra, Availability availability) {
         int y = top + 57;
-        p.frame(x, y, width, 57, 5, c(LINE), c(SURFACE));
+        p.frame(x, y, width, 57, 5, availability.fault() ? c(ALERT) : c(LINE), c(SURFACE));
         g.enableScissor(x + 3, y + 2, x + width - 3, y + 55);
         try {
             g.renderItem(icon.getDefaultInstance(), x + 5, y + 6);
             p.text(title, x + 23, y + 9, c(TEXT), true);
             p.text(location, x + 6, y + 28, c(MUTED), false);
-            if (extra != null) p.text(extra, x + 6, y + 42, c(ACCENT), false);
+            if (availability.fault()) {
+                p.text(t("device.short." + availability.name().toLowerCase(Locale.ROOT)), x + 6, y + 42, c(ALERT), false);
+            } else if (extra != null) p.text(extra, x + 6, y + 42, c(ACCENT), false);
         } finally {
             g.disableScissor();
         }

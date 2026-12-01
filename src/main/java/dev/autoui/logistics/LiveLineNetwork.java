@@ -22,12 +22,20 @@ public final class LiveLineNetwork {
     }
     public enum Status { UNAUTHORIZED, UNBOUND, PAUSED, WAITING, MOVED, EMPTY, BLOCKED, UNAVAILABLE, HELD, REJECTED }
     public enum MachineState { UNKNOWN, IDLE, LIT }
+    public enum Availability {
+        UNKNOWN, UNBOUND, AVAILABLE, UNLOADED, MISSING, INACCESSIBLE;
+
+        public boolean fault() { return this == UNLOADED || this == MISSING || this == INACCESSIBLE; }
+    }
     public record Endpoint(BlockPos pos, Direction side) {}
+    public record Devices(Availability source, Availability machine, Availability target) {
+        static final Devices UNKNOWN = new Devices(Availability.UNKNOWN, Availability.UNKNOWN, Availability.UNKNOWN);
+    }
     public record Result(Status status, int moved) {}
     public record RelayReading(int occupied, int threshold, boolean powered) {}
 
     public record Request(Action action) implements CustomPacketPayload {
-        public static final Type<Request> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_request_v4"));
+        public static final Type<Request> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_request_v5"));
         private static final StreamCodec<RegistryFriendlyByteBuf, Request> CODEC =
                 StreamCodec.of((buf, req) -> buf.writeEnum(req.action()), buf -> new Request(buf.readEnum(Action.class)));
 
@@ -36,9 +44,9 @@ public final class LiveLineNetwork {
     }
 
     public record Snapshot(Endpoint source, Endpoint target, BlockPos machine, MachineState machineState,
-                           boolean running, Result feed, Result output, int pending, RelayReading relay)
+                           boolean running, Result feed, Result output, int pending, RelayReading relay, Devices devices)
             implements CustomPacketPayload {
-        public static final Type<Snapshot> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_snapshot_v4"));
+        public static final Type<Snapshot> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_snapshot_v5"));
         private static final StreamCodec<RegistryFriendlyByteBuf, Snapshot> CODEC = StreamCodec.of(
                 (buf, snap) -> {
                     encode(buf, snap.source());
@@ -54,14 +62,17 @@ public final class LiveLineNetwork {
                         buf.writeVarInt(snap.relay().occupied()).writeVarInt(snap.relay().threshold())
                                 .writeBoolean(snap.relay().powered());
                     }
+                    buf.writeEnum(snap.devices().source()).writeEnum(snap.devices().machine()).writeEnum(snap.devices().target());
                 },
                 buf -> new Snapshot(decode(buf), decode(buf), buf.readBoolean() ? buf.readBlockPos() : null,
                         buf.readEnum(MachineState.class), buf.readBoolean(), decodeResult(buf), decodeResult(buf), buf.readVarInt(),
-                        buf.readBoolean() ? new RelayReading(buf.readVarInt(), buf.readVarInt(), buf.readBoolean()) : null));
+                        buf.readBoolean() ? new RelayReading(buf.readVarInt(), buf.readVarInt(), buf.readBoolean()) : null,
+                        new Devices(buf.readEnum(Availability.class), buf.readEnum(Availability.class),
+                                buf.readEnum(Availability.class))));
 
         static Snapshot empty(Status status) {
             var result = new Result(status, 0);
-            return new Snapshot(null, null, null, MachineState.UNKNOWN, false, result, result, 0, null);
+            return new Snapshot(null, null, null, MachineState.UNKNOWN, false, result, result, 0, null, Devices.UNKNOWN);
         }
 
         public Status status() { return output.status(); }
@@ -96,7 +107,7 @@ public final class LiveLineNetwork {
 
     @SubscribeEvent
     public static void register(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar("4").optional();
+        var registrar = event.registrar("5").optional();
         registrar.playToServer(Request.ID, Request.CODEC, (req, ctx) -> {
             if (ctx.player() instanceof ServerPlayer player) LiveLineService.handle(player, req.action());
         });
