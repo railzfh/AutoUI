@@ -28,6 +28,7 @@ public final class AutoUiClient {
     private static final KeyMapping BIND_MACHINE = new KeyMapping("key.autoui.bind_machine", InputConstants.Type.KEYSYM,
             GLFW.GLFW_KEY_F9, "key.categories.autoui");
     private static FactoryScreen screen;
+    private static FactoryScreen liveCanvas;
     private static ClientLevel lastLevel;
 
     private AutoUiClient() {}
@@ -63,6 +64,11 @@ public final class AutoUiClient {
                 BIND_TARGET.getTranslatedKeyMessage(), BIND_MACHINE.getTranslatedKeyMessage()));
     }
 
+    static void openLiveCanvas() {
+        if (liveCanvas == null) liveCanvas = new FactoryScreen(true);
+        Minecraft.getInstance().setScreen(liveCanvas);
+    }
+
     @EventBusSubscriber(modid = AutoUi.ID, value = Dist.CLIENT)
     public static final class GameEvents {
         private GameEvents() {}
@@ -72,6 +78,7 @@ public final class AutoUiClient {
             var client = Minecraft.getInstance();
             if (client.level != lastLevel) {
                 lastLevel = client.level;
+                liveCanvas = null;
                 LiveLineNetwork.clearSnapshot();
             }
             if (client.level == null) {

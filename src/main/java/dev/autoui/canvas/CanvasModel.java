@@ -22,7 +22,8 @@ public final class CanvasModel {
                 new Port("enable_in", Type.SIGNAL, false)),
         STORAGE(new Port("items_in", Type.ITEM, false), new Port("level_out", Type.NUMBER, true)),
         WATCH(new Port("level_out", Type.NUMBER, true)),
-        RULE(new Port("level_in", Type.NUMBER, false), new Port("enable_out", Type.SIGNAL, true));
+        RULE(new Port("level_in", Type.NUMBER, false), new Port("enable_out", Type.SIGNAL, true)),
+        FOUNDRY(new Port("items_in", Type.ITEM, false), new Port("items_out", Type.ITEM, true));
 
         private final List<Port> ports;
 

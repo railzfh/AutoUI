@@ -10,6 +10,9 @@ import dev.autoui.canvas.CanvasModel.PortRef;
 import dev.autoui.canvas.CanvasModel.Status;
 import dev.autoui.canvas.CanvasModel.Type;
 import dev.autoui.canvas.Viewport;
+import dev.autoui.canvas.LiveCanvas;
+import dev.autoui.logistics.LiveLineNetwork;
+import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.canvas.Viewport.Point;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
@@ -26,7 +29,8 @@ final class FactoryScreen extends Screen {
     private static final int HEADER = 54, TOOLBAR = 35, FOOTER = 27;
     private static final int NODE_W = 168, NODE_H = 125, FIRST_PORT = 61, PORT_GAP = 19;
     private static final int THEME_W = 128, FAULTS_W = 84;
-    private final CanvasModel graph = CanvasModel.demo();
+    private final CanvasModel graph;
+    private final LiveCanvas live;
     private final Viewport view = new Viewport();
     private String preferredTheme = UiTheme.preferred();
     private List<UiTheme> themes = List.of();
@@ -39,9 +43,18 @@ final class FactoryScreen extends Screen {
     private int dragButton = -1;
     private Component note;
     private long noteUntil;
+    private int refreshTick;
+    private LiveLineNetwork.Snapshot snapshot;
 
     FactoryScreen() {
-        super(tr("title"));
+        this(false);
+    }
+
+    FactoryScreen(boolean monitoring) {
+        super(tr(monitoring ? "live.canvas" : "title"));
+        live = monitoring ? new LiveCanvas() : null;
+        graph = monitoring ? live.graph() : CanvasModel.demo();
+        if (monitoring) selected = -1;
     }
 
     @Override
@@ -58,12 +71,36 @@ final class FactoryScreen extends Screen {
         themes = UiTheme.available(minecraft.getResourceManager());
         theme = themes.stream().filter(candidate -> candidate.id().equals(preferredTheme))
                 .findFirst().orElse(themes.getFirst());
+        if (live != null) {
+            syncLive();
+            AutoUiClient.send(Action.SYNC);
+        }
         if (first) fit();
         else view.pan((canvasW() - oldWidth) / 2.0, (canvasH() - oldHeight) / 2.0);
     }
 
     @Override
     public boolean isPauseScreen() { return false; }
+
+    @Override
+    public void tick() {
+        if (live != null) {
+            if (++refreshTick % 20 == 0) AutoUiClient.send(Action.SYNC);
+            syncLive();
+        }
+    }
+
+    private void syncLive() {
+        var latest = LiveLineNetwork.snapshot();
+        if (latest == snapshot && !graph.nodes().isEmpty()) return;
+        boolean initial = snapshot == null;
+        snapshot = latest;
+        if (live.sync(latest != null && latest.source() != null, latest != null && latest.target() != null,
+                latest != null && latest.machine() != null, latest != null && latest.relay() != null)) {
+            if (dragging != null && graph.node(dragging.id()) == null) dragging = null;
+            if (initial && latest != null) fit();
+        }
+    }
 
     @Override
     public void removed() {
@@ -113,8 +150,8 @@ final class FactoryScreen extends Screen {
         heading(g, p, Component.literal("AutoUI"), 57, 13, 1.45f, c(TEXT));
         p.text(tr("brand.sub"), 58, 33, c(MUTED), false);
         p.rect(left + 15, 16, 1, 23, c(LINE));
-        p.text(tr("header.demo"), left + 30, 16, c(ACCENT), true);
-        p.text(tr("header.subtitle"), left + 30, 33, c(MUTED), false);
+        p.text(tr(live == null ? "header.demo" : "live.canvas"), left + 30, 16, c(ACCENT), true);
+        p.text(tr(live == null ? "header.subtitle" : "live.canvas_subtitle"), left + 30, 33, c(MUTED), false);
         g.enableScissor((int) Math.ceil(themeX() * scale), (int) Math.ceil(15 * scale),
                 (int) Math.floor((themeX() + THEME_W) * scale), (int) Math.floor(39 * scale));
         try {
@@ -123,7 +160,7 @@ final class FactoryScreen extends Screen {
             g.disableScissor();
         }
         if (AutoUiClient.hasServer()) {
-            button(p, themeX() - 98, 15, 91, 24, tr("live.open"), c(ACCENT), mx, my);
+            button(p, themeX() - 98, 15, 91, 24, tr(live == null ? "live.open" : "live.back_to_controls"), c(ACCENT), mx, my);
         }
         button(p, w - 40, 15, 25, 24, Component.literal("×"), c(MUTED), mx, my);
 
@@ -139,15 +176,21 @@ final class FactoryScreen extends Screen {
     private void drawLibrary(UiPainter p, double mx, double my) {
         p.rect(0, HEADER, left, bottom() - HEADER, c(PANEL));
         p.rect(left - 1, HEADER, 1, bottom() - HEADER, c(LINE));
+        if (live != null) {
+            p.text(tr("live.monitor_title"), 15, HEADER + 15, c(TEXT), true);
+            p.paragraph(tr("live.monitor_help"), 15, HEADER + 36, left - 31, c(MUTED));
+        } else {
         p.text(tr("library.title"), 15, HEADER + 15, c(TEXT), true);
         p.text(tr("library.hint"), 15, HEADER + 31, c(MUTED), false);
         for (Kind kind : Kind.values()) {
+            if (kind == Kind.FOUNDRY) continue;
             int y = libraryY(kind);
             boolean hover = inside(mx, my, 12, y, left - 24, 38);
             p.frame(12, y, left - 24, 38, 6, hover ? kindColor(kind) : c(LINE), hover ? c(HOVER) : c(SURFACE));
             icon(p, kind, 21, y + 12, kindColor(kind));
             p.text(tr("kind." + id(kind)), 43, y + 8, c(TEXT), true);
             p.text(tr("group." + group(kind)), 43, y + 21, c(MUTED), false);
+        }
         }
         int legendY = bottom() - 69;
         if (legendY > libraryY(Kind.RULE) + 41) {
@@ -211,7 +254,7 @@ final class FactoryScreen extends Screen {
         double zoom = view.zoom();
         if (pos.x() > right + 10 || pos.y() > bottom() + 10 ||
                 pos.x() + NODE_W * zoom < left - 10 || pos.y() + NODE_H * zoom < top() - 10) return;
-        int state = stateColor(node.status());
+        int state = nodeColor(node);
         int accent = kindColor(node.kind());
         boolean active = selected == node.id();
         var hover = portAt(node, mx, my);
@@ -239,7 +282,7 @@ final class FactoryScreen extends Screen {
                     dotPort(p, port, y, ref.equals(hover) || ref.equals(cableStart));
                 }
                 p.rect(10, NODE_H - 25, 148, 1, c(LINE));
-                p.text(tr("state." + id(node.status())), 12, NODE_H - 17, state, true);
+            p.text(nodeShortStatus(node), 12, NODE_H - 17, state, true);
                 if (node.sample() && node.kind() != Kind.RULE) {
                     p.round(98, NODE_H - 13, 58, 4, 2, c(TRACK));
                     p.round(98, NODE_H - 13, (int) Math.round(node.level() * .58), 4, 2, state);
@@ -277,7 +320,15 @@ final class FactoryScreen extends Screen {
             p.paragraph(tr("inspector.empty"), x, HEADER + 41, panelW, c(MUTED));
             return;
         }
-        int state = stateColor(node.status());
+        if (live != null) {
+            p.text(nodeName(node), x, HEADER + 43, c(TEXT), true);
+            p.paragraph(liveLocation(node), x, HEADER + 63, panelW, c(MUTED));
+            p.rect(x, HEADER + 84, panelW, 1, c(LINE));
+            p.text(tr("inspector.diagnostic"), x, HEADER + 99, nodeColor(node), true);
+            p.paragraph(liveDiagnostic(node), x, HEADER + 119, panelW, c(TEXT));
+            return;
+        }
+        int state = nodeColor(node);
         int cardY = HEADER + 36;
         p.frame(x, cardY, panelW, 70, 7, c(LINE), c(SURFACE));
         int accent = kindColor(node.kind());
@@ -323,8 +374,9 @@ final class FactoryScreen extends Screen {
         p.rect(0, bottom(), w, FOOTER, c(BACKGROUND));
         p.rect(0, bottom(), w, 1, c(LINE));
         p.dot(17, bottom() + 13, 3, c(ACCENT));
-        p.text(tr("footer.demo"), 28, bottom() + 8, c(ACCENT), true);
-        var message = note != null && System.currentTimeMillis() < noteUntil ? note : tr("footer.controls");
+        p.text(tr(live == null ? "footer.demo" : "live.monitor_badge"), 28, bottom() + 8, c(ACCENT), true);
+        var message = note != null && System.currentTimeMillis() < noteUntil ? note
+                : tr(live == null ? "footer.controls" : "live.monitor_controls");
         p.text(message, left + 18, bottom() + 8, c(MUTED), false);
         var exit = tr("footer.exit");
         p.text(exit, w - 16 - p.width(exit, false), bottom() + 8, c(MUTED), false);
@@ -351,7 +403,7 @@ final class FactoryScreen extends Screen {
                 p.rect(x, y + 6, 15, 1, color);
                 p.round(x + 6, y + 5, 3, 4, 1, color);
             }
-            case MACHINE -> {
+            case MACHINE, FOUNDRY -> {
                 p.frame(x, y + 1, 15, 14, 3, color, c(SURFACE));
                 p.rect(x + 3, y + 4, 9, 2, color);
                 p.rect(x + 4, y + 9, 2, 3, color);
@@ -383,11 +435,12 @@ final class FactoryScreen extends Screen {
             if (inside(x, y, themeX(), 15, THEME_W, 24)) { switchTheme(); return true; }
             if (inside(x, y, right - 73, HEADER + 6, 61, 23)) { fit(); return true; }
             if (inside(x, y, right - 166, HEADER + 6, FAULTS_W, 23)) { focusFault(); return true; }
-            if (inside(x, y, right + 14, bottom() - 31, w - right - 28, 21) && graph.node(selected) != null) {
+            if (live == null && inside(x, y, right + 14, bottom() - 31, w - right - 28, 21) && graph.node(selected) != null) {
                 deleteSelection();
                 return true;
             }
             for (var kind : Kind.values()) {
+                if (live != null || kind == Kind.FOUNDRY) break;
                 if (inside(x, y, 12, libraryY(kind), left - 24, 38)) {
                     var center = view.toGraph(canvasW() / 2.0, canvasH() / 2.0);
                     selected = graph.add(kind, center.x() - NODE_W / 2.0, center.y() - NODE_H / 2.0).id();
@@ -398,7 +451,7 @@ final class FactoryScreen extends Screen {
         }
         if (!onCanvas(x, y)) return super.mouseClicked(rawX, rawY, button);
         if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
-            cableStart = portAt(x, y);
+            cableStart = live == null ? portAt(x, y) : null;
             if (cableStart != null) {
                 selected = cableStart.nodeId();
                 hint(tr("notice.drag"));
@@ -415,7 +468,7 @@ final class FactoryScreen extends Screen {
             dragButton = button;
             return true;
         }
-        if (button == GLFW.GLFW_MOUSE_BUTTON_RIGHT && nodeAt(x, y) == null) {
+        if (live == null && button == GLFW.GLFW_MOUSE_BUTTON_RIGHT && nodeAt(x, y) == null) {
             var edge = edgeAt(x, y);
             if (edge != null) {
                 graph.disconnect(edge);
@@ -483,7 +536,7 @@ final class FactoryScreen extends Screen {
     }
 
     private void deleteSelection() {
-        if (graph.node(selected) == null) return;
+        if (live != null || graph.node(selected) == null) return;
         graph.remove(selected);
         selected = -1;
         hint(tr("notice.removed"));
@@ -507,11 +560,11 @@ final class FactoryScreen extends Screen {
 
     private void focusFault() {
         for (var node : graph.nodes()) {
-            if (node.status() != Status.BLOCKED) continue;
+            if (!fault(node)) continue;
             selected = node.id();
             var pos = view.toScreen(node.x() + NODE_W / 2.0, node.y() + NODE_H / 2.0);
             view.pan(canvasW() / 2.0 - pos.x(), canvasH() / 2.0 - pos.y());
-            hint(tr("notice.found"));
+            hint(tr(live == null ? "notice.found" : "live.found_issue"));
             return;
         }
         hint(tr("notice.no_faults"));
@@ -594,19 +647,92 @@ final class FactoryScreen extends Screen {
         return graph.resolve(a).output() ? graph.canConnect(a, b) : graph.canConnect(b, a);
     }
     private boolean blocked(Edge edge) {
-        return graph.type(edge.from()) == Type.ITEM && graph.node(edge.to().nodeId()).status() == Status.BLOCKED;
+        return graph.type(edge.from()) == Type.ITEM && fault(graph.node(edge.to().nodeId()));
     }
     private int countFaults() {
         int total = 0;
-        for (var node : graph.nodes()) if (node.status() == Status.BLOCKED) total++;
+        for (var node : graph.nodes()) if (fault(node)) total++;
         return total;
     }
     private void hint(Component message) { note = message; noteUntil = System.currentTimeMillis() + 5000; }
-    private Component nodeName(Node node) { return tr((node.sample() ? "demo." : "kind.") + id(node.kind())); }
+    private Component nodeName(Node node) {
+        if (live == null) return tr((node.sample() ? "demo." : "kind.") + id(node.kind()));
+        return tr("live." + switch (node.kind()) {
+            case SOURCE -> "input";
+            case FOUNDRY -> "machine";
+            case RULE -> "relay_node";
+            default -> "output";
+        });
+    }
+
+    private LiveLineNetwork.Result liveResult(Node node) {
+        if (snapshot == null) return new LiveLineNetwork.Result(LiveLineNetwork.Status.WAITING, 0);
+        return switch (node.kind()) {
+            case SOURCE -> snapshot.machine() == null ? snapshot.output() : snapshot.feed();
+            case FOUNDRY -> snapshot.feed();
+            default -> snapshot.output();
+        };
+    }
+
+    private boolean fault(Node node) {
+        if (live == null) return node.status() == Status.BLOCKED;
+        if (node.kind() == Kind.RULE) return false;
+        var reason = liveResult(node).status();
+        if (node.kind() == Kind.SOURCE) {
+            return reason == LiveLineNetwork.Status.REJECTED || reason == LiveLineNetwork.Status.EMPTY
+                    && snapshot != null && (snapshot.machine() == null || !snapshot.lit());
+        }
+        return reason == LiveLineNetwork.Status.BLOCKED || reason == LiveLineNetwork.Status.UNAVAILABLE;
+    }
+
+    private int nodeColor(Node node) {
+        if (live == null) return stateColor(node.status());
+        if (fault(node)) return c(ALERT);
+        if (snapshot != null && node.kind() == Kind.RULE && snapshot.relay() != null && snapshot.relay().powered()) {
+            return c(SIGNAL);
+        }
+        return liveResult(node).status() == LiveLineNetwork.Status.MOVED ? c(ACCENT) : c(MUTED);
+    }
+
+    private Component nodeShortStatus(Node node) {
+        if (live == null) return tr("state." + id(node.status()));
+        if (snapshot != null) {
+            if (node.kind() == Kind.FOUNDRY) return tr("live.machine_state." + id(snapshot.machineState()));
+            if (node.kind() == Kind.RULE && snapshot.relay() != null) {
+                return tr("live.signal_value", snapshot.relay().powered() ? 15 : 0);
+            }
+        }
+        return tr("live.short." + id(liveResult(node).status()));
+    }
+
+    private Component liveLocation(Node node) {
+        if (snapshot == null) return tr("live.unbound");
+        var pos = switch (node.kind()) {
+            case SOURCE -> snapshot.source() == null ? null : snapshot.source().pos();
+            case STORAGE -> snapshot.target() == null ? null : snapshot.target().pos();
+            case FOUNDRY -> snapshot.machine();
+            default -> null;
+        };
+        if (node.kind() == Kind.RULE) return tr("live.relay_location");
+        return pos == null ? tr("live.unbound") : tr("live.machine_position", pos.getX(), pos.getY(), pos.getZ());
+    }
+
+    private Component liveDiagnostic(Node node) {
+        if (snapshot == null) return tr("live.status.connecting");
+        if (node.kind() == Kind.RULE && snapshot.relay() != null) {
+            var relay = snapshot.relay();
+            return tr("live.relay_reading", relay.occupied(), relay.threshold(), relay.powered() ? 15 : 0);
+        }
+        var result = liveResult(node);
+        if (node.kind() == Kind.STORAGE && snapshot.machine() != null && result.status() == LiveLineNetwork.Status.EMPTY) {
+            return tr("live.no_product");
+        }
+        return tr("live.status." + id(result.status()), result.moved());
+    }
     private int kindColor(Kind kind) {
         return switch (kind) {
             case SOURCE, STORAGE -> c(ITEM);
-            case MACHINE -> c(ACCENT);
+            case MACHINE, FOUNDRY -> c(ACCENT);
             case WATCH -> c(NUMBER);
             case RULE -> c(SIGNAL);
         };
@@ -624,7 +750,7 @@ final class FactoryScreen extends Screen {
     private static String group(Kind kind) {
         return switch (kind) {
             case SOURCE, STORAGE -> "logistics";
-            case MACHINE -> "processing";
+            case MACHINE, FOUNDRY -> "processing";
             case WATCH -> "telemetry";
             case RULE -> "control";
         };
