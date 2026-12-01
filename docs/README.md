@@ -11,6 +11,7 @@
 | [docs/ARCHITECTURE.md](./ARCHITECTURE.md) | 技术栈、系统结构与工程基线 | 技术选型或架构变化时 | 已记录首轮候选架构 |
 | [docs/RESEARCH.md](./RESEARCH.md) | 上游源码、UI 路线、本机工具与验证建议 | 新证据影响可行性或候选者时 | 已完成首轮调研 |
 | [docs/UI-PROTOTYPE.md](./UI-PROTOTYPE.md) | 游戏内画布设计、实施与验证记录 | 原型交互或验收变化时 | 首轮 UI 原型可试用 |
+| [docs/LIVE-LINE.md](./LIVE-LINE.md) | 真实物品产线的操作、边界与验证记录 | 真实设备原型变化时 | 单箱送料原型可试用 |
 | [docs/GOVERNANCE.md](./GOVERNANCE.md) | 分支保护、维护者权限和发版流程 | 规则或发布流程变化时 | 已制定维护基线 |
 | [docs/DECISIONS.md](./DECISIONS.md) | 关键决策及其依据 | 关键决策提出、采纳或被替代时 | 已建立 |
 | [docs/TASKS.md](./TASKS.md) | 里程碑与任务状态 | 新增任务、进度变化或验收时 | 已记录 Phase 0 |

@@ -23,13 +23,11 @@ AutoUI 是 Minecraft 工厂的产线编排器与中控台。玩家用类似 Comf
 
 ## 快速开始（Quick Start）
 
-当前可试用的是 **Minecraft 1.21.1 / NeoForge 21.1.268 / Java 21** 的游戏内 UI 原型。把构建出的 `autoui-0.1.0-alpha.1.jar` 放入实例的 `mods` 目录，进入世界后按 **F8** 打开；快捷键可在游戏的「按键控制」中修改。无需另装 UI 前置。
+当前原型面向 **Minecraft 1.21.1 / NeoForge 21.1.268 / Java 21**。把 `build/libs/` 中构建出的 AutoUI JAR 放入实例的 `mods` 目录，进入世界按 **F8** 打开；快捷键可在游戏的「按键控制」中修改。无需另装 UI 前置。
 
-- 滚轮缩放，拖动空白区域平移，拖节点移动，拖端口连线，右键连线移除。
-- 左栏加入节点，右栏查看诊断，顶部「异常」定位堵点，点「皮肤」在可用主题间切换。
-- 本地开发用 `.\gradlew.bat runClient`，构建和测试用 `.\gradlew.bat test build`。JAR 输出到 `build/libs/`。
-
-画布为模拟数据，本轮不会绑定、移动或控制真实设备。实机截图、主题资源包和验证范围见[游戏内画布原型](./docs/UI-PROTOTYPE.md)。
+- 真实送料：瞄准两个普通单箱分别按 **F6** 和 **F7**，再在 **F8** 界面点击「开始送料」。权限、范围和操作步骤见[真实物品产线](./docs/LIVE-LINE.md)。
+- 演示画布：用于拖节点、接线、排错和换肤。画布编辑目前不改变真实产线。实机图和主题资源包见[画布原型](./docs/UI-PROTOTYPE.md)。
+- 本地开发用 `.\gradlew.bat runClient`，构建和单元测试用 `.\gradlew.bat test build`，无界面集成测试用 `.\gradlew.bat runGameTestServer`。
 
 ## 版权
 
