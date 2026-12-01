@@ -95,6 +95,8 @@
   "autoui.live.output_status": "Collect: %s",
   "autoui.live.no_product": "No finished product",
   "autoui.live.clear_machine": "Unbind furnace",
+  "autoui.live.disarm_relay": "Disarm relay",
+  "autoui.live.relay_reading": "Relay: %s/27 occupied · Redstone %s",
   "autoui.live.input": "Input chest",
   "autoui.live.output": "Output chest",
   "autoui.live.position": "%s, %s, %s / %s",
@@ -132,5 +134,11 @@
   "autoui.live.feedback.machine_bound": "AutoUI: furnace bound. Add fuel manually. The line is paused.",
   "autoui.live.feedback.machine_cleared": "AutoUI: furnace unbound. The line is paused.",
   "autoui.live.feedback.recovered": "AutoUI: buffered items were dropped at your feet.",
-  "autoui.live.feedback.recovery_failed": "AutoUI: some items could not be dropped and remain buffered."
+  "autoui.live.feedback.recovery_failed": "AutoUI: some items could not be dropped and remain buffered.",
+  "block.autoui.stock_relay": "Stock Relay",
+  "autoui.relay.permission": "AutoUI: only an authorized operator can arm this relay.",
+  "autoui.relay.busy": "AutoUI: another operator armed this relay.",
+  "autoui.relay.bind_first": "AutoUI: bind an accessible output chest within 128 blocks first.",
+  "autoui.relay.on": "AutoUI: relay armed. Signal turns on with at least 21 occupied slots.",
+  "autoui.relay.off": "AutoUI: stock relay disarmed."
 }

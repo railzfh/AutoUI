@@ -10,6 +10,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.HopperBlock;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.FurnaceBlockEntity;
 import net.neoforged.neoforge.gametest.GameTestHolder;
@@ -88,6 +89,31 @@ public final class LiveLineGameTests {
     private static ChestBlockEntity chest(GameTestHelper helper, BlockPos position) {
         helper.setBlock(position, Blocks.CHEST);
         return helper.getBlockEntity(position);
+    }
+
+    @GameTest(template = "line_test")
+    public static void stockRelayLocksAndReleasesAdjacentHopperAtThreshold(GameTestHelper helper) {
+        var stock = chest(helper, SOURCE);
+        helper.setBlock(MACHINE, StockRelay.BLOCK.get());
+        var hopper = MACHINE.east();
+        helper.setBlock(hopper, Blocks.HOPPER);
+        StockRelay.Entity relay = helper.getBlockEntity(MACHINE);
+        var inventory = new net.neoforged.neoforge.items.wrapper.InvWrapper(stock);
+        for (int slot = 0; slot < 20; slot++) stock.setItem(slot, new ItemStack(Items.COBBLESTONE));
+        relay.update(inventory);
+        helper.assertBlockProperty(hopper, HopperBlock.ENABLED, true);
+        stock.setItem(20, new ItemStack(Items.IRON_INGOT));
+        relay.update(inventory);
+        helper.assertBlockProperty(hopper, HopperBlock.ENABLED, false);
+        stock.setItem(20, ItemStack.EMPTY);
+        relay.update(inventory);
+        helper.assertBlockProperty(hopper, HopperBlock.ENABLED, true);
+        stock.setItem(20, new ItemStack(Items.IRON_INGOT));
+        relay.update(inventory);
+        helper.assertBlockProperty(hopper, HopperBlock.ENABLED, false);
+        relay.release();
+        helper.assertBlockProperty(hopper, HopperBlock.ENABLED, true);
+        helper.succeed();
     }
 
     @GameTest(template = "line_test", timeoutTicks = 260)

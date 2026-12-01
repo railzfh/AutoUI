@@ -26,6 +26,7 @@ final class LiveLineScreen extends Screen {
     private Button run;
     private Button recover;
     private Button clear;
+    private Button disarm;
     private int left, top, panelWidth, ticks;
 
     LiveLineScreen(Component sourceKey, Component targetKey, Component machineKey) {
@@ -54,6 +55,8 @@ final class LiveLineScreen extends Screen {
                 .bounds(left + 18 + buttonWidth, top + 174, buttonWidth, 20).build());
         addRenderableWidget(Button.builder(t("demo"), b -> AutoUiClient.openDemo())
                 .bounds(left + panelWidth - buttonWidth - 12, top + 174, buttonWidth, 20).build());
+        disarm = addRenderableWidget(Button.builder(t("disarm_relay"), b -> AutoUiClient.send(Action.DISARM_RELAY))
+                .bounds(left + panelWidth - 108, top + 6, 96, 18).build());
         AutoUiClient.send(Action.SYNC);
         updateButtons();
     }
@@ -73,6 +76,8 @@ final class LiveLineScreen extends Screen {
         recover.active = recover.visible && !state.running();
         clear.visible = state != null && state.machine() != null && !recover.visible;
         clear.active = clear.visible && !state.running();
+        disarm.visible = state != null && state.relay() != null;
+        disarm.active = disarm.visible;
     }
 
     @Override
@@ -122,7 +127,12 @@ final class LiveLineScreen extends Screen {
             drawResult(p, state == null ? t("status.connecting") : describe(state.output()), top + 125, outputColor);
         }
         if (state != null && state.pending() > 0) {
-            drawResult(p, t("pending", state.pending()), top + 153, c(MUTED));
+            drawResult(p, t("pending", state.pending()), top + 162, c(MUTED));
+        }
+        if (state != null && state.relay() != null) {
+            var relay = state.relay();
+            drawResult(p, t("relay_reading", relay.occupied(), relay.powered() ? 15 : 0), top + 149,
+                    relay.powered() ? c(SIGNAL) : c(MUTED));
         }
         super.render(g, mouseX, mouseY, delta);
     }

@@ -1,0 +1,8 @@
+{
+  "parent": "minecraft:block/cube_bottom_top",
+  "textures": {
+    "top": "minecraft:block/redstone_lamp",
+    "side": "minecraft:block/smooth_stone_slab_side",
+    "bottom": "minecraft:block/smooth_stone"
+  }
+}

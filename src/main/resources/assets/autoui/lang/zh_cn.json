@@ -95,6 +95,8 @@
   "autoui.live.output_status": "收货：%s",
   "autoui.live.no_product": "暂无成品",
   "autoui.live.clear_machine": "解绑熔炉",
+  "autoui.live.disarm_relay": "停用继电器",
+  "autoui.live.relay_reading": "继电器：已占 %s/27 格 · 红石强度 %s",
   "autoui.live.input": "输入箱",
   "autoui.live.output": "输出箱",
   "autoui.live.position": "%s, %s, %s / %s面",
@@ -132,5 +134,11 @@
   "autoui.live.feedback.machine_bound": "AutoUI：已绑定熔炉。请手动放入燃料，送料已暂停。",
   "autoui.live.feedback.machine_cleared": "AutoUI：已解绑熔炉，送料已暂停。",
   "autoui.live.feedback.recovered": "AutoUI：待交付物品已放到脚边。",
-  "autoui.live.feedback.recovery_failed": "AutoUI：部分物品无法放出，仍保留在暂存中。"
+  "autoui.live.feedback.recovery_failed": "AutoUI：部分物品无法放出，仍保留在暂存中。",
+  "block.autoui.stock_relay": "库存继电器",
+  "autoui.relay.permission": "AutoUI：仅有权限的管理员可启用这个继电器。",
+  "autoui.relay.busy": "AutoUI：这个继电器已由其他管理员启用。",
+  "autoui.relay.bind_first": "AutoUI：请先绑定 128 格以内且可访问的输出箱。",
+  "autoui.relay.on": "AutoUI：继电器已启用。输出箱至少占用 21 格时发出信号。",
+  "autoui.relay.off": "AutoUI：库存继电器已停用。"
 }
