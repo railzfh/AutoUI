@@ -4,6 +4,7 @@ import dev.autoui.AutoUi;
 import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
 import dev.autoui.logistics.LiveLineNetwork.MachineState;
+import dev.autoui.logistics.LiveLineNetwork.RelayReading;
 import dev.autoui.logistics.LiveLineNetwork.Result;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.LiveLineNetwork.Status;
@@ -37,6 +38,8 @@ import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
 import java.util.WeakHashMap;
+import java.util.Objects;
+import java.util.UUID;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class LiveLineService {
@@ -86,6 +89,7 @@ public final class LiveLineService {
                             feedback(player, "too_far");
                         } else {
                             line = data.edit(player.getUUID());
+                            if (!Objects.equals(line.target, target)) stopRelay(level, line, player.getUUID());
                             line.source = source;
                             line.target = target;
                             line.machine = middle;
@@ -120,6 +124,7 @@ public final class LiveLineService {
                 }
             }
             case STOP -> { if (line != null) line.stop(); }
+            case DISARM_RELAY -> stopRelay(level, line, player.getUUID());
             case RECOVER -> {
                 if (line != null && line.pendingCount() > 0 && !line.running) {
                     boolean output = recover(player, line.output);
@@ -130,7 +135,8 @@ public final class LiveLineService {
             }
         }
         if (line != null) observeMachine(player, line);
-        PacketDistributor.sendToPlayer(player, line == null ? Snapshot.empty(Status.UNBOUND) : line.snapshot());
+        PacketDistributor.sendToPlayer(player, line == null ? Snapshot.empty(Status.UNBOUND)
+                : line.snapshot(relayReading(level, line, player.getUUID())));
     }
 
     @SubscribeEvent
@@ -225,7 +231,7 @@ public final class LiveLineService {
     }
 
     private static boolean same(BlockPos a, BlockPos b) { return a != null && a.equals(b); }
-    private static boolean inRange(BlockPos a, BlockPos b) {
+    static boolean inRange(BlockPos a, BlockPos b) {
         return a == null || b == null || a.distSqr(b) <= MAX_RANGE_SQUARED;
     }
 
@@ -254,7 +260,7 @@ public final class LiveLineService {
         return true;
     }
 
-    private static IItemHandler chestHandler(ServerLevel level, ServerPlayer player, Endpoint endpoint) {
+    static IItemHandler chestHandler(ServerLevel level, ServerPlayer player, Endpoint endpoint) {
         var pos = endpoint.pos();
         if (!accessible(level, player, pos)) return null;
         var state = level.getBlockState(pos);
@@ -265,7 +271,7 @@ public final class LiveLineService {
         return handler != null && handler.getSlots() == 27 ? handler : null;
     }
 
-    private static boolean allowed(ServerPlayer player) {
+    static boolean allowed(ServerPlayer player) {
         return player.isAlive() && !player.isSpectator()
                 && (player.hasPermissions(2) || player.serverLevel().getServer().isSingleplayerOwner(player.getGameProfile()));
     }
@@ -290,9 +296,27 @@ public final class LiveLineService {
 
     private static void stop(ServerLevel level, ServerPlayer player) {
         var line = LiveLineData.get(level).find(player.getUUID());
-        if (line != null) line.stop();
+        if (line != null) {
+            line.stop();
+            stopRelay(level, line, player.getUUID());
+        }
         LAST_REQUEST.remove(player);
         LAST_SYNC.remove(player);
+    }
+
+    static void stopRelay(ServerLevel level, LiveLineData.Line line, UUID owner) {
+        if (line == null || line.relay == null) return;
+        BlockPos pos = line.relay;
+        line.relay = null;
+        if (level.hasChunkAt(pos) && level.getBlockEntity(pos) instanceof StockRelay.Entity relay) {
+            relay.releaseIfOwnedBy(owner);
+        }
+    }
+
+    private static RelayReading relayReading(ServerLevel level, LiveLineData.Line line, UUID owner) {
+        var pos = line.relay;
+        return pos != null && level.hasChunkAt(pos) && level.getBlockEntity(pos) instanceof StockRelay.Entity relay
+                ? relay.reading(owner) : null;
     }
 
     private static void feedback(ServerPlayer player, String key) {
