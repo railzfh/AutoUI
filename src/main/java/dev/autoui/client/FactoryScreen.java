@@ -677,12 +677,23 @@ final class FactoryScreen extends Screen {
     private boolean fault(Node node) {
         if (live == null) return node.status() == Status.BLOCKED;
         if (node.kind() == Kind.RULE) return false;
+        if (availability(node).fault()) return true;
         var reason = liveResult(node).status();
         if (node.kind() == Kind.SOURCE) {
             return reason == LiveLineNetwork.Status.REJECTED || reason == LiveLineNetwork.Status.EMPTY
                     && snapshot != null && (snapshot.machine() == null || !snapshot.lit());
         }
-        return reason == LiveLineNetwork.Status.BLOCKED || reason == LiveLineNetwork.Status.UNAVAILABLE;
+        return reason == LiveLineNetwork.Status.BLOCKED;
+    }
+
+    private LiveLineNetwork.Availability availability(Node node) {
+        if (snapshot == null) return LiveLineNetwork.Availability.UNKNOWN;
+        return switch (node.kind()) {
+            case SOURCE -> snapshot.devices().source();
+            case FOUNDRY -> snapshot.devices().machine();
+            case STORAGE -> snapshot.devices().target();
+            default -> LiveLineNetwork.Availability.UNKNOWN;
+        };
     }
 
     private int nodeColor(Node node) {
@@ -696,6 +707,8 @@ final class FactoryScreen extends Screen {
 
     private Component nodeShortStatus(Node node) {
         if (live == null) return tr("state." + id(node.status()));
+        var availability = availability(node);
+        if (availability.fault()) return tr("live.device.short." + id(availability));
         if (snapshot != null) {
             if (node.kind() == Kind.FOUNDRY) return tr("live.machine_state." + id(snapshot.machineState()));
             if (node.kind() == Kind.RULE && snapshot.relay() != null) {
@@ -719,6 +732,8 @@ final class FactoryScreen extends Screen {
 
     private Component liveDiagnostic(Node node) {
         if (snapshot == null) return tr("live.status.connecting");
+        var availability = availability(node);
+        if (availability.fault()) return tr("live.device.detail." + id(availability));
         if (node.kind() == Kind.RULE && snapshot.relay() != null) {
             var relay = snapshot.relay();
             return tr("live.relay_reading", relay.occupied(), relay.threshold(), relay.powered() ? 15 : 0);

@@ -1,6 +1,7 @@
 package dev.autoui.logistics;
 
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
+import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.Status;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -57,6 +58,15 @@ public final class LiveLineGameTests {
             helper.setBlock(TARGET, Blocks.AIR);
             LiveLineService.runCycle(owner, data, line);
             helper.assertValueEqual(line.snapshot().status(), Status.UNAVAILABLE, "removed endpoint status");
+            helper.assertValueEqual(line.snapshot().devices().source(), Availability.AVAILABLE, "source still works");
+            helper.assertValueEqual(line.snapshot().devices().target(), Availability.MISSING, "only target is missing");
+            chest(helper, TARGET);
+            helper.setBlock(SOURCE, Blocks.AIR);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.snapshot().devices().source(), Availability.MISSING, "only source is missing");
+            helper.assertValueEqual(line.snapshot().devices().target(), Availability.AVAILABLE, "target still works");
+            line.stop();
+            helper.assertValueEqual(line.snapshot().devices().source(), Availability.MISSING, "paused state preserves last observation");
             helper.succeed();
         } finally {
             owner.discard();

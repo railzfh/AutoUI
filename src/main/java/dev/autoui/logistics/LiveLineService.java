@@ -2,6 +2,8 @@ package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
 import dev.autoui.logistics.LiveLineNetwork.Action;
+import dev.autoui.logistics.LiveLineNetwork.Availability;
+import dev.autoui.logistics.LiveLineNetwork.Devices;
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
 import dev.autoui.logistics.LiveLineNetwork.MachineState;
 import dev.autoui.logistics.LiveLineNetwork.RelayReading;
@@ -150,7 +152,7 @@ public final class LiveLineService {
                 }
             }
         }
-        if (line != null) observeMachine(player, line);
+        if (line != null) inspect(player, line);
         PacketDistributor.sendToPlayer(player, line == null ? Snapshot.empty(Status.UNBOUND)
                 : line.snapshot(relayReading(level, line, player.getUUID())));
     }
@@ -177,18 +179,18 @@ public final class LiveLineService {
 
     static void runCycle(ServerPlayer player, LiveLineData data, LiveLineData.Line line) {
         var level = player.serverLevel();
+        var inspected = inspect(player, line);
         if (!validPair(line)) {
             line.feed.result = line.output.result = new Result(Status.UNAVAILABLE, 0);
-            line.machineState = MachineState.UNKNOWN;
             return;
         }
-        var from = chestHandler(level, player, line.source);
-        var to = chestHandler(level, player, line.target);
+        var from = inspected.source();
+        var to = inspected.target();
         if (line.machine == null) {
             transfer(data, line.output, from, to, from == null ? 0 : from.getSlots(), ITEMS_PER_CYCLE, null);
             return;
         }
-        var machine = observeMachine(player, line);
+        var machine = inspected.machine();
         if (machine == null) {
             line.feed.result = line.output.result = new Result(Status.UNAVAILABLE, 0);
             return;
@@ -251,20 +253,41 @@ public final class LiveLineService {
         return a == null || b == null || a.distSqr(b) <= MAX_RANGE_SQUARED;
     }
 
-    private static boolean accessible(ServerLevel level, ServerPlayer player, BlockPos pos) {
-        return level.isInWorldBounds(pos) && level.hasChunkAt(pos) && player.mayInteract(level, pos);
+    private record Probe<T>(Availability status, T value) {}
+    private record Inspection(IItemHandler source, FurnaceBlockEntity machine, IItemHandler target) {}
+
+    private static Availability access(ServerLevel level, ServerPlayer player, BlockPos pos) {
+        if (pos == null) return Availability.UNBOUND;
+        if (!level.isInWorldBounds(pos)) return Availability.MISSING;
+        if (!level.hasChunkAt(pos)) return Availability.UNLOADED;
+        return player.mayInteract(level, pos) ? Availability.AVAILABLE : Availability.INACCESSIBLE;
     }
 
     private static FurnaceBlockEntity furnace(ServerLevel level, ServerPlayer player, BlockPos pos) {
-        if (!accessible(level, player, pos) || !level.getBlockState(pos).is(Blocks.FURNACE)) return null;
-        return level.getBlockEntity(pos) instanceof FurnaceBlockEntity furnace && furnace.canOpen(player) ? furnace : null;
+        return probeFurnace(level, player, pos).value();
     }
 
-    private static FurnaceBlockEntity observeMachine(ServerPlayer player, LiveLineData.Line line) {
-        var machine = line.machine == null ? null : furnace(player.serverLevel(), player, line.machine);
+    private static Probe<FurnaceBlockEntity> probeFurnace(ServerLevel level, ServerPlayer player, BlockPos pos) {
+        var status = access(level, player, pos);
+        if (status != Availability.AVAILABLE) return new Probe<>(status, null);
+        if (!level.getBlockState(pos).is(Blocks.FURNACE)
+                || !(level.getBlockEntity(pos) instanceof FurnaceBlockEntity furnace)) {
+            return new Probe<>(Availability.MISSING, null);
+        }
+        return furnace.canOpen(player) ? new Probe<>(Availability.AVAILABLE, furnace)
+                : new Probe<>(Availability.INACCESSIBLE, null);
+    }
+
+    private static Inspection inspect(ServerPlayer player, LiveLineData.Line line) {
+        var level = player.serverLevel();
+        var source = probeChest(level, player, line.source);
+        var target = probeChest(level, player, line.target);
+        var furnace = probeFurnace(level, player, line.machine);
+        var machine = furnace.value();
+        line.devices = new Devices(source.status(), furnace.status(), target.status());
         line.machineState = machine == null ? MachineState.UNKNOWN
                 : machine.getBlockState().getValue(AbstractFurnaceBlock.LIT) ? MachineState.LIT : MachineState.IDLE;
-        return machine;
+        return new Inspection(source.value(), machine, target.value());
     }
 
     private static boolean recover(ServerPlayer player, LiveLineData.Leg leg) {
@@ -277,14 +300,22 @@ public final class LiveLineService {
     }
 
     static IItemHandler chestHandler(ServerLevel level, ServerPlayer player, Endpoint endpoint) {
-        var pos = endpoint.pos();
-        if (!accessible(level, player, pos)) return null;
+        return probeChest(level, player, endpoint).value();
+    }
+
+    private static Probe<IItemHandler> probeChest(ServerLevel level, ServerPlayer player, Endpoint endpoint) {
+        var pos = endpoint == null ? null : endpoint.pos();
+        var status = access(level, player, pos);
+        if (status != Availability.AVAILABLE) return new Probe<>(status, null);
         var state = level.getBlockState(pos);
         if (!state.is(Blocks.CHEST) || state.getValue(ChestBlock.TYPE) != ChestType.SINGLE
-                || !(level.getBlockEntity(pos) instanceof ChestBlockEntity chest)
-                || chest.getLootTable() != null || !chest.canOpen(player)) return null;
+                || !(level.getBlockEntity(pos) instanceof ChestBlockEntity chest)) {
+            return new Probe<>(Availability.MISSING, null);
+        }
+        if (chest.getLootTable() != null || !chest.canOpen(player)) return new Probe<>(Availability.INACCESSIBLE, null);
         var handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, endpoint.side());
-        return handler != null && handler.getSlots() == 27 ? handler : null;
+        return handler != null && handler.getSlots() == 27 ? new Probe<>(Availability.AVAILABLE, handler)
+                : new Probe<>(Availability.INACCESSIBLE, null);
     }
 
     static boolean allowed(ServerPlayer player) {

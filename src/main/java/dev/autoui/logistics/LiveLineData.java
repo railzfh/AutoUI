@@ -1,6 +1,7 @@
 package dev.autoui.logistics;
 
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
+import dev.autoui.logistics.LiveLineNetwork.Devices;
 import dev.autoui.logistics.LiveLineNetwork.MachineState;
 import dev.autoui.logistics.LiveLineNetwork.RelayReading;
 import dev.autoui.logistics.LiveLineNetwork.Result;
@@ -41,6 +42,7 @@ final class LiveLineData extends SavedData {
         final Leg feed = new Leg();
         final Leg output = new Leg();
         MachineState machineState = MachineState.UNKNOWN;
+        Devices devices = Devices.UNKNOWN;
         boolean running;
 
         void stop() {
@@ -61,7 +63,7 @@ final class LiveLineData extends SavedData {
         Snapshot snapshot(RelayReading relayReading) {
             var inactive = new Result(source == null || target == null ? Status.UNBOUND : Status.PAUSED, 0);
             return new Snapshot(source, target, machine, machineState, running, running ? feed.result : inactive,
-                    running ? output.result : inactive, pendingCount(), relayReading);
+                    running ? output.result : inactive, pendingCount(), relayReading, devices);
         }
     }
 
