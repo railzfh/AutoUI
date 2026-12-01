@@ -8,6 +8,7 @@ import dev.autoui.logistics.LiveLineNetwork.Request;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -16,6 +17,10 @@ import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
 import org.lwjgl.glfw.GLFW;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.UUID;
 
 @EventBusSubscriber(modid = AutoUi.ID, value = Dist.CLIENT)
 public final class AutoUiClient {
@@ -65,8 +70,20 @@ public final class AutoUiClient {
     }
 
     static void openLiveCanvas() {
-        if (liveCanvas == null) liveCanvas = new FactoryScreen(true);
-        Minecraft.getInstance().setScreen(liveCanvas);
+        var client = Minecraft.getInstance();
+        if (liveCanvas == null) liveCanvas = FactoryScreen.live(layoutFile(client));
+        client.setScreen(liveCanvas);
+    }
+
+    private static Path layoutFile(Minecraft client) {
+        var localServer = client.getSingleplayerServer();
+        var remote = client.getCurrentServer();
+        if (client.level == null || client.player == null || (localServer == null && remote == null)) return null;
+        String world = localServer != null ? "local:" + localServer.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize()
+                : "remote:" + remote.ip.strip().toLowerCase(java.util.Locale.ROOT);
+        var key = world + '\n' + client.level.dimension().location() + '\n' + client.player.getUUID();
+        var id = UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8));
+        return client.gameDirectory.toPath().resolve("config").resolve("autoui-layouts").resolve(id + ".properties");
     }
 
     @EventBusSubscriber(modid = AutoUi.ID, value = Dist.CLIENT)
