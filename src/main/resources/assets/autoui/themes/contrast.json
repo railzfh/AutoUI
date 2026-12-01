@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "background": "#070A10",
+  "canvas": "#0E121B",
+  "panel": "#10141D",
+  "surface": "#1C2330",
+  "hover": "#2D374B",
+  "line": "#51627C",
+  "grid": "#34425A",
+  "text": "#FFFFFF",
+  "muted": "#C9D5EA",
+  "accent": "#7FFFE1",
+  "item": "#FFC078",
+  "number": "#B8C8FF",
+  "signal": "#DDB6FF",
+  "alert": "#FF917F",
+  "track": "#4B5873"
+}

@@ -1,0 +1,27 @@
+name: 缺陷报告 / Bug report
+description: 报告可重现的问题、崩溃或兼容性故障
+body:
+  - type: input
+    id: versions
+    attributes:
+      label: 版本与环境 / Versions and environment
+      description: AutoUI、Minecraft、加载器、Java、操作系统与相关模组版本
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 实际结果与预期 / Actual and expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或截图 / Logs or screenshots
+      description: 请先移除令牌、个人目录、服务器地址等敏感信息；安全问题使用私密报告。

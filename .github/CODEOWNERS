@@ -1,0 +1,8 @@
+# Changes to repository automation and build tools go to the maintainer.
+/.github/ @railzfh
+/gradle/ @railzfh
+/*.gradle @railzfh
+/gradle.properties @railzfh
+/gradlew* @railzfh
+/SECURITY.md @railzfh
+/docs/GOVERNANCE.md @railzfh

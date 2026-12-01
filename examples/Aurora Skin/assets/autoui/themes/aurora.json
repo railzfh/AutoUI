@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "name": "Aurora",
+  "background": "#0E131E",
+  "canvas": "#151A2F",
+  "panel": "#171D32",
+  "surface": "#252C46",
+  "hover": "#313B5D",
+  "line": "#465279",
+  "grid": "#363B63",
+  "text": "#F1EEFB",
+  "muted": "#B7B5D3",
+  "accent": "#9EF0CE",
+  "item": "#FFC493",
+  "number": "#9CB9FF",
+  "signal": "#D0A5FF",
+  "alert": "#FF9399",
+  "track": "#414A6E"
+}
