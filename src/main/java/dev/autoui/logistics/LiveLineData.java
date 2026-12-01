@@ -1,6 +1,8 @@
 package dev.autoui.logistics;
 
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
+import dev.autoui.logistics.LiveLineNetwork.MachineState;
+import dev.autoui.logistics.LiveLineNetwork.Result;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.LiveLineNetwork.Status;
 import net.minecraft.core.BlockPos;
@@ -31,21 +33,33 @@ final class LiveLineData extends SavedData {
     static final class Line {
         Endpoint source;
         Endpoint target;
-        ItemStack pending = ItemStack.EMPTY;
+        BlockPos machine;
+        final Leg feed = new Leg();
+        final Leg output = new Leg();
+        MachineState machineState = MachineState.UNKNOWN;
         boolean running;
-        int moved;
-        Status status = Status.WAITING;
 
         void stop() {
             running = false;
-            status = Status.WAITING;
-            moved = 0;
+            resetResults();
         }
 
-        Snapshot snapshot() {
-            var visible = source == null || target == null ? Status.UNBOUND : running ? status : Status.PAUSED;
-            return new Snapshot(source, target, running, visible, moved, pending.getCount());
+        void resetResults() {
+            feed.result = output.result = new Result(Status.WAITING, 0);
         }
+
+        int pendingCount() { return feed.pending.getCount() + output.pending.getCount(); }
+
+        Snapshot snapshot() {
+            var inactive = new Result(source == null || target == null ? Status.UNBOUND : Status.PAUSED, 0);
+            return new Snapshot(source, target, machine, machineState, running, running ? feed.result : inactive,
+                    running ? output.result : inactive, pendingCount());
+        }
+    }
+
+    static final class Leg {
+        ItemStack pending = ItemStack.EMPTY;
+        Result result = new Result(Status.WAITING, 0);
     }
 
     static LiveLineData load(CompoundTag tag, HolderLookup.Provider registries) {
@@ -56,7 +70,9 @@ final class LiveLineData extends SavedData {
             var line = data.edit(lineTag.getUUID("owner"));
             line.source = readEndpoint(lineTag.getCompound("source"));
             line.target = readEndpoint(lineTag.getCompound("target"));
-            line.pending = ItemStack.parseOptional(registries, lineTag.getCompound("pending"));
+            if (lineTag.contains("machine", Tag.TAG_LONG)) line.machine = BlockPos.of(lineTag.getLong("machine"));
+            line.output.pending = ItemStack.parseOptional(registries, lineTag.getCompound("pending"));
+            line.feed.pending = ItemStack.parseOptional(registries, lineTag.getCompound("feed_pending"));
         }
         return data;
     }
@@ -69,7 +85,9 @@ final class LiveLineData extends SavedData {
             lineTag.putUUID("owner", owner);
             if (line.source != null) lineTag.put("source", writeEndpoint(line.source));
             if (line.target != null) lineTag.put("target", writeEndpoint(line.target));
-            if (!line.pending.isEmpty()) lineTag.put("pending", line.pending.saveOptional(registries));
+            if (line.machine != null) lineTag.putLong("machine", line.machine.asLong());
+            if (!line.output.pending.isEmpty()) lineTag.put("pending", line.output.pending.saveOptional(registries));
+            if (!line.feed.pending.isEmpty()) lineTag.put("feed_pending", line.feed.pending.saveOptional(registries));
             list.add(lineTag);
         });
         tag.put("lines", list);

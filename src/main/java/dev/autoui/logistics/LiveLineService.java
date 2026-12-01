@@ -3,16 +3,25 @@ package dev.autoui.logistics;
 import dev.autoui.AutoUi;
 import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
+import dev.autoui.logistics.LiveLineNetwork.MachineState;
+import dev.autoui.logistics.LiveLineNetwork.Result;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.LiveLineNetwork.Status;
 import net.minecraft.network.chat.Component;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.crafting.RecipeType;
+import net.minecraft.world.item.crafting.SingleRecipeInput;
+import net.minecraft.world.level.block.AbstractFurnaceBlock;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.level.block.entity.FurnaceBlockEntity;
 import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -23,6 +32,7 @@ import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemHandlerHelper;
+import net.neoforged.neoforge.items.wrapper.SidedInvWrapper;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
@@ -48,58 +58,79 @@ public final class LiveLineService {
         requests.put(player, tick);
         if (!allowed(player)) {
             if (action != Action.SYNC) feedback(player, "unauthorized");
-            PacketDistributor.sendToPlayer(player, new Snapshot(null, null, false, Status.UNAUTHORIZED, 0, 0));
+            PacketDistributor.sendToPlayer(player, Snapshot.empty(Status.UNAUTHORIZED));
             return;
         }
         var data = LiveLineData.get(level);
         var line = data.find(player.getUUID());
         switch (action) {
             case SYNC -> { }
-            case BIND_SOURCE, BIND_TARGET -> {
-                if (line != null && !line.pending.isEmpty()) {
+            case BIND_SOURCE, BIND_TARGET, BIND_MACHINE -> {
+                if (line != null && line.pendingCount() > 0) {
                     feedback(player, "pending");
                 } else if (player.pick(Math.min(5, player.blockInteractionRange()), 1, false) instanceof BlockHitResult hit
                         && hit.getType() == HitResult.Type.BLOCK) {
                     var endpoint = new Endpoint(hit.getBlockPos().immutable(), hit.getDirection());
-                    boolean source = action == Action.BIND_SOURCE;
-                    var opposite = line == null ? null : source ? line.target : line.source;
-                    if (handler(level, player, endpoint) == null) feedback(player, "choose_chest");
-                    else if (opposite != null && endpoint.pos().equals(opposite.pos())) feedback(player, "same_chest");
-                    else if (opposite != null && endpoint.pos().distSqr(opposite.pos()) > MAX_RANGE_SQUARED) {
-                        feedback(player, "too_far");
+                    boolean machine = action == Action.BIND_MACHINE;
+                    if (machine ? furnace(level, player, endpoint.pos()) == null : chestHandler(level, player, endpoint) == null) {
+                        feedback(player, machine ? "choose_furnace" : "choose_chest");
                     } else {
-                        line = data.edit(player.getUUID());
-                        if (source) line.source = endpoint;
-                        else line.target = endpoint;
-                        line.stop();
-                        data.setDirty();
-                        feedback(player, source ? "source_bound" : "target_bound");
+                        var source = action == Action.BIND_SOURCE ? endpoint : line == null ? null : line.source;
+                        var target = action == Action.BIND_TARGET ? endpoint : line == null ? null : line.target;
+                        var middle = machine ? endpoint.pos() : line == null ? null : line.machine;
+                        var sourcePos = source == null ? null : source.pos();
+                        var targetPos = target == null ? null : target.pos();
+                        if (same(sourcePos, targetPos) || same(sourcePos, middle) || same(middle, targetPos)) {
+                            feedback(player, "same_chest");
+                        } else if (!inRange(sourcePos, targetPos) || !inRange(sourcePos, middle) || !inRange(middle, targetPos)) {
+                            feedback(player, "too_far");
+                        } else {
+                            line = data.edit(player.getUUID());
+                            line.source = source;
+                            line.target = target;
+                            line.machine = middle;
+                            line.stop();
+                            data.setDirty();
+                            feedback(player, switch (action) {
+                                case BIND_SOURCE -> "source_bound";
+                                case BIND_TARGET -> "target_bound";
+                                default -> "machine_bound";
+                            });
+                        }
                     }
                 } else {
-                    feedback(player, "choose_chest");
+                    feedback(player, action == Action.BIND_MACHINE ? "choose_furnace" : "choose_chest");
+                }
+            }
+            case CLEAR_MACHINE -> {
+                if (line != null && line.machine != null) {
+                    if (line.pendingCount() > 0) feedback(player, "pending");
+                    else {
+                        line.machine = null;
+                        line.stop();
+                        data.setDirty();
+                        feedback(player, "machine_cleared");
+                    }
                 }
             }
             case START -> {
                 if (line != null && validPair(line)) {
                     line.running = true;
-                    line.status = Status.WAITING;
-                    line.moved = 0;
+                    line.resetResults();
                 }
             }
             case STOP -> { if (line != null) line.stop(); }
             case RECOVER -> {
-                if (line != null && !line.pending.isEmpty() && !line.running) {
-                    var remaining = line.pending.copy();
-                    // Avoid creative inventory's add() shortcut, which can discard an unmatched remainder.
-                    player.getInventory().placeItemBackInInventory(remaining);
-                    line.pending = ItemStack.EMPTY;
-                    data.setDirty();
-                    feedback(player, "recovered");
+                if (line != null && line.pendingCount() > 0 && !line.running) {
+                    boolean output = recover(player, line.output);
+                    boolean feed = recover(player, line.feed);
+                    if (output || feed) data.setDirty();
+                    feedback(player, line.pendingCount() == 0 ? "recovered" : "recovery_failed");
                 }
             }
         }
-        PacketDistributor.sendToPlayer(player, line == null
-                ? new Snapshot(null, null, false, Status.UNBOUND, 0, 0) : line.snapshot());
+        if (line != null) observeMachine(player, line);
+        PacketDistributor.sendToPlayer(player, line == null ? Snapshot.empty(Status.UNBOUND) : line.snapshot());
     }
 
     @SubscribeEvent
@@ -123,37 +154,109 @@ public final class LiveLineService {
     }
 
     static void runCycle(ServerPlayer player, LiveLineData data, LiveLineData.Line line) {
-        line.moved = 0;
         var level = player.serverLevel();
-        var from = validPair(line) ? handler(level, player, line.source) : null;
-        var to = from == null ? null : handler(level, player, line.target);
-        if (from == null || to == null || from == to) {
-            line.status = Status.UNAVAILABLE;
+        if (!validPair(line)) {
+            line.feed.result = line.output.result = new Result(Status.UNAVAILABLE, 0);
+            line.machineState = MachineState.UNKNOWN;
             return;
         }
-        var result = ItemTransfer.step(from.getSlots(), from::extractItem,
-                (stack, simulate) -> ItemHandlerHelper.insertItemStacked(to, stack.copy(), simulate),
-                ItemStack::getCount, line.pending, ITEMS_PER_CYCLE);
-        if (!ItemStack.matches(line.pending, result.pending())) {
-            line.pending = result.pending();
+        var from = chestHandler(level, player, line.source);
+        var to = chestHandler(level, player, line.target);
+        if (line.machine == null) {
+            transfer(data, line.output, from, to, from == null ? 0 : from.getSlots(), ITEMS_PER_CYCLE, null);
+            return;
+        }
+        var machine = observeMachine(player, line);
+        if (machine == null) {
+            line.feed.result = line.output.result = new Result(Status.UNAVAILABLE, 0);
+            return;
+        }
+        // The vanilla bottom view also exposes the fuel container slot; only expose result slot 0 of the view.
+        var machineOutput = new SidedInvWrapper(machine, Direction.DOWN);
+        var machineInput = new SidedInvWrapper(machine, Direction.UP);
+        if (SidedInvWrapper.getSlot(machine, 0, Direction.DOWN) != 2
+                || SidedInvWrapper.getSlot(machine, 0, Direction.UP) != 0) {
+            line.feed.result = line.output.result = new Result(Status.UNAVAILABLE, 0);
+            return;
+        }
+        transfer(data, line.output, machineOutput, to, 1, ITEMS_PER_CYCLE / 2, null);
+        if (line.output.result.status() == Status.BLOCKED || line.output.result.status() == Status.UNAVAILABLE) {
+            line.feed.result = new Result(Status.HELD, 0);
+        } else {
+            transfer(data, line.feed, from, machineInput, from == null ? 0 : from.getSlots(), ITEMS_PER_CYCLE / 2, level);
+        }
+    }
+
+    private static void transfer(LiveLineData data, LiveLineData.Leg leg, IItemHandler from, IItemHandler to,
+                                 int slots, int budget, ServerLevel smeltingLevel) {
+        if (from == null || to == null || from == to) {
+            leg.result = new Result(Status.UNAVAILABLE, 0);
+            return;
+        }
+        boolean[] rejectedInput = {false};
+        var result = ItemTransfer.step(slots, (slot, count, simulate) -> {
+            var stack = from.extractItem(slot, count, simulate);
+            if (simulate && smeltingLevel != null && !stack.isEmpty() && smeltingLevel.getRecipeManager()
+                    .getRecipeFor(RecipeType.SMELTING, new SingleRecipeInput(stack), smeltingLevel).isEmpty()) {
+                rejectedInput[0] = true;
+                return ItemStack.EMPTY;
+            }
+            return stack;
+        }, (stack, simulate) -> ItemHandlerHelper.insertItemStacked(to, stack.copy(), simulate),
+                ItemStack::getCount, leg.pending, budget);
+        if (!ItemStack.matches(leg.pending, result.pending())) {
+            leg.pending = result.pending();
             data.setDirty();
         }
-        line.moved = result.moved();
-        line.status = switch (result.status()) {
+        var status = switch (result.status()) {
             case MOVED -> Status.MOVED;
-            case EMPTY -> Status.EMPTY;
+            case EMPTY -> rejectedInput[0] ? Status.REJECTED : Status.EMPTY;
             case BLOCKED -> Status.BLOCKED;
         };
+        leg.result = new Result(status, result.moved());
     }
 
     private static boolean validPair(LiveLineData.Line line) {
-        return line.source != null && line.target != null && !line.source.pos().equals(line.target.pos())
-                && line.source.pos().distSqr(line.target.pos()) <= MAX_RANGE_SQUARED;
+        if (line.source == null || line.target == null) return false;
+        var source = line.source.pos();
+        var target = line.target.pos();
+        return !same(source, target) && !same(source, line.machine) && !same(target, line.machine)
+                && inRange(source, target) && inRange(source, line.machine) && inRange(target, line.machine);
     }
 
-    private static IItemHandler handler(ServerLevel level, ServerPlayer player, Endpoint endpoint) {
+    private static boolean same(BlockPos a, BlockPos b) { return a != null && a.equals(b); }
+    private static boolean inRange(BlockPos a, BlockPos b) {
+        return a == null || b == null || a.distSqr(b) <= MAX_RANGE_SQUARED;
+    }
+
+    private static boolean accessible(ServerLevel level, ServerPlayer player, BlockPos pos) {
+        return level.isInWorldBounds(pos) && level.hasChunkAt(pos) && player.mayInteract(level, pos);
+    }
+
+    private static FurnaceBlockEntity furnace(ServerLevel level, ServerPlayer player, BlockPos pos) {
+        if (!accessible(level, player, pos) || !level.getBlockState(pos).is(Blocks.FURNACE)) return null;
+        return level.getBlockEntity(pos) instanceof FurnaceBlockEntity furnace && furnace.canOpen(player) ? furnace : null;
+    }
+
+    private static FurnaceBlockEntity observeMachine(ServerPlayer player, LiveLineData.Line line) {
+        var machine = line.machine == null ? null : furnace(player.serverLevel(), player, line.machine);
+        line.machineState = machine == null ? MachineState.UNKNOWN
+                : machine.getBlockState().getValue(AbstractFurnaceBlock.LIT) ? MachineState.LIT : MachineState.IDLE;
+        return machine;
+    }
+
+    private static boolean recover(ServerPlayer player, LiveLineData.Leg leg) {
+        if (leg.pending.isEmpty()) return false;
+        var entity = new ItemEntity(player.serverLevel(), player.getX(), player.getY(), player.getZ(), leg.pending.copy());
+        entity.setTarget(player.getUUID());
+        if (!player.serverLevel().addFreshEntity(entity)) return false;
+        leg.pending = ItemStack.EMPTY;
+        return true;
+    }
+
+    private static IItemHandler chestHandler(ServerLevel level, ServerPlayer player, Endpoint endpoint) {
         var pos = endpoint.pos();
-        if (!level.isInWorldBounds(pos) || !level.hasChunkAt(pos) || !player.mayInteract(level, pos)) return null;
+        if (!accessible(level, player, pos)) return null;
         var state = level.getBlockState(pos);
         if (!state.is(Blocks.CHEST) || state.getValue(ChestBlock.TYPE) != ChestType.SINGLE
                 || !(level.getBlockEntity(pos) instanceof ChestBlockEntity chest)

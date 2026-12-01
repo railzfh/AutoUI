@@ -16,12 +16,14 @@ import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 public final class LiveLineNetwork {
     private LiveLineNetwork() {}
 
-    public enum Action { SYNC, BIND_SOURCE, BIND_TARGET, START, STOP, RECOVER }
-    public enum Status { UNAUTHORIZED, UNBOUND, PAUSED, WAITING, MOVED, EMPTY, BLOCKED, UNAVAILABLE }
+    public enum Action { SYNC, BIND_SOURCE, BIND_TARGET, BIND_MACHINE, CLEAR_MACHINE, START, STOP, RECOVER }
+    public enum Status { UNAUTHORIZED, UNBOUND, PAUSED, WAITING, MOVED, EMPTY, BLOCKED, UNAVAILABLE, HELD, REJECTED }
+    public enum MachineState { UNKNOWN, IDLE, LIT }
     public record Endpoint(BlockPos pos, Direction side) {}
+    public record Result(Status status, int moved) {}
 
     public record Request(Action action) implements CustomPacketPayload {
-        public static final Type<Request> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_request"));
+        public static final Type<Request> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_request_v2"));
         private static final StreamCodec<RegistryFriendlyByteBuf, Request> CODEC =
                 StreamCodec.of((buf, req) -> buf.writeEnum(req.action()), buf -> new Request(buf.readEnum(Action.class)));
 
@@ -29,17 +31,32 @@ public final class LiveLineNetwork {
         public Type<Request> type() { return ID; }
     }
 
-    public record Snapshot(Endpoint source, Endpoint target, boolean running, Status status, int moved, int pending)
+    public record Snapshot(Endpoint source, Endpoint target, BlockPos machine, MachineState machineState,
+                           boolean running, Result feed, Result output, int pending)
             implements CustomPacketPayload {
-        public static final Type<Snapshot> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_snapshot"));
+        public static final Type<Snapshot> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_snapshot_v2"));
         private static final StreamCodec<RegistryFriendlyByteBuf, Snapshot> CODEC = StreamCodec.of(
                 (buf, snap) -> {
                     encode(buf, snap.source());
                     encode(buf, snap.target());
-                    buf.writeBoolean(snap.running()).writeEnum(snap.status()).writeVarInt(snap.moved()).writeVarInt(snap.pending());
+                    buf.writeBoolean(snap.machine() != null);
+                    if (snap.machine() != null) buf.writeBlockPos(snap.machine());
+                    buf.writeEnum(snap.machineState()).writeBoolean(snap.running());
+                    encodeResult(buf, snap.feed());
+                    encodeResult(buf, snap.output());
+                    buf.writeVarInt(snap.pending());
                 },
-                buf -> new Snapshot(decode(buf), decode(buf), buf.readBoolean(), buf.readEnum(Status.class),
-                        buf.readVarInt(), buf.readVarInt()));
+                buf -> new Snapshot(decode(buf), decode(buf), buf.readBoolean() ? buf.readBlockPos() : null,
+                        buf.readEnum(MachineState.class), buf.readBoolean(), decodeResult(buf), decodeResult(buf), buf.readVarInt()));
+
+        static Snapshot empty(Status status) {
+            var result = new Result(status, 0);
+            return new Snapshot(null, null, null, MachineState.UNKNOWN, false, result, result, 0);
+        }
+
+        public Status status() { return output.status(); }
+        public int moved() { return output.moved(); }
+        public boolean lit() { return machineState == MachineState.LIT; }
 
         @Override
         public Type<Snapshot> type() { return ID; }
@@ -52,6 +69,14 @@ public final class LiveLineNetwork {
         private static Endpoint decode(RegistryFriendlyByteBuf buf) {
             return buf.readBoolean() ? new Endpoint(buf.readBlockPos(), buf.readEnum(Direction.class)) : null;
         }
+
+        private static void encodeResult(RegistryFriendlyByteBuf buf, Result result) {
+            buf.writeEnum(result.status()).writeVarInt(result.moved());
+        }
+
+        private static Result decodeResult(RegistryFriendlyByteBuf buf) {
+            return new Result(buf.readEnum(Status.class), buf.readVarInt());
+        }
     }
 
     private static Snapshot lastSnapshot;
@@ -61,7 +86,7 @@ public final class LiveLineNetwork {
 
     @SubscribeEvent
     public static void register(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar("1").optional();
+        var registrar = event.registrar("2").optional();
         registrar.playToServer(Request.ID, Request.CODEC, (req, ctx) -> {
             if (ctx.player() instanceof ServerPlayer player) LiveLineService.handle(player, req.action());
         });
