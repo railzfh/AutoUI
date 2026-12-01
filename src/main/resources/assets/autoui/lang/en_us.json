@@ -96,7 +96,9 @@
   "autoui.live.no_product": "No finished product",
   "autoui.live.clear_machine": "Unbind furnace",
   "autoui.live.disarm_relay": "Disarm relay",
-  "autoui.live.relay_reading": "Relay: %s/27 occupied · Redstone %s",
+  "autoui.live.relay_reading": "Relay: %s/27 · Threshold %s · Signal %s",
+  "autoui.live.lower_threshold": "Lower occupied-slot threshold",
+  "autoui.live.raise_threshold": "Raise occupied-slot threshold",
   "autoui.live.input": "Input chest",
   "autoui.live.output": "Output chest",
   "autoui.live.position": "%s, %s, %s / %s",
@@ -139,6 +141,6 @@
   "autoui.relay.permission": "AutoUI: only an authorized operator can arm this relay.",
   "autoui.relay.busy": "AutoUI: another operator armed this relay.",
   "autoui.relay.bind_first": "AutoUI: bind an accessible output chest within 128 blocks first.",
-  "autoui.relay.on": "AutoUI: relay armed. Signal turns on with at least 21 occupied slots.",
+  "autoui.relay.on": "AutoUI: relay armed. Signal turns on with at least %s occupied slots.",
   "autoui.relay.off": "AutoUI: stock relay disarmed."
 }

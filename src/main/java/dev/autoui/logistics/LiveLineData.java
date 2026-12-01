@@ -32,10 +32,12 @@ final class LiveLineData extends SavedData {
     Line edit(UUID player) { return lines.computeIfAbsent(player, id -> new Line()); }
 
     static final class Line {
+        static final int MAX_RELAY_THRESHOLD = 27;
         Endpoint source;
         Endpoint target;
         BlockPos machine;
         BlockPos relay;
+        int relayThreshold = 21;
         final Leg feed = new Leg();
         final Leg output = new Leg();
         MachineState machineState = MachineState.UNKNOWN;
@@ -79,6 +81,9 @@ final class LiveLineData extends SavedData {
             if (lineTag.contains("machine", Tag.TAG_LONG)) line.machine = BlockPos.of(lineTag.getLong("machine"));
             line.output.pending = ItemStack.parseOptional(registries, lineTag.getCompound("pending"));
             line.feed.pending = ItemStack.parseOptional(registries, lineTag.getCompound("feed_pending"));
+            if (lineTag.contains("relay_threshold", Tag.TAG_INT)) {
+                line.relayThreshold = Math.clamp(lineTag.getInt("relay_threshold"), 1, Line.MAX_RELAY_THRESHOLD);
+            }
         }
         return data;
     }
@@ -94,6 +99,7 @@ final class LiveLineData extends SavedData {
             if (line.machine != null) lineTag.putLong("machine", line.machine.asLong());
             if (!line.output.pending.isEmpty()) lineTag.put("pending", line.output.pending.saveOptional(registries));
             if (!line.feed.pending.isEmpty()) lineTag.put("feed_pending", line.feed.pending.saveOptional(registries));
+            lineTag.putInt("relay_threshold", line.relayThreshold);
             list.add(lineTag);
         });
         tag.put("lines", list);

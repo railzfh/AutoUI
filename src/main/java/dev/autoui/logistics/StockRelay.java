@@ -31,7 +31,6 @@ import java.util.UUID;
 /** An explicitly armed, non-persistent signal source for the current line's output stock. */
 public final class StockRelay extends BaseEntityBlock {
     private static final String NAME = "stock_relay";
-    private static final int THRESHOLD = 21;
     private static final DeferredRegister.Blocks BLOCKS = DeferredRegister.createBlocks(AutoUi.ID);
     private static final DeferredRegister.Items ITEMS = DeferredRegister.createItems(AutoUi.ID);
     private static final DeferredRegister<BlockEntityType<?>> ENTITIES =
@@ -83,8 +82,8 @@ public final class StockRelay extends BaseEntityBlock {
                     line.relay = pos.immutable();
                     relay.owner = owner.getUUID();
                     relay.target = line.target;
-                    relay.update(handler);
-                    message(owner, "on");
+                    relay.update(handler, line.relayThreshold);
+                    owner.displayClientMessage(Component.translatable("autoui.relay.on", line.relayThreshold), true);
                 }
             }
         }
@@ -136,16 +135,16 @@ public final class StockRelay extends BaseEntityBlock {
                 line.relay = null;
                 relay.release();
             } else {
-                relay.update(handler);
+                relay.update(handler, line.relayThreshold);
             }
         }
 
-        void update(IItemHandler inventory) {
+        void update(IItemHandler inventory, int threshold) {
             occupied = 0;
             for (int slot = 0; slot < inventory.getSlots(); slot++) {
                 if (!inventory.getStackInSlot(slot).isEmpty()) occupied++;
             }
-            signal(occupied >= THRESHOLD);
+            signal(occupied >= threshold);
         }
 
         void release() {
@@ -155,11 +154,13 @@ public final class StockRelay extends BaseEntityBlock {
         }
 
         void releaseIfOwnedBy(UUID player) {
-            if (player.equals(owner)) release();
+            if (isOwnedBy(player)) release();
         }
 
-        LiveLineNetwork.RelayReading reading(UUID player) {
-            return player.equals(owner) ? new LiveLineNetwork.RelayReading(occupied, powered) : null;
+        boolean isOwnedBy(UUID player) { return player.equals(owner); }
+
+        LiveLineNetwork.RelayReading reading(UUID player, int threshold) {
+            return isOwnedBy(player) ? new LiveLineNetwork.RelayReading(occupied, threshold, powered) : null;
         }
 
         private void signal(boolean high) {

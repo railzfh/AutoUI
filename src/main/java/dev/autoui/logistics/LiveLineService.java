@@ -125,6 +125,22 @@ public final class LiveLineService {
             }
             case STOP -> { if (line != null) line.stop(); }
             case DISARM_RELAY -> stopRelay(level, line, player.getUUID());
+            case LOWER_THRESHOLD, RAISE_THRESHOLD -> {
+                var relay = line == null ? null : relayEntity(level, line.relay);
+                if (relay != null && relay.isOwnedBy(player.getUUID()) && player.mayInteract(level, line.relay)) {
+                    var handler = line.target == null ? null : chestHandler(level, player, line.target);
+                    if (handler == null) stopRelay(level, line, player.getUUID());
+                    else {
+                        int delta = action == Action.RAISE_THRESHOLD ? 1 : -1;
+                        int threshold = Math.clamp(line.relayThreshold + delta, 1, LiveLineData.Line.MAX_RELAY_THRESHOLD);
+                        if (threshold != line.relayThreshold) {
+                            line.relayThreshold = threshold;
+                            data.setDirty();
+                            relay.update(handler, threshold);
+                        }
+                    }
+                }
+            }
             case RECOVER -> {
                 if (line != null && line.pendingCount() > 0 && !line.running) {
                     boolean output = recover(player, line.output);
@@ -308,15 +324,18 @@ public final class LiveLineService {
         if (line == null || line.relay == null) return;
         BlockPos pos = line.relay;
         line.relay = null;
-        if (level.hasChunkAt(pos) && level.getBlockEntity(pos) instanceof StockRelay.Entity relay) {
-            relay.releaseIfOwnedBy(owner);
-        }
+        var relay = relayEntity(level, pos);
+        if (relay != null) relay.releaseIfOwnedBy(owner);
     }
 
     private static RelayReading relayReading(ServerLevel level, LiveLineData.Line line, UUID owner) {
-        var pos = line.relay;
+        var relay = relayEntity(level, line.relay);
+        return relay == null ? null : relay.reading(owner, line.relayThreshold);
+    }
+
+    private static StockRelay.Entity relayEntity(ServerLevel level, BlockPos pos) {
         return pos != null && level.hasChunkAt(pos) && level.getBlockEntity(pos) instanceof StockRelay.Entity relay
-                ? relay.reading(owner) : null;
+                ? relay : null;
     }
 
     private static void feedback(ServerPlayer player, String key) {
