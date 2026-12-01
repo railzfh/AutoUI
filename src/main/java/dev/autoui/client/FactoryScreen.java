@@ -10,6 +10,7 @@ import dev.autoui.canvas.CanvasModel.PortRef;
 import dev.autoui.canvas.CanvasModel.Status;
 import dev.autoui.canvas.CanvasModel.Type;
 import dev.autoui.canvas.Viewport;
+import dev.autoui.canvas.CanvasLayout;
 import dev.autoui.canvas.LiveCanvas;
 import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.LiveLineNetwork.Action;
@@ -17,11 +18,14 @@ import dev.autoui.canvas.Viewport.Point;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import com.mojang.logging.LogUtils;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.io.IOException;
+import java.nio.file.Path;
 
 import static dev.autoui.client.UiTheme.Color.*;
 
@@ -31,6 +35,8 @@ final class FactoryScreen extends Screen {
     private static final int THEME_W = 128, FAULTS_W = 84;
     private final CanvasModel graph;
     private final LiveCanvas live;
+    private final CanvasLayout layout;
+    private final Path layoutFile;
     private final Viewport view = new Viewport();
     private String preferredTheme = UiTheme.preferred();
     private List<UiTheme> themes = List.of();
@@ -47,14 +53,24 @@ final class FactoryScreen extends Screen {
     private LiveLineNetwork.Snapshot snapshot;
 
     FactoryScreen() {
-        this(false);
+        this(null, null);
     }
 
-    FactoryScreen(boolean monitoring) {
-        super(tr(monitoring ? "live.canvas" : "title"));
-        live = monitoring ? new LiveCanvas() : null;
-        graph = monitoring ? live.graph() : CanvasModel.demo();
-        if (monitoring) selected = -1;
+    private FactoryScreen(CanvasLayout layout, Path file) {
+        super(tr(layout != null ? "live.canvas" : "title"));
+        this.layout = layout;
+        layoutFile = file;
+        live = layout == null ? null : new LiveCanvas(layout);
+        graph = live == null ? CanvasModel.demo() : live.graph();
+        if (live != null) selected = -1;
+    }
+
+    static FactoryScreen live(Path file) {
+        if (file != null) {
+            try { return new FactoryScreen(CanvasLayout.read(file), file); }
+            catch (IOException e) { LogUtils.getLogger().warn("Could not load the AutoUI live canvas layout", e); }
+        }
+        return new FactoryScreen(new CanvasLayout(), file);
     }
 
     @Override
@@ -75,7 +91,9 @@ final class FactoryScreen extends Screen {
             syncLive();
             AutoUiClient.send(Action.SYNC);
         }
-        if (first) fit();
+        if (first) {
+            if (layout == null || !layout.restore(view, canvasW(), canvasH())) fit();
+        }
         else view.pan((canvasW() - oldWidth) / 2.0, (canvasH() - oldHeight) / 2.0);
     }
 
@@ -98,12 +116,18 @@ final class FactoryScreen extends Screen {
         if (live.sync(latest != null && latest.source() != null, latest != null && latest.target() != null,
                 latest != null && latest.machine() != null, latest != null && latest.relay() != null)) {
             if (dragging != null && graph.node(dragging.id()) == null) dragging = null;
-            if (initial && latest != null) fit();
+            if (initial && latest != null && !layout.restore(view, canvasW(), canvasH())) fit();
         }
     }
 
     @Override
     public void removed() {
+        if (layoutFile != null && canvasW() > 0 && canvasH() > 0) {
+            live.rememberPositions();
+            layout.capture(view, canvasW(), canvasH());
+            try { layout.write(layoutFile); }
+            catch (IOException e) { LogUtils.getLogger().warn("Could not save the AutoUI live canvas layout", e); }
+        }
         cableStart = null;
         dragging = null;
         panning = false;
