@@ -58,6 +58,8 @@ final class LiveLineScreen extends Screen {
                 .bounds(left + 18 + buttonWidth, top + 174, buttonWidth, 20).build());
         addRenderableWidget(Button.builder(t("demo"), b -> AutoUiClient.openDemo())
                 .bounds(left + panelWidth - buttonWidth - 12, top + 174, buttonWidth, 20).build());
+        addRenderableWidget(Button.builder(t("canvas"), b -> AutoUiClient.openLiveCanvas())
+                .bounds(left + (panelWidth - buttonWidth) / 2, top + 6, buttonWidth, 18).build());
         disarm = addRenderableWidget(Button.builder(t("disarm_relay"), b -> AutoUiClient.send(Action.DISARM_RELAY))
                 .bounds(left + panelWidth - 108, top + 6, 96, 18).build());
         lower = addRenderableWidget(Button.builder(Component.literal("-"), b -> AutoUiClient.send(Action.LOWER_THRESHOLD))
