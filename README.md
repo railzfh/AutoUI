@@ -25,7 +25,7 @@ AutoUI 是 Minecraft 工厂的产线编排器与中控台。玩家用类似 Comf
 
 当前原型面向 **Minecraft 1.21.1 / NeoForge 21.1.268 / Java 21**。把 `build/libs/` 中构建出的 AutoUI JAR 放入实例的 `mods` 目录，进入世界按 **F8** 打开；快捷键可在游戏的「按键控制」中修改。无需另装 UI 前置。
 
-- 真实送料：瞄准两个普通单箱分别按 **F6** 和 **F7**，再在 **F8** 界面点击「开始送料」。权限、范围和操作步骤见[真实物品产线](./docs/LIVE-LINE.md)。
+- 真实送料：瞄准两个普通单箱分别按 **F6** 和 **F7**，也可瞄准中间的原版熔炉按 **F9** 绑定（燃料手动放入）。在 **F8** 中控点击「开始送料」。权限、范围和操作步骤见[真实物品产线](./docs/LIVE-LINE.md)。
 - 演示画布：用于拖节点、接线、排错和换肤。画布编辑目前不改变真实产线。实机图和主题资源包见[画布原型](./docs/UI-PROTOTYPE.md)。
 - 本地开发用 `.\gradlew.bat runClient`，构建和单元测试用 `.\gradlew.bat test build`，无界面集成测试用 `.\gradlew.bat runGameTestServer`。
 

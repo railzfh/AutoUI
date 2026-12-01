@@ -11,6 +11,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.level.block.entity.FurnaceBlockEntity;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
@@ -20,6 +21,7 @@ import java.util.UUID;
 @PrefixGameTestTemplate(false)
 public final class LiveLineGameTests {
     private static final BlockPos SOURCE = new BlockPos(1, 1, 1);
+    private static final BlockPos MACHINE = new BlockPos(4, 1, 1);
     private static final BlockPos TARGET = new BlockPos(7, 1, 1);
 
     @GameTest(template = "line_test")
@@ -67,13 +69,17 @@ public final class LiveLineGameTests {
         var line = data.edit(owner);
         line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.EAST);
         line.target = new Endpoint(helper.absolutePos(TARGET), Direction.WEST);
-        line.pending = new ItemStack(Items.IRON_INGOT, 3);
+        line.output.pending = new ItemStack(Items.IRON_INGOT, 3);
+        line.feed.pending = new ItemStack(Items.RAW_IRON, 2);
+        line.machine = helper.absolutePos(MACHINE);
         line.running = true;
         var registries = helper.getLevel().registryAccess();
         var restored = LiveLineData.load(data.save(new CompoundTag(), registries), registries).find(owner);
         helper.assertValueEqual(restored.source, line.source, "source and face");
         helper.assertValueEqual(restored.target, line.target, "target and face");
-        helper.assertTrue(ItemStack.matches(restored.pending, line.pending), "buffered items survive save and load");
+        helper.assertValueEqual(restored.machine, line.machine, "furnace binding");
+        helper.assertTrue(ItemStack.matches(restored.output.pending, line.output.pending), "buffered output survives save and load");
+        helper.assertTrue(ItemStack.matches(restored.feed.pending, line.feed.pending), "buffered input survives save and load");
         helper.assertFalse(restored.running, "running is not persisted");
         helper.assertValueEqual(restored.snapshot().status(), Status.PAUSED, "restored status");
         helper.succeed();
@@ -82,5 +88,50 @@ public final class LiveLineGameTests {
     private static ChestBlockEntity chest(GameTestHelper helper, BlockPos position) {
         helper.setBlock(position, Blocks.CHEST);
         return helper.getBlockEntity(position);
+    }
+
+    @GameTest(template = "line_test", timeoutTicks = 260)
+    public static void feedsAndCollectsFromAnActualFurnaceWithoutTakingFuel(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var input = chest(helper, SOURCE);
+        var output = chest(helper, TARGET);
+        helper.setBlock(MACHINE, Blocks.FURNACE);
+        FurnaceBlockEntity furnace = helper.getBlockEntity(MACHINE);
+        input.setItem(0, new ItemStack(Items.RAW_IRON, 5));
+        input.setItem(1, new ItemStack(Items.STICK, 8));
+        furnace.setItem(1, new ItemStack(Items.COAL, 2));
+        var data = new LiveLineData();
+        var line = data.edit(owner.getUUID());
+        line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+        line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+        line.machine = helper.absolutePos(MACHINE);
+        line.running = true;
+        LiveLineService.runCycle(owner, data, line);
+        helper.assertValueEqual(furnace.getItem(0).getCount(), 4, "bounded feed into cooking slot");
+        helper.assertValueEqual(input.getItem(0).getCount(), 1, "source retains excess");
+        helper.assertValueEqual(furnace.getItem(1).getCount(), 2, "first transfer does not touch fuel");
+        helper.runAfterDelay(225, () -> {
+            try {
+                for (int slot = 0; slot < output.getContainerSize(); slot++) {
+                    output.setItem(slot, new ItemStack(Items.COBBLESTONE, 64));
+                }
+                LiveLineService.runCycle(owner, data, line);
+                helper.assertValueEqual(line.snapshot().output().status(), Status.BLOCKED, "finished product blocked");
+                helper.assertValueEqual(line.snapshot().feed().status(), Status.HELD, "backpressure holds the input leg");
+                helper.assertValueEqual(input.getItem(0).getCount(), 1, "no further feed while output is blocked");
+                output.setItem(0, ItemStack.EMPTY);
+                LiveLineService.runCycle(owner, data, line);
+                helper.assertValueEqual(output.getItem(0).getItem(), Items.IRON_INGOT, "real furnace result");
+                helper.assertValueEqual(output.getItem(0).getCount(), 1, "collect one smelted product");
+                helper.assertValueEqual(furnace.getItem(1).getCount(), 1, "remaining fuel stays in the furnace");
+                helper.assertValueEqual(input.getItem(1).getCount(), 8, "non-smeltable stacks stay in the source");
+                LiveLineService.runCycle(owner, data, line);
+                helper.assertValueEqual(line.snapshot().feed().status(), Status.REJECTED, "only non-smeltable input remains");
+                helper.assertTrue(line.snapshot().lit(), "lit flag is observed from the real block");
+                helper.succeed();
+            } finally {
+                owner.discard();
+            }
+        });
     }
 }

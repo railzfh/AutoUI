@@ -25,6 +25,8 @@ public final class AutoUiClient {
             GLFW.GLFW_KEY_F6, "key.categories.autoui");
     private static final KeyMapping BIND_TARGET = new KeyMapping("key.autoui.bind_target", InputConstants.Type.KEYSYM,
             GLFW.GLFW_KEY_F7, "key.categories.autoui");
+    private static final KeyMapping BIND_MACHINE = new KeyMapping("key.autoui.bind_machine", InputConstants.Type.KEYSYM,
+            GLFW.GLFW_KEY_F9, "key.categories.autoui");
     private static FactoryScreen screen;
     private static ClientLevel lastLevel;
 
@@ -35,6 +37,7 @@ public final class AutoUiClient {
         event.register(OPEN);
         event.register(BIND_SOURCE);
         event.register(BIND_TARGET);
+        event.register(BIND_MACHINE);
     }
 
     static boolean matchesKey(int key, int scanCode) {
@@ -57,7 +60,7 @@ public final class AutoUiClient {
 
     static void openLive() {
         Minecraft.getInstance().setScreen(new LiveLineScreen(BIND_SOURCE.getTranslatedKeyMessage(),
-                BIND_TARGET.getTranslatedKeyMessage()));
+                BIND_TARGET.getTranslatedKeyMessage(), BIND_MACHINE.getTranslatedKeyMessage()));
     }
 
     @EventBusSubscriber(modid = AutoUi.ID, value = Dist.CLIENT)
@@ -77,6 +80,7 @@ public final class AutoUiClient {
             }
             if (BIND_SOURCE.consumeClick() && client.screen == null) send(Action.BIND_SOURCE);
             if (BIND_TARGET.consumeClick() && client.screen == null) send(Action.BIND_TARGET);
+            if (BIND_MACHINE.consumeClick() && client.screen == null) send(Action.BIND_MACHINE);
             if (OPEN.consumeClick() && client.screen == null) {
                 if (hasServer()) openLive();
                 else openDemo();
