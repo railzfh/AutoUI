@@ -32,6 +32,8 @@ public final class AutoUiClient {
             GLFW.GLFW_KEY_F7, "key.categories.autoui");
     private static final KeyMapping BIND_MACHINE = new KeyMapping("key.autoui.bind_machine", InputConstants.Type.KEYSYM,
             GLFW.GLFW_KEY_F9, "key.categories.autoui");
+    private static final KeyMapping TOGGLE_SOURCE_MEMBER = new KeyMapping("key.autoui.toggle_source_member",
+            InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_F10, "key.categories.autoui");
     private static FactoryScreen screen;
     private static FactoryScreen liveCanvas;
     private static ClientLevel lastLevel;
@@ -44,10 +46,15 @@ public final class AutoUiClient {
         event.register(BIND_SOURCE);
         event.register(BIND_TARGET);
         event.register(BIND_MACHINE);
+        event.register(TOGGLE_SOURCE_MEMBER);
     }
 
     static boolean matchesKey(int key, int scanCode) {
         return OPEN.matches(key, scanCode);
+    }
+
+    static net.minecraft.network.chat.Component sourceGroupKey() {
+        return TOGGLE_SOURCE_MEMBER.getTranslatedKeyMessage();
     }
 
     static boolean hasServer() {
@@ -105,6 +112,7 @@ public final class AutoUiClient {
             if (BIND_SOURCE.consumeClick() && client.screen == null) send(Action.BIND_SOURCE);
             if (BIND_TARGET.consumeClick() && client.screen == null) send(Action.BIND_TARGET);
             if (BIND_MACHINE.consumeClick() && client.screen == null) send(Action.BIND_MACHINE);
+            if (TOGGLE_SOURCE_MEMBER.consumeClick() && client.screen == null) send(Action.TOGGLE_SOURCE_MEMBER);
             if (OPEN.consumeClick() && client.screen == null) {
                 if (hasServer()) openLive();
                 else openDemo();

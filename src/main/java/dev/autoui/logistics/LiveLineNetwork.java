@@ -18,10 +18,10 @@ public final class LiveLineNetwork {
 
     public enum Action {
         SYNC, BIND_SOURCE, BIND_TARGET, BIND_MACHINE, CLEAR_MACHINE, START, STOP, RECOVER, DISARM_RELAY,
-        LOWER_THRESHOLD, RAISE_THRESHOLD, ROUTE_DIRECT, ROUTE_FURNACE, ROUTE_DISCONNECT
+        LOWER_THRESHOLD, RAISE_THRESHOLD, ROUTE_DIRECT, ROUTE_FURNACE, ROUTE_DISCONNECT, TOGGLE_SOURCE_MEMBER
     }
     public enum Status {
-        UNAUTHORIZED, UNBOUND, PAUSED, WAITING, MOVED, EMPTY, BLOCKED, UNAVAILABLE, HELD, REJECTED, DISCONNECTED
+        UNAUTHORIZED, UNBOUND, PAUSED, WAITING, MOVED, EMPTY, BLOCKED, UNAVAILABLE, HELD, REJECTED, DISCONNECTED, SEARCHING
     }
     public enum Route { DIRECT, FURNACE, DISCONNECTED }
     public enum RouteEdit { NONE, APPLIED, UNCHANGED, PENDING, NOT_READY }
@@ -37,9 +37,10 @@ public final class LiveLineNetwork {
     }
     public record Result(Status status, int moved) {}
     public record RelayReading(int occupied, int threshold, boolean powered) {}
+    public record SourceGroupReading(int members, BlockPos lastFault, Availability fault) {}
 
     public record Request(Action action) implements CustomPacketPayload {
-        public static final Type<Request> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_request_v6"));
+        public static final Type<Request> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_request_v7"));
         private static final StreamCodec<RegistryFriendlyByteBuf, Request> CODEC =
                 StreamCodec.of((buf, req) -> buf.writeEnum(req.action()), buf -> new Request(buf.readEnum(Action.class)));
 
@@ -49,9 +50,9 @@ public final class LiveLineNetwork {
 
     public record Snapshot(Endpoint source, Endpoint target, BlockPos machine, MachineState machineState,
                            boolean running, Result feed, Result output, int pending, RelayReading relay, Devices devices,
-                           Route route, RouteEdit routeEdit)
+                           Route route, RouteEdit routeEdit, SourceGroupReading group)
             implements CustomPacketPayload {
-        public static final Type<Snapshot> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_snapshot_v6"));
+        public static final Type<Snapshot> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_snapshot_v7"));
         private static final StreamCodec<RegistryFriendlyByteBuf, Snapshot> CODEC = StreamCodec.of(
                 (buf, snap) -> {
                     encode(buf, snap.source());
@@ -69,17 +70,22 @@ public final class LiveLineNetwork {
                     }
                     buf.writeEnum(snap.devices().source()).writeEnum(snap.devices().machine()).writeEnum(snap.devices().target());
                     buf.writeEnum(snap.route()).writeEnum(snap.routeEdit());
+                    buf.writeVarInt(snap.group().members()).writeBoolean(snap.group().lastFault() != null);
+                    if (snap.group().lastFault() != null) {
+                        buf.writeBlockPos(snap.group().lastFault()).writeEnum(snap.group().fault());
+                    }
                 },
                 buf -> new Snapshot(decode(buf), decode(buf), buf.readBoolean() ? buf.readBlockPos() : null,
                         buf.readEnum(MachineState.class), buf.readBoolean(), decodeResult(buf), decodeResult(buf), buf.readVarInt(),
                         buf.readBoolean() ? new RelayReading(buf.readVarInt(), buf.readVarInt(), buf.readBoolean()) : null,
                         new Devices(buf.readEnum(Availability.class), buf.readEnum(Availability.class),
-                                buf.readEnum(Availability.class)), buf.readEnum(Route.class), buf.readEnum(RouteEdit.class)));
+                                buf.readEnum(Availability.class)), buf.readEnum(Route.class), buf.readEnum(RouteEdit.class),
+                        decodeGroup(buf)));
 
         static Snapshot empty(Status status) {
             var result = new Result(status, 0);
             return new Snapshot(null, null, null, MachineState.UNKNOWN, false, result, result, 0, null, Devices.UNKNOWN,
-                    Route.DISCONNECTED, RouteEdit.NONE);
+                    Route.DISCONNECTED, RouteEdit.NONE, new SourceGroupReading(0, null, Availability.UNKNOWN));
         }
 
         public Status status() { return output.status(); }
@@ -105,6 +111,12 @@ public final class LiveLineNetwork {
         private static Result decodeResult(RegistryFriendlyByteBuf buf) {
             return new Result(buf.readEnum(Status.class), buf.readVarInt());
         }
+
+        private static SourceGroupReading decodeGroup(RegistryFriendlyByteBuf buf) {
+            int members = buf.readVarInt();
+            return buf.readBoolean() ? new SourceGroupReading(members, buf.readBlockPos(), buf.readEnum(Availability.class))
+                    : new SourceGroupReading(members, null, Availability.UNKNOWN);
+        }
     }
 
     private static Snapshot lastSnapshot;
@@ -124,7 +136,7 @@ public final class LiveLineNetwork {
 
     @SubscribeEvent
     public static void register(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar("6").optional();
+        var registrar = event.registrar("7").optional();
         registrar.playToServer(Request.ID, Request.CODEC, (req, ctx) -> {
             if (ctx.player() instanceof ServerPlayer player) LiveLineService.handle(player, req.action());
         });

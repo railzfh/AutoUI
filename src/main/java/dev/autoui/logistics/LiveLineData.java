@@ -1,6 +1,7 @@
 package dev.autoui.logistics;
 
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
+import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.Devices;
 import dev.autoui.logistics.LiveLineNetwork.MachineState;
 import dev.autoui.logistics.LiveLineNetwork.RelayReading;
@@ -9,6 +10,7 @@ import dev.autoui.logistics.LiveLineNetwork.Route;
 import dev.autoui.logistics.LiveLineNetwork.RouteEdit;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.LiveLineNetwork.Status;
+import dev.autoui.logistics.LiveLineNetwork.SourceGroupReading;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
@@ -19,6 +21,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.saveddata.SavedData;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -36,7 +39,12 @@ final class LiveLineData extends SavedData {
 
     static final class Line {
         static final int MAX_RELAY_THRESHOLD = 27;
+        static final int MAX_SOURCES = 64;
         Endpoint source;
+        final ArrayList<Endpoint> additionalSources = new ArrayList<>();
+        int nextSource;
+        BlockPos lastSourceFault;
+        Availability sourceFault = Availability.UNKNOWN;
         Endpoint target;
         BlockPos machine;
         BlockPos relay;
@@ -59,6 +67,25 @@ final class LiveLineData extends SavedData {
 
         int pendingCount() { return feed.pending.getCount() + output.pending.getCount(); }
 
+        int sourceCount() { return source == null ? 0 : additionalSources.size() + 1; }
+        Endpoint sourceAt(int index) { return index == 0 ? source : additionalSources.get(index - 1); }
+
+        void resetSourceObservations() {
+            nextSource = 0;
+            lastSourceFault = null;
+            sourceFault = Availability.UNKNOWN;
+        }
+
+        void observeSource(BlockPos pos, Availability availability) {
+            if (availability.fault()) {
+                lastSourceFault = pos;
+                sourceFault = availability;
+            } else if (pos.equals(lastSourceFault)) {
+                lastSourceFault = null;
+                sourceFault = Availability.UNKNOWN;
+            }
+        }
+
         Snapshot snapshot() {
             return snapshot(null, RouteEdit.NONE);
         }
@@ -67,7 +94,8 @@ final class LiveLineData extends SavedData {
             var inactive = new Result(source == null || target == null ? Status.UNBOUND
                     : route == Route.DISCONNECTED ? Status.DISCONNECTED : Status.PAUSED, 0);
             return new Snapshot(source, target, machine, machineState, running, running ? feed.result : inactive,
-                    running ? output.result : inactive, pendingCount(), relayReading, devices, route, routeEdit);
+                    running ? output.result : inactive, pendingCount(), relayReading, devices, route, routeEdit,
+                    new SourceGroupReading(sourceCount(), lastSourceFault, sourceFault));
         }
     }
 
@@ -85,6 +113,20 @@ final class LiveLineData extends SavedData {
             line.source = readEndpoint(lineTag.getCompound("source"));
             line.target = readEndpoint(lineTag.getCompound("target"));
             if (lineTag.contains("machine", Tag.TAG_LONG)) line.machine = BlockPos.of(lineTag.getLong("machine"));
+            if (line.source != null) {
+                var members = lineTag.getList("additional_sources", Tag.TAG_COMPOUND);
+                for (int i = 0; i < Math.min(members.size(), Line.MAX_SOURCES - 1); i++) {
+                    var endpoint = readEndpoint(members.getCompound(i));
+                    if (endpoint != null && !endpoint.pos().equals(line.source.pos())
+                            && (line.target == null || !endpoint.pos().equals(line.target.pos()))
+                            && !endpoint.pos().equals(line.machine)
+                            && line.additionalSources.stream().noneMatch(source -> source.pos().equals(endpoint.pos()))
+                            && LiveLineService.inGroupRange(endpoint.pos(), line.source.pos(),
+                            line.target == null ? null : line.target.pos(), line.machine)) {
+                        line.additionalSources.add(endpoint);
+                    }
+                }
+            }
             line.route = lineTag.contains("route") ? switch (lineTag.getString("route")) {
                 case "DIRECT" -> Route.DIRECT;
                 case "FURNACE" -> Route.FURNACE;
@@ -106,6 +148,11 @@ final class LiveLineData extends SavedData {
             var lineTag = new CompoundTag();
             lineTag.putUUID("owner", owner);
             if (line.source != null) lineTag.put("source", writeEndpoint(line.source));
+            if (!line.additionalSources.isEmpty()) {
+                var members = new ListTag();
+                line.additionalSources.forEach(source -> members.add(writeEndpoint(source)));
+                lineTag.put("additional_sources", members);
+            }
             if (line.target != null) lineTag.put("target", writeEndpoint(line.target));
             if (line.machine != null) lineTag.putLong("machine", line.machine.asLong());
             lineTag.putString("route", line.route.name());

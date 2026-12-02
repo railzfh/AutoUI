@@ -120,6 +120,96 @@ public final class LiveLineGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void inputGroupSkipsBrokenMembersWithoutGrowingTheBudget(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        try {
+            var second = SOURCE.east(2);
+            var third = SOURCE.east(4);
+            var primary = chest(helper, SOURCE);
+            var alternate = chest(helper, second);
+            var thirdChest = chest(helper, third);
+            var output = chest(helper, TARGET);
+            var data = new LiveLineData();
+            var line = data.edit(owner.getUUID());
+            line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+            var secondary = new Endpoint(helper.absolutePos(second), Direction.UP);
+            var other = new Endpoint(helper.absolutePos(third), Direction.UP);
+            helper.assertValueEqual(LiveLineService.toggleSourceMember(owner, data, line, line.target), "group_overlap",
+                    "the output cannot also supply itself");
+            helper.assertValueEqual(LiveLineService.toggleSourceMember(owner, data, line, secondary), "group_added", "add member");
+            helper.assertValueEqual(LiveLineService.toggleSourceMember(owner, data, line, other), "group_added", "add third member");
+            alternate.setItem(0, new ItemStack(Items.IRON_INGOT, 16));
+            thirdChest.setItem(0, new ItemStack(Items.IRON_INGOT, 16));
+            LiveLineService.start(line);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertTrue(primary.isEmpty(), "empty primary is skipped");
+            helper.assertValueEqual(output.getItem(0).getCount(), 8, "only one line budget is moved");
+            helper.assertValueEqual(alternate.getItem(0).getCount(), 8, "the first available member supplied items");
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(thirdChest.getItem(0).getCount(), 8, "rotation grants the next member a turn");
+            helper.setBlock(SOURCE, Blocks.AIR);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(output.getItem(0).getCount(), 24, "other members keep feeding after a fault");
+            helper.assertValueEqual(line.snapshot().group().lastFault(), line.source.pos(), "diagnosis identifies the missing member");
+            var registries = helper.getLevel().registryAccess();
+            var restored = LiveLineData.load(data.save(new CompoundTag(), registries), registries).find(owner.getUUID());
+            helper.assertValueEqual(restored.snapshot().group().members(), 3, "membership persisted");
+            helper.assertFalse(restored.running, "a restored group stays stopped");
+            helper.assertValueEqual(LiveLineService.toggleSourceMember(owner, data, line, secondary), "group_removed",
+                    "repeat targeting removes a member");
+            helper.assertValueEqual(line.snapshot().group().members(), 2, "the remaining devices stay bound");
+            helper.assertFalse(line.running, "changing membership pauses transport");
+            helper.succeed();
+        } finally {
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void aSixtyFourMemberGroupFindsLateStockWithBoundedProbes(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var created = new java.util.ArrayList<BlockPos>();
+        try {
+            chest(helper, SOURCE);
+            var output = chest(helper, TARGET);
+            var data = new LiveLineData();
+            var line = data.edit(owner.getUUID());
+            line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+            for (int i = 1; i < 64; i++) {
+                var relative = SOURCE.above(i);
+                created.add(relative);
+                var member = chest(helper, relative);
+                if (i == 63) member.setItem(0, new ItemStack(Items.IRON_INGOT, 12));
+                helper.assertValueEqual(LiveLineService.toggleSourceMember(owner, data, line,
+                        new Endpoint(helper.absolutePos(relative), Direction.UP)), "group_added", "member " + i);
+            }
+            helper.assertValueEqual(line.snapshot().group().members(), 64, "the primary counts toward the group limit");
+            var extra = SOURCE.above(64);
+            created.add(extra);
+            chest(helper, extra);
+            helper.assertValueEqual(LiveLineService.toggleSourceMember(owner, data, line,
+                    new Endpoint(helper.absolutePos(extra), Direction.UP)), "group_full", "member 65 is rejected");
+
+            LiveLineService.start(line);
+            for (int i = 0; i < 15; i++) {
+                LiveLineService.runCycle(owner, data, line);
+                helper.assertValueEqual(line.snapshot().status(), Status.SEARCHING, "more members remain to be checked");
+                helper.assertTrue(output.isEmpty(), "one cycle cannot scan the entire group");
+            }
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(output.getItem(0).getCount(), 8, "the last member gets a turn");
+            helper.assertValueEqual(((ChestBlockEntity) helper.getBlockEntity(SOURCE.above(63))).getItem(0).getCount(), 4,
+                    "a large group retains the original line budget");
+            helper.succeed();
+        } finally {
+            created.forEach(relative -> helper.setBlock(relative, Blocks.AIR));
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void reroutesARealLineAndRejectsUnsafeEdits(GameTestHelper helper) {
         var owner = helper.makeMockServerPlayerInLevel();
         try {
