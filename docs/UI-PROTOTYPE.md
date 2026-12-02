@@ -25,3 +25,7 @@
 将 `examples/Aurora Skin` 文件夹或打包后的 `AutoUI-Aurora-Skin.zip` 放入游戏实例的 `resourcepacks` 并启用。重新打开界面后，顶部皮肤按钮会把 Aurora 纳入轮换。自定义配色通过 `assets/autoui/themes/<id>.json` 提供：`version` 为 `1`；`name` 是显示名；颜色使用 `#RRGGBB`。缺失颜色使用默认值，指定主题缺失时回到工业深色。
 
 内置字体使用 Noto Sans Regular、Noto Sans SemiBold，以及覆盖本模组简体中文文案的 Noto Sans SC 子集；字体许可随 JAR 放在 `META-INF/NOTICE-NotoSans*-OFL.txt`。其他字符回退到 Minecraft 默认字体。
+
+更新 `zh_cn.json` 时，构建会检查画布字体是否覆盖内置汉字和中文标点。需要更新子集时，使用 Noto CJK `Sans2.004` 中 `Sans/Variable/TTF/Subset/NotoSansSC-VF.ttf` 和 Python `fontTools` 运行 `python tools/subset_cjk_font.py <上游字体路径>`。脚本保留静态 Regular 字重并使用 `AutoUI CJK` 名称。FontTools 仅用于维护字体资源，运行模组不需要 Python。
+
+Alpha.11 用 FontTools 4.69.1 生成了 330 个字形，连续两次构建子集的文件一致。[简体中文实机画布](./screenshots/live-canvas-zh-cn.png)覆盖输入组、经炉路径和状态说明。测试客户端完成存档后在 Windows 原生进程退出阶段报错，旧构建同样复现；故障模块未识别。独立构建与专用服 GameTest 不受该退出问题影响。
