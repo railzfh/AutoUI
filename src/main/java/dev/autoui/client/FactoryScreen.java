@@ -385,6 +385,14 @@ final class FactoryScreen extends Screen {
                     button(p, x, bottom() - 35, panelW, 23, tr("live.members.title"), c(ACCENT), mx, my);
                 }
             }
+            var relay = selectedRelay();
+            if (relay != null) {
+                int y = bottom() - 35;
+                int buttonWidth = (panelW - 8) / 2;
+                button(p, x, y, buttonWidth, 23, Component.literal("−"), relay.threshold() > 1 ? c(SIGNAL) : c(MUTED), mx, my);
+                button(p, x + panelW - buttonWidth, y, buttonWidth, 23, Component.literal("+"),
+                        relay.threshold() < 27 ? c(SIGNAL) : c(MUTED), mx, my);
+            }
             return;
         }
         int state = nodeColor(node);
@@ -427,6 +435,11 @@ final class FactoryScreen extends Screen {
             p.text(direction, x + panelW - p.width(direction, false), y, c(MUTED), false);
         }
         button(p, x, bottom() - 31, panelW, 21, tr("inspector.remove"), c(MUTED), mx, my);
+    }
+
+    private LiveLineNetwork.RelayReading selectedRelay() {
+        var node = graph.node(selected);
+        return live != null && snapshot != null && node != null && node.kind() == Kind.RULE ? snapshot.relay() : null;
     }
 
     private void drawFooter(UiPainter p) {
@@ -494,6 +507,18 @@ final class FactoryScreen extends Screen {
             if (inside(x, y, themeX(), 15, THEME_W, 24)) { switchTheme(); return true; }
             if (inside(x, y, right - 73, HEADER + 6, 61, 23)) { fit(); return true; }
             if (inside(x, y, right - 166, HEADER + 6, FAULTS_W, 23)) { focusFault(); return true; }
+            var relay = selectedRelay();
+            if (relay != null) {
+                int start = right + 14, panelW = w - right - 28, buttonWidth = (panelW - 8) / 2;
+                if (inside(x, y, start, bottom() - 35, buttonWidth, 23)) {
+                    if (relay.threshold() > 1) AutoUiClient.send(Action.LOWER_THRESHOLD);
+                    return true;
+                }
+                if (inside(x, y, start + panelW - buttonWidth, bottom() - 35, buttonWidth, 23)) {
+                    if (relay.threshold() < 27) AutoUiClient.send(Action.RAISE_THRESHOLD);
+                    return true;
+                }
+            }
             var node = graph.node(selected);
             if (live != null && snapshot != null && snapshot.source() != null && node != null
                     && node.kind() == Kind.SOURCE && AutoUiClient.hasMemberInspector()
