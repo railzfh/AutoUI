@@ -3,6 +3,7 @@ package dev.autoui.logistics;
 import dev.autoui.AutoUi;
 import dev.autoui.logistics.adapter.DeviceTelemetry;
 import dev.autoui.logistics.filter.ItemFilter;
+import dev.autoui.logistics.telemetry.LineTelemetry.RateSnapshot;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.FriendlyByteBuf;
@@ -60,7 +61,8 @@ public final class LiveLineNetwork {
     }
     public record MachineBinding(ResourceLocation blockId, Direction inputSide, Direction outputSide) {}
     public record Result(Status status, int moved) {}
-    public record RelayReading(int occupied, int totalSlots, int threshold, boolean powered, ControlSource source, ControlCompare compare) {
+    public record RelayReading(int occupied, int totalSlots, int threshold, boolean powered, ControlSource source,
+                               ControlCompare compare, BlockPos relayPos) {
         public int maxThreshold() { return Math.max(LiveLineData.Line.LEGACY_RELAY_LIMIT, totalSlots); }
         public boolean hasReading() { return occupied >= 0; }
     }
@@ -69,7 +71,7 @@ public final class LiveLineNetwork {
     public enum MemberEdit { NONE, REMOVED, NOT_MEMBER, PENDING, UNAUTHORIZED, STALE_LINE }
 
     public record MemberRequest(Endpoint removal, String lineId) implements CustomPacketPayload {
-        public static final Type<MemberRequest> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "source_members_request_v10"));
+        public static final Type<MemberRequest> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "source_members_request_v11"));
         private static final StreamCodec<RegistryFriendlyByteBuf, MemberRequest> CODEC = StreamCodec.of(
                 (buf, request) -> {
                     Snapshot.encodeEndpoint(buf, request.removal());
@@ -81,7 +83,7 @@ public final class LiveLineNetwork {
     }
 
     public record MemberDetails(List<SourceMember> members, boolean pending, MemberEdit edit, String lineId) implements CustomPacketPayload {
-        public static final Type<MemberDetails> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "source_members_v10"));
+        public static final Type<MemberDetails> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "source_members_v11"));
         private static final StreamCodec<RegistryFriendlyByteBuf, MemberDetails> CODEC = StreamCodec.of(
                 (buf, details) -> {
                     buf.writeVarInt(details.members().size()).writeBoolean(details.pending()).writeEnum(details.edit());
@@ -111,7 +113,7 @@ public final class LiveLineNetwork {
     }
 
     public record Request(Action action, String lineId) implements CustomPacketPayload {
-        public static final Type<Request> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_request_v10"));
+        public static final Type<Request> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_request_v11"));
         private static final StreamCodec<RegistryFriendlyByteBuf, Request> CODEC =
                 StreamCodec.of((buf, req) -> {
                     buf.writeEnum(req.action());
@@ -126,9 +128,9 @@ public final class LiveLineNetwork {
                            boolean running, Result feed, Result output, int pending, RelayReading relay, Devices devices,
                            Route route, RouteEdit routeEdit, SourceGroupReading group, MachineKind machineKind,
                            ControlEdit controlEdit, LineSelection selection, MachineBinding binding, Telemetry telemetry,
-                           ItemFilter filter)
+                           ItemFilter filter, RateSnapshot rates)
             implements CustomPacketPayload {
-        public static final Type<Snapshot> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_snapshot_v10"));
+        public static final Type<Snapshot> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_snapshot_v11"));
         static final StreamCodec<RegistryFriendlyByteBuf, Snapshot> CODEC = StreamCodec.of(
                 (buf, snap) -> {
                     encodeEndpoint(buf, snap.source());
@@ -143,7 +145,8 @@ public final class LiveLineNetwork {
                     if (snap.relay() != null) {
                         buf.writeVarInt(snap.relay().occupied()).writeVarInt(snap.relay().totalSlots()).writeVarInt(snap.relay().threshold())
                                 .writeBoolean(snap.relay().powered())
-                                .writeEnum(snap.relay().source()).writeEnum(snap.relay().compare());
+                                .writeEnum(snap.relay().source()).writeEnum(snap.relay().compare())
+                                .writeBlockPos(snap.relay().relayPos());
                     }
                     buf.writeEnum(snap.devices().source()).writeEnum(snap.devices().machine()).writeEnum(snap.devices().target());
                     buf.writeEnum(snap.route()).writeEnum(snap.routeEdit());
@@ -164,25 +167,28 @@ public final class LiveLineNetwork {
                     encodeTelemetry(buf, snap.telemetry().machine());
                     encodeTelemetry(buf, snap.telemetry().target());
                     ItemFilter.streamCodec().encode(buf, snap.filter());
+                    buf.writeDouble(snap.rates().feedPerMin());
+                    buf.writeDouble(snap.rates().outputPerMin());
+                    buf.writeVarInt(snap.rates().idleTicks());
                 },
                 buf -> new Snapshot(decodeEndpoint(buf), decodeEndpoint(buf), buf.readBoolean() ? buf.readBlockPos() : null,
                         buf.readEnum(MachineState.class), buf.readBoolean(), decodeResult(buf), decodeResult(buf), buf.readVarInt(),
                         buf.readBoolean() ? new RelayReading(buf.readVarInt(), buf.readVarInt(), buf.readVarInt(), buf.readBoolean(),
-                                buf.readEnum(ControlSource.class), buf.readEnum(ControlCompare.class)) : null,
+                                buf.readEnum(ControlSource.class), buf.readEnum(ControlCompare.class), buf.readBlockPos()) : null,
                         new Devices(buf.readEnum(Availability.class), buf.readEnum(Availability.class),
                                 buf.readEnum(Availability.class)), buf.readEnum(Route.class), buf.readEnum(RouteEdit.class),
                         decodeGroup(buf), buf.readEnum(MachineKind.class), buf.readEnum(ControlEdit.class), decodeSelection(buf),
                         new MachineBinding(buf.readNullable(FriendlyByteBuf::readResourceLocation),
                                 buf.readEnum(Direction.class), buf.readEnum(Direction.class)),
                         new Telemetry(decodeTelemetry(buf), decodeTelemetry(buf), decodeTelemetry(buf)),
-                        ItemFilter.streamCodec().decode(buf)));
+                        ItemFilter.streamCodec().decode(buf), new RateSnapshot(buf.readDouble(), buf.readDouble(), buf.readVarInt())));
 
         static Snapshot empty(Status status) {
             var result = new Result(status, 0);
             return new Snapshot(null, null, null, MachineState.UNKNOWN, false, result, result, 0, null, Devices.UNKNOWN,
                     Route.DISCONNECTED, RouteEdit.NONE, new SourceGroupReading(0, null, Availability.UNKNOWN),
                     MachineKind.UNKNOWN, ControlEdit.NONE, null, new MachineBinding(null, Direction.UP, Direction.DOWN),
-                    Telemetry.UNKNOWN, ItemFilter.ALLOW_ALL);
+                    Telemetry.UNKNOWN, ItemFilter.ALLOW_ALL, RateSnapshot.EMPTY);
         }
 
         public Status status() { return output.status(); }
@@ -276,7 +282,7 @@ public final class LiveLineNetwork {
 
     @SubscribeEvent
     public static void register(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar("10").optional();
+        var registrar = event.registrar("11").optional();
         registrar.playToServer(Request.ID, Request.CODEC, (req, ctx) -> {
             if (ctx.player() instanceof ServerPlayer player) LiveLineService.handle(player, req.action(), req.lineId());
         });

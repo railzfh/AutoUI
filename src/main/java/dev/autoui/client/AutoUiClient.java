@@ -2,12 +2,16 @@ package dev.autoui.client;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.autoui.AutoUi;
+import dev.autoui.client.highlight.HighlightTarget;
+import dev.autoui.client.highlight.WorldHighlighter;
 import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.logistics.LiveLineNetwork.Request;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -20,6 +24,7 @@ import org.lwjgl.glfw.GLFW;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.UUID;
 
 @EventBusSubscriber(modid = AutoUi.ID, value = Dist.CLIENT)
@@ -78,6 +83,25 @@ public final class AutoUiClient {
 
     static void requestMembers(LiveLineNetwork.Endpoint removal, String expectedLine) {
         if (hasMemberInspector()) PacketDistributor.sendToServer(new LiveLineNetwork.MemberRequest(removal, expectedLine));
+    }
+
+    record DeviceLocation(BlockPos pos, HighlightTarget.Kind kind, Component label) {}
+
+    static void locateBlocks(List<DeviceLocation> targets) {
+        var client = Minecraft.getInstance();
+        var level = client.level;
+        if (targets.isEmpty() || level == null || level != lastLevel || client.player == null) return;
+        var dimension = level.dimension().location();
+        for (var target : targets) {
+            WorldHighlighter.locate(dimension, target.pos(), target.kind(), target.label().getString());
+        }
+        var first = targets.getFirst();
+        var pos = first.pos();
+        var message = targets.size() == 1
+                ? Component.translatable("autoui.live.located", first.label(), pos.getX(), pos.getY(), pos.getZ())
+                : Component.translatable("autoui.live.located_multiple", targets.size(), pos.getX(), pos.getY(), pos.getZ());
+        client.player.displayClientMessage(message, true);
+        client.setScreen(null);
     }
 
     static void openDemo() {

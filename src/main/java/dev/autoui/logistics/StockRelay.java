@@ -223,7 +223,8 @@ public final class StockRelay extends BaseEntityBlock {
         LiveLineNetwork.RelayReading reading(UUID player, String lineId, int threshold,
                                              LiveLineNetwork.ControlSource source, LiveLineNetwork.ControlCompare compare) {
             return isOwnedBy(player, lineId)
-                    ? new LiveLineNetwork.RelayReading(occupied, totalSlots, effectiveThreshold(threshold), powered, source, compare) : null;
+                    ? new LiveLineNetwork.RelayReading(occupied, totalSlots, effectiveThreshold(threshold), powered,
+                    source, compare, worldPosition) : null;
         }
 
         private void signal(boolean high) {

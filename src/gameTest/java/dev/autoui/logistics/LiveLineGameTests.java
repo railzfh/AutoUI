@@ -11,6 +11,7 @@ import dev.autoui.logistics.LiveLineNetwork.Route;
 import dev.autoui.logistics.LiveLineNetwork.RouteEdit;
 import dev.autoui.logistics.LiveLineNetwork.Status;
 import dev.autoui.logistics.filter.ItemFilter;
+import dev.autoui.logistics.telemetry.LineTelemetry.RateSnapshot;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -85,6 +86,61 @@ public final class LiveLineGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void ratesCountActualDeliveryAndAgeAcrossAnIdleCycle(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var target = helper.absolutePos(TARGET);
+        var level = helper.getLevel();
+        var data = new LiveLineData();
+        var line = data.edit(owner.getUUID());
+        var input = chest(helper, SOURCE);
+        input.setItem(0, new ItemStack(Items.IRON_INGOT, 8));
+        helper.setBlock(TARGET, Blocks.COPPER_BLOCK);
+        int[] realRoom = {3};
+        var inventory = new ItemStackHandler(1) {
+            @Override
+            public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+                if (simulate) return super.insertItem(slot, stack, true);
+                int offered = Math.min(realRoom[0], stack.getCount());
+                int accepted = offered - super.insertItem(slot, stack.copyWithCount(offered), false).getCount();
+                realRoom[0] -= accepted;
+                return stack.copyWithCount(stack.getCount() - accepted);
+            }
+        };
+        UNSIDED_INVENTORIES.put(target, inventory);
+        line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+        line.target = new Endpoint(target, Direction.UP);
+        LiveLineService.start(line);
+        long firstTick = level.getGameTime();
+        helper.assertValueEqual(line.snapshot(firstTick).rates(), new RateSnapshot(0, 0, -1), "no flow before any delivery");
+        LiveLineService.runCycle(owner, data, line);
+        helper.assertValueEqual(inventory.getStackInSlot(0).getCount(), 3, "real insertion is shorter than simulation");
+        helper.assertValueEqual(line.pendingCount(), 5, "remaining extracted items wait for delivery");
+        helper.assertValueEqual(line.snapshot(firstTick).rates(), new RateSnapshot(0, 3, 0), "only received items count");
+
+        helper.runAfterDelay(3, () -> {
+            try {
+                long tick = level.getGameTime();
+                LiveLineService.runCycle(owner, data, line);
+                var blocked = line.snapshot(tick);
+                helper.assertValueEqual(blocked.status(), Status.BLOCKED, "pending items are blocked");
+                helper.assertTrue(blocked.rates().idleTicks() > 0, "blocked delivery does not refresh idle age");
+                helper.assertValueEqual(blocked.rates(), new RateSnapshot(0, 3, (int) (tick - firstTick)),
+                        "no throughput is added while blocked");
+                realRoom[0] = 5;
+                LiveLineService.runCycle(owner, data, line);
+                LiveLineService.runCycle(owner, data, line);
+                helper.assertValueEqual(line.snapshot(tick).status(), Status.EMPTY, "the remaining input is empty");
+                helper.assertValueEqual(line.snapshot(tick).rates(), new RateSnapshot(0, 8, 0), "pending delivery is counted once");
+                helper.assertValueEqual(inventory.getStackInSlot(0).getCount(), 8, "all items were delivered");
+                helper.succeed();
+            } finally {
+                UNSIDED_INVENTORIES.remove(target);
+                owner.discard();
+            }
+        });
+    }
+
+    @GameTest(template = "line_test")
     public static void movesBetweenRealChestsAndRecoversAfterBlockage(GameTestHelper helper) {
         var owner = helper.makeMockServerPlayerInLevel();
         try {
@@ -100,31 +156,31 @@ public final class LiveLineGameTests {
             line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
             line.running = true;
             LiveLineService.runCycle(owner, data, line);
-            helper.assertValueEqual(line.snapshot().status(), Status.BLOCKED, "full chest status");
+            helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).status(), Status.BLOCKED, "full chest status");
             helper.assertValueEqual(input.getItem(0).getCount(), 12, "input remains intact");
 
             output.setItem(0, ItemStack.EMPTY);
             LiveLineService.runCycle(owner, data, line);
-            helper.assertValueEqual(line.snapshot().moved(), 8, "cycle budget");
+            helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).moved(), 8, "cycle budget");
             helper.assertValueEqual(input.getItem(0).getCount(), 4, "input remaining");
             helper.assertValueEqual(output.getItem(0).getCount(), 8, "actual destination");
             LiveLineService.runCycle(owner, data, line);
             LiveLineService.runCycle(owner, data, line);
-            helper.assertValueEqual(line.snapshot().status(), Status.EMPTY, "empty input status");
+            helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).status(), Status.EMPTY, "empty input status");
             helper.assertValueEqual(output.getItem(0).getCount(), 12, "total items conserved");
 
             helper.setBlock(TARGET, Blocks.AIR);
             LiveLineService.runCycle(owner, data, line);
-            helper.assertValueEqual(line.snapshot().status(), Status.UNAVAILABLE, "removed endpoint status");
-            helper.assertValueEqual(line.snapshot().devices().source(), Availability.AVAILABLE, "source still works");
-            helper.assertValueEqual(line.snapshot().devices().target(), Availability.MISSING, "only target is missing");
+            helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).status(), Status.UNAVAILABLE, "removed endpoint status");
+            helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).devices().source(), Availability.AVAILABLE, "source still works");
+            helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).devices().target(), Availability.MISSING, "only target is missing");
             chest(helper, TARGET);
             helper.setBlock(SOURCE, Blocks.AIR);
             LiveLineService.runCycle(owner, data, line);
-            helper.assertValueEqual(line.snapshot().devices().source(), Availability.MISSING, "only source is missing");
-            helper.assertValueEqual(line.snapshot().devices().target(), Availability.AVAILABLE, "target still works");
+            helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).devices().source(), Availability.MISSING, "only source is missing");
+            helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).devices().target(), Availability.AVAILABLE, "target still works");
             line.stop();
-            helper.assertValueEqual(line.snapshot().devices().source(), Availability.MISSING, "paused state preserves last observation");
+            helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).devices().source(), Availability.MISSING, "paused state preserves last observation");
             helper.succeed();
         } finally {
             owner.discard();
@@ -161,7 +217,7 @@ public final class LiveLineGameTests {
         helper.assertTrue(ItemStack.matches(restored.output.pending, line.output.pending), "buffered output survives save and load");
         helper.assertTrue(ItemStack.matches(restored.feed.pending, line.feed.pending), "buffered input survives save and load");
         helper.assertFalse(restored.running, "running is not persisted");
-        helper.assertValueEqual(restored.snapshot().status(), Status.PAUSED, "restored status");
+        helper.assertValueEqual(restored.snapshot(helper.getLevel().getGameTime()).status(), Status.PAUSED, "restored status");
         // Alpha.14/15 used one flat entry per player, with no explicit line identity or machine block ID.
         var entry = new CompoundTag();
         entry.putUUID("owner", owner);
@@ -253,8 +309,8 @@ public final class LiveLineGameTests {
             line.target = new Endpoint(target, Direction.SOUTH);
             LiveLineService.start(line);
             LiveLineService.runCycle(owner, data, line);
-            helper.assertValueEqual(line.snapshot().devices().source(), Availability.AVAILABLE, "unsided-only capability can be used");
-            helper.assertValueEqual(line.snapshot().devices().target(), Availability.INACCESSIBLE, "sided capability rejects the wrong face");
+            helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).devices().source(), Availability.AVAILABLE, "unsided-only capability can be used");
+            helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).devices().target(), Availability.INACCESSIBLE, "sided capability rejects the wrong face");
             helper.assertTrue(sided.getStackInSlot(0).isEmpty(), "wrong face does not fall back to unrestricted insertion");
             line.target = new Endpoint(target, Direction.WEST);
             LiveLineService.runCycle(owner, data, line);
@@ -292,7 +348,7 @@ public final class LiveLineGameTests {
             helper.assertValueEqual(restored.machineKind, line.machineKind, "type survives persistence");
             LiveLineService.start(restored);
             LiveLineService.runCycle(owner, data, restored);
-            helper.assertValueEqual(restored.snapshot().devices().machine(), Availability.MISSING, "wrong replacement type is rejected");
+            helper.assertValueEqual(restored.snapshot(helper.getLevel().getGameTime()).devices().machine(), Availability.MISSING, "wrong replacement type is rejected");
             helper.assertTrue(output.isEmpty(), "replacement cannot silently change transport");
             var entry = savedLine(saved);
             entry.remove("machine_block_id");
@@ -334,7 +390,11 @@ public final class LiveLineGameTests {
             helper.assertValueEqual(firstOut.getItem(0).getCount(), 8, "non-selected first line gets its turn");
             helper.assertValueEqual(secondOut.getItem(0).getItem(), Items.GOLD_INGOT, "second line moves only its items");
             helper.assertValueEqual(secondOut.getItem(0).getCount(), 8, "both lines use their share of the interval budget");
+            long tick = helper.getLevel().getGameTime();
+            helper.assertValueEqual(first.snapshot(tick).rates().outputPerMin(), 8.0, "first line tracks its own delivery");
             LiveLineService.manageLine(owner, data, Action.PREV_LINE);
+            helper.assertValueEqual(first.snapshot(tick).rates(), new RateSnapshot(0, 0, -1), "switching clears the selected rate");
+            helper.assertValueEqual(second.snapshot(tick).rates().outputPerMin(), 8.0, "switch leaves the other line intact");
             LiveLineService.runScheduledLines(List.of(owner));
             helper.assertValueEqual(secondOut.getItem(0).getCount(), 16, "switching does not affect scheduling");
             helper.assertValueEqual(firstOut.getItem(0).getCount(), 16, "first line gets the next turn");
@@ -395,12 +455,12 @@ public final class LiveLineGameTests {
             helper.assertValueEqual(output.getItem(0).getCount(), 64, "eight transfers are allowed globally");
             helper.assertTrue(output.getItem(1).isEmpty(), "the ninth line waits");
             for (var player : players) {
-                helper.assertValueEqual(data.find(player.getUUID()).snapshot().status(), Status.WAITING,
+                helper.assertValueEqual(data.find(player.getUUID()).snapshot(helper.getLevel().getGameTime()).status(), Status.WAITING,
                         "each owner deferred their fifth line");
             }
             LiveLineService.runScheduledLines(players);
             for (var player : players) {
-                helper.assertValueEqual(data.find(player.getUUID()).snapshot().status(), Status.MOVED,
+                helper.assertValueEqual(data.find(player.getUUID()).snapshot(helper.getLevel().getGameTime()).status(), Status.MOVED,
                         "both deferred lines get a turn on the next interval");
             }
             helper.assertValueEqual(output.getItem(1).getCount(), 64, "the next interval is also within budget");
@@ -468,7 +528,7 @@ public final class LiveLineGameTests {
             helper.assertFalse(line.running, "changing a face pauses the line");
             LiveLineService.start(line);
             LiveLineService.runCycle(owner, data, line);
-            helper.assertValueEqual(line.snapshot().devices().machine(), Availability.INACCESSIBLE, "a non-inlet face cannot feed fuel");
+            helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).devices().machine(), Availability.INACCESSIBLE, "a non-inlet face cannot feed fuel");
             helper.assertTrue(furnace.getItem(0).isEmpty(), "no input through the wrong side");
             line.feed.pending = new ItemStack(Items.RAW_IRON);
             helper.assertFalse(LiveLineService.cycleMachineSide(data, line, false), "pending items lock side configuration");
@@ -482,7 +542,7 @@ public final class LiveLineGameTests {
             helper.assertValueEqual(furnace.getItem(1).getCount(), 3, "blast furnace fuel is untouched");
             helper.assertTrue(furnace.getItem(2).isEmpty(), "finished products are removed from the output slot");
             LiveLineService.inspect(owner, line);
-            var telemetry = line.snapshot().telemetry();
+            var telemetry = line.snapshot(helper.getLevel().getGameTime()).telemetry();
             helper.assertValueEqual(telemetry.source().totalSlots(), 27, "barrel inventory telemetry");
             helper.assertValueEqual(telemetry.target().totalSlots(), 54, "double chest telemetry");
             helper.assertValueEqual(telemetry.target().occupiedSlots(), 1, "real occupancy after transfer");
@@ -533,7 +593,7 @@ public final class LiveLineGameTests {
             LiveLineService.editFilter(owner, data, line, Action.FILTER_ADD_HELD_ITEM);
             LiveLineService.start(line);
             LiveLineService.runCycle(owner, data, line);
-            helper.assertValueEqual(line.snapshot().feed().status(), Status.REJECTED, "empty whitelist rejects the offered stacks");
+            helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).feed().status(), Status.REJECTED, "empty whitelist rejects the offered stacks");
             helper.assertValueEqual(input.getItem(1).getCount(), 6, "whitelist rejection does not extract");
 
             line.route = Route.DIRECT;
@@ -541,7 +601,7 @@ public final class LiveLineGameTests {
             LiveLineService.editFilter(owner, data, line, Action.FILTER_ADD_HELD_MOD);
             LiveLineService.start(line);
             LiveLineService.runCycle(owner, data, line);
-            helper.assertValueEqual(line.snapshot().status(), Status.REJECTED, "namespace blacklist works on direct transport");
+            helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).status(), Status.REJECTED, "namespace blacklist works on direct transport");
             helper.assertValueEqual(input.getItem(0).getCount() + input.getItem(1).getCount(), 15, "all rejected input remains");
             helper.assertValueEqual(line.pendingCount(), 0, "no rejected items are taken into the buffer");
             var registries = helper.getLevel().registryAccess();
@@ -596,7 +656,15 @@ public final class LiveLineGameTests {
             helper.assertValueEqual(inlet.getStackInSlot(0).getCount(), 4, "feed through west-facing port");
             helper.assertValueEqual(target.getItem(0).getCount(), 3, "collect from any exposed output slot on the east face");
             LiveLineService.inspect(owner, line);
-            var snapshot = line.snapshot(null, RouteEdit.NONE, ControlEdit.NONE, owned.selection());
+            var level = helper.getLevel();
+            long tick = level.getGameTime();
+            var relayPos = helper.absolutePos(MACHINE.south());
+            helper.setBlock(MACHINE.south(), StockRelay.BLOCK.get());
+            helper.assertTrue(StockRelay.toggleArmed(level, owner, relayPos, data), "arm relay for the live snapshot");
+            var relay = LiveLineService.relayReading(level, line, owner.getUUID());
+            var snapshot = line.snapshot(tick, relay, RouteEdit.NONE, ControlEdit.NONE, owned.selection());
+            helper.assertValueEqual(snapshot.relay().relayPos(), relayPos, "snapshot exposes the world position of the armed relay");
+            helper.assertValueEqual(snapshot.rates(), new RateSnapshot(4, 3, 0), "feed and output are measured separately");
             var readings = snapshot.telemetry().machine();
             helper.assertValueEqual(readings.occupiedSlots(), 1, "item telemetry uses exposed inventory");
             helper.assertValueEqual(readings.energyStored(), 900L, "energy is detected on a different side");
@@ -605,18 +673,29 @@ public final class LiveLineGameTests {
             helper.assertValueEqual(readings.fluidCapacity(), 4000L, "fluid capacity");
             helper.assertValueEqual(energy.getEnergyStored(), 900, "inspection does not extract energy");
             helper.assertValueEqual(fluid.getFluidAmount(), 1250, "inspection does not drain fluid");
-            var registries = helper.getLevel().registryAccess();
+            var registries = level.registryAccess();
             var frame = new RegistryFriendlyByteBuf(Unpooled.buffer(), registries);
             try {
                 LiveLineNetwork.Snapshot.CODEC.encode(frame, snapshot);
-                helper.assertValueEqual(LiveLineNetwork.Snapshot.CODEC.decode(frame), snapshot, "v10 snapshot round trips");
+                helper.assertValueEqual(LiveLineNetwork.Snapshot.CODEC.decode(frame), snapshot, "v11 snapshot round trips");
                 helper.assertValueEqual(frame.readableBytes(), 0, "snapshot decoding consumes the entire payload");
+                helper.assertTrue(StockRelay.toggleArmed(level, owner, relayPos, data), "disarm the relay");
+                var disarmed = line.snapshot(tick, LiveLineService.relayReading(level, line, owner.getUUID()),
+                        RouteEdit.NONE, ControlEdit.NONE, owned.selection());
+                frame.clear();
+                LiveLineNetwork.Snapshot.CODEC.encode(frame, disarmed);
+                helper.assertTrue(LiveLineNetwork.Snapshot.CODEC.decode(frame).relay() == null,
+                        "disarmed relay has no reading or position on the wire");
+                helper.assertValueEqual(frame.readableBytes(), 0, "disarmed payload is consumed");
             } finally {
                 frame.release();
             }
             var saved = LiveLineData.load(data.save(new CompoundTag(), registries), registries).find(owner.getUUID());
             helper.assertValueEqual(saved.machineInputSide, Direction.WEST, "configured input face persists");
             helper.assertValueEqual(saved.machineOutputSide, Direction.EAST, "configured output face persists");
+            helper.assertValueEqual(saved.snapshot(tick).rates(), new RateSnapshot(0, 0, -1), "rates are not saved");
+            helper.assertTrue(LiveLineService.cycleMachineSide(data, line, true), "change the input face");
+            helper.assertValueEqual(line.snapshot(tick).rates(), new RateSnapshot(0, 0, -1), "face rebind clears both legs");
             helper.succeed();
         } finally {
             DEVICES.remove(machinePos);
@@ -653,13 +732,13 @@ public final class LiveLineGameTests {
             line.target = new Endpoint(targetPos, Direction.WEST);
             LiveLineService.start(line);
             LiveLineService.runCycle(owner, data, line);
-            helper.assertValueEqual(line.snapshot().status(), Status.SEARCHING, "stop after the initial slot window");
+            helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).status(), Status.SEARCHING, "stop after the initial slot window");
             helper.assertTrue(probes[0] > 0 && probes[0] <= 64, "the first turn probes no more than one window");
             LiveLineService.runCycle(owner, data, line);
-            helper.assertValueEqual(line.snapshot().status(), Status.SEARCHING, "continue looking for a receptive destination slot");
+            helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).status(), Status.SEARCHING, "continue looking for a receptive destination slot");
             helper.assertValueEqual(extractOnlyAtTail.getStackInSlot(80).getCount(), 8, "no extraction until the target can take items");
             LiveLineService.runCycle(owner, data, line);
-            helper.assertValueEqual(line.snapshot().status(), Status.MOVED, "late source and destination slots meet on the rotation");
+            helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).status(), Status.MOVED, "late source and destination slots meet on the rotation");
             helper.assertTrue(extractOnlyAtTail.getStackInSlot(80).isEmpty(), "successful source extraction");
             helper.assertValueEqual(insertOnlyAtTail.getStackInSlot(96).getCount(), 8, "all items reached the late destination slot");
             helper.succeed();
@@ -753,14 +832,14 @@ public final class LiveLineGameTests {
             helper.setBlock(SOURCE, Blocks.AIR);
             LiveLineService.runCycle(owner, data, line);
             helper.assertValueEqual(output.getItem(0).getCount(), 24, "other members keep feeding after a fault");
-            helper.assertValueEqual(line.snapshot().group().lastFault(), line.source.pos(), "diagnosis identifies the missing member");
+            helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).group().lastFault(), line.source.pos(), "diagnosis identifies the missing member");
             var registries = helper.getLevel().registryAccess();
             var restored = LiveLineData.load(data.save(new CompoundTag(), registries), registries).find(owner.getUUID());
-            helper.assertValueEqual(restored.snapshot().group().members(), 3, "membership persisted");
+            helper.assertValueEqual(restored.snapshot(helper.getLevel().getGameTime()).group().members(), 3, "membership persisted");
             helper.assertFalse(restored.running, "a restored group stays stopped");
             helper.assertValueEqual(LiveLineService.toggleSourceMember(owner, data, line, secondary), "group_removed",
                     "repeat targeting removes a member");
-            helper.assertValueEqual(line.snapshot().group().members(), 2, "the remaining devices stay bound");
+            helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).group().members(), 2, "the remaining devices stay bound");
             helper.assertFalse(line.running, "changing membership pauses transport");
             helper.succeed();
         } finally {
@@ -787,7 +866,7 @@ public final class LiveLineGameTests {
                 helper.assertValueEqual(LiveLineService.toggleSourceMember(owner, data, line,
                         new Endpoint(helper.absolutePos(relative), Direction.UP)), "group_added", "member " + i);
             }
-            helper.assertValueEqual(line.snapshot().group().members(), 64, "the primary counts toward the group limit");
+            helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).group().members(), 64, "the primary counts toward the group limit");
             var extra = SOURCE.above(64);
             created.add(extra);
             chest(helper, extra);
@@ -797,7 +876,7 @@ public final class LiveLineGameTests {
             LiveLineService.start(line);
             for (int i = 0; i < 15; i++) {
                 LiveLineService.runCycle(owner, data, line);
-                helper.assertValueEqual(line.snapshot().status(), Status.SEARCHING, "more members remain to be checked");
+                helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).status(), Status.SEARCHING, "more members remain to be checked");
                 helper.assertTrue(output.isEmpty(), "one cycle cannot scan the entire group");
             }
             LiveLineService.runCycle(owner, data, line);
@@ -842,12 +921,16 @@ public final class LiveLineGameTests {
             LiveLineService.runCycle(owner, data, line);
             helper.assertValueEqual(output.getItem(0).getItem(), Items.RAW_IRON, "direct path delivers unprocessed items");
             helper.assertValueEqual(output.getItem(0).getCount(), 5, "the whole input arrives at the output");
+            long tick = helper.getLevel().getGameTime();
+            helper.assertValueEqual(line.snapshot(tick).rates(), new RateSnapshot(0, 5, 0), "direct flow is tracked as output");
             helper.assertValueEqual(furnace.getItem(2).getCount(), 1, "bypassed furnace keeps its items");
             helper.setBlock(MACHINE, Blocks.AIR);
             helper.assertValueEqual(LiveLineService.changeRoute(owner, data, line, Route.FURNACE), RouteEdit.NOT_READY,
                     "a removed furnace cannot be selected");
+            helper.assertValueEqual(line.snapshot(tick).rates().outputPerMin(), 5.0, "rejected edits keep throughput");
             helper.assertValueEqual(LiveLineService.changeRoute(owner, data, line, Route.DISCONNECTED), RouteEdit.APPLIED,
                     "a damaged line can still be disconnected");
+            helper.assertValueEqual(line.snapshot(tick).rates(), new RateSnapshot(0, 0, -1), "an applied route change clears rates");
             helper.assertFalse(LiveLineService.start(line), "a disconnected line cannot start");
             input.setItem(0, new ItemStack(Items.COPPER_INGOT));
             LiveLineService.runCycle(owner, data, line);
@@ -1079,8 +1162,8 @@ public final class LiveLineGameTests {
                     output.setItem(slot, new ItemStack(Items.COBBLESTONE, 64));
                 }
                 LiveLineService.runCycle(owner, data, line);
-                helper.assertValueEqual(line.snapshot().output().status(), Status.BLOCKED, "finished product blocked");
-                helper.assertValueEqual(line.snapshot().feed().status(), Status.HELD, "backpressure holds the input leg");
+                helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).output().status(), Status.BLOCKED, "finished product blocked");
+                helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).feed().status(), Status.HELD, "backpressure holds the input leg");
                 helper.assertValueEqual(input.getItem(0).getCount(), 1, "no further feed while output is blocked");
                 output.setItem(0, ItemStack.EMPTY);
                 LiveLineService.runCycle(owner, data, line);
@@ -1089,8 +1172,8 @@ public final class LiveLineGameTests {
                 helper.assertValueEqual(furnace.getItem(1).getCount(), 1, "remaining fuel stays in the furnace");
                 helper.assertValueEqual(input.getItem(1).getCount(), 8, "non-smeltable stacks stay in the source");
                 LiveLineService.runCycle(owner, data, line);
-                helper.assertValueEqual(line.snapshot().feed().status(), Status.REJECTED, "only non-smeltable input remains");
-                helper.assertTrue(line.snapshot().lit(), "lit flag is observed from the real block");
+                helper.assertValueEqual(line.snapshot(helper.getLevel().getGameTime()).feed().status(), Status.REJECTED, "only non-smeltable input remains");
+                helper.assertTrue(line.snapshot(helper.getLevel().getGameTime()).lit(), "lit flag is observed from the real block");
                 helper.succeed();
             } finally {
                 owner.discard();

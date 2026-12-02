@@ -3,7 +3,9 @@ package dev.autoui.logistics.telemetry;
 /** Tracks the feed and output legs of a line on the same tick clock. */
 public final class LineTelemetry {
     /** Idle age since either leg last moved an item, or -1 if neither has moved. */
-    public record RateSnapshot(double feedPerMin, double outputPerMin, int idleTicks) {}
+    public record RateSnapshot(double feedPerMin, double outputPerMin, int idleTicks) {
+        public static final RateSnapshot EMPTY = new RateSnapshot(0, 0, -1);
+    }
 
     private final ThroughputTracker feed = new ThroughputTracker();
     private final ThroughputTracker output = new ThroughputTracker();

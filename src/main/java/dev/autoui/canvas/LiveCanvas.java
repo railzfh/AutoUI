@@ -2,6 +2,7 @@ package dev.autoui.canvas;
 
 import dev.autoui.logistics.LiveLineNetwork.ControlSource;
 import dev.autoui.logistics.LiveLineNetwork.Route;
+import dev.autoui.logistics.LiveLineNetwork.Status;
 import java.util.List;
 import dev.autoui.canvas.CanvasModel.Kind;
 import dev.autoui.canvas.CanvasModel.PortRef;
@@ -29,6 +30,11 @@ public final class LiveCanvas {
 
     public CanvasModel graph() { return graph; }
 
+    public static boolean isFlowing(boolean running, Status status, double perMinute) {
+        return running && (status == Status.MOVED
+                || perMinute > 0 && (status == Status.WAITING || status == Status.SEARCHING));
+    }
+
     private CanvasModel.Node add(Kind kind, int defaultX, int defaultY) {
         var pos = layout.position(kind, defaultX, defaultY);
         return graph.add(kind, pos.x(), pos.y());
@@ -53,7 +59,7 @@ public final class LiveCanvas {
             graph.remove(machine.id());
             machine = null;
         }
-        if (stockRelay && relay == null) relay = add(RULE, 470, 169);
+        if (stockRelay && relay == null) relay = add(RULE, 470, 196);
         if (!stockRelay && relay != null) {
             layout.move(relay.kind(), relay.x(), relay.y());
             graph.remove(relay.id());

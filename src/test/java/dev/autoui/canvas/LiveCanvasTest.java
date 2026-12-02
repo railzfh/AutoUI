@@ -5,9 +5,21 @@ import dev.autoui.logistics.LiveLineNetwork.Route;
 import org.junit.jupiter.api.Test;
 import java.util.List;
 import static dev.autoui.canvas.CanvasModel.Kind.*;
+import static dev.autoui.logistics.LiveLineNetwork.Status.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LiveCanvasTest {
+    @Test
+    void pulseRequiresARealMoveOrRecentRateWhileWaitingAndStopsForKnownStalls() {
+        assertTrue(LiveCanvas.isFlowing(true, MOVED, 2));
+        assertTrue(LiveCanvas.isFlowing(true, SEARCHING, 2));
+        assertFalse(LiveCanvas.isFlowing(true, WAITING, 0));
+        assertFalse(LiveCanvas.isFlowing(false, MOVED, 2));
+        for (var status : List.of(BLOCKED, HELD, UNAVAILABLE, EMPTY, REJECTED)) {
+            assertFalse(LiveCanvas.isFlowing(true, status, 2), status.name());
+        }
+    }
+
     @Test
     void diagnosticRefreshDoesNotRebuildLayoutAndTopologyContainsOnlyBoundConnections() {
         var projection = new LiveCanvas();
@@ -35,6 +47,8 @@ class LiveCanvasTest {
         var target = nodes.stream().filter(n -> n.kind() == STORAGE).findFirst().orElseThrow();
         var furnace = nodes.stream().filter(n -> n.kind() == FOUNDRY).findFirst().orElseThrow();
         var relay = nodes.stream().filter(n -> n.kind() == RULE).findFirst().orElseThrow();
+        assertEquals(470.0, relay.x());
+        assertEquals(196.0, relay.y(), "default relay leaves a 44px corridor below the 152px live Output card");
         assertNull(projection.routeFor(source.port("items_out"), target.port("items_in")));
         projection.sync(true, true, true, true, Route.DISCONNECTED, ControlSource.TARGET);
         assertEquals(Route.DIRECT, projection.routeFor(target.port("items_in"), source.port("items_out")));

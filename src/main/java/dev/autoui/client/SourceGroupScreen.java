@@ -1,5 +1,7 @@
 package dev.autoui.client;
 
+import dev.autoui.client.AutoUiClient.DeviceLocation;
+import dev.autoui.client.highlight.HighlightTarget;
 import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
 import dev.autoui.logistics.LiveLineNetwork.MemberDetails;
@@ -19,11 +21,12 @@ import java.util.function.Supplier;
 import static dev.autoui.client.UiTheme.Color.*;
 
 final class SourceGroupScreen extends Screen {
-    private static final int ROW_HEIGHT = 24;
+    private static final int ROW_HEIGHT = 24, LOCATE_WIDTH = 58;
     private final Screen parent;
     private final UiTheme theme;
     private MemberDetails lastSeen;
-    private final List<Button> rows = new ArrayList<>();
+    private record MemberRow(Button select, Button locate) {}
+    private final List<MemberRow> rows = new ArrayList<>();
     private MemberDetails details;
     private List<SourceMember> filtered = List.of();
     private Endpoint selected;
@@ -58,14 +61,17 @@ final class SourceGroupScreen extends Screen {
         rows.clear();
         for (int i = 0; i < rowCount; i++) {
             int row = i;
-            rows.add(control(Component.empty(), b -> {
+            var select = control(Component.empty(), b -> {
                 var member = at(row);
                 if (member == null) return;
                 selected = member.endpoint();
                 confirming = false;
                 feedback = null;
                 updateRows();
-            }, left + 8, rowY(i), panelWidth / 2));
+            }, left + 8, rowY(i), coordinateWidth());
+            var locate = control(t("locate"), b -> locateMember(row),
+                    left + panelWidth - LOCATE_WIDTH - 8, rowY(i), LOCATE_WIDTH);
+            rows.add(new MemberRow(select, locate));
         }
         remove = control(t("remove"), b -> removeSelected(), left + 8, footer + 5, 118);
         control(t("back"), b -> onClose(), left + panelWidth - 92, footer + 5, 84);
@@ -122,6 +128,7 @@ final class SourceGroupScreen extends Screen {
     }
 
     private int rowY(int row) { return top + 55 + row * ROW_HEIGHT; }
+    private int coordinateWidth() { return (panelWidth - LOCATE_WIDTH - 22) / 2; }
 
     private SourceMember at(int row) {
         int index = page * rowCount + row;
@@ -139,20 +146,28 @@ final class SourceGroupScreen extends Screen {
         next.active = page + 1 < pageCount();
         boolean canRemove = false;
         for (int i = 0; i < rowCount; i++) {
-            var button = rows.get(i);
+            var row = rows.get(i);
             var member = at(i);
-            button.visible = member != null;
+            row.select().visible = row.locate().visible = member != null;
             if (member != null) {
                 var endpoint = member.endpoint();
                 var pos = endpoint.pos();
                 boolean active = endpoint.equals(selected);
-                button.setMessage(Component.literal((active ? "> " : "") + pos.getX() + ", " + pos.getY() + ", " + pos.getZ()));
+                row.select().setMessage(Component.literal((active ? "> " : "") + pos.getX() + ", " + pos.getY() + ", " + pos.getZ()));
                 if (active && !member.primary()) canRemove = true;
             }
         }
         if (!canRemove) confirming = false;
         remove.setMessage(t(confirming ? "confirm_remove" : "remove"));
         remove.active = canRemove && !details.pending() && requestTick < 0;
+    }
+
+    private void locateMember(int row) {
+        var member = at(row);
+        var current = LiveLineNetwork.snapshot();
+        if (member == null || current == null || !Objects.equals(details.lineId(), current.lineId())) return;
+        var kind = member.availability().fault() ? HighlightTarget.Kind.FAULT : HighlightTarget.Kind.SOURCE;
+        AutoUiClient.locateBlocks(List.of(new DeviceLocation(member.endpoint().pos(), kind, t("member"))));
     }
 
     private void removeSelected() {
@@ -179,14 +194,14 @@ final class SourceGroupScreen extends Screen {
             p.text(t(details == null ? "loading" : faultsOnly ? "no_faults" : "empty"),
                     left + 8, rowY(0) + 5, theme.get(MUTED), false);
         }
-        int statusX = left + panelWidth / 2 + 16;
+        int statusX = left + coordinateWidth() + 16, statusWidth = panelWidth - LOCATE_WIDTH - 16 - (statusX - left);
         for (int i = 0; i < rowCount; i++) {
             var member = at(i);
             if (member == null) break;
             var side = Component.translatable("autoui.live.side." + member.endpoint().side().getName());
             var state = t("state." + member.availability().name().toLowerCase(Locale.ROOT));
-            p.text(state, statusX, rowY(i) + 1, theme.get(member.availability().fault() ? ALERT : TEXT), true);
-            p.text(member.primary() ? t("primary", side) : side, statusX, rowY(i) + 11, theme.get(MUTED), false);
+            p.textLine(state, statusX, rowY(i) + 1, statusWidth, theme.get(member.availability().fault() ? ALERT : TEXT), true);
+            p.textLine(member.primary() ? t("primary", side) : side, statusX, rowY(i) + 11, statusWidth, theme.get(MUTED), false);
         }
         var message = requestTick >= 0 ? t("loading") : feedback != null ? feedback
                 : details != null && details.pending() ? t("edit.pending") : null;
@@ -208,7 +223,8 @@ final class SourceGroupScreen extends Screen {
                 int x = getX(), y = getY(), width = getWidth();
                 p.frame(x, y, width, getHeight(), 4, theme.get(highlighted ? ACCENT : LINE),
                         theme.get(highlighted ? HOVER : SURFACE));
-                p.text(getMessage(), x + (width - p.width(getMessage(), true)) / 2, y + 5, theme.get(color), true);
+                int leading = Math.max(4, (width - p.width(getMessage(), true)) / 2);
+                p.textLine(getMessage(), x + leading, y + 5, width - leading - 4, theme.get(color), true);
             }
         });
     }

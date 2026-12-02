@@ -20,6 +20,7 @@ import dev.autoui.logistics.LiveLineNetwork.SourceGroupReading;
 import dev.autoui.logistics.LiveLineNetwork.SourceMember;
 import dev.autoui.logistics.LiveLineNetwork.Telemetry;
 import dev.autoui.logistics.filter.ItemFilter;
+import dev.autoui.logistics.telemetry.LineTelemetry;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
@@ -136,9 +137,10 @@ final class LiveLineData extends SavedData {
         ControlCompare controlCompare = ControlCompare.AT_LEAST;
         final Leg feed = new Leg();
         final Leg output = new Leg();
+        final LineTelemetry telemetry = new LineTelemetry();
         MachineState machineState = MachineState.UNKNOWN;
         Devices devices = Devices.UNKNOWN;
-        Telemetry telemetry = Telemetry.UNKNOWN;
+        Telemetry deviceTelemetry = Telemetry.UNKNOWN;
         Route route = Route.DIRECT;
         boolean running;
 
@@ -190,7 +192,12 @@ final class LiveLineData extends SavedData {
             sourceAvailability.clear();
             lastSourceFault = null;
             sourceFault = Availability.UNKNOWN;
+            resetTransferHistory();
+        }
+
+        void resetTransferHistory() {
             resetTransferScans();
+            telemetry.reset();
         }
 
         void resetTransferScans() {
@@ -209,17 +216,19 @@ final class LiveLineData extends SavedData {
             }
         }
 
-        Snapshot snapshot() {
-            return snapshot(null, RouteEdit.NONE, ControlEdit.NONE, null);
+        Snapshot snapshot(long nowTick) {
+            return snapshot(nowTick, null, RouteEdit.NONE, ControlEdit.NONE, null);
         }
 
-        Snapshot snapshot(RelayReading relayReading, RouteEdit routeEdit, ControlEdit controlEdit, LineSelection selection) {
+        Snapshot snapshot(long nowTick, RelayReading relayReading, RouteEdit routeEdit, ControlEdit controlEdit,
+                          LineSelection selection) {
             var inactive = new Result(source == null || target == null ? Status.UNBOUND
                     : route == Route.DISCONNECTED ? Status.DISCONNECTED : Status.PAUSED, 0);
             return new Snapshot(source, target, machine, machineState, running, running ? feed.result : inactive,
                     running ? output.result : inactive, pendingCount(), relayReading, devices, route, routeEdit,
                     new SourceGroupReading(sourceCount(), lastSourceFault, sourceFault), machineKind, controlEdit,
-                    selection, new MachineBinding(machineBlockId, machineInputSide, machineOutputSide), telemetry, filter);
+                    selection, new MachineBinding(machineBlockId, machineInputSide, machineOutputSide),
+                    deviceTelemetry, filter, telemetry.snapshot(nowTick));
         }
     }
 

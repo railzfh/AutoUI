@@ -10,7 +10,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
 import net.minecraft.resources.ResourceLocation;
 
-import java.util.ArrayList;
 import java.util.List;
 
 final class UiPainter {
@@ -70,6 +69,15 @@ final class UiPainter {
         round(x - radius, y - radius, 2 * radius + 1, 2 * radius + 1, radius, color);
     }
 
+    void pulse(Point position, int glow, int core) {
+        var poses = graphics.pose();
+        poses.pushPose();
+        poses.translate(position.x(), position.y(), 0);
+        dot(0, 0, 4, glow);
+        dot(0, 0, 2, core);
+        poses.popPose();
+    }
+
     void path(List<Point> points, double width, int color, boolean dashed) {
         if (points.size() < 2) return;
         var vertices = graphics.bufferSource().getBuffer(RenderType.gui());
@@ -95,50 +103,4 @@ final class UiPainter {
         vertices.addVertex(matrix, (float) a.x() - x, (float) a.y() - y, 0).setColor(color);
     }
 
-    static List<Point> curve(Point a, Point b, double scale) {
-        var points = new ArrayList<Point>(49);
-        double reach = Math.min(92 * scale, Math.max(20 * scale, Math.abs(a.x() - b.x()) * 0.5));
-        if (b.x() > a.x() || Math.abs(a.y() - b.y()) < 48 * scale) {
-            for (int i = 0; i <= 32; i++) {
-                double t = i / 32.0, u = 1 - t;
-                points.add(new Point(a.x() * u * u * u + 3 * (a.x() + reach) * u * u * t
-                        + 3 * (b.x() - reach) * u * t * t + b.x() * t * t * t,
-                        a.y() * (u * u * u + 3 * u * u * t) + b.y() * (3 * u * t * t + t * t * t)));
-            }
-        } else {
-            double bend = 24 * scale;
-            double y = b.y() + (a.y() - b.y()) * .49;
-            Point[] knots = { a, new Point(a.x() + bend, a.y()), new Point(a.x() + bend, y),
-                    new Point(b.x() - bend, y), new Point(b.x() - bend, b.y()), b };
-            points.add(a);
-            for (int i = 1; i < knots.length - 1; i++) {
-                Point corner = knots[i];
-                Point before = toward(corner, knots[i - 1], 10 * scale);
-                Point after = toward(corner, knots[i + 1], 10 * scale);
-                subdivide(points, before);
-                for (int j = 1; j <= 5; j++) {
-                    double t = j / 5.0, u = 1 - t;
-                    points.add(new Point(u * u * before.x() + 2 * t * u * corner.x() + t * t * after.x(),
-                            u * u * before.y() + 2 * t * u * corner.y() + t * t * after.y()));
-                }
-            }
-            subdivide(points, b);
-        }
-        return points;
-    }
-
-    private static Point toward(Point a, Point b, double distance) {
-        double length = Math.hypot(b.x() - a.x(), b.y() - a.y());
-        double t = length == 0 ? 0 : Math.min(.49, distance / length);
-        return new Point(a.x() + (b.x() - a.x()) * t, a.y() + (b.y() - a.y()) * t);
-    }
-
-    private static void subdivide(List<Point> points, Point end) {
-        var start = points.getLast();
-        int count = Math.max(1, (int) Math.ceil(Math.hypot(end.x() - start.x(), end.y() - start.y()) / 4));
-        for (int i = 1; i <= count; i++) {
-            double t = i / (double) count;
-            points.add(new Point(start.x() + (end.x() - start.x()) * t, start.y() + (end.y() - start.y()) * t));
-        }
-    }
 }

@@ -16,6 +16,26 @@ public final class CanvasLayout {
     private Point center;
     private double zoom;
 
+    public static void arrange(CanvasModel graph, int nodeWidth, int nodeHeight) {
+        int columnPitch = nodeWidth + 67, rowPitch = nodeHeight + 44;
+        int[] rows = new int[3];
+        for (var node : graph.nodes()) {
+            int column = switch (node.kind()) {
+                case SOURCE -> 0;
+                case FOUNDRY, MACHINE -> 1;
+                case STORAGE -> 2;
+                case WATCH, RULE -> -1;
+            };
+            if (column >= 0) node.move(column * columnPitch, rows[column]++ * rowPitch);
+        }
+        int controlRow = Math.max(1, Math.max(rows[0], Math.max(rows[1], rows[2])));
+        int watchRow = controlRow, ruleRow = controlRow;
+        for (var node : graph.nodes()) {
+            if (node.kind() == Kind.WATCH) node.move(0, watchRow++ * rowPitch);
+            if (node.kind() == Kind.RULE) node.move(2 * columnPitch, ruleRow++ * rowPitch);
+        }
+    }
+
     public Point position(Kind kind, double defaultX, double defaultY) {
         return nodes.getOrDefault(kind, new Point(defaultX, defaultY));
     }

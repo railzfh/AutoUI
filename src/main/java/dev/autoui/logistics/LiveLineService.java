@@ -165,7 +165,7 @@ public final class LiveLineService {
                         var machineKind = line.machineKind;
                         line.setMachine(null, null);
                         if (line.route == Route.FURNACE) line.route = Route.DIRECT;
-                        line.resetTransferScans();
+                        line.resetTransferHistory();
                         line.stop();
                         data.setDirty();
                         feedback(player, machineKind == MachineKind.ENRICHMENT_CHAMBER ? "enrichment_cleared" : "machine_cleared");
@@ -216,8 +216,8 @@ public final class LiveLineService {
         var level = player.serverLevel();
         inspect(player, line);
         refreshRelay(level, player, line);
-        PacketDistributor.sendToPlayer(player,
-                line.snapshot(relayReading(level, line, player.getUUID()), routeEdit, controlEdit, owned.selection()));
+        PacketDistributor.sendToPlayer(player, line.snapshot(level.getGameTime(),
+                relayReading(level, line, player.getUUID()), routeEdit, controlEdit, owned.selection()));
     }
 
     static String manageLine(ServerPlayer player, LiveLineData data, Action action) {
@@ -226,6 +226,7 @@ public final class LiveLineService {
             case PREV_LINE, NEXT_LINE -> {
                 if (owned.size() > 1) {
                     owned.selectRelative(action == Action.PREV_LINE ? -1 : 1);
+                    owned.active().telemetry.reset();
                     data.setDirty();
                 }
                 return null;
@@ -247,6 +248,7 @@ public final class LiveLineService {
                     stopRelay(level, line, player.getUUID());
                 }
                 owned.deleteActive();
+                owned.active().telemetry.reset();
                 data.setDirty();
                 return "line_deleted";
             }
@@ -261,7 +263,7 @@ public final class LiveLineService {
         var next = sides[(side.ordinal() + 1) % sides.length];
         if (input) line.machineInputSide = next;
         else line.machineOutputSide = next;
-        line.resetTransferScans();
+        line.resetTransferHistory();
         line.stop();
         data.setDirty();
         return true;
@@ -348,7 +350,7 @@ public final class LiveLineService {
         if (line.pendingCount() > 0) return MemberEdit.PENDING;
         line.additionalSources.remove(endpoint);
         line.nextSource = line.nextSourceCheck = 0;
-        line.resetTransferScans();
+        line.resetTransferHistory();
         line.sourceAvailability.remove(endpoint.pos());
         if (endpoint.pos().equals(line.lastSourceFault)) {
             line.lastSourceFault = null;
@@ -396,7 +398,7 @@ public final class LiveLineService {
                     .noneMatch(member -> probeSource(player, line, member).isAvailable())) return RouteEdit.NOT_READY;
         }
         line.route = route;
-        line.resetTransferScans();
+        line.resetTransferHistory();
         line.stop();
         data.setDirty();
         return RouteEdit.APPLIED;
@@ -465,7 +467,7 @@ public final class LiveLineService {
             line.feed.result = line.output.result = new Result(Status.UNAVAILABLE, 0);
             return;
         }
-        transfer(data, line.output, line.machine, machine.output(), to, ITEMS_PER_CYCLE / 2, null);
+        transfer(data, line, line.output, level.getGameTime(), line.machine, machine.output(), to, ITEMS_PER_CYCLE / 2, null);
         var outStatus = line.output.result.status();
         if (outStatus == Status.BLOCKED || outStatus == Status.UNAVAILABLE || outStatus == Status.SEARCHING) {
             line.feed.result = new Result(Status.HELD, 0);
@@ -482,8 +484,9 @@ public final class LiveLineService {
             leg.result = new Result(Status.UNAVAILABLE, 0);
             return;
         }
+        long tick = player.serverLevel().getGameTime();
         if (!leg.pending.isEmpty()) {
-            transfer(data, leg, null, null, to, budget, null);
+            transfer(data, line, leg, tick, null, null, to, budget, null);
             return;
         }
         int members = line.sourceCount();
@@ -498,7 +501,7 @@ public final class LiveLineService {
             var from = probe.value();
             var status = Status.UNAVAILABLE;
             if (from != null) {
-                transfer(data, leg, member.pos(), from, to, budget,
+                transfer(data, line, leg, tick, member.pos(), from, to, budget,
                         stack -> line.filter.matches(stack) && (recipe == null || recipe.test(stack)));
                 status = leg.result.status();
                 if (status == Status.MOVED || status == Status.BLOCKED) {
@@ -518,8 +521,8 @@ public final class LiveLineService {
         leg.result = new Result(members == 0 ? Status.UNAVAILABLE : outcome, 0);
     }
 
-    private static void transfer(LiveLineData data, LiveLineData.Leg leg, BlockPos source, IItemHandler from, IItemHandler to,
-                                 int budget, Predicate<ItemStack> inputFilter) {
+    private static void transfer(LiveLineData data, LiveLineData.Line line, LiveLineData.Leg leg, long tick,
+                                 BlockPos source, IItemHandler from, IItemHandler to, int budget, Predicate<ItemStack> inputFilter) {
         if (to == null || from == to || (from == null && leg.pending.isEmpty())) {
             leg.result = new Result(Status.UNAVAILABLE, 0);
             return;
@@ -556,6 +559,10 @@ public final class LiveLineService {
         };
         if (cursor != null) status = cursor.advance(status, delivering);
         leg.result = new Result(status, result.moved());
+        if (result.moved() > 0) {
+            if (leg == line.feed) line.telemetry.recordFeed(tick, result.moved());
+            else line.telemetry.recordOutput(tick, result.moved());
+        }
     }
 
     private static boolean validRoute(LiveLineData.Line line, Route route) {
@@ -629,7 +636,7 @@ public final class LiveLineService {
         var machine = machineStatus == Availability.AVAILABLE || machineStatus == Availability.INACCESSIBLE
                 ? UniversalDeviceAdapter.probeMachineTelemetry(level, player, line.machine, line.machineInputSide,
                         line.machineOutputSide) : DeviceTelemetry.UNKNOWN;
-        line.telemetry = new Telemetry(
+        line.deviceTelemetry = new Telemetry(
                 devices.source().isAvailable() ? UniversalDeviceAdapter.probeTelemetry(level, player, line.source.pos(), line.source.side())
                         : DeviceTelemetry.UNKNOWN,
                 machine,

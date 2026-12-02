@@ -7,12 +7,69 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static dev.autoui.canvas.CanvasModel.Kind.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CanvasLayoutTest {
     @TempDir Path folder;
+
+    @Test
+    void arrangesTheLiveFlowAndRemembersItAcrossReloads() throws Exception {
+        var layout = new CanvasLayout();
+        var canvas = new LiveCanvas(layout);
+        canvas.sync(true, true, true, true, Route.FURNACE, ControlSource.SOURCE);
+        var graph = canvas.graph();
+        var wiring = List.copyOf(graph.edges());
+        for (var node : graph.nodes()) node.move(200, 200);
+        CanvasLayout.arrange(graph, 168, 152);
+        var ordered = List.of(SOURCE, FOUNDRY, STORAGE, RULE).stream()
+                .map(kind -> graph.nodes().stream().filter(n -> n.kind() == kind).findFirst().orElseThrow()).toList();
+        var source = ordered.get(0);
+        var machine = ordered.get(1);
+        var storage = ordered.get(2);
+        var relay = ordered.get(3);
+        assertEquals(source.y(), machine.y());
+        assertEquals(machine.y(), storage.y());
+        assertTrue(source.x() + 168 < machine.x());
+        assertTrue(machine.x() + 168 < storage.x());
+        assertEquals(storage.x(), relay.x());
+        assertEquals(storage.y() + 152 + 44, relay.y());
+        assertEquals(wiring, graph.edges());
+
+        canvas.rememberPositions();
+        var file = folder.resolve("arranged.properties");
+        layout.write(file);
+        var restored = new LiveCanvas(CanvasLayout.read(file));
+        restored.sync(true, true, true, true, Route.FURNACE, ControlSource.SOURCE);
+        for (var node : ordered) {
+            var loaded = restored.graph().node(node.id());
+            assertEquals(new Viewport.Point(node.x(), node.y()), new Viewport.Point(loaded.x(), loaded.y()));
+        }
+    }
+
+    @Test
+    void arrangesRepeatedDemoNodesWithoutOverlappingCards() {
+        var graph = CanvasModel.demo();
+        graph.add(SOURCE, 0, 0);
+        graph.add(MACHINE, 0, 0);
+        graph.add(RULE, 0, 0);
+        CanvasLayout.arrange(graph, 168, 125);
+        var nodes = List.copyOf(graph.nodes());
+        for (int i = 0; i < nodes.size(); i++) {
+            for (int j = i + 1; j < nodes.size(); j++) {
+                var a = nodes.get(i);
+                var b = nodes.get(j);
+                assertTrue(Math.abs(a.x() - b.x()) >= 168 || Math.abs(a.y() - b.y()) >= 125,
+                        () -> a.kind() + " overlaps " + b.kind());
+            }
+        }
+        double lastItemRow = nodes.stream().filter(n -> n.kind() != RULE && n.kind() != WATCH)
+                .mapToDouble(CanvasModel.Node::y).max().orElseThrow();
+        assertTrue(nodes.stream().filter(n -> n.kind() == RULE || n.kind() == WATCH)
+                .allMatch(n -> n.y() > lastItemRow + 125));
+    }
 
     @Test
     void keepsLegacyFileForLineOneAndIsolatesOtherLines() throws Exception {
