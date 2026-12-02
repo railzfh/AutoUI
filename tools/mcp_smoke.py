@@ -1,6 +1,7 @@
 """Run the live furnace regression in an explicitly marked, isolated Minecraft instance."""
 
 import argparse
+import math
 import re
 import runpy
 from pathlib import Path
@@ -62,9 +63,9 @@ class Smoke:
     def screen(self):
         return self.call("screen")
 
-    def widget(self, label):
+    def widget(self, label, *, active=True):
         return next((w for w in self.screen().get("widgets", [])
-                     if w["message"] == label and w["visible"] and w["active"]), None)
+                     if w["message"] == label and w["visible"] and w["active"] == active), None)
 
     def click(self, label):
         w = self.widget(label)
@@ -79,6 +80,22 @@ class Smoke:
     def close_screen(self):
         if self.screen().get("open"):
             self.call("close_screen")
+
+    def open_canvas(self):
+        self.click("Live canvas")
+        require(self.screen().get("title") == "Live canvas", "Live canvas did not open")
+
+    def canvas_click(self, point, button=0):
+        state = self.screen()
+        x, y = point
+        require(state.get("title") == "Live canvas" and math.isfinite(x) and math.isfinite(y)
+                and 0 <= x < state["guiWidth"] and 0 <= y < state["guiHeight"], "Invalid live canvas point")
+        self.call("gui_click", x=x, y=y, button=button)
+        self.wait(8)
+
+    def connect_route(self, source, destination):
+        self.canvas_click(source)
+        self.canvas_click(destination)
 
     def pause(self):
         self.close_screen()
@@ -110,7 +127,52 @@ class Smoke:
         require(self.items(10) == {"coal": 2, "iron_ingot": 1}, "Furnace fixture was not populated")
         require(self.items(20) == {"cobblestone": 27 * 64}, "Output fixture was not filled")
 
-    def run(self, capture, save_screenshot):
+    def exercise_routing(self, points):
+        source, furnace, target, cable = points
+        self.pause()
+        self.seed()
+        self.open_console()
+        self.click("Start transfer")
+        self.open_canvas()
+        self.canvas_click(cable, button=1)
+        self.close_screen()
+        self.open_console()
+        require(self.widget("Start transfer", active=False), "Disconnect did not disable start")
+        self.close_screen()
+        self.command(f"setblock 20 {Y} 0 minecraft:air")
+        self.command(f"setblock 20 {Y} 0 minecraft:chest")
+        self.wait(30)
+        require(self.items(20) == {} and self.items(0) == {"raw_iron": 1, "stick": 8},
+                "Disconnected route moved items")
+        self.open_console()
+        self.open_canvas()
+        self.connect_route(source, target)
+        self.close_screen()
+        self.wait(30)
+        require(self.items(20) == {}, "Reconnecting started transport without approval in the console")
+        self.open_console()
+        self.click("Start transfer")
+        self.wait(48)
+        require(self.items(20) == {"raw_iron": 1, "stick": 8} and self.items(0) == {},
+                "The direct route did not deliver unprocessed items")
+        require(self.items(10) == {"iron_ingot": 1, "coal": 2}, "The direct route touched the furnace")
+        self.open_canvas()
+        self.connect_route(source, furnace)
+        self.close_screen()
+        self.command(f"item replace block 0 {Y} 0 container.0 with minecraft:raw_iron")
+        self.wait(30)
+        require(self.items(0) == {"raw_iron": 1} and self.items(10) == {"iron_ingot": 1, "coal": 2},
+                "Changing a running route did not pause it")
+        self.open_console()
+        self.click("Start transfer")
+        self.wait(140)
+        self.wait(140)
+        require(self.items(20) == {"raw_iron": 1, "stick": 8, "iron_ingot": 2},
+                "The restored furnace route did not deliver the expected products")
+        require(self.items(10) == {"coal": 1} and self.items(0) == {}, "Unexpected inventory after furnace routing")
+        print("PASS: real canvas disconnect, direct bypass, pause on reroute, and restored furnace routing")
+
+    def run(self, capture, save_screenshot, route_points):
         self.require_fixture()
         self.open_console()
         try:
@@ -125,12 +187,16 @@ class Smoke:
                 self.key(binding)
             self.open_console()
             require(self.widget("Unbind furnace"), "F9 binding was rejected")
+            if route_points:
+                self.open_canvas()
+                self.connect_route(*route_points[:2])
+                self.close_screen()
+                self.open_console()
             self.click("Start transfer")
             self.wait(30)
             require(self.items(0) == {"raw_iron": 1, "stick": 8}, "Feed did not hold while output was blocked")
             require(self.items(10) == {"coal": 2, "iron_ingot": 1}, "Blocked furnace lost inventory")
-            self.click("Live canvas")
-            require(self.screen().get("title") == "Live canvas", "Live canvas did not open")
+            self.open_canvas()
             if capture:
                 save_screenshot(self.raw("screenshot", maxWidth=1280), capture)
             self.close_screen()
@@ -142,6 +208,8 @@ class Smoke:
             require(self.items(10) == {"coal": 1} and self.items(0) == {"stick": 8},
                     "Fuel or unrelated items were moved")
             print("PASS: hotkeys, real furnace and chest transfer, backpressure, recovery, and live canvas")
+            if route_points:
+                self.exercise_routing(route_points)
         finally:
             try:
                 self.pause()
@@ -160,17 +228,24 @@ def main():
     parser.add_argument("--helper", type=Path, required=True,
                         help="Path to the Minecraft MCP skill's bundled scripts/mcp-client.py")
     parser.add_argument("--capture", type=Path)
+    parser.add_argument("--route-points", type=float, nargs=8,
+                        metavar=("SX", "SY", "FX", "FY", "TX", "TY", "CX", "CY"),
+                        help="Alpha.9+ GUI coordinates: input output-port, furnace input-port, output input-port, furnace cable")
     args = parser.parse_args()
     config = args.config.resolve(strict=True)
     require(config.name == "mcptest.json" and config.parent.name == "config"
             and config.is_relative_to(ROOT / "run"), "Use a test configuration under this project's run/ directory")
     if args.capture:
         require(not args.capture.exists(), "Choose a new screenshot destination")
+    coordinates = args.route_points
+    if coordinates is not None:
+        require(all(math.isfinite(value) and value >= 0 for value in coordinates), "Route points must be finite and nonnegative")
+    route_points = list(zip(coordinates[::2], coordinates[1::2])) if coordinates else None
     helper = runpy.run_path(str(args.helper.resolve(strict=True)))
     client = helper["MinecraftClient"](config)
     try:
         client.initialize()
-        Smoke(client).run(args.capture, helper["save_screenshot"])
+        Smoke(client).run(args.capture, helper["save_screenshot"], route_points)
     finally:
         client.close()
 
