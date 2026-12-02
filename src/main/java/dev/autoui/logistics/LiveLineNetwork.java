@@ -12,6 +12,9 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 
+import java.util.ArrayList;
+import java.util.List;
+
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class LiveLineNetwork {
     private LiveLineNetwork() {}
@@ -38,6 +41,45 @@ public final class LiveLineNetwork {
     public record Result(Status status, int moved) {}
     public record RelayReading(int occupied, int threshold, boolean powered) {}
     public record SourceGroupReading(int members, BlockPos lastFault, Availability fault) {}
+    public record SourceMember(Endpoint endpoint, Availability availability, boolean primary) {}
+    public enum MemberEdit { NONE, REMOVED, NOT_MEMBER, PENDING, UNAUTHORIZED }
+
+    public record MemberRequest(Endpoint removal) implements CustomPacketPayload {
+        public static final Type<MemberRequest> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "source_members_request"));
+        private static final StreamCodec<RegistryFriendlyByteBuf, MemberRequest> CODEC = StreamCodec.of(
+                (buf, request) -> Snapshot.encode(buf, request.removal()), buf -> new MemberRequest(Snapshot.decode(buf)));
+
+        @Override
+        public Type<MemberRequest> type() { return ID; }
+    }
+
+    public record MemberDetails(List<SourceMember> members, boolean pending, MemberEdit edit) implements CustomPacketPayload {
+        public static final Type<MemberDetails> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "source_members"));
+        private static final StreamCodec<RegistryFriendlyByteBuf, MemberDetails> CODEC = StreamCodec.of(
+                (buf, details) -> {
+                    buf.writeVarInt(details.members().size()).writeBoolean(details.pending()).writeEnum(details.edit());
+                    for (var member : details.members()) {
+                        buf.writeBlockPos(member.endpoint().pos()).writeEnum(member.endpoint().side())
+                                .writeEnum(member.availability()).writeBoolean(member.primary());
+                    }
+                }, buf -> {
+                    int size = buf.readVarInt();
+                    if (size < 0 || size > LiveLineData.Line.MAX_SOURCES) throw new IllegalArgumentException("Invalid source member count");
+                    boolean pending = buf.readBoolean();
+                    var edit = buf.readEnum(MemberEdit.class);
+                    var members = new ArrayList<SourceMember>(size);
+                    for (int i = 0; i < size; i++) {
+                        members.add(new SourceMember(new Endpoint(buf.readBlockPos(), buf.readEnum(Direction.class)),
+                                buf.readEnum(Availability.class), buf.readBoolean()));
+                    }
+                    return new MemberDetails(members, pending, edit);
+                });
+
+        public MemberDetails { members = List.copyOf(members); }
+
+        @Override
+        public Type<MemberDetails> type() { return ID; }
+    }
 
     public record Request(Action action) implements CustomPacketPayload {
         public static final Type<Request> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_request_v7"));
@@ -121,11 +163,14 @@ public final class LiveLineNetwork {
 
     private static Snapshot lastSnapshot;
     private static RouteEdit lastRouteEdit = RouteEdit.NONE;
+    private static MemberDetails lastMemberDetails;
 
     public static Snapshot snapshot() { return lastSnapshot; }
+    public static MemberDetails memberDetails() { return lastMemberDetails; }
     public static void clearSnapshot() {
         lastSnapshot = null;
         lastRouteEdit = RouteEdit.NONE;
+        lastMemberDetails = null;
     }
 
     public static RouteEdit takeRouteEdit() {
@@ -144,5 +189,9 @@ public final class LiveLineNetwork {
             lastSnapshot = snap;
             if (snap.routeEdit() != RouteEdit.NONE) lastRouteEdit = snap.routeEdit();
         });
+        registrar.playToServer(MemberRequest.ID, MemberRequest.CODEC, (req, ctx) -> {
+            if (ctx.player() instanceof ServerPlayer player) LiveLineService.handleMembers(player, req.removal());
+        });
+        registrar.playToClient(MemberDetails.ID, MemberDetails.CODEC, (details, ctx) -> lastMemberDetails = details);
     }
 }

@@ -66,6 +66,15 @@ public final class AutoUiClient {
         if (hasServer()) PacketDistributor.sendToServer(new Request(action));
     }
 
+    static boolean hasMemberInspector() {
+        var connection = Minecraft.getInstance().getConnection();
+        return connection != null && NetworkRegistry.hasChannel(connection, LiveLineNetwork.MemberRequest.ID.id());
+    }
+
+    static void requestMembers(LiveLineNetwork.Endpoint removal) {
+        if (hasMemberInspector()) PacketDistributor.sendToServer(new LiveLineNetwork.MemberRequest(removal));
+    }
+
     static void openDemo() {
         if (screen == null) screen = new FactoryScreen();
         Minecraft.getInstance().setScreen(screen);

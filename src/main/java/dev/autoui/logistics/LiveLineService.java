@@ -6,6 +6,8 @@ import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.Devices;
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
 import dev.autoui.logistics.LiveLineNetwork.MachineState;
+import dev.autoui.logistics.LiveLineNetwork.MemberDetails;
+import dev.autoui.logistics.LiveLineNetwork.MemberEdit;
 import dev.autoui.logistics.LiveLineNetwork.RelayReading;
 import dev.autoui.logistics.LiveLineNetwork.Result;
 import dev.autoui.logistics.LiveLineNetwork.Route;
@@ -53,6 +55,7 @@ public final class LiveLineService {
     private static final WeakHashMap<MinecraftServer, Integer> CURSORS = new WeakHashMap<>();
     private static final WeakHashMap<ServerPlayer, Integer> LAST_REQUEST = new WeakHashMap<>();
     private static final WeakHashMap<ServerPlayer, Integer> LAST_SYNC = new WeakHashMap<>();
+    private static final WeakHashMap<ServerPlayer, Integer> LAST_MEMBER_QUERY = new WeakHashMap<>();
 
     private LiveLineService() {}
 
@@ -189,14 +192,63 @@ public final class LiveLineService {
         return true;
     }
 
+    static void handleMembers(ServerPlayer player, Endpoint removal) {
+        if (!NetworkRegistry.hasChannel(player.connection, MemberDetails.ID.id())) return;
+        var level = player.serverLevel();
+        int tick = level.getServer().getTickCount();
+        var requests = removal == null ? LAST_MEMBER_QUERY : LAST_REQUEST;
+        var last = requests.get(player);
+        if (last != null && tick - last < (removal == null ? 20 : 2)) return;
+        requests.put(player, tick);
+        if (!allowed(player)) {
+            PacketDistributor.sendToPlayer(player, new MemberDetails(java.util.List.of(), false, MemberEdit.UNAUTHORIZED));
+            return;
+        }
+        var data = LiveLineData.get(level);
+        var line = data.find(player.getUUID());
+        var edit = removal == null ? MemberEdit.NONE : removeSourceMember(data, line, removal);
+        if (line != null) {
+            refreshSourceMembers(player, line);
+            if (edit == MemberEdit.REMOVED && NetworkRegistry.hasChannel(player.connection, Snapshot.ID.id())) {
+                inspect(player, line);
+                PacketDistributor.sendToPlayer(player, line.snapshot(relayReading(level, line, player.getUUID()), RouteEdit.NONE));
+            }
+        }
+        PacketDistributor.sendToPlayer(player, new MemberDetails(line == null ? java.util.List.of() : line.sourceMemberDetails(),
+                line != null && line.pendingCount() > 0, edit));
+    }
+
+    static void refreshSourceMembers(ServerPlayer player, LiveLineData.Line line) {
+        int count = line.sourceCount();
+        for (int i = 0; i < Math.min(count, SOURCE_ATTEMPTS); i++) {
+            var endpoint = line.sourceAt(line.nextSourceCheck);
+            line.nextSourceCheck = (line.nextSourceCheck + 1) % count;
+            line.observeSource(endpoint.pos(), probeChest(player.serverLevel(), player, endpoint).status());
+        }
+    }
+
+    static MemberEdit removeSourceMember(LiveLineData data, LiveLineData.Line line, Endpoint endpoint) {
+        if (line == null || !line.additionalSources.contains(endpoint)) return MemberEdit.NOT_MEMBER;
+        if (line.pendingCount() > 0) return MemberEdit.PENDING;
+        line.additionalSources.remove(endpoint);
+        line.nextSource = line.nextSourceCheck = 0;
+        line.sourceAvailability.remove(endpoint.pos());
+        if (endpoint.pos().equals(line.lastSourceFault)) {
+            line.lastSourceFault = null;
+            line.sourceFault = Availability.UNKNOWN;
+        }
+        line.stop();
+        data.setDirty();
+        return MemberEdit.REMOVED;
+    }
+
     static String toggleSourceMember(ServerPlayer player, LiveLineData data, LiveLineData.Line line, Endpoint endpoint) {
         if (line == null || line.source == null) return "group_needs_source";
         if (line.pendingCount() > 0) return "pending";
-        if (line.additionalSources.removeIf(source -> source.pos().equals(endpoint.pos()))) {
-            line.resetSourceObservations();
-            line.stop();
-            data.setDirty();
-            return "group_removed";
+        for (var member : line.additionalSources) {
+            if (member.pos().equals(endpoint.pos())) {
+                return removeSourceMember(data, line, member) == MemberEdit.REMOVED ? "group_removed" : "pending";
+            }
         }
         var pos = endpoint.pos();
         var target = line.target == null ? null : line.target.pos();
