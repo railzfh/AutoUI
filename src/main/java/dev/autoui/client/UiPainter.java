@@ -49,8 +49,17 @@ final class UiPainter {
     }
 
     void textLine(Component value, int x, int y, int maxWidth, int color, boolean bold) {
-        var lines = font.split(value.copy().withStyle(bold ? EMPHASIS : BODY), maxWidth);
-        if (!lines.isEmpty()) graphics.drawString(font, lines.getFirst(), x, y, color, false);
+        if (maxWidth <= 0) return;
+        var style = bold ? EMPHASIS : BODY;
+        var styled = value.copy().withStyle(style);
+        if (font.width(styled) <= maxWidth) {
+            graphics.drawString(font, styled, x, y, color, false);
+            return;
+        }
+        var ellipsis = Component.literal("...").withStyle(style);
+        int room = Math.max(0, maxWidth - font.width(ellipsis));
+        var clipped = net.minecraft.network.chat.FormattedText.composite(font.substrByWidth(styled, room), ellipsis);
+        graphics.drawString(font, net.minecraft.locale.Language.getInstance().getVisualOrder(clipped), x, y, color, false);
     }
 
     int width(Component value, boolean bold) {
