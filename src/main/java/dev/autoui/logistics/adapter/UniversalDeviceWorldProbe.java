@@ -117,9 +117,9 @@ final class UniversalDeviceWorldProbe {
         var input = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, effectiveIn);
         var output = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, effectiveOut);
         if (input == null && output == null) {
-            if (hasOtherItemFace(level, pos, effectiveIn, effectiveOut)) return new ProbeResult<>(Availability.INACCESSIBLE, null);
-            input = output = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, null);
-            if (input == null) return new ProbeResult<>(Availability.MISSING, null);
+            boolean hasItemCapability = hasOtherItemFace(level, pos, effectiveIn, effectiveOut)
+                    || level.getCapability(Capabilities.ItemHandler.BLOCK, pos, null) != null;
+            return new ProbeResult<>(hasItemCapability ? Availability.INACCESSIBLE : Availability.MISSING, null);
         }
         if (input == null || output == null || input.getSlots() <= 0 || output.getSlots() <= 0) {
             return new ProbeResult<>(Availability.INACCESSIBLE, null);

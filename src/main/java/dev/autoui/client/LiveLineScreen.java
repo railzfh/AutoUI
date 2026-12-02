@@ -248,7 +248,7 @@ final class LiveLineScreen extends Screen {
         g.enableScissor(x + 3, y + 2, x + width - 3, y + 55);
         try {
             g.renderItem(icon.getDefaultInstance(), x + 5, y + 6);
-            p.text(title, x + 23, y + 9, c(TEXT), true);
+            p.textLine(title, x + 23, y + 9, width - 27, c(TEXT), true);
             p.text(location, x + 6, y + 28, c(MUTED), false);
             if (availability.fault()) {
                 p.text(t("device.short." + availability.name().toLowerCase(Locale.ROOT)), x + 6, y + 42, c(ALERT), false);

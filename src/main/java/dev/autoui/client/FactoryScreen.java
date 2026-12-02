@@ -482,7 +482,7 @@ final class FactoryScreen extends Screen {
                 p.rect(10, NODE_H - 25, 148, 1, c(LINE));
                 p.text(nodeShortStatus(node), 12, NODE_H - 17, state, true);
                 if (live != null) {
-                    drawTelemetry(p, node, 12, NODE_H - 1, NODE_W - 24, true);
+                    drawTelemetry(p, node, 12, NODE_H - 2, NODE_W - 24, true);
                 } else if (node.sample() && node.kind() != Kind.RULE) {
                     p.round(98, NODE_H - 13, 58, 4, 2, c(TRACK));
                     p.round(98, NODE_H - 13, (int) Math.round(node.level() * .58), 4, 2, state);
@@ -548,7 +548,7 @@ final class FactoryScreen extends Screen {
         double ratio = capacity > 0 ? Math.clamp((double) value / capacity, 0, 1) : 0;
         p.round(x + labelWidth, barY, barWidth, 4, 2, c(TRACK));
         p.round(x + labelWidth, barY, (int) Math.round(barWidth * ratio), 4, 2, c(color));
-        return y + (compact ? 9 : 20);
+        return y + (compact ? 12 : 20);
     }
 
     private void dotPort(UiPainter p, Port port, int y, boolean highlight) {
