@@ -21,13 +21,17 @@ public final class LiveLineNetwork {
 
     public enum Action {
         SYNC, BIND_SOURCE, BIND_TARGET, BIND_MACHINE, CLEAR_MACHINE, START, STOP, RECOVER, DISARM_RELAY,
-        LOWER_THRESHOLD, RAISE_THRESHOLD, ROUTE_DIRECT, ROUTE_FURNACE, ROUTE_DISCONNECT, TOGGLE_SOURCE_MEMBER
+        LOWER_THRESHOLD, RAISE_THRESHOLD, ROUTE_DIRECT, ROUTE_FURNACE, ROUTE_DISCONNECT, TOGGLE_SOURCE_MEMBER,
+        CONTROL_NONE, CONTROL_TARGET, CONTROL_SOURCE, CONTROL_AT_LEAST, CONTROL_AT_MOST
     }
     public enum Status {
         UNAUTHORIZED, UNBOUND, PAUSED, WAITING, MOVED, EMPTY, BLOCKED, UNAVAILABLE, HELD, REJECTED, DISCONNECTED, SEARCHING
     }
     public enum Route { DIRECT, FURNACE, DISCONNECTED }
     public enum RouteEdit { NONE, APPLIED, UNCHANGED, PENDING, NOT_READY }
+    public enum ControlSource { NONE, TARGET, SOURCE }
+    public enum ControlCompare { AT_LEAST, AT_MOST }
+    public enum ControlEdit { NONE, APPLIED, DISCONNECTED, UNCHANGED, NOT_READY }
     public enum MachineState { UNKNOWN, IDLE, LIT }
     public enum MachineKind { FURNACE, ENRICHMENT_CHAMBER, UNKNOWN }
     public enum Availability {
@@ -40,7 +44,9 @@ public final class LiveLineNetwork {
         static final Devices UNKNOWN = new Devices(Availability.UNKNOWN, Availability.UNKNOWN, Availability.UNKNOWN);
     }
     public record Result(Status status, int moved) {}
-    public record RelayReading(int occupied, int threshold, boolean powered) {}
+    public record RelayReading(int occupied, int threshold, boolean powered, ControlSource source, ControlCompare compare) {
+        public boolean hasReading() { return occupied >= 0; }
+    }
     public record SourceGroupReading(int members, BlockPos lastFault, Availability fault) {}
     public record SourceMember(Endpoint endpoint, Availability availability, boolean primary) {}
     public enum MemberEdit { NONE, REMOVED, NOT_MEMBER, PENDING, UNAUTHORIZED }
@@ -83,7 +89,7 @@ public final class LiveLineNetwork {
     }
 
     public record Request(Action action) implements CustomPacketPayload {
-        public static final Type<Request> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_request_v8"));
+        public static final Type<Request> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_request_v9"));
         private static final StreamCodec<RegistryFriendlyByteBuf, Request> CODEC =
                 StreamCodec.of((buf, req) -> buf.writeEnum(req.action()), buf -> new Request(buf.readEnum(Action.class)));
 
@@ -93,9 +99,10 @@ public final class LiveLineNetwork {
 
     public record Snapshot(Endpoint source, Endpoint target, BlockPos machine, MachineState machineState,
                            boolean running, Result feed, Result output, int pending, RelayReading relay, Devices devices,
-                           Route route, RouteEdit routeEdit, SourceGroupReading group, MachineKind machineKind)
+                           Route route, RouteEdit routeEdit, SourceGroupReading group, MachineKind machineKind,
+                           ControlEdit controlEdit)
             implements CustomPacketPayload {
-        public static final Type<Snapshot> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_snapshot_v8"));
+        public static final Type<Snapshot> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_snapshot_v9"));
         private static final StreamCodec<RegistryFriendlyByteBuf, Snapshot> CODEC = StreamCodec.of(
                 (buf, snap) -> {
                     encode(buf, snap.source());
@@ -109,7 +116,8 @@ public final class LiveLineNetwork {
                     buf.writeBoolean(snap.relay() != null);
                     if (snap.relay() != null) {
                         buf.writeVarInt(snap.relay().occupied()).writeVarInt(snap.relay().threshold())
-                                .writeBoolean(snap.relay().powered());
+                                .writeBoolean(snap.relay().powered())
+                                .writeEnum(snap.relay().source()).writeEnum(snap.relay().compare());
                     }
                     buf.writeEnum(snap.devices().source()).writeEnum(snap.devices().machine()).writeEnum(snap.devices().target());
                     buf.writeEnum(snap.route()).writeEnum(snap.routeEdit());
@@ -117,19 +125,21 @@ public final class LiveLineNetwork {
                     if (snap.group().lastFault() != null) {
                         buf.writeBlockPos(snap.group().lastFault()).writeEnum(snap.group().fault());
                     }
-                    buf.writeEnum(snap.machineKind());
+                    buf.writeEnum(snap.machineKind()).writeEnum(snap.controlEdit());
                 },
                 buf -> new Snapshot(decode(buf), decode(buf), buf.readBoolean() ? buf.readBlockPos() : null,
                         buf.readEnum(MachineState.class), buf.readBoolean(), decodeResult(buf), decodeResult(buf), buf.readVarInt(),
-                        buf.readBoolean() ? new RelayReading(buf.readVarInt(), buf.readVarInt(), buf.readBoolean()) : null,
+                        buf.readBoolean() ? new RelayReading(buf.readVarInt(), buf.readVarInt(), buf.readBoolean(),
+                                buf.readEnum(ControlSource.class), buf.readEnum(ControlCompare.class)) : null,
                         new Devices(buf.readEnum(Availability.class), buf.readEnum(Availability.class),
                                 buf.readEnum(Availability.class)), buf.readEnum(Route.class), buf.readEnum(RouteEdit.class),
-                        decodeGroup(buf), buf.readEnum(MachineKind.class)));
+                        decodeGroup(buf), buf.readEnum(MachineKind.class), buf.readEnum(ControlEdit.class)));
 
         static Snapshot empty(Status status) {
             var result = new Result(status, 0);
             return new Snapshot(null, null, null, MachineState.UNKNOWN, false, result, result, 0, null, Devices.UNKNOWN,
-                    Route.DISCONNECTED, RouteEdit.NONE, new SourceGroupReading(0, null, Availability.UNKNOWN), MachineKind.UNKNOWN);
+                    Route.DISCONNECTED, RouteEdit.NONE, new SourceGroupReading(0, null, Availability.UNKNOWN),
+                    MachineKind.UNKNOWN, ControlEdit.NONE);
         }
 
         public Status status() { return output.status(); }
@@ -165,6 +175,7 @@ public final class LiveLineNetwork {
 
     private static Snapshot lastSnapshot;
     private static RouteEdit lastRouteEdit = RouteEdit.NONE;
+    private static ControlEdit lastControlEdit = ControlEdit.NONE;
     private static MemberDetails lastMemberDetails;
 
     public static Snapshot snapshot() { return lastSnapshot; }
@@ -172,6 +183,7 @@ public final class LiveLineNetwork {
     public static void clearSnapshot() {
         lastSnapshot = null;
         lastRouteEdit = RouteEdit.NONE;
+        lastControlEdit = ControlEdit.NONE;
         lastMemberDetails = null;
     }
 
@@ -181,15 +193,22 @@ public final class LiveLineNetwork {
         return edit;
     }
 
+    public static ControlEdit takeControlEdit() {
+        var edit = lastControlEdit;
+        lastControlEdit = ControlEdit.NONE;
+        return edit;
+    }
+
     @SubscribeEvent
     public static void register(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar("8").optional();
+        var registrar = event.registrar("9").optional();
         registrar.playToServer(Request.ID, Request.CODEC, (req, ctx) -> {
             if (ctx.player() instanceof ServerPlayer player) LiveLineService.handle(player, req.action());
         });
         registrar.playToClient(Snapshot.ID, Snapshot.CODEC, (snap, ctx) -> {
             lastSnapshot = snap;
             if (snap.routeEdit() != RouteEdit.NONE) lastRouteEdit = snap.routeEdit();
+            if (snap.controlEdit() != ControlEdit.NONE) lastControlEdit = snap.controlEdit();
         });
         registrar.playToServer(MemberRequest.ID, MemberRequest.CODEC, (req, ctx) -> {
             if (ctx.player() instanceof ServerPlayer player) LiveLineService.handleMembers(player, req.removal());

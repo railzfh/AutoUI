@@ -1,5 +1,6 @@
 package dev.autoui.canvas;
 
+import dev.autoui.logistics.LiveLineNetwork.ControlSource;
 import dev.autoui.logistics.LiveLineNetwork.Route;
 import org.junit.jupiter.api.Test;
 import java.util.List;
@@ -10,17 +11,17 @@ class LiveCanvasTest {
     @Test
     void diagnosticRefreshDoesNotRebuildLayoutAndTopologyContainsOnlyBoundConnections() {
         var projection = new LiveCanvas();
-        projection.sync(true, false, false, false, Route.DIRECT);
+        projection.sync(true, false, false, false, Route.DIRECT, ControlSource.NONE);
         var source = projection.graph().nodes().stream().filter(n -> n.kind() == SOURCE).findFirst().orElseThrow();
         source.move(22, 30);
         assertTrue(projection.graph().edges().isEmpty());
-        assertFalse(projection.sync(true, false, false, false, Route.DIRECT));
-        projection.sync(true, true, true, true, Route.FURNACE);
+        assertFalse(projection.sync(true, false, false, false, Route.DIRECT, ControlSource.NONE));
+        projection.sync(true, true, true, true, Route.FURNACE, ControlSource.TARGET);
         assertEquals(List.of(FOUNDRY, STORAGE, RULE), projection.graph().edges().stream()
                 .map(e -> projection.graph().node(e.to().nodeId()).kind()).toList());
         assertEquals(22.0, projection.graph().node(source.id()).x());
         assertEquals(30.0, projection.graph().node(source.id()).y());
-        projection.sync(true, true, false, false, Route.DIRECT);
+        projection.sync(true, true, false, false, Route.DIRECT, ControlSource.NONE);
         assertEquals(1, projection.graph().edges().size());
         assertEquals(2, projection.graph().nodes().size());
     }
@@ -28,22 +29,63 @@ class LiveCanvasTest {
     @Test
     void onlyBoundItemPortsCanRequestRoutesAndAnIdleFurnaceRemainsVisible() {
         var projection = new LiveCanvas();
-        projection.sync(true, false, true, true, Route.DISCONNECTED);
+        projection.sync(true, false, true, true, Route.DISCONNECTED, ControlSource.NONE);
         var nodes = projection.graph().nodes();
         var source = nodes.stream().filter(n -> n.kind() == SOURCE).findFirst().orElseThrow();
         var target = nodes.stream().filter(n -> n.kind() == STORAGE).findFirst().orElseThrow();
         var furnace = nodes.stream().filter(n -> n.kind() == FOUNDRY).findFirst().orElseThrow();
         var relay = nodes.stream().filter(n -> n.kind() == RULE).findFirst().orElseThrow();
         assertNull(projection.routeFor(source.port("items_out"), target.port("items_in")));
-        projection.sync(true, true, true, true, Route.DISCONNECTED);
+        projection.sync(true, true, true, true, Route.DISCONNECTED, ControlSource.TARGET);
         assertEquals(Route.DIRECT, projection.routeFor(target.port("items_in"), source.port("items_out")));
         assertEquals(Route.FURNACE, projection.routeFor(source.port("items_out"), furnace.port("items_in")));
         assertEquals(Route.FURNACE, projection.routeFor(furnace.port("items_out"), target.port("items_in")));
         assertNull(projection.routeFor(furnace.port("items_out"), furnace.port("items_in")));
         assertNull(projection.routeFor(target.port("level_out"), relay.port("level_in")));
         assertEquals(1, projection.graph().edges().size(), "the relay connection stays");
-        assertTrue(projection.sync(true, true, true, true, Route.DIRECT));
+        assertTrue(projection.sync(true, true, true, true, Route.DIRECT, ControlSource.TARGET));
         assertEquals(2, projection.graph().edges().size());
         assertSame(furnace, projection.graph().node(furnace.id()));
+    }
+
+    @Test
+    void controlPortsSwitchBetweenSourceTargetAndUnwiredWithoutDroppingRelayNode() {
+        var projection = new LiveCanvas();
+        projection.sync(true, false, false, true, Route.DISCONNECTED, ControlSource.NONE);
+        var source = projection.graph().nodes().stream().filter(n -> n.kind() == SOURCE).findFirst().orElseThrow();
+        var target = projection.graph().nodes().stream().filter(n -> n.kind() == STORAGE).findFirst().orElseThrow();
+        var relay = projection.graph().nodes().stream().filter(n -> n.kind() == RULE).findFirst().orElseThrow();
+        relay.move(320, 210);
+        assertTrue(projection.graph().edges().isEmpty(), "unwired relay keeps node with no blue edge");
+        assertTrue(projection.editable(source.port("level_out")));
+        assertTrue(projection.editable(relay.port("level_in")));
+        assertFalse(projection.editable(target.port("level_out")), "unbound target cannot be wired");
+        assertEquals(ControlSource.SOURCE, projection.controlSourceFor(source.port("level_out"), relay.port("level_in")));
+        assertEquals(ControlSource.SOURCE, projection.controlSourceFor(relay.port("level_in"), source.port("level_out")));
+        assertNull(projection.controlSourceFor(target.port("level_out"), relay.port("level_in")));
+        assertNull(projection.controlSourceFor(source.port("items_out"), relay.port("level_in")));
+
+        assertTrue(projection.sync(true, true, false, true, Route.DIRECT, ControlSource.SOURCE));
+        assertEquals(2, projection.graph().edges().size());
+        assertTrue(projection.graph().edges().stream()
+                .anyMatch(e -> e.from().equals(source.port("level_out")) && e.to().equals(relay.port("level_in"))));
+        assertEquals(ControlSource.TARGET, projection.controlSourceFor(target.port("level_out"), relay.port("level_in")));
+        assertEquals(ControlSource.TARGET, projection.controlSourceFor(relay.port("level_in"), target.port("level_out")));
+        assertNull(projection.controlSourceFor(source.port("level_out"), target.port("level_out")));
+        assertFalse(projection.editable(relay.port("enable_out")));
+
+        assertTrue(projection.sync(true, true, false, true, Route.DIRECT, ControlSource.TARGET));
+        assertTrue(projection.graph().edges().stream()
+                .anyMatch(e -> e.from().equals(target.port("level_out")) && e.to().equals(relay.port("level_in"))));
+        assertTrue(projection.sync(true, true, false, true, Route.DIRECT, ControlSource.NONE));
+        assertEquals(1, projection.graph().edges().size(), "item route stays while blue cable disconnects");
+        assertSame(relay, projection.graph().node(relay.id()), "unwired relay stays visible");
+        assertEquals(320.0, relay.x());
+        assertEquals(210.0, relay.y());
+        assertFalse(projection.sync(true, true, false, true, Route.DIRECT, ControlSource.NONE));
+
+        assertTrue(projection.sync(true, true, false, false, Route.DIRECT, ControlSource.NONE));
+        assertFalse(projection.editable(source.port("level_out")));
+        assertFalse(projection.editable(target.port("level_out")));
     }
 }

@@ -3,6 +3,9 @@ package dev.autoui.logistics;
 import dev.autoui.AutoUi;
 import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.logistics.LiveLineNetwork.Availability;
+import dev.autoui.logistics.LiveLineNetwork.ControlCompare;
+import dev.autoui.logistics.LiveLineNetwork.ControlEdit;
+import dev.autoui.logistics.LiveLineNetwork.ControlSource;
 import dev.autoui.logistics.LiveLineNetwork.Devices;
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
 import dev.autoui.logistics.LiveLineNetwork.MachineState;
@@ -80,6 +83,7 @@ public final class LiveLineService {
         var data = LiveLineData.get(level);
         var line = data.find(player.getUUID());
         var routeEdit = RouteEdit.NONE;
+        var controlEdit = ControlEdit.NONE;
         switch (action) {
             case SYNC -> { }
             case BIND_SOURCE, BIND_TARGET, BIND_MACHINE -> {
@@ -111,7 +115,9 @@ public final class LiveLineService {
                             feedback(player, "too_far");
                         } else {
                             line = data.edit(player.getUUID());
-                            if (!Objects.equals(line.target, target)) stopRelay(level, line, player.getUUID());
+                            boolean monitoredChanged = (line.controlSource == ControlSource.TARGET && !Objects.equals(line.target, target))
+                                    || (line.controlSource == ControlSource.SOURCE && !Objects.equals(line.source, source));
+                            if (monitoredChanged) stopRelay(level, line, player.getUUID());
                             line.source = source;
                             line.target = target;
                             if (machine && line.machine == null && line.route == Route.DIRECT) line.route = Route.FURNACE;
@@ -164,22 +170,13 @@ public final class LiveLineService {
                 routeEdit = changeRoute(player, data, line, route);
             }
             case DISARM_RELAY -> stopRelay(level, line, player.getUUID());
-            case LOWER_THRESHOLD, RAISE_THRESHOLD -> {
-                var relay = line == null ? null : relayEntity(level, line.relay);
-                if (relay != null && relay.isOwnedBy(player.getUUID()) && player.mayInteract(level, line.relay)) {
-                    var handler = line.target == null ? null : chestHandler(level, player, line.target);
-                    if (handler == null) stopRelay(level, line, player.getUUID());
-                    else {
-                        int delta = action == Action.RAISE_THRESHOLD ? 1 : -1;
-                        int threshold = Math.clamp(line.relayThreshold + delta, 1, LiveLineData.Line.MAX_RELAY_THRESHOLD);
-                        if (threshold != line.relayThreshold) {
-                            line.relayThreshold = threshold;
-                            data.setDirty();
-                            relay.update(handler, threshold);
-                        }
-                    }
-                }
-            }
+            case LOWER_THRESHOLD -> adjustRelayThreshold(player, data, line, -1);
+            case RAISE_THRESHOLD -> adjustRelayThreshold(player, data, line, 1);
+            case CONTROL_NONE -> controlEdit = changeControlSource(player, data, line, ControlSource.NONE);
+            case CONTROL_TARGET -> controlEdit = changeControlSource(player, data, line, ControlSource.TARGET);
+            case CONTROL_SOURCE -> controlEdit = changeControlSource(player, data, line, ControlSource.SOURCE);
+            case CONTROL_AT_LEAST -> changeControlCompare(player, data, line, ControlCompare.AT_LEAST);
+            case CONTROL_AT_MOST -> changeControlCompare(player, data, line, ControlCompare.AT_MOST);
             case RECOVER -> {
                 if (line != null && line.pendingCount() > 0 && !line.running) {
                     boolean output = recover(player, line.output);
@@ -189,9 +186,12 @@ public final class LiveLineService {
                 }
             }
         }
-        if (line != null) inspect(player, line);
+        if (line != null) {
+            inspect(player, line);
+            refreshRelay(level, player, line);
+        }
         PacketDistributor.sendToPlayer(player, line == null ? Snapshot.empty(Status.UNBOUND)
-                : line.snapshot(relayReading(level, line, player.getUUID()), routeEdit));
+                : line.snapshot(relayReading(level, line, player.getUUID()), routeEdit, controlEdit));
     }
 
     static boolean start(LiveLineData.Line line) {
@@ -220,7 +220,9 @@ public final class LiveLineService {
             refreshSourceMembers(player, line);
             if (edit == MemberEdit.REMOVED && NetworkRegistry.hasChannel(player.connection, Snapshot.ID.id())) {
                 inspect(player, line);
-                PacketDistributor.sendToPlayer(player, line.snapshot(relayReading(level, line, player.getUUID()), RouteEdit.NONE));
+                refreshRelay(level, player, line);
+                PacketDistributor.sendToPlayer(player, line.snapshot(relayReading(level, line, player.getUUID()),
+                        RouteEdit.NONE, ControlEdit.NONE));
             }
         }
         PacketDistributor.sendToPlayer(player, new MemberDetails(line == null ? java.util.List.of() : line.sourceMemberDetails(),
@@ -534,6 +536,99 @@ public final class LiveLineService {
         LAST_SYNC.remove(player);
     }
 
+    static Endpoint controlEndpoint(LiveLineData.Line line, ControlSource source) {
+        if (line == null || source == null) return null;
+        return switch (source) {
+            case NONE -> null;
+            case TARGET -> line.target;
+            case SOURCE -> line.source;
+        };
+    }
+
+    static ControlEdit changeControlSource(ServerPlayer player, LiveLineData data, LiveLineData.Line line, ControlSource source) {
+        if (line == null || source == null) return ControlEdit.NOT_READY;
+        var level = player.serverLevel();
+        var relay = relayEntity(level, line.relay);
+        if (relay == null || !relay.isOwnedBy(player.getUUID()) || !player.mayInteract(level, line.relay)) {
+            return ControlEdit.NOT_READY;
+        }
+        if (source == ControlSource.NONE) {
+            boolean changed = line.controlSource != ControlSource.NONE;
+            line.controlSource = ControlSource.NONE;
+            relay.bind(ControlSource.NONE, null);
+            relay.clearReading();
+            if (changed) {
+                data.setDirty();
+                return ControlEdit.DISCONNECTED;
+            }
+            return ControlEdit.UNCHANGED;
+        }
+        var endpoint = controlEndpoint(line, source);
+        if (endpoint == null || !inRange(line.relay, endpoint.pos())) return ControlEdit.NOT_READY;
+        var handler = chestHandler(level, player, endpoint);
+        if (handler == null) return ControlEdit.NOT_READY;
+        boolean changed = line.controlSource != source;
+        line.controlSource = source;
+        relay.bind(source, endpoint);
+        relay.update(handler, line.relayThreshold, line.controlCompare);
+        if (changed) {
+            data.setDirty();
+            return ControlEdit.APPLIED;
+        }
+        return ControlEdit.UNCHANGED;
+    }
+
+    static boolean changeControlCompare(ServerPlayer player, LiveLineData data, LiveLineData.Line line, ControlCompare compare) {
+        if (line == null || compare == null) return false;
+        var level = player.serverLevel();
+        var relay = relayEntity(level, line.relay);
+        if (relay == null || !relay.isOwnedBy(player.getUUID()) || !player.mayInteract(level, line.relay)) return false;
+        if (line.controlCompare != compare) {
+            line.controlCompare = compare;
+            data.setDirty();
+        }
+        refreshRelay(level, player, line);
+        return true;
+    }
+
+    static boolean adjustRelayThreshold(ServerPlayer player, LiveLineData data, LiveLineData.Line line, int delta) {
+        if (line == null) return false;
+        var level = player.serverLevel();
+        var relay = relayEntity(level, line.relay);
+        if (relay == null || !relay.isOwnedBy(player.getUUID()) || !player.mayInteract(level, line.relay)) return false;
+        int threshold = Math.clamp(line.relayThreshold + delta, 1, LiveLineData.Line.MAX_RELAY_THRESHOLD);
+        if (threshold != line.relayThreshold) {
+            line.relayThreshold = threshold;
+            data.setDirty();
+        }
+        refreshRelay(level, player, line);
+        return true;
+    }
+
+    static void refreshRelay(ServerLevel level, ServerPlayer player, LiveLineData.Line line) {
+        if (line == null || line.relay == null) return;
+        var relay = relayEntity(level, line.relay);
+        if (relay == null || !relay.isOwnedBy(player.getUUID()) || !player.mayInteract(level, line.relay)) {
+            stopRelay(level, line, player.getUUID());
+            return;
+        }
+        var endpoint = controlEndpoint(line, line.controlSource);
+        if (!relay.matches(line.controlSource, endpoint)) {
+            stopRelay(level, line, player.getUUID());
+            return;
+        }
+        if (endpoint == null || !inRange(line.relay, endpoint.pos())) {
+            relay.clearReading();
+            return;
+        }
+        var handler = chestHandler(level, player, endpoint);
+        if (handler == null) {
+            relay.clearReading();
+        } else {
+            relay.update(handler, line.relayThreshold, line.controlCompare);
+        }
+    }
+
     static void stopRelay(ServerLevel level, LiveLineData.Line line, UUID owner) {
         if (line == null || line.relay == null) return;
         BlockPos pos = line.relay;
@@ -542,9 +637,9 @@ public final class LiveLineService {
         if (relay != null) relay.releaseIfOwnedBy(owner);
     }
 
-    private static RelayReading relayReading(ServerLevel level, LiveLineData.Line line, UUID owner) {
+    static RelayReading relayReading(ServerLevel level, LiveLineData.Line line, UUID owner) {
         var relay = relayEntity(level, line.relay);
-        return relay == null ? null : relay.reading(owner, line.relayThreshold);
+        return relay == null ? null : relay.reading(owner, line.relayThreshold, line.controlSource, line.controlCompare);
     }
 
     private static StockRelay.Entity relayEntity(ServerLevel level, BlockPos pos) {

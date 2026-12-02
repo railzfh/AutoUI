@@ -17,7 +17,7 @@ public final class CanvasModel {
     public record Edge(PortRef from, PortRef to) {}
 
     public enum Kind {
-        SOURCE(new Port("items_out", Type.ITEM, true)),
+        SOURCE(new Port("items_out", Type.ITEM, true), new Port("level_out", Type.NUMBER, true)),
         MACHINE(new Port("items_in", Type.ITEM, false), new Port("items_out", Type.ITEM, true),
                 new Port("enable_in", Type.SIGNAL, false)),
         STORAGE(new Port("items_in", Type.ITEM, false), new Port("level_out", Type.NUMBER, true)),

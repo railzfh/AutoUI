@@ -1,5 +1,6 @@
 package dev.autoui.canvas;
 
+import dev.autoui.logistics.LiveLineNetwork.ControlSource;
 import dev.autoui.logistics.LiveLineNetwork.Route;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -27,7 +28,7 @@ class CanvasLayoutTest {
 
         var loaded = CanvasLayout.read(file);
         var graph = new LiveCanvas(loaded);
-        graph.sync(true, true, true, false, Route.FURNACE);
+        graph.sync(true, true, true, false, Route.FURNACE, ControlSource.NONE);
         var furnace = graph.graph().nodes().stream().filter(n -> n.kind() == FOUNDRY).findFirst().orElseThrow();
         assertEquals(31.5, furnace.x());
         assertEquals(-12, furnace.y());

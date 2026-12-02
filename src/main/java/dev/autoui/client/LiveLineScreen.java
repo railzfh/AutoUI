@@ -4,6 +4,8 @@ import dev.autoui.canvas.Viewport.Point;
 import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.logistics.LiveLineNetwork.Availability;
+import dev.autoui.logistics.LiveLineNetwork.ControlCompare;
+import dev.autoui.logistics.LiveLineNetwork.ControlSource;
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
 import dev.autoui.logistics.LiveLineNetwork.MachineKind;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -166,10 +168,20 @@ final class LiveLineScreen extends Screen {
         }
         if (state != null && state.relay() != null) {
             var relay = state.relay();
-            drawResult(p, t("relay_reading", relay.occupied(), relay.threshold(), relay.powered() ? 15 : 0), top + 149,
+            String slots = relay.hasReading() ? Integer.toString(relay.occupied()) : "--";
+            drawResult(p, t("relay_reading", controlSourceName(relay.source()), slots,
+                    compareSymbol(relay.compare()), relay.threshold(), relay.powered() ? 15 : 0), top + 149,
                     relay.powered() ? c(SIGNAL) : c(MUTED));
         }
         super.render(g, mouseX, mouseY, delta);
+    }
+
+    static String compareSymbol(ControlCompare compare) {
+        return compare == ControlCompare.AT_MOST ? "<=" : ">=";
+    }
+
+    static Component controlSourceName(ControlSource source) {
+        return t("control_source." + (source == null ? ControlSource.NONE : source).name().toLowerCase(Locale.ROOT));
     }
 
     static boolean enrichment(LiveLineNetwork.Snapshot state) {

@@ -62,32 +62,58 @@ public final class StockRelay extends BaseEntityBlock {
 
     @Override
     protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos, Player player, BlockHitResult hit) {
-        if (level instanceof ServerLevel serverLevel && player instanceof ServerPlayer owner
-                && level.getBlockEntity(pos) instanceof Entity relay) {
-            if (!LiveLineService.allowed(owner) || !owner.mayInteract(level, pos)) {
-                message(owner, "permission");
-            } else if (relay.owner != null && !relay.owner.equals(owner.getUUID())) {
-                message(owner, "busy");
-            } else if (relay.owner != null) {
-                LiveLineService.stopRelay(serverLevel, LiveLineData.get(serverLevel).find(owner.getUUID()), owner.getUUID());
-                relay.release();
-                message(owner, "off");
-            } else {
-                var line = LiveLineData.get(serverLevel).find(owner.getUUID());
-                var handler = line == null || line.target == null || !LiveLineService.inRange(pos, line.target.pos())
-                        ? null : LiveLineService.chestHandler(serverLevel, owner, line.target);
-                if (handler == null) message(owner, "bind_first");
-                else {
-                    LiveLineService.stopRelay(serverLevel, line, owner.getUUID());
-                    line.relay = pos.immutable();
-                    relay.owner = owner.getUUID();
-                    relay.target = line.target;
-                    relay.update(handler, line.relayThreshold);
-                    owner.displayClientMessage(Component.translatable("autoui.relay.on", line.relayThreshold), true);
-                }
-            }
+        if (level instanceof ServerLevel serverLevel && player instanceof ServerPlayer owner) {
+            if (!LiveLineService.allowed(owner)) message(owner, "permission");
+            else toggleArmed(serverLevel, owner, pos, LiveLineData.get(serverLevel));
         }
         return InteractionResult.sidedSuccess(level.isClientSide());
+    }
+
+    static boolean toggleArmed(ServerLevel serverLevel, ServerPlayer owner, BlockPos pos, LiveLineData data) {
+        if (!(serverLevel.getBlockEntity(pos) instanceof Entity relay)) return false;
+        if (!owner.mayInteract(serverLevel, pos)) {
+            message(owner, "permission");
+            return false;
+        }
+        if (relay.owner != null && !relay.owner.equals(owner.getUUID())) {
+            message(owner, "busy");
+            return false;
+        }
+        var line = data.find(owner.getUUID());
+        if (relay.owner != null) {
+            LiveLineService.stopRelay(serverLevel, line, owner.getUUID());
+            relay.release();
+            message(owner, "off");
+            return true;
+        }
+        var source = line == null ? LiveLineNetwork.ControlSource.TARGET : line.controlSource;
+        if (source == LiveLineNetwork.ControlSource.NONE) {
+            LiveLineService.stopRelay(serverLevel, line, owner.getUUID());
+            line.relay = pos.immutable();
+            relay.arm(owner.getUUID(), LiveLineNetwork.ControlSource.NONE, null);
+            relay.clearReading();
+            message(owner, "on_unwired");
+            return true;
+        }
+        var endpoint = LiveLineService.controlEndpoint(line, source);
+        var handler = endpoint == null || !LiveLineService.inRange(pos, endpoint.pos())
+                ? null : LiveLineService.chestHandler(serverLevel, owner, endpoint);
+        if (handler == null) {
+            message(owner, source == LiveLineNetwork.ControlSource.SOURCE ? "bind_source_first" : "bind_first");
+            return false;
+        }
+        LiveLineService.stopRelay(serverLevel, line, owner.getUUID());
+        line.relay = pos.immutable();
+        relay.arm(owner.getUUID(), source, endpoint);
+        relay.update(handler, line.relayThreshold, line.controlCompare);
+        String onKey = switch (source) {
+            case SOURCE -> line.controlCompare == LiveLineNetwork.ControlCompare.AT_MOST
+                    ? "autoui.relay.on_source_at_most" : "autoui.relay.on_source_at_least";
+            default -> line.controlCompare == LiveLineNetwork.ControlCompare.AT_MOST
+                    ? "autoui.relay.on_at_most" : "autoui.relay.on";
+        };
+        owner.displayClientMessage(Component.translatable(onKey, line.relayThreshold), true);
+        return true;
     }
 
     @Override
@@ -107,10 +133,11 @@ public final class StockRelay extends BaseEntityBlock {
 
     static final class Entity extends BlockEntity {
         private UUID owner;
-        private LiveLineNetwork.Endpoint target;
+        private LiveLineNetwork.ControlSource monitoredSource;
+        private LiveLineNetwork.Endpoint monitored;
         private boolean powered;
         private boolean initialized;
-        private int occupied;
+        private int occupied = -1;
 
         Entity(BlockPos pos, BlockState state) { super(TYPE.get(), pos, state); }
 
@@ -125,31 +152,74 @@ public final class StockRelay extends BaseEntityBlock {
             var owner = serverLevel.getServer().getPlayerList().getPlayer(relay.owner);
             var line = LiveLineData.get(serverLevel).find(relay.owner);
             if (owner == null || owner.serverLevel() != serverLevel || !LiveLineService.allowed(owner)
-                    || !owner.mayInteract(level, pos) || line == null || !pos.equals(line.relay)
-                    || !Objects.equals(relay.target, line.target)) {
+                    || !owner.mayInteract(level, pos) || line == null || !pos.equals(line.relay)) {
                 relay.release();
                 return;
             }
-            var handler = LiveLineService.chestHandler(serverLevel, owner, relay.target);
-            if (handler == null) {
+            var endpoint = LiveLineService.controlEndpoint(line, line.controlSource);
+            if (!relay.matches(line.controlSource, endpoint)) {
                 line.relay = null;
                 relay.release();
+                return;
+            }
+            if (endpoint == null || !LiveLineService.inRange(pos, endpoint.pos())) {
+                relay.clearReading();
+                return;
+            }
+            var handler = LiveLineService.chestHandler(serverLevel, owner, endpoint);
+            if (handler == null) {
+                relay.clearReading();
             } else {
-                relay.update(handler, line.relayThreshold);
+                relay.update(handler, line.relayThreshold, line.controlCompare);
             }
         }
 
+        void arm(UUID player, LiveLineNetwork.ControlSource source, LiveLineNetwork.Endpoint endpoint) {
+            owner = player;
+            bind(source, endpoint);
+        }
+
+        void bind(LiveLineNetwork.ControlSource source, LiveLineNetwork.Endpoint endpoint) {
+            monitoredSource = source;
+            monitored = endpoint;
+        }
+
+        boolean matches(LiveLineNetwork.ControlSource source, LiveLineNetwork.Endpoint endpoint) {
+            return monitoredSource == source && Objects.equals(monitored, endpoint);
+        }
+
+        static boolean evaluate(int occupied, int threshold, LiveLineNetwork.ControlCompare compare) {
+            if (occupied < 0) return false;
+            return compare == LiveLineNetwork.ControlCompare.AT_MOST ? occupied <= threshold : occupied >= threshold;
+        }
+
         void update(IItemHandler inventory, int threshold) {
-            occupied = 0;
-            for (int slot = 0; slot < inventory.getSlots(); slot++) {
-                if (!inventory.getStackInSlot(slot).isEmpty()) occupied++;
+            update(inventory, threshold, LiveLineNetwork.ControlCompare.AT_LEAST);
+        }
+
+        void update(IItemHandler inventory, int threshold, LiveLineNetwork.ControlCompare compare) {
+            if (inventory == null) {
+                clearReading();
+                return;
             }
-            signal(occupied >= threshold);
+            int slots = 0;
+            for (int slot = 0; slot < inventory.getSlots(); slot++) {
+                if (!inventory.getStackInSlot(slot).isEmpty()) slots++;
+            }
+            occupied = slots;
+            signal(evaluate(occupied, threshold, compare));
+        }
+
+        void clearReading() {
+            occupied = -1;
+            signal(false);
         }
 
         void release() {
             owner = null;
-            target = null;
+            monitoredSource = null;
+            monitored = null;
+            occupied = -1;
             signal(false);
         }
 
@@ -159,8 +229,9 @@ public final class StockRelay extends BaseEntityBlock {
 
         boolean isOwnedBy(UUID player) { return player.equals(owner); }
 
-        LiveLineNetwork.RelayReading reading(UUID player, int threshold) {
-            return isOwnedBy(player) ? new LiveLineNetwork.RelayReading(occupied, threshold, powered) : null;
+        LiveLineNetwork.RelayReading reading(UUID player, int threshold,
+                                             LiveLineNetwork.ControlSource source, LiveLineNetwork.ControlCompare compare) {
+            return isOwnedBy(player) ? new LiveLineNetwork.RelayReading(occupied, threshold, powered, source, compare) : null;
         }
 
         private void signal(boolean high) {

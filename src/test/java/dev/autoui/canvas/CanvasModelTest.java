@@ -15,6 +15,10 @@ class CanvasModelTest {
         var rule = graph.add(RULE, 150, 150);
         assertEquals(CONNECTED, graph.connect(source.port("items_out"), receiver.port("items_in")));
         assertEquals(TYPE_MISMATCH, graph.connect(source.port("items_out"), rule.port("level_in")));
+        assertEquals(TYPE_MISMATCH, graph.connect(source.port("level_out"), receiver.port("items_in")));
+        assertEquals(CONNECTED, graph.connect(source.port("level_out"), rule.port("level_in")));
+        assertEquals(INPUT_OCCUPIED, graph.connect(receiver.port("level_out"), rule.port("level_in")));
+        graph.disconnect(graph.edges().getLast());
         assertEquals(CONNECTED, graph.connect(receiver.port("level_out"), rule.port("level_in")));
         assertEquals(WRONG_DIRECTION, graph.connect(receiver.port("items_in"), source.port("items_out")));
     }

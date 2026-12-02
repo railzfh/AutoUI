@@ -1,7 +1,10 @@
 package dev.autoui.logistics;
 
-import dev.autoui.logistics.LiveLineNetwork.Endpoint;
 import dev.autoui.logistics.LiveLineNetwork.Availability;
+import dev.autoui.logistics.LiveLineNetwork.ControlCompare;
+import dev.autoui.logistics.LiveLineNetwork.ControlEdit;
+import dev.autoui.logistics.LiveLineNetwork.ControlSource;
+import dev.autoui.logistics.LiveLineNetwork.Endpoint;
 import dev.autoui.logistics.LiveLineNetwork.Route;
 import dev.autoui.logistics.LiveLineNetwork.RouteEdit;
 import dev.autoui.logistics.LiveLineNetwork.Status;
@@ -88,6 +91,8 @@ public final class LiveLineGameTests {
         line.route = Route.FURNACE;
         line.relay = helper.absolutePos(MACHINE.east());
         line.relayThreshold = 13;
+        line.controlSource = ControlSource.SOURCE;
+        line.controlCompare = ControlCompare.AT_MOST;
         line.running = true;
         var registries = helper.getLevel().registryAccess();
         var saved = data.save(new CompoundTag(), registries);
@@ -97,6 +102,8 @@ public final class LiveLineGameTests {
         helper.assertValueEqual(restored.machine, line.machine, "furnace binding");
         helper.assertValueEqual(restored.route, Route.FURNACE, "furnace route");
         helper.assertValueEqual(restored.relayThreshold, 13, "relay threshold persists");
+        helper.assertValueEqual(restored.controlSource, ControlSource.SOURCE, "control source persists");
+        helper.assertValueEqual(restored.controlCompare, ControlCompare.AT_MOST, "control compare persists");
         helper.assertTrue(restored.relay == null, "relay stays disarmed when loaded");
         helper.assertTrue(ItemStack.matches(restored.output.pending, line.output.pending), "buffered output survives save and load");
         helper.assertTrue(ItemStack.matches(restored.feed.pending, line.feed.pending), "buffered input survives save and load");
@@ -111,6 +118,16 @@ public final class LiveLineGameTests {
         helper.assertValueEqual(LiveLineData.load(saved, registries).find(owner).relayThreshold, 21, "legacy default");
         entry.putInt("relay_threshold", 100);
         helper.assertValueEqual(LiveLineData.load(saved, registries).find(owner).relayThreshold, 27, "out-of-range clamp");
+        entry.remove("control_source");
+        entry.remove("control_compare");
+        var legacy = LiveLineData.load(saved, registries).find(owner);
+        helper.assertValueEqual(legacy.controlSource, ControlSource.TARGET, "legacy saves default to target control");
+        helper.assertValueEqual(legacy.controlCompare, ControlCompare.AT_LEAST, "legacy saves default to at-least compare");
+        entry.putString("control_source", "UNKNOWN_SOURCE");
+        entry.putString("control_compare", "UNKNOWN_COMPARE");
+        var malformed = LiveLineData.load(saved, registries).find(owner);
+        helper.assertValueEqual(malformed.controlSource, ControlSource.NONE, "unknown control source fails safe to unwired");
+        helper.assertValueEqual(malformed.controlCompare, ControlCompare.AT_LEAST, "unknown compare fails safe to at-least");
         helper.succeed();
     }
 
@@ -368,7 +385,168 @@ public final class LiveLineGameTests {
         helper.assertBlockProperty(hopper, HopperBlock.ENABLED, false);
         relay.release();
         helper.assertBlockProperty(hopper, HopperBlock.ENABLED, true);
+        // AT_MOST mode triggers at or below threshold, including a real empty chest, but never on unknown (-1).
+        relay.update(inventory, 21, ControlCompare.AT_MOST);
+        helper.assertBlockProperty(hopper, HopperBlock.ENABLED, false);
+        relay.update(inventory, 20, ControlCompare.AT_MOST);
+        helper.assertBlockProperty(hopper, HopperBlock.ENABLED, true);
+        stock.clearContent();
+        relay.update(inventory, 1, ControlCompare.AT_MOST);
+        helper.assertBlockProperty(hopper, HopperBlock.ENABLED, false);
+        relay.clearReading();
+        helper.assertBlockProperty(hopper, HopperBlock.ENABLED, true);
         helper.succeed();
+    }
+
+    @GameTest(template = "line_test")
+    public static void controlWiringSwitchesSourcesCompareModesAndStaysIndependentOfTransfer(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var level = helper.getLevel();
+        try {
+            var input = chest(helper, SOURCE);
+            var output = chest(helper, TARGET);
+            helper.setBlock(MACHINE, StockRelay.BLOCK.get());
+            var hopper = MACHINE.east();
+            helper.setBlock(hopper, Blocks.HOPPER);
+            var relayPos = helper.absolutePos(MACHINE);
+            var data = new LiveLineData();
+            var line = data.edit(owner.getUUID());
+            line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+            for (int slot = 0; slot < 3; slot++) input.setItem(slot, new ItemStack(Items.RAW_IRON));
+            for (int slot = 0; slot < 22; slot++) output.setItem(slot, new ItemStack(Items.COBBLESTONE));
+            LiveLineService.start(line);
+
+            helper.assertTrue(StockRelay.toggleArmed(level, owner, relayPos, data), "arms on default target source");
+            var reading = LiveLineService.relayReading(level, line, owner.getUUID());
+            helper.assertValueEqual(reading.source(), ControlSource.TARGET, "default control source");
+            helper.assertValueEqual(reading.compare(), ControlCompare.AT_LEAST, "default compare mode");
+            helper.assertValueEqual(reading.occupied(), 22, "reads output slots");
+            helper.assertTrue(reading.powered(), "22 >= 21 powers relay");
+            helper.assertBlockProperty(hopper, HopperBlock.ENABLED, false);
+
+            // Switch blue control wire to primary input chest without altering running transfer state.
+            helper.assertValueEqual(LiveLineService.changeControlSource(owner, data, line, ControlSource.SOURCE),
+                    ControlEdit.APPLIED, "switch control source to input");
+            helper.assertTrue(line.running, "switching control source never pauses transfer");
+            reading = LiveLineService.relayReading(level, line, owner.getUUID());
+            helper.assertValueEqual(reading.source(), ControlSource.SOURCE, "control switched to source");
+            helper.assertValueEqual(reading.occupied(), 3, "reads primary input chest");
+            helper.assertFalse(reading.powered(), "3 < 21 releases signal");
+            helper.assertBlockProperty(hopper, HopperBlock.ENABLED, true);
+
+            // Switch to AT_MOST (<=) and verify exact boundary at 3 vs 2.
+            helper.assertTrue(LiveLineService.changeControlCompare(owner, data, line, ControlCompare.AT_MOST), "switch to <=");
+            line.relayThreshold = 3;
+            LiveLineService.refreshRelay(level, owner, line);
+            helper.assertTrue(line.running, "changing compare mode never pauses transfer");
+            reading = LiveLineService.relayReading(level, line, owner.getUUID());
+            helper.assertValueEqual(reading.compare(), ControlCompare.AT_MOST, "compare mode updated");
+            helper.assertTrue(reading.powered(), "3 <= 3 powers relay");
+            helper.assertBlockProperty(hopper, HopperBlock.ENABLED, false);
+
+            helper.assertTrue(LiveLineService.adjustRelayThreshold(owner, data, line, -1), "lower threshold to 2");
+            helper.assertTrue(line.running, "adjusting threshold never pauses transfer");
+            reading = LiveLineService.relayReading(level, line, owner.getUUID());
+            helper.assertValueEqual(reading.threshold(), 2, "threshold lowered");
+            helper.assertFalse(reading.powered(), "3 <= 2 releases signal");
+            helper.assertBlockProperty(hopper, HopperBlock.ENABLED, true);
+
+            helper.assertTrue(LiveLineService.adjustRelayThreshold(owner, data, line, 1), "raise threshold back to 3");
+            helper.assertBlockProperty(hopper, HopperBlock.ENABLED, false);
+
+            // Disconnect blue control wire: releases signal, marks reading unknown (-1), keeps relay armed for reconnecting.
+            helper.assertValueEqual(LiveLineService.changeControlSource(owner, data, line, ControlSource.NONE),
+                    ControlEdit.DISCONNECTED, "disconnect control cable");
+            helper.assertTrue(line.running, "disconnecting control cable never pauses transfer");
+            helper.assertTrue(line.relay != null, "relay stays armed when unwired");
+            reading = LiveLineService.relayReading(level, line, owner.getUUID());
+            helper.assertTrue(reading != null, "unwired relay still reports snapshot");
+            helper.assertValueEqual(reading.source(), ControlSource.NONE, "control source is NONE");
+            helper.assertValueEqual(reading.occupied(), -1, "unwired reading is unknown, never 0");
+            helper.assertFalse(reading.powered(), "unwired relay never fires <= falsely");
+            helper.assertBlockProperty(hopper, HopperBlock.ENABLED, true);
+
+            // Pause transfer, reconnect to target, verify transfer stays paused and relay responds immediately.
+            line.stop();
+            line.relayThreshold = 27;
+            helper.assertValueEqual(LiveLineService.changeControlSource(owner, data, line, ControlSource.TARGET),
+                    ControlEdit.APPLIED, "reconnect blue wire to output chest");
+            helper.assertFalse(line.running, "reconnecting control cable never starts paused transfer");
+            reading = LiveLineService.relayReading(level, line, owner.getUUID());
+            helper.assertValueEqual(reading.occupied(), 22, "reads output again");
+            helper.assertTrue(reading.powered(), "22 <= 27 powers relay");
+            helper.assertBlockProperty(hopper, HopperBlock.ENABLED, false);
+
+            // Removing the monitored chest marks reading unknown (-1) and releases signal even in AT_MOST (<= 27) mode.
+            helper.setBlock(TARGET, Blocks.AIR);
+            LiveLineService.refreshRelay(level, owner, line);
+            reading = LiveLineService.relayReading(level, line, owner.getUUID());
+            helper.assertTrue(reading != null, "armed relay reports unknown reading when target breaks");
+            helper.assertValueEqual(reading.occupied(), -1, "missing chest reports unknown reading");
+            helper.assertFalse(reading.powered(), "missing chest must not trigger AT_MOST");
+            helper.assertBlockProperty(hopper, HopperBlock.ENABLED, true);
+
+            // Wiring to a missing chest is rejected cleanly.
+            helper.assertValueEqual(LiveLineService.changeControlSource(owner, data, line, ControlSource.NONE),
+                    ControlEdit.DISCONNECTED, "can always unwire a broken source");
+            helper.assertValueEqual(LiveLineService.changeControlSource(owner, data, line, ControlSource.TARGET),
+                    ControlEdit.NOT_READY, "cannot wire to a missing chest");
+            helper.succeed();
+        } finally {
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void relayArmingRespectsControlSourceAndRebindSafety(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var level = helper.getLevel();
+        try {
+            helper.setBlock(MACHINE, StockRelay.BLOCK.get());
+            var hopper = MACHINE.east();
+            helper.setBlock(hopper, Blocks.HOPPER);
+            var relayPos = helper.absolutePos(MACHINE);
+            var data = new LiveLineData();
+            var line = data.edit(owner.getUUID());
+
+            // Default TARGET source requires a bound output chest.
+            helper.assertFalse(StockRelay.toggleArmed(level, owner, relayPos, data), "cannot arm TARGET without output chest");
+
+            // NONE source allows arming unwired with signal 0 and unknown reading (-1).
+            line.controlSource = ControlSource.NONE;
+            line.controlCompare = ControlCompare.AT_MOST;
+            helper.assertTrue(StockRelay.toggleArmed(level, owner, relayPos, data), "can arm unwired relay");
+            var reading = LiveLineService.relayReading(level, line, owner.getUUID());
+            helper.assertValueEqual(reading.occupied(), -1, "unwired armed relay reports -1");
+            helper.assertFalse(reading.powered(), "unwired armed relay never powers in AT_MOST");
+            helper.assertBlockProperty(hopper, HopperBlock.ENABLED, true);
+            helper.assertTrue(StockRelay.toggleArmed(level, owner, relayPos, data), "second right-click disarms");
+            helper.assertTrue(line.relay == null, "disarmed relay clears line binding");
+
+            // SOURCE mode requires a bound primary input chest and triggers on verified empty (0 slots) in AT_MOST.
+            line.controlSource = ControlSource.SOURCE;
+            helper.assertFalse(StockRelay.toggleArmed(level, owner, relayPos, data), "cannot arm SOURCE without input chest");
+            chest(helper, SOURCE);
+            line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            helper.assertTrue(StockRelay.toggleArmed(level, owner, relayPos, data), "arms on bound primary input chest");
+            reading = LiveLineService.relayReading(level, line, owner.getUUID());
+            helper.assertValueEqual(reading.occupied(), 0, "real empty chest reports 0 slots");
+            helper.assertTrue(reading.powered(), "verified 0 <= 21 triggers AT_MOST");
+            helper.assertBlockProperty(hopper, HopperBlock.ENABLED, false);
+
+            // Rebinding the monitored chest releases and disarms the relay safely.
+            var alternatePos = SOURCE.above();
+            chest(helper, alternatePos);
+            line.source = new Endpoint(helper.absolutePos(alternatePos), Direction.UP);
+            LiveLineService.refreshRelay(level, owner, line);
+            helper.assertTrue(line.relay == null, "rebound monitored chest disarms relay");
+            helper.assertBlockProperty(hopper, HopperBlock.ENABLED, true);
+            helper.succeed();
+        } finally {
+            helper.setBlock(SOURCE.above(), Blocks.AIR);
+            owner.discard();
+        }
     }
 
     @GameTest(template = "line_test", timeoutTicks = 260)

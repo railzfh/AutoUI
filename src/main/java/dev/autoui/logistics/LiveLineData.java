@@ -1,5 +1,8 @@
 package dev.autoui.logistics;
 
+import dev.autoui.logistics.LiveLineNetwork.ControlCompare;
+import dev.autoui.logistics.LiveLineNetwork.ControlEdit;
+import dev.autoui.logistics.LiveLineNetwork.ControlSource;
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
 import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.Devices;
@@ -55,6 +58,8 @@ final class LiveLineData extends SavedData {
         MachineKind machineKind = MachineKind.FURNACE;
         BlockPos relay;
         int relayThreshold = 21;
+        ControlSource controlSource = ControlSource.TARGET;
+        ControlCompare controlCompare = ControlCompare.AT_LEAST;
         final Leg feed = new Leg();
         final Leg output = new Leg();
         MachineState machineState = MachineState.UNKNOWN;
@@ -105,15 +110,15 @@ final class LiveLineData extends SavedData {
         }
 
         Snapshot snapshot() {
-            return snapshot(null, RouteEdit.NONE);
+            return snapshot(null, RouteEdit.NONE, ControlEdit.NONE);
         }
 
-        Snapshot snapshot(RelayReading relayReading, RouteEdit routeEdit) {
+        Snapshot snapshot(RelayReading relayReading, RouteEdit routeEdit, ControlEdit controlEdit) {
             var inactive = new Result(source == null || target == null ? Status.UNBOUND
                     : route == Route.DISCONNECTED ? Status.DISCONNECTED : Status.PAUSED, 0);
             return new Snapshot(source, target, machine, machineState, running, running ? feed.result : inactive,
                     running ? output.result : inactive, pendingCount(), relayReading, devices, route, routeEdit,
-                    new SourceGroupReading(sourceCount(), lastSourceFault, sourceFault), machineKind);
+                    new SourceGroupReading(sourceCount(), lastSourceFault, sourceFault), machineKind, controlEdit);
         }
     }
 
@@ -162,6 +167,21 @@ final class LiveLineData extends SavedData {
             if (lineTag.contains("relay_threshold", Tag.TAG_INT)) {
                 line.relayThreshold = Math.clamp(lineTag.getInt("relay_threshold"), 1, Line.MAX_RELAY_THRESHOLD);
             }
+            if (lineTag.contains("control_source", Tag.TAG_STRING)) {
+                line.controlSource = switch (lineTag.getString("control_source")) {
+                    case "NONE" -> ControlSource.NONE;
+                    case "TARGET" -> ControlSource.TARGET;
+                    case "SOURCE" -> ControlSource.SOURCE;
+                    default -> ControlSource.NONE;
+                };
+            }
+            if (lineTag.contains("control_compare", Tag.TAG_STRING)) {
+                line.controlCompare = switch (lineTag.getString("control_compare")) {
+                    case "AT_LEAST" -> ControlCompare.AT_LEAST;
+                    case "AT_MOST" -> ControlCompare.AT_MOST;
+                    default -> ControlCompare.AT_LEAST;
+                };
+            }
         }
         return data;
     }
@@ -187,6 +207,8 @@ final class LiveLineData extends SavedData {
             if (!line.output.pending.isEmpty()) lineTag.put("pending", line.output.pending.saveOptional(registries));
             if (!line.feed.pending.isEmpty()) lineTag.put("feed_pending", line.feed.pending.saveOptional(registries));
             lineTag.putInt("relay_threshold", line.relayThreshold);
+            lineTag.putString("control_source", line.controlSource.name());
+            lineTag.putString("control_compare", line.controlCompare.name());
             list.add(lineTag);
         });
         tag.put("lines", list);
