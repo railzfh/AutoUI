@@ -6,6 +6,7 @@ import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.Devices;
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
 import dev.autoui.logistics.LiveLineNetwork.MachineState;
+import dev.autoui.logistics.LiveLineNetwork.MachineKind;
 import dev.autoui.logistics.LiveLineNetwork.MemberDetails;
 import dev.autoui.logistics.LiveLineNetwork.MemberEdit;
 import dev.autoui.logistics.LiveLineNetwork.RelayReading;
@@ -17,6 +18,8 @@ import dev.autoui.logistics.LiveLineNetwork.Status;
 import net.minecraft.network.chat.Component;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -30,6 +33,7 @@ import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.FurnaceBlockEntity;
 import net.minecraft.world.level.block.state.properties.ChestType;
+import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -49,6 +53,7 @@ import java.util.UUID;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class LiveLineService {
+    private static final ResourceLocation ENRICHMENT_CHAMBER = ResourceLocation.fromNamespaceAndPath("mekanism", "enrichment_chamber");
     private static final int INTERVAL = 20, ITEMS_PER_CYCLE = 8, PLAYERS_PER_INTERVAL = 8;
     private static final int SOURCE_ATTEMPTS = 4;
     private static final int MAX_RANGE_SQUARED = 128 * 128;
@@ -84,7 +89,9 @@ public final class LiveLineService {
                         && hit.getType() == HitResult.Type.BLOCK) {
                     var endpoint = new Endpoint(hit.getBlockPos().immutable(), hit.getDirection());
                     boolean machine = action == Action.BIND_MACHINE;
-                    if (machine ? furnace(level, player, endpoint.pos()) == null : chestHandler(level, player, endpoint) == null) {
+                    var kind = machine ? machineKind(level, player, endpoint.pos()) : MachineKind.UNKNOWN;
+                    if (machine ? probeMachine(level, player, endpoint.pos(), kind).value() == null
+                            : chestHandler(level, player, endpoint) == null) {
                         feedback(player, machine ? "choose_furnace" : "choose_chest");
                     } else {
                         var source = action == Action.BIND_SOURCE ? endpoint : line == null ? null : line.source;
@@ -109,13 +116,14 @@ public final class LiveLineService {
                             line.target = target;
                             if (machine && line.machine == null && line.route == Route.DIRECT) line.route = Route.FURNACE;
                             line.machine = middle;
+                            if (machine) line.machineKind = kind;
                             line.resetSourceObservations();
                             line.stop();
                             data.setDirty();
                             feedback(player, switch (action) {
                                 case BIND_SOURCE -> "source_bound";
                                 case BIND_TARGET -> "target_bound";
-                                default -> "machine_bound";
+                                default -> kind == MachineKind.ENRICHMENT_CHAMBER ? "enrichment_bound" : "machine_bound";
                             });
                         }
                     }
@@ -136,11 +144,12 @@ public final class LiveLineService {
                 if (line != null && line.machine != null) {
                     if (line.pendingCount() > 0) feedback(player, "pending");
                     else {
+                        var machineKind = line.machineKind;
                         line.machine = null;
                         if (line.route == Route.FURNACE) line.route = Route.DIRECT;
                         line.stop();
                         data.setDirty();
-                        feedback(player, "machine_cleared");
+                        feedback(player, machineKind == MachineKind.ENRICHMENT_CHAMBER ? "enrichment_cleared" : "machine_cleared");
                     }
                 }
             }
@@ -322,19 +331,12 @@ public final class LiveLineService {
             line.feed.result = line.output.result = new Result(Status.UNAVAILABLE, 0);
             return;
         }
-        // The vanilla bottom view also exposes the fuel container slot; only expose result slot 0 of the view.
-        var machineOutput = new SidedInvWrapper(machine, Direction.DOWN);
-        var machineInput = new SidedInvWrapper(machine, Direction.UP);
-        if (SidedInvWrapper.getSlot(machine, 0, Direction.DOWN) != 2
-                || SidedInvWrapper.getSlot(machine, 0, Direction.UP) != 0) {
-            line.feed.result = line.output.result = new Result(Status.UNAVAILABLE, 0);
-            return;
-        }
-        transfer(data, line.output, machineOutput, to, 1, ITEMS_PER_CYCLE / 2, null);
+        transfer(data, line.output, machine.output(), to, 1, ITEMS_PER_CYCLE / 2, null);
         if (line.output.result.status() == Status.BLOCKED || line.output.result.status() == Status.UNAVAILABLE) {
             line.feed.result = new Result(Status.HELD, 0);
         } else {
-            pullFromSources(player, data, line, line.feed, inspected.source(), machineInput, ITEMS_PER_CYCLE / 2, level);
+            pullFromSources(player, data, line, line.feed, inspected.source(), machine.input(), ITEMS_PER_CYCLE / 2,
+                    line.machineKind == MachineKind.FURNACE ? level : null);
         }
     }
 
@@ -412,7 +414,8 @@ public final class LiveLineService {
     }
 
     private record Probe<T>(Availability status, T value) {}
-    private record Inspection(Probe<IItemHandler> source, FurnaceBlockEntity machine, IItemHandler target) {}
+    private record ProcessingPorts(IItemHandler input, IItemHandler output, MachineState state) {}
+    private record Inspection(Probe<IItemHandler> source, ProcessingPorts machine, IItemHandler target) {}
 
     private static Availability access(ServerLevel level, ServerPlayer player, BlockPos pos) {
         if (pos == null) return Availability.UNBOUND;
@@ -421,30 +424,52 @@ public final class LiveLineService {
         return player.mayInteract(level, pos) ? Availability.AVAILABLE : Availability.INACCESSIBLE;
     }
 
-    private static FurnaceBlockEntity furnace(ServerLevel level, ServerPlayer player, BlockPos pos) {
-        return probeFurnace(level, player, pos).value();
+    private static MachineKind machineKind(ServerLevel level, ServerPlayer player, BlockPos pos) {
+        if (access(level, player, pos) != Availability.AVAILABLE) return MachineKind.UNKNOWN;
+        var state = level.getBlockState(pos);
+        if (state.is(Blocks.FURNACE)) return MachineKind.FURNACE;
+        return ENRICHMENT_CHAMBER.equals(BuiltInRegistries.BLOCK.getKey(state.getBlock()))
+                ? MachineKind.ENRICHMENT_CHAMBER : MachineKind.UNKNOWN;
     }
 
-    private static Probe<FurnaceBlockEntity> probeFurnace(ServerLevel level, ServerPlayer player, BlockPos pos) {
+    private static Probe<ProcessingPorts> probeMachine(ServerLevel level, ServerPlayer player, BlockPos pos, MachineKind expected) {
         var status = access(level, player, pos);
         if (status != Availability.AVAILABLE) return new Probe<>(status, null);
-        if (!level.getBlockState(pos).is(Blocks.FURNACE)
-                || !(level.getBlockEntity(pos) instanceof FurnaceBlockEntity furnace)) {
-            return new Probe<>(Availability.MISSING, null);
+        var state = level.getBlockState(pos);
+        if (expected == MachineKind.FURNACE && state.is(Blocks.FURNACE)
+                && level.getBlockEntity(pos) instanceof FurnaceBlockEntity furnace) {
+            // The furnace bottom also exposes the fuel container; transfer reads only result slot 0 of this view.
+            if (!furnace.canOpen(player) || SidedInvWrapper.getSlot(furnace, 0, Direction.DOWN) != 2
+                    || SidedInvWrapper.getSlot(furnace, 0, Direction.UP) != 0) {
+                return new Probe<>(Availability.INACCESSIBLE, null);
+            }
+            return new Probe<>(Availability.AVAILABLE, new ProcessingPorts(new SidedInvWrapper(furnace, Direction.UP),
+                    new SidedInvWrapper(furnace, Direction.DOWN),
+                    state.getValue(AbstractFurnaceBlock.LIT) ? MachineState.LIT : MachineState.IDLE));
         }
-        return furnace.canOpen(player) ? new Probe<>(Availability.AVAILABLE, furnace)
-                : new Probe<>(Availability.INACCESSIBLE, null);
+        if (expected == MachineKind.ENRICHMENT_CHAMBER
+                && ENRICHMENT_CHAMBER.equals(BuiltInRegistries.BLOCK.getKey(state.getBlock()))) {
+            var input = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, Direction.UP);
+            var output = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, Direction.DOWN);
+            if (input == null || output == null || input == output || input.getSlots() != 1 || output.getSlots() != 1) {
+                return new Probe<>(Availability.INACCESSIBLE, null);
+            }
+            var property = state.getBlock().getStateDefinition().getProperty("active");
+            var active = property instanceof BooleanProperty flag
+                    ? state.getValue(flag) ? MachineState.LIT : MachineState.IDLE : MachineState.UNKNOWN;
+            return new Probe<>(Availability.AVAILABLE, new ProcessingPorts(input, output, active));
+        }
+        return new Probe<>(Availability.MISSING, null);
     }
 
     private static Inspection inspect(ServerPlayer player, LiveLineData.Line line) {
         var level = player.serverLevel();
         var source = probeChest(level, player, line.source);
         var target = probeChest(level, player, line.target);
-        var furnace = probeFurnace(level, player, line.machine);
-        var machine = furnace.value();
-        line.devices = new Devices(source.status(), furnace.status(), target.status());
-        line.machineState = machine == null ? MachineState.UNKNOWN
-                : machine.getBlockState().getValue(AbstractFurnaceBlock.LIT) ? MachineState.LIT : MachineState.IDLE;
+        var processing = probeMachine(level, player, line.machine, line.machineKind);
+        var machine = processing.value();
+        line.devices = new Devices(source.status(), processing.status(), target.status());
+        line.machineState = machine == null ? MachineState.UNKNOWN : machine.state();
         return new Inspection(source, machine, target.value());
     }
 
