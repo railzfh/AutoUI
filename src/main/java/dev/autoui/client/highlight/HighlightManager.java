@@ -1,0 +1,83 @@
+package dev.autoui.client.highlight;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Objects;
+import java.util.function.LongSupplier;
+
+/** Holds recent pins for a single client world. Call from the owning thread. */
+public final class HighlightManager {
+    private static final long DEFAULT_DURATION_MS = 15_000;
+    private static final long MAX_DURATION_MS = 60_000;
+    private static final int MAX_TARGETS = 16;
+
+    private record Location(String dimensionId, int x, int y, int z) {}
+
+    private final LongSupplier clock;
+    private final LinkedHashMap<Location, HighlightTarget> targets = new LinkedHashMap<>();
+
+    public HighlightManager() {
+        this(System::currentTimeMillis);
+    }
+
+    public HighlightManager(LongSupplier clock) {
+        this.clock = Objects.requireNonNull(clock, "clock");
+    }
+
+    public void pin(HighlightTarget target) {
+        pin(target, DEFAULT_DURATION_MS);
+    }
+
+    /** Refreshes the location and evicts the least recently pinned location if full. */
+    public void pin(HighlightTarget target, long durationMs) {
+        Objects.requireNonNull(target, "target");
+        long now = clock.getAsLong();
+        pruneExpired(now);
+        long duration = durationMs <= 0 ? DEFAULT_DURATION_MS : Math.min(durationMs, MAX_DURATION_MS);
+        long expiry = now > Long.MAX_VALUE - duration ? Long.MAX_VALUE : now + duration;
+
+        var location = new Location(target.dimensionId(), target.x(), target.y(), target.z());
+        targets.putLast(location, new HighlightTarget(target.dimensionId(), target.x(), target.y(), target.z(),
+                target.kind(), target.label(), expiry));
+        if (targets.size() > MAX_TARGETS) targets.pollFirstEntry();
+    }
+
+    public void clear() {
+        targets.clear();
+    }
+
+    public void clearAt(String dimensionId, int x, int y, int z) {
+        targets.remove(new Location(dimensionId, x, y, z));
+    }
+
+    public void pruneExpired() {
+        if (!targets.isEmpty()) pruneExpired(clock.getAsLong());
+    }
+
+    private void pruneExpired(long now) {
+        targets.values().removeIf(target -> target.expiresAtMs() <= now);
+    }
+
+    /** Returns an immutable snapshot of live pins in the given dimension. */
+    public List<HighlightTarget> activeForDimension(String dimensionId) {
+        pruneExpired();
+        if (targets.isEmpty()) return List.of();
+        return targets.values().stream().filter(target -> target.dimensionId().equals(dimensionId)).toList();
+    }
+
+    /** Removes pins within the inclusive distance from the player's position to the block center. */
+    public void pruneReached(String dimensionId, double playerX, double playerY, double playerZ, double radius) {
+        if (!Double.isFinite(radius) || radius < 0) return;
+        targets.keySet().removeIf(location -> {
+            if (!location.dimensionId().equals(dimensionId)) return false;
+            double dx = location.x() + 0.5 - playerX;
+            double dy = location.y() + 0.5 - playerY;
+            double dz = location.z() + 0.5 - playerZ;
+            return Math.hypot(Math.hypot(dx, dy), dz) <= radius;
+        });
+    }
+
+    boolean isEmpty() {
+        return targets.isEmpty();
+    }
+}
