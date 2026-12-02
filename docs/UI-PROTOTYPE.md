@@ -28,4 +28,12 @@
 
 更新 `zh_cn.json` 时，构建会检查画布字体是否覆盖内置汉字和中文标点。需要更新子集时，使用 Noto CJK `Sans2.004` 中 `Sans/Variable/TTF/Subset/NotoSansSC-VF.ttf` 和 Python `fontTools` 运行 `python tools/subset_cjk_font.py <上游字体路径>`。脚本保留静态 Regular 字重并使用 `AutoUI CJK` 名称。FontTools 仅用于维护字体资源，运行模组不需要 Python。
 
-Alpha.11 用 FontTools 4.69.1 生成了 330 个字形，连续两次构建子集的文件一致。[简体中文实机画布](./screenshots/live-canvas-zh-cn.png)覆盖输入组、经炉路径和状态说明。测试客户端完成存档后在 Windows 原生进程退出阶段报错，旧构建同样复现；故障模块未识别。独立构建与专用服 GameTest 不受该退出问题影响。
+Alpha.11 用 FontTools 4.69.1 生成了 330 个字形，连续两次构建子集的文件一致。[简体中文实机画布](./screenshots/live-canvas-zh-cn.png)覆盖输入组、经炉路径和状态说明。
+
+## Windows 客户端保存后异常退出
+
+2026 年 12 月 2 日 00:37:56（本机时间），Minecraft 日志记录所有维度保存完成，随后 Windows 报告 Microsoft JDK 21 客户端原生访问异常（`0xC0000005`），`runClient` 最终以 `0xC000041D`（`-1073740771`）结束。这次客户端未加载 MCP Test。对照 Zulu JDK 21 下两次同类故障，三份转储中的异常线程栈顶返回地址都落在豆包输入法 `tsf-oime-core.dll` 的同一调用点。其他原生异常码不按同一故障归类。
+
+用测试存档副本、Microsoft JDK 21 和相同 NeoForge 版本对照了四种情况：基础 NeoForge、只装 AutoUI、AutoUI 加 MCP Test，以及 AutoUI 加 MCP Test 并跑完熔炉回归，均正常保存并以退出码 0 结束。基础 NeoForge 试验从带 AutoUI 的存档副本加载，因此测试数据包报告缺少 AutoUI 方块。这些结果不足以证明问题已消失，也不覆盖所有输入法或整合包组合。
+
+如果再次遇到相同退出码，可在下一次启动前临时切换 Windows 输入法为英文键盘，保持 Minecraft 简体中文界面不变，重跑相同操作并检查进程退出码。这个方法用于隔离输入法，尚未验证为稳定修复；不要因为日志显示存档完成就把非零退出改判为通过。
