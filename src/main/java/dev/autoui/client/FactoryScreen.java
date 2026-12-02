@@ -367,7 +367,17 @@ final class FactoryScreen extends Screen {
             p.paragraph(liveLocation(node), x, HEADER + 63, panelW, c(MUTED));
             p.rect(x, HEADER + 84, panelW, 1, c(LINE));
             p.text(tr("inspector.diagnostic"), x, HEADER + 99, nodeColor(node), true);
-            p.paragraph(liveDiagnostic(node), x, HEADER + 119, panelW, c(TEXT));
+            int end = p.paragraph(liveDiagnostic(node), x, HEADER + 119, panelW, c(TEXT));
+            if (snapshot != null && node.kind() == Kind.SOURCE && snapshot.source() != null) {
+                var group = snapshot.group();
+                if (group.lastFault() != null) {
+                    var pos = group.lastFault();
+                    var reason = tr("live.device.short." + id(group.fault()));
+                    end = p.paragraph(tr("live.group_fault", pos.getX(), pos.getY(), pos.getZ(), reason),
+                            x, end + 9, panelW, c(ALERT));
+                }
+                p.paragraph(tr("live.group_hint", AutoUiClient.sourceGroupKey()), x, end + 12, panelW, c(MUTED));
+            }
             return;
         }
         int state = nodeColor(node);
@@ -771,6 +781,9 @@ final class FactoryScreen extends Screen {
     private void hint(Component message) { note = message; noteUntil = System.currentTimeMillis() + 5000; }
     private Component nodeName(Node node) {
         if (live == null) return tr((node.sample() ? "demo." : "kind.") + id(node.kind()));
+        if (node.kind() == Kind.SOURCE && snapshot != null && snapshot.group().members() > 1) {
+            return tr("live.input_group", snapshot.group().members());
+        }
         return tr("live." + switch (node.kind()) {
             case SOURCE -> "input";
             case FOUNDRY -> "machine";
@@ -793,6 +806,7 @@ final class FactoryScreen extends Screen {
         if (live == null) return node.status() == Status.BLOCKED;
         if (node.kind() == Kind.RULE) return false;
         if (node.kind() == Kind.FOUNDRY && snapshot != null && snapshot.route() != Route.FURNACE) return false;
+        if (node.kind() == Kind.SOURCE && snapshot != null && snapshot.group().lastFault() != null) return true;
         if (availability(node).fault()) return true;
         var reason = liveResult(node).status();
         if (node.kind() == Kind.SOURCE) {

@@ -128,8 +128,8 @@ final class LiveLineScreen extends Screen {
         int first = left + 12, last = left + panelWidth - cardWidth - 12;
         var sourceState = state == null ? Availability.UNKNOWN : state.devices().source();
         var targetState = state == null ? Availability.UNKNOWN : state.devices().target();
-        drawCard(g, p, first, cardWidth, Items.CHEST, t("input"), coords(state == null ? null : state.source()), null,
-                sourceState);
+        var inputTitle = state != null && state.group().members() > 1 ? t("input_group", state.group().members()) : t("input");
+        drawCard(g, p, first, cardWidth, Items.CHEST, inputTitle, coords(state == null ? null : state.source()), null, sourceState);
         drawCard(g, p, last, cardWidth, Items.CHEST, t("output"), coords(state == null ? null : state.target()), null,
                 targetState);
         int outputColor = state == null ? c(MUTED) : statusColor(state.status());
