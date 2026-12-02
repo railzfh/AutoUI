@@ -2,6 +2,8 @@ package dev.autoui.logistics;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.function.Predicate;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class ItemTransferTest {
@@ -44,6 +46,21 @@ class ItemTransferTest {
     }
 
     @Test
+    void allInvalidOffersAreRejectedButAValidFullSlotIsBlocked() {
+        var from = new Inventory(64, new Stack("iron", 8), EMPTY);
+        var to = new Inventory(64, new Stack("stone", 64));
+        Predicate<Stack> accepts = stack -> stack.kind().equals("stone");
+        var rejected = ItemTransfer.step(2, from::extract, to::insert, accepts, Stack::count, EMPTY, 8);
+        assertEquals(ItemTransfer.Status.REJECTED, rejected.status());
+        assertEquals(8, from.stacks[0].count());
+        from.stacks[1] = new Stack("stone", 4);
+        var blocked = ItemTransfer.step(2, from::extract, to::insert, accepts, Stack::count, EMPTY, 8);
+        assertEquals(ItemTransfer.Status.BLOCKED, blocked.status());
+        assertEquals(4, from.stacks[1].count());
+        assertEquals(0, blocked.pending().count());
+    }
+
+    @Test
     void aShortWriteRetainsRemainderAndRetriesBeforeExtractingAgain() {
         var from = new Inventory(64, new Stack("iron", 16));
         var to = new Inventory(64, EMPTY);
@@ -60,7 +77,7 @@ class ItemTransferTest {
     }
 
     private static ItemTransfer.Result<Stack> step(Inventory from, Inventory to, Stack pending) {
-        return ItemTransfer.step(from.stacks.length, from::extract, to::insert, Stack::count, pending, 8);
+        return ItemTransfer.step(from.stacks.length, from::extract, to::insert, stack -> true, Stack::count, pending, 8);
     }
 
     private static final class Inventory {

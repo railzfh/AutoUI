@@ -4,9 +4,10 @@ import dev.autoui.client.AutoUiClient.DeviceLocation;
 import dev.autoui.client.highlight.HighlightTarget;
 import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
+import dev.autoui.logistics.LiveLineNetwork.GroupKind;
+import dev.autoui.logistics.LiveLineNetwork.GroupMember;
 import dev.autoui.logistics.LiveLineNetwork.MemberDetails;
 import dev.autoui.logistics.LiveLineNetwork.MemberEdit;
-import dev.autoui.logistics.LiveLineNetwork.SourceMember;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
@@ -20,15 +21,16 @@ import java.util.function.Supplier;
 
 import static dev.autoui.client.UiTheme.Color.*;
 
-final class SourceGroupScreen extends Screen {
+final class GroupMembersScreen extends Screen {
     private static final int ROW_HEIGHT = 24, LOCATE_WIDTH = 58;
     private final Screen parent;
     private final UiTheme theme;
+    private final GroupKind kind;
     private MemberDetails lastSeen;
     private record MemberRow(Button select, Button locate) {}
     private final List<MemberRow> rows = new ArrayList<>();
     private MemberDetails details;
-    private List<SourceMember> filtered = List.of();
+    private List<GroupMember> filtered = List.of();
     private Endpoint selected;
     private boolean faultsOnly;
     private boolean confirming;
@@ -36,12 +38,16 @@ final class SourceGroupScreen extends Screen {
     private Button filter, previous, next, remove;
     private Component feedback;
 
-    SourceGroupScreen(Screen parent, UiTheme theme) {
-        super(t("title"));
+    GroupMembersScreen(Screen parent, UiTheme theme, GroupKind kind) {
+        super(title(kind));
         this.parent = parent;
         this.theme = theme;
-        lastSeen = LiveLineNetwork.memberDetails();
+        this.kind = kind;
+        lastSeen = LiveLineNetwork.memberDetails(kind);
     }
+
+    static Component title(GroupKind kind) { return t(kind == GroupKind.SOURCE ? "title" : "target_title"); }
+    static Component memberLabel(GroupKind kind) { return t(kind == GroupKind.SOURCE ? "member" : "target_member"); }
 
     @Override
     protected void init() {
@@ -76,7 +82,7 @@ final class SourceGroupScreen extends Screen {
         remove = control(t("remove"), b -> removeSelected(), left + 8, footer + 5, 118);
         control(t("back"), b -> onClose(), left + panelWidth - 92, footer + 5, 84);
         updateRows();
-        AutoUiClient.requestMembers(null, null);
+        AutoUiClient.requestMembers(null, null, kind);
     }
 
     @Override
@@ -92,8 +98,8 @@ final class SourceGroupScreen extends Screen {
 
     @Override
     public void tick() {
-        if (++ticks % 20 == 0) AutoUiClient.requestMembers(null, null);
-        var latest = LiveLineNetwork.memberDetails();
+        if (++ticks % 20 == 0) AutoUiClient.requestMembers(null, null, kind);
+        var latest = LiveLineNetwork.memberDetails(kind);
         if (latest != lastSeen) {
             lastSeen = latest;
             if (latest == null || details != null && !Objects.equals(details.lineId(), latest.lineId())) {
@@ -130,7 +136,7 @@ final class SourceGroupScreen extends Screen {
     private int rowY(int row) { return top + 55 + row * ROW_HEIGHT; }
     private int coordinateWidth() { return (panelWidth - LOCATE_WIDTH - 22) / 2; }
 
-    private SourceMember at(int row) {
+    private GroupMember at(int row) {
         int index = page * rowCount + row;
         return index < filtered.size() ? filtered.get(index) : null;
     }
@@ -166,8 +172,9 @@ final class SourceGroupScreen extends Screen {
         var member = at(row);
         var current = LiveLineNetwork.snapshot();
         if (member == null || current == null || !Objects.equals(details.lineId(), current.lineId())) return;
-        var kind = member.availability().fault() ? HighlightTarget.Kind.FAULT : HighlightTarget.Kind.SOURCE;
-        AutoUiClient.locateBlocks(List.of(new DeviceLocation(member.endpoint().pos(), kind, t("member"))));
+        var highlight = member.availability().fault() ? HighlightTarget.Kind.FAULT
+                : kind == GroupKind.SOURCE ? HighlightTarget.Kind.SOURCE : HighlightTarget.Kind.TARGET;
+        AutoUiClient.locateBlocks(List.of(new DeviceLocation(member.endpoint().pos(), highlight, memberLabel(kind))));
     }
 
     private void removeSelected() {
@@ -177,7 +184,7 @@ final class SourceGroupScreen extends Screen {
             confirming = false;
             requestTick = ticks;
             feedback = null;
-            AutoUiClient.requestMembers(selected, details.lineId());
+            AutoUiClient.requestMembers(selected, details.lineId(), kind);
         }
         updateRows();
     }
@@ -191,7 +198,7 @@ final class SourceGroupScreen extends Screen {
         var counter = Component.literal((page + 1) + " / " + pageCount());
         p.text(counter, left + panelWidth - 68 - p.width(counter, false), top + 35, theme.get(MUTED), false);
         if (details == null || filtered.isEmpty()) {
-            p.text(t(details == null ? "loading" : faultsOnly ? "no_faults" : "empty"),
+            p.text(t(details == null ? "loading" : faultsOnly ? "no_faults" : kind == GroupKind.SOURCE ? "empty" : "target_empty"),
                     left + 8, rowY(0) + 5, theme.get(MUTED), false);
         }
         int statusX = left + coordinateWidth() + 16, statusWidth = panelWidth - LOCATE_WIDTH - 16 - (statusX - left);
@@ -201,7 +208,8 @@ final class SourceGroupScreen extends Screen {
             var side = Component.translatable("autoui.live.side." + member.endpoint().side().getName());
             var state = t("state." + member.availability().name().toLowerCase(Locale.ROOT));
             p.textLine(state, statusX, rowY(i) + 1, statusWidth, theme.get(member.availability().fault() ? ALERT : TEXT), true);
-            p.textLine(member.primary() ? t("primary", side) : side, statusX, rowY(i) + 11, statusWidth, theme.get(MUTED), false);
+            p.textLine(member.primary() ? t(kind == GroupKind.SOURCE ? "primary" : "target_primary", side) : side,
+                    statusX, rowY(i) + 11, statusWidth, theme.get(MUTED), false);
         }
         var message = requestTick >= 0 ? t("loading") : feedback != null ? feedback
                 : details != null && details.pending() ? t("edit.pending") : null;

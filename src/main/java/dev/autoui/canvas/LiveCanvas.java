@@ -8,7 +8,7 @@ import dev.autoui.canvas.CanvasModel.Kind;
 import dev.autoui.canvas.CanvasModel.PortRef;
 import static dev.autoui.canvas.CanvasModel.Kind.*;
 
-/** Layout is local; only connected, bound endpoints produce cables. */
+/** Layout is local. Each endpoint group shares one item port; control reads its primary. */
 public final class LiveCanvas {
     private final CanvasModel graph = new CanvasModel();
     private final CanvasLayout layout;

@@ -17,6 +17,7 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.level.block.Block;
@@ -166,17 +167,17 @@ final class LiveLineScreen extends Screen {
         var sourceState = state == null ? Availability.UNKNOWN : state.devices().source();
         var targetState = state == null ? Availability.UNKNOWN : state.devices().target();
         var inputTitle = state != null && state.group().members() > 1 ? t("input_group", state.group().members()) : t("input");
-        drawCard(g, p, first, cardWidth, Items.CHEST, inputTitle, coords(state == null ? null : state.source()), null, sourceState);
-        drawCard(g, p, last, cardWidth, Items.CHEST, t("output"), coords(state == null ? null : state.target()), null,
-                targetState);
+        var outputTitle = state != null && state.targetGroup().members() > 1 ? t("output_group", state.targetGroup().members()) : t("output");
+        drawCard(g, p, first, cardWidth, blockIcon(state == null ? null : state.sourceBlockId(), Items.CHEST),
+                inputTitle, coords(state == null ? null : state.source()), null, sourceState);
+        drawCard(g, p, last, cardWidth, blockIcon(state == null ? null : state.targetBlockId(), Items.CHEST),
+                outputTitle, coords(state == null ? null : state.target()), null, targetState);
         int outputColor = state == null ? c(MUTED) : statusColor(state.status());
         if (hasMachine) {
             int mid = center - cardWidth / 2;
             var pos = state.machine();
-            var blockId = state.binding().blockId();
-            var item = blockId == null ? Items.FURNACE : BuiltInRegistries.BLOCK.getOptional(blockId)
-                    .map(Block::asItem).orElse(Items.FURNACE);
-            drawCard(g, p, mid, cardWidth, item, machineName(state), t("machine_position", pos.getX(), pos.getY(), pos.getZ()),
+            drawCard(g, p, mid, cardWidth, blockIcon(state.binding().blockId(), Items.FURNACE),
+                    machineName(state), t("machine_position", pos.getX(), pos.getY(), pos.getZ()),
                     machineState(state), state.devices().machine());
             if (state.route() == Route.FURNACE) {
                 drawWire(p, first + cardWidth + 2, mid - 2, statusColor(state.feed().status()));
@@ -218,6 +219,11 @@ final class LiveLineScreen extends Screen {
 
     static boolean enrichment(LiveLineNetwork.Snapshot state) {
         return state != null && state.machineKind() == MachineKind.ENRICHMENT_CHAMBER;
+    }
+
+    private static Item blockIcon(ResourceLocation blockId, Item fallback) {
+        return blockId == null ? fallback : BuiltInRegistries.BLOCK.getOptional(blockId)
+                .map(Block::asItem).filter(item -> item != Items.AIR).orElse(fallback);
     }
 
     static Component machineName(LiveLineNetwork.Snapshot state) {

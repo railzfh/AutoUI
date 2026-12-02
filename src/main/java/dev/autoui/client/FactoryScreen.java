@@ -21,6 +21,8 @@ import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.LiveLineNetwork.ControlCompare;
 import dev.autoui.logistics.LiveLineNetwork.ControlEdit;
 import dev.autoui.logistics.LiveLineNetwork.ControlSource;
+import dev.autoui.logistics.LiveLineNetwork.GroupKind;
+import dev.autoui.logistics.LiveLineNetwork.GroupReading;
 import dev.autoui.logistics.LiveLineNetwork.Route;
 import dev.autoui.logistics.LiveLineNetwork.RouteEdit;
 import dev.autoui.logistics.LiveLineNetwork.Action;
@@ -584,21 +586,24 @@ final class FactoryScreen extends Screen {
             int end = p.paragraph(liveDiagnostic(node), x, HEADER + 119, panelW, c(TEXT));
             end = drawRates(p, node.kind(), x, end + 6, panelW);
             end = drawTelemetry(p, node, x, end + 6, panelW, false);
-            if (snapshot != null && node.kind() == Kind.SOURCE && snapshot.source() != null) {
-                var group = snapshot.group();
-                if (group.lastFault() != null && end + 20 < bottom() - 144) {
+            var group = groupReading(node);
+            if (group != null && group.members() > 0) {
+                var kind = groupKind(node);
+                int limit = bottom() - (kind == GroupKind.SOURCE ? 144 : 65);
+                if (group.lastFault() != null && end + 20 < limit) {
                     var pos = group.lastFault();
                     var reason = tr("live.device.short." + id(group.fault()));
                     var message = tr("live.group_fault", pos.getX(), pos.getY(), pos.getZ(), reason);
-                    if (end + 39 < bottom() - 144) {
+                    if (end + 39 < limit) {
                         end = p.paragraph(message, x, end + 9, panelW, c(ALERT));
                     } else {
                         p.textLine(message, x, end + 6, panelW, c(ALERT), false);
                         end += 16;
                     }
                 }
-                if (end + 45 < bottom() - 143) {
-                    p.paragraph(tr("live.group_hint", AutoUiClient.sourceGroupKey()), x, end + 8, panelW, c(MUTED));
+                if (end + 45 < limit) {
+                    p.paragraph(tr(kind == GroupKind.SOURCE ? "live.group_hint" : "live.target_group_hint",
+                            AutoUiClient.groupKey(kind)), x, end + 8, panelW, c(MUTED));
                 }
             }
             if (snapshot != null && node.kind() == Kind.SOURCE) {
@@ -703,11 +708,19 @@ final class FactoryScreen extends Screen {
                     () -> send(Action.FILTER_ADD_HELD_MOD), true));
             controls.add(new InspectorControl(0, bottom() - 62, panelW, tr("live.filter.clear"),
                     () -> send(Action.FILTER_CLEAR), true));
-            var groupFault = groupFaultLocation();
-            boolean members = snapshot.source() != null && AutoUiClient.hasMemberInspector();
+        } else if (node.kind() == Kind.STORAGE && snapshot.target() != null) {
+            controls.add(new InspectorControl(0, bottom() - 63, panelW,
+                    tr("live.distribution.mode", tr("live.distribution." + id(snapshot.distribution()))),
+                    () -> send(Action.CYCLE_TARGET_DISTRIBUTION), true));
+        }
+        var kind = groupKind(node);
+        if (kind != null) {
+            int half = (panelW - 6) / 2;
+            var groupFault = groupFaultLocation(kind);
+            boolean members = snapshot.group(kind).members() > 0 && AutoUiClient.hasMemberInspector();
             if (members) {
                 controls.add(new InspectorControl(0, bottom() - 35, groupFault == null ? panelW : half,
-                        tr("live.members.title"), () -> minecraft.setScreen(new SourceGroupScreen(this, theme)), true));
+                        GroupMembersScreen.title(kind), () -> minecraft.setScreen(new GroupMembersScreen(this, theme, kind)), true));
             }
             if (groupFault != null) {
                 controls.add(new InspectorControl(members ? panelW - half : 0, bottom() - 35, members ? half : panelW,
@@ -1149,8 +1162,10 @@ final class FactoryScreen extends Screen {
             var target = deviceLocation(candidate);
             if (target != null) faults.put(target.pos(), target);
         }
-        var groupFault = groupFaultLocation();
-        if (groupFault != null) faults.putIfAbsent(groupFault.pos(), groupFault);
+        for (var kind : GroupKind.values()) {
+            var groupFault = groupFaultLocation(kind);
+            if (groupFault != null) faults.putIfAbsent(groupFault.pos(), groupFault);
+        }
         if (faults.isEmpty()) hint(tr("notice.no_faults"));
         else locateCurrentLine(List.copyOf(faults.values()));
     }
@@ -1179,9 +1194,22 @@ final class FactoryScreen extends Screen {
         return new DeviceLocation(pos, kind, nodeName(node));
     }
 
-    private DeviceLocation groupFaultLocation() {
-        if (snapshot == null || snapshot.group().lastFault() == null) return null;
-        return new DeviceLocation(snapshot.group().lastFault(), HighlightTarget.Kind.FAULT, tr("live.members.member"));
+    private static GroupKind groupKind(Node node) {
+        return switch (node.kind()) {
+            case SOURCE -> GroupKind.SOURCE;
+            case STORAGE -> GroupKind.TARGET;
+            default -> null;
+        };
+    }
+
+    private GroupReading groupReading(Node node) {
+        var kind = groupKind(node);
+        return snapshot == null || kind == null ? null : snapshot.group(kind);
+    }
+
+    private DeviceLocation groupFaultLocation(GroupKind kind) {
+        if (snapshot == null || snapshot.group(kind).lastFault() == null) return null;
+        return new DeviceLocation(snapshot.group(kind).lastFault(), HighlightTarget.Kind.FAULT, GroupMembersScreen.memberLabel(kind));
     }
 
     private PortRef portAt(double x, double y) {
@@ -1303,8 +1331,9 @@ final class FactoryScreen extends Screen {
             return tr((node.sample() ? "demo." : "kind.") + id(node.kind()));
         }
         if (node.kind() == Kind.FOUNDRY) return LiveLineScreen.machineName(snapshot);
-        if (node.kind() == Kind.SOURCE && snapshot != null && snapshot.group().members() > 1) {
-            return tr("live.input_group", snapshot.group().members());
+        var group = groupReading(node);
+        if (group != null && group.members() > 1) {
+            return tr(node.kind() == Kind.SOURCE ? "live.input_group" : "live.output_group", group.members());
         }
         return tr("live." + switch (node.kind()) {
             case SOURCE -> "input";
@@ -1324,7 +1353,8 @@ final class FactoryScreen extends Screen {
     }
 
     private boolean fault(Node node) {
-        return faultOnNode(node) || node.kind() == Kind.SOURCE && snapshot != null && snapshot.group().lastFault() != null;
+        var group = groupReading(node);
+        return faultOnNode(node) || group != null && group.lastFault() != null;
     }
 
     private boolean faultOnNode(Node node) {
@@ -1340,7 +1370,7 @@ final class FactoryScreen extends Screen {
             return reason == LiveLineNetwork.Status.REJECTED || reason == LiveLineNetwork.Status.EMPTY
                     && snapshot != null && (snapshot.route() != Route.FURNACE || !snapshot.lit());
         }
-        return reason == LiveLineNetwork.Status.BLOCKED;
+        return reason == LiveLineNetwork.Status.BLOCKED || reason == LiveLineNetwork.Status.REJECTED;
     }
 
     private LiveLineNetwork.Availability availability(Node node) {

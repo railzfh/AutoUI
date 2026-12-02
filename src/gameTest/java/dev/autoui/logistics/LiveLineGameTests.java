@@ -1,5 +1,6 @@
 package dev.autoui.logistics;
 
+import com.mojang.logging.LogUtils;
 import dev.autoui.AutoUi;
 import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.Action;
@@ -7,9 +8,12 @@ import dev.autoui.logistics.LiveLineNetwork.ControlCompare;
 import dev.autoui.logistics.LiveLineNetwork.ControlEdit;
 import dev.autoui.logistics.LiveLineNetwork.ControlSource;
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
+import dev.autoui.logistics.LiveLineNetwork.GroupKind;
+import dev.autoui.logistics.LiveLineNetwork.MemberEdit;
 import dev.autoui.logistics.LiveLineNetwork.Route;
 import dev.autoui.logistics.LiveLineNetwork.RouteEdit;
 import dev.autoui.logistics.LiveLineNetwork.Status;
+import dev.autoui.logistics.LiveLineNetwork.TargetDistribution;
 import dev.autoui.logistics.filter.ItemFilter;
 import dev.autoui.logistics.telemetry.LineTelemetry.RateSnapshot;
 import io.netty.buffer.Unpooled;
@@ -25,6 +29,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.Container;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -50,6 +55,7 @@ import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import net.neoforged.neoforge.items.ItemStackHandler;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -247,6 +253,8 @@ public final class LiveLineGameTests {
         helper.assertValueEqual(migrated.source, line.source, "migrated source and side");
         helper.assertValueEqual(migrated.target, line.target, "migrated target and side");
         helper.assertValueEqual(migrated.additionalSources.getFirst(), member, "migrated input group member and side");
+        helper.assertValueEqual(migrated.targetCount(), 1, "old saves keep only the primary output");
+        helper.assertValueEqual(migrated.distribution, TargetDistribution.PRIORITY, "old saves default to priority");
         helper.assertValueEqual(migrated.machineBlockId, ResourceLocation.parse("minecraft:furnace"), "legacy furnace block ID");
         helper.assertValueEqual(migrated.route, Route.FURNACE, "legacy explicit route");
         helper.assertValueEqual(migrated.relayThreshold, 13, "legacy relay threshold");
@@ -677,7 +685,7 @@ public final class LiveLineGameTests {
             var frame = new RegistryFriendlyByteBuf(Unpooled.buffer(), registries);
             try {
                 LiveLineNetwork.Snapshot.CODEC.encode(frame, snapshot);
-                helper.assertValueEqual(LiveLineNetwork.Snapshot.CODEC.decode(frame), snapshot, "v11 snapshot round trips");
+                helper.assertValueEqual(LiveLineNetwork.Snapshot.CODEC.decode(frame), snapshot, "v12 snapshot round trips");
                 helper.assertValueEqual(frame.readableBytes(), 0, "snapshot decoding consumes the entire payload");
                 helper.assertTrue(StockRelay.toggleArmed(level, owner, relayPos, data), "disarm the relay");
                 var disarmed = line.snapshot(tick, LiveLineService.relayReading(level, line, owner.getUUID()),
@@ -699,6 +707,49 @@ public final class LiveLineGameTests {
             helper.succeed();
         } finally {
             DEVICES.remove(machinePos);
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void genericMachineDistinguishesInvalidInputFromAFullValidSlot(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var machine = helper.absolutePos(MACHINE);
+        try {
+            var input = chest(helper, SOURCE);
+            chest(helper, TARGET);
+            helper.setBlock(MACHINE, Blocks.COPPER_BLOCK);
+            var inlet = new ItemStackHandler(1) {
+                @Override
+                public boolean isItemValid(int slot, ItemStack stack) { return stack.is(Items.RAW_IRON); }
+            };
+            DEVICES.put(machine, new DeviceFixture(inlet, new ItemStackHandler(1), null, null));
+            var data = new LiveLineData();
+            var line = data.edit(owner.getUUID());
+            line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+            line.setMachine(machine, ResourceLocation.withDefaultNamespace("copper_block"));
+            line.machineInputSide = Direction.WEST;
+            line.machineOutputSide = Direction.EAST;
+            line.route = Route.FURNACE;
+            LiveLineService.start(line);
+
+            input.setItem(0, new ItemStack(Items.STICK, 8));
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.feed.result.status(), Status.REJECTED, "the machine's empty port rejects invalid input");
+            inlet.setStackInSlot(0, new ItemStack(Items.RAW_IRON, 64));
+            input.setItem(1, new ItemStack(Items.RAW_IRON, 8));
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.feed.result.status(), Status.BLOCKED, "one valid stack is blocked by capacity despite other invalid items");
+            helper.assertValueEqual(input.getItem(0).getCount() + input.getItem(1).getCount(), 16, "neither failed attempt extracts");
+            helper.assertValueEqual(line.pendingCount(), 0, "failed simulation never buffers input");
+            inlet.setStackInSlot(0, ItemStack.EMPTY);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.feed.result.status(), Status.MOVED, "the valid later stack can be delivered");
+            helper.assertValueEqual(inlet.getStackInSlot(0).getCount(), 4, "the furnace feed budget still applies");
+            helper.succeed();
+        } finally {
+            DEVICES.remove(machine);
             owner.discard();
         }
     }
@@ -767,26 +818,26 @@ public final class LiveLineGameTests {
             var retained = line.sourceAt(1);
             var missing = line.sourceAt(6);
             helper.setBlock(SOURCE.above(6), Blocks.AIR);
-            LiveLineService.refreshSourceMembers(owner, line);
-            var rows = line.sourceMemberDetails();
+            LiveLineService.refreshMembers(owner, line, GroupKind.SOURCE);
+            var rows = line.memberDetails(GroupKind.SOURCE);
             helper.assertValueEqual(rows.size(), 7, "all bindings are available immediately");
             helper.assertValueEqual(rows.get(1).availability(), Availability.AVAILABLE, "first checked member");
             helper.assertValueEqual(rows.get(6).availability(), Availability.UNKNOWN, "unprobed member remains unknown");
-            LiveLineService.refreshSourceMembers(owner, line);
-            helper.assertValueEqual(line.sourceMemberDetails().get(6).availability(), Availability.MISSING, "next page of checks finds missing block");
+            LiveLineService.refreshMembers(owner, line, GroupKind.SOURCE);
+            helper.assertValueEqual(line.memberDetails(GroupKind.SOURCE).get(6).availability(), Availability.MISSING, "next page of checks finds missing block");
             helper.assertFalse(line.running, "inspecting a paused line never starts transport");
             helper.assertValueEqual(((ChestBlockEntity) helper.getBlockEntity(SOURCE.above())).getItem(0).getCount(),
                     4, "inspection does not extract inventory");
-            helper.assertValueEqual(LiveLineService.removeSourceMember(data, line, line.source),
+            helper.assertValueEqual(LiveLineService.removeMember(data, line, line.source, GroupKind.SOURCE),
                     LiveLineNetwork.MemberEdit.NOT_MEMBER, "the primary cannot be removed here");
-            helper.assertValueEqual(LiveLineService.removeSourceMember(data, line, new Endpoint(missing.pos(), Direction.DOWN)),
+            helper.assertValueEqual(LiveLineService.removeMember(data, line, new Endpoint(missing.pos(), Direction.DOWN), GroupKind.SOURCE),
                     LiveLineNetwork.MemberEdit.NOT_MEMBER, "a stale face cannot remove a binding");
             line.output.pending = new ItemStack(Items.STICK);
-            helper.assertValueEqual(LiveLineService.removeSourceMember(data, line, missing),
+            helper.assertValueEqual(LiveLineService.removeMember(data, line, missing, GroupKind.SOURCE),
                     LiveLineNetwork.MemberEdit.PENDING, "buffered items prevent removal");
             line.output.pending = ItemStack.EMPTY;
             LiveLineService.start(line);
-            helper.assertValueEqual(LiveLineService.removeSourceMember(data, line, missing),
+            helper.assertValueEqual(LiveLineService.removeMember(data, line, missing, GroupKind.SOURCE),
                     LiveLineNetwork.MemberEdit.REMOVED, "missing block need not be reachable to unbind");
             helper.assertFalse(line.running, "accepted removal pauses transport");
             var registries = helper.getLevel().registryAccess();
@@ -888,6 +939,378 @@ public final class LiveLineGameTests {
             created.forEach(relative -> helper.setBlock(relative, Blocks.AIR));
             owner.discard();
         }
+    }
+
+    @GameTest(template = "line_test")
+    public static void priorityOutputsSpillPastFullAndMissingMembers(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        try {
+            helper.setBlock(SOURCE, Blocks.BARREL);
+            BarrelBlockEntity input = helper.getBlockEntity(SOURCE);
+            var primary = chest(helper, TARGET);
+            var secondary = chest(helper, TARGET.above());
+            var alternate = chest(helper, TARGET.above(2));
+            var data = new LiveLineData();
+            var line = data.edit(owner.getUUID());
+            line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+            var second = new Endpoint(helper.absolutePos(TARGET.above()), Direction.UP);
+            var third = new Endpoint(helper.absolutePos(TARGET.above(2)), Direction.UP);
+            helper.assertValueEqual(LiveLineService.toggleTargetMember(owner, data, line, second), "target_group_added",
+                    "bind the first overflow member");
+            helper.assertValueEqual(LiveLineService.toggleTargetMember(owner, data, line, third), "target_group_added",
+                    "bind the second overflow member");
+            input.setItem(0, new ItemStack(Items.IRON_INGOT, 40));
+            LiveLineService.start(line);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(primary.getItem(0).getCount(), 8, "priority starts at the primary");
+            helper.assertTrue(secondary.isEmpty() && alternate.isEmpty(), "a later member waits for overflow");
+            fill(primary);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(secondary.getItem(0).getCount(), 8, "priority spills to the first available member");
+            helper.assertTrue(alternate.isEmpty(), "the last member remains unused");
+            helper.setBlock(TARGET.above(), Blocks.AIR);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(alternate.getItem(0).getCount(), 8, "a broken member does not prevent delivery");
+            LiveLineService.inspect(owner, line);
+            var snapshot = line.snapshot(helper.getLevel().getGameTime());
+            helper.assertValueEqual(snapshot.targetGroup().lastFault(), second.pos(), "fault identifies the skipped device");
+            helper.assertValueEqual(snapshot.targetGroup().fault(), Availability.MISSING, "fault reason comes from the probe");
+            helper.assertValueEqual(snapshot.sourceBlockId(), ResourceLocation.withDefaultNamespace("barrel"), "actual input icon ID");
+            helper.assertValueEqual(snapshot.targetBlockId(), ResourceLocation.withDefaultNamespace("chest"), "actual primary output icon ID");
+            var frame = new RegistryFriendlyByteBuf(Unpooled.buffer(), helper.getLevel().registryAccess());
+            try {
+                LiveLineNetwork.Snapshot.CODEC.encode(frame, snapshot);
+                helper.assertValueEqual(LiveLineNetwork.Snapshot.CODEC.decode(frame), snapshot, "target group and icon IDs survive the wire");
+                helper.assertValueEqual(frame.readableBytes(), 0, "v12 snapshot consumed");
+                var details = new LiveLineNetwork.MemberDetails(line.memberDetails(GroupKind.TARGET), false,
+                        MemberEdit.NONE, line.id, GroupKind.TARGET);
+                frame.clear();
+                LiveLineNetwork.MemberDetails.CODEC.encode(frame, details);
+                helper.assertValueEqual(LiveLineNetwork.MemberDetails.CODEC.decode(frame), details, "target members keep their group and sides");
+                helper.assertValueEqual(frame.readableBytes(), 0, "v12 member details consumed");
+                var request = new LiveLineNetwork.MemberRequest(second, line.id, GroupKind.TARGET);
+                frame.clear();
+                LiveLineNetwork.MemberRequest.CODEC.encode(frame, request);
+                helper.assertValueEqual(LiveLineNetwork.MemberRequest.CODEC.decode(frame), request, "target removal is scoped to the requested group and line");
+                helper.assertValueEqual(frame.readableBytes(), 0, "v12 member request consumed");
+            } finally {
+                frame.release();
+            }
+            fill(alternate);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.output.result.status(), Status.BLOCKED, "both remaining destinations are full");
+            helper.assertValueEqual(input.getItem(0).getCount(), 16, "blocked transfer leaves stock intact");
+            primary.setItem(0, ItemStack.EMPTY);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(primary.getItem(0).getCount(), 8, "priority returns to the primary when it frees up");
+            primary.clearContent();
+            helper.setBlock(TARGET, Blocks.AIR);
+            LiveLineService.inspect(owner, line);
+            helper.assertTrue(line.snapshot(helper.getLevel().getGameTime()).targetBlockId() == null,
+                    "unavailable primary output has no icon ID");
+            alternate.setItem(0, ItemStack.EMPTY);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(alternate.countItem(Items.IRON_INGOT), 8, "a missing primary does not prevent delivery");
+            helper.succeed();
+        } finally {
+            helper.setBlock(TARGET.above(), Blocks.AIR);
+            helper.setBlock(TARGET.above(2), Blocks.AIR);
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void priorityChecksLateSlotsBeforeSpilling(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var target = helper.absolutePos(TARGET);
+        try {
+            var input = chest(helper, SOURCE);
+            input.setItem(0, new ItemStack(Items.IRON_INGOT, 16));
+            helper.setBlock(TARGET, Blocks.COPPER_BLOCK);
+            var inventory = new ItemStackHandler(128);
+            for (int slot = 0; slot < 64; slot++) inventory.setStackInSlot(slot, new ItemStack(Items.COBBLESTONE, 64));
+            UNSIDED_INVENTORIES.put(target, inventory);
+            var secondary = chest(helper, TARGET.above());
+            var data = new LiveLineData();
+            var line = data.edit(owner.getUUID());
+            line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            line.target = new Endpoint(target, Direction.UP);
+            LiveLineService.toggleTargetMember(owner, data, line, new Endpoint(helper.absolutePos(TARGET.above()), Direction.UP));
+            LiveLineService.start(line);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.output.result.status(), Status.SEARCHING, "an unsearched slot is not proof that the primary is full");
+            helper.assertTrue(secondary.isEmpty(), "priority does not spill during a partial search");
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(inventory.getStackInSlot(64).getCount(), 8, "the next window in the primary takes the delivery");
+            helper.assertTrue(secondary.isEmpty(), "priority is retained across slot windows");
+            helper.succeed();
+        } finally {
+            UNSIDED_INVENTORIES.remove(target);
+            helper.setBlock(TARGET.above(), Blocks.AIR);
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void pendingOutputCanReachTheNextMemberWithoutAnotherExtraction(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var target = helper.absolutePos(TARGET);
+        try {
+            var input = chest(helper, SOURCE);
+            input.setItem(0, new ItemStack(Items.IRON_INGOT, 16));
+            helper.setBlock(TARGET, Blocks.COPPER_BLOCK);
+            var inventory = new ItemStackHandler(1) {
+                @Override
+                public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+                    if (simulate) return super.insertItem(slot, stack, true);
+                    int room = Math.min(stack.getCount(), Math.max(0, 3 - getStackInSlot(slot).getCount()));
+                    return room == 0 ? stack : stack.copyWithCount(stack.getCount() - room
+                            + super.insertItem(slot, stack.copyWithCount(room), false).getCount());
+                }
+            };
+            UNSIDED_INVENTORIES.put(target, inventory);
+            var secondary = chest(helper, TARGET.above());
+            var data = new LiveLineData();
+            var line = data.edit(owner.getUUID());
+            line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            line.target = new Endpoint(target, Direction.UP);
+            LiveLineService.toggleTargetMember(owner, data, line, new Endpoint(helper.absolutePos(TARGET.above()), Direction.UP));
+            LiveLineService.start(line);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.pendingCount(), 5, "three items arrived, five are waiting after the short write");
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.pendingCount(), 0, "the fallback takes the buffered remainder");
+            helper.assertValueEqual(secondary.countItem(Items.IRON_INGOT), 5, "only pending items reached the fallback");
+            helper.assertValueEqual(input.countItem(Items.IRON_INGOT), 8, "the fallback never re-extracts");
+            helper.succeed();
+        } finally {
+            UNSIDED_INVENTORIES.remove(target);
+            helper.setBlock(TARGET.above(), Blocks.AIR);
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void targetGroupBoundsItsSweepAndProtectsBindings(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var level = helper.getLevel();
+        var created = new ArrayList<BlockPos>();
+        try {
+            var input = chest(helper, SOURCE);
+            input.setItem(0, new ItemStack(Items.IRON_INGOT, 16));
+            var data = new LiveLineData();
+            var line = data.edit(owner.getUUID());
+            line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+            ItemStackHandler last = null;
+            for (int i = 0; i <= 64; i++) {
+                var relative = TARGET.above(i);
+                created.add(relative);
+                helper.setBlock(relative, Blocks.COPPER_BLOCK);
+                var member = new Endpoint(helper.absolutePos(relative), Direction.UP);
+                var inventory = new ItemStackHandler(1);
+                if (i < 63) inventory.setStackInSlot(0, new ItemStack(Items.COBBLESTONE, 64));
+                UNSIDED_INVENTORIES.put(member.pos(), inventory);
+                if (i == 0) continue;
+                helper.assertValueEqual(LiveLineService.toggleTargetMember(owner, data, line, member),
+                        i == 64 ? "target_group_full" : "target_group_added", "target member " + (i + 1));
+                if (i == 63) last = inventory;
+            }
+            helper.assertValueEqual(line.targetCount(), 64, "the primary target occupies a slot");
+            LiveLineService.refreshMembers(owner, line, GroupKind.TARGET);
+            var rows = line.memberDetails(GroupKind.TARGET);
+            helper.assertValueEqual(rows.get(3).availability(), Availability.AVAILABLE, "last inspected member in the first batch");
+            helper.assertValueEqual(rows.get(4).availability(), Availability.UNKNOWN, "fifth member still unchecked");
+            LiveLineService.start(line);
+            for (int cycle = 0; cycle < 15; cycle++) {
+                LiveLineService.runCycle(owner, data, line);
+                helper.assertValueEqual(line.output.result.status(), Status.SEARCHING, "there are still unsearched outputs");
+                helper.assertTrue(last.getStackInSlot(0).isEmpty(), "the last target was not probed early");
+            }
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(last.getStackInSlot(0).getCount(), 8, "the last output receives one cycle's budget");
+            var missing = line.targetAt(1);
+            helper.setBlock(TARGET.above(), Blocks.AIR);
+            helper.assertValueEqual(LiveLineService.removeMember(data, line, line.target, GroupKind.TARGET),
+                    MemberEdit.NOT_MEMBER, "the inspector cannot remove the primary");
+            helper.assertValueEqual(LiveLineService.removeMember(data, line, new Endpoint(missing.pos(), Direction.DOWN), GroupKind.TARGET),
+                    MemberEdit.NOT_MEMBER, "a stale face does not remove a binding");
+            line.output.pending = new ItemStack(Items.IRON_INGOT, 2);
+            helper.assertValueEqual(LiveLineService.removeMember(data, line, missing, GroupKind.TARGET),
+                    MemberEdit.PENDING, "pending items protect membership");
+            helper.assertValueEqual(LiveLineService.toggleTargetMember(owner, data, line, missing),
+                    "pending", "the shortcut cannot remove a member while items are buffered");
+            LiveLineService.cycleTargetDistribution(data, line);
+            helper.assertTrue(line.running && line.pendingCount() == 2, "changing the mode keeps the run state and buffered stacks");
+            var roundTrip = LiveLineData.load(data.save(new CompoundTag(), level.registryAccess()), level.registryAccess())
+                    .find(owner.getUUID());
+            helper.assertValueEqual(roundTrip.distribution, TargetDistribution.ROUND_ROBIN, "mode persists");
+            helper.assertValueEqual(roundTrip.additionalTargets, line.additionalTargets, "saved target faces and order persist");
+            helper.assertValueEqual(roundTrip.pendingCount(), 2, "saved target group retains pending stacks");
+            helper.assertFalse(roundTrip.running, "lines stay paused after load");
+            line.output.pending = ItemStack.EMPTY;
+            helper.assertValueEqual(LiveLineService.removeMember(data, line, missing, GroupKind.TARGET),
+                    MemberEdit.REMOVED, "a broken device can be unbound");
+            helper.assertFalse(line.running, "member edit pauses the line");
+            var saved = data.save(new CompoundTag(), level.registryAccess());
+            var tag = savedLine(saved);
+            var entries = tag.getList("additional_targets", Tag.TAG_COMPOUND);
+            entries.add(legacyEndpoint(line.source));
+            entries.add(legacyEndpoint(line.targetAt(1)));
+            entries.add(legacyEndpoint(new Endpoint(line.target.pos().above(129), Direction.UP)));
+            entries.add(legacyEndpoint(new Endpoint(helper.absolutePos(TARGET.above(64)), Direction.UP)));
+            tag.putString("target_distribution", "future_mode");
+            var sanitized = LiveLineData.load(saved, level.registryAccess()).find(owner.getUUID());
+            helper.assertValueEqual(sanitized.targetCount(), 64, "reject overlaps and out-of-range entries without truncating valid entries");
+            helper.assertFalse(sanitized.additionalTargets.contains(missing), "removed binding remains absent");
+            helper.assertValueEqual(sanitized.distribution, TargetDistribution.PRIORITY, "unknown modes fall back to priority");
+            tag.remove("additional_targets");
+            tag.remove("target_distribution");
+            var upgraded = LiveLineData.load(saved, level.registryAccess()).find(owner.getUUID());
+            helper.assertValueEqual(upgraded.targetCount(), 1, "pre-v12 multi-line save retains only its primary");
+            helper.assertValueEqual(upgraded.distribution, TargetDistribution.PRIORITY, "pre-v12 mode defaults to priority");
+            helper.succeed();
+        } finally {
+            for (var relative : created) {
+                UNSIDED_INVENTORIES.remove(helper.absolutePos(relative));
+                helper.setBlock(relative, Blocks.AIR);
+            }
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void pairedGroupsFindCompatibleMembersAndRejectOverlappingBindings(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var alternate = TARGET.above(4);
+        var lastPos = helper.absolutePos(alternate);
+        try {
+            var main = chest(helper, SOURCE);
+            var second = chest(helper, SOURCE.above());
+            var data = new LiveLineData();
+            var line = data.edit(owner.getUUID());
+            line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+            var member = new Endpoint(helper.absolutePos(SOURCE.above()), Direction.UP);
+            helper.assertValueEqual(LiveLineService.toggleSourceMember(owner, data, line, member), "group_added", "add a second source");
+            helper.assertValueEqual(LiveLineService.toggleTargetMember(owner, data, line, member), "group_overlap",
+                    "an input member cannot also be an output");
+            helper.assertValueEqual(LiveLineService.toggleTargetMember(owner, data, line,
+                    new Endpoint(line.target.pos().above(129), Direction.UP)), "too_far", "reject remote target");
+            for (int i = 0; i < 4; i++) {
+                fill(chest(helper, TARGET.above(i)));
+                if (i > 0) helper.assertValueEqual(LiveLineService.toggleTargetMember(owner, data, line,
+                        new Endpoint(helper.absolutePos(TARGET.above(i)), Direction.UP)), "target_group_added", "add full target");
+            }
+            helper.setBlock(alternate, Blocks.COPPER_BLOCK);
+            var selective = new ItemStackHandler(1) {
+                @Override
+                public boolean isItemValid(int slot, ItemStack stack) { return stack.is(Items.GOLD_INGOT); }
+            };
+            UNSIDED_INVENTORIES.put(lastPos, selective);
+            var last = new Endpoint(lastPos, Direction.UP);
+            helper.assertValueEqual(LiveLineService.toggleTargetMember(owner, data, line, last), "target_group_added", "add selective target");
+            helper.assertValueEqual(LiveLineService.toggleSourceMember(owner, data, line, last), "group_overlap",
+                    "an output member cannot also be an input");
+            main.setItem(0, new ItemStack(Items.IRON_INGOT, 8));
+            second.setItem(0, new ItemStack(Items.GOLD_INGOT, 8));
+            LiveLineService.start(line);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.output.result.status(), Status.SEARCHING, "early full outputs do not prove the group is blocked");
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(selective.getStackInSlot(0).getCount(), 8, "the later output finds the compatible source");
+            helper.assertTrue(second.isEmpty(), "only the compatible source was extracted");
+            helper.assertValueEqual(main.getItem(0).getCount(), 8, "incompatible input stays in place");
+            helper.succeed();
+        } finally {
+            for (int i = 1; i <= 4; i++) helper.setBlock(TARGET.above(i), Blocks.AIR);
+            helper.setBlock(SOURCE.above(), Blocks.AIR);
+            UNSIDED_INVENTORIES.remove(lastPos);
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void eightLinesWithSixtyFourTargetsGiveEveryOpenMemberATurn(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var data = LiveLineData.get(helper.getLevel());
+        var owned = data.editLines(owner.getUUID());
+        var created = new ArrayList<BlockPos>();
+        var sources = new ArrayList<BarrelBlockEntity>();
+        var targets = new ArrayList<List<BarrelBlockEntity>>();
+        try {
+            for (int lane = 0; lane < 8; lane++) {
+                if (lane > 0) helper.assertTrue(owned.create(), "create line " + (lane + 1));
+                var line = owned.active();
+                var base = new BlockPos(1 + 2 * (lane % 4), 1, 1 + lane / 4);
+                var input = barrel(helper, base, created);
+                sources.add(input);
+                for (int slot = 0; slot < 6; slot++) input.setItem(slot, new ItemStack(Items.IRON_INGOT, 64));
+                line.source = new Endpoint(helper.absolutePos(base), Direction.UP);
+                var outputs = new ArrayList<BarrelBlockEntity>();
+                targets.add(outputs);
+                for (int index = 0; index < 64; index++) {
+                    var relative = base.above(index + 1);
+                    var output = barrel(helper, relative, created);
+                    outputs.add(output);
+                    if (index % 2 != 0) fill(output);
+                    var endpoint = new Endpoint(helper.absolutePos(relative), Direction.UP);
+                    if (index == 0) line.target = endpoint;
+                    else line.additionalTargets.add(endpoint);
+                }
+                LiveLineService.cycleTargetDistribution(data, line);
+                helper.assertFalse(line.running, "policy edit must not start a paused line");
+                LiveLineService.start(line);
+            }
+            var players = List.of(owner);
+            long totalNanos = 0, maxNanos = 0;
+            for (int round = 0; round < 40; round++) {
+                long start = System.nanoTime();
+                LiveLineService.runScheduledLines(players);
+                long elapsed = System.nanoTime() - start;
+                totalNanos += elapsed;
+                maxNanos = Math.max(maxNanos, elapsed);
+                for (var line : owned.all()) {
+                    helper.assertValueEqual(line.output.result.moved(), 8, "each scheduled line moves up to eight items");
+                }
+            }
+            int delivered = 0;
+            for (int lane = 0; lane < 8; lane++) {
+                int moved = 0;
+                for (int index = 0; index < 64; index++) {
+                    var output = targets.get(lane).get(index);
+                    int count = output.countItem(Items.IRON_INGOT);
+                    int expected = index % 2 != 0 ? 0 : index < 16 ? 16 : 8;
+                    helper.assertValueEqual(count, expected, "round robin turns at output " + index);
+                    moved += count;
+                }
+                helper.assertValueEqual(moved, 320, "forty cycles serve each line");
+                helper.assertValueEqual(moved + sources.get(lane).countItem(Items.IRON_INGOT), 384, "items conserved on line " + lane);
+                delivered += moved;
+            }
+            LogUtils.getLogger().info("Alpha.18 baseline: 8 lines x 64 targets, 40 cycles, {} items, avg {} ms/cycle, max {} ms",
+                    delivered, totalNanos / 40_000_000.0, maxNanos / 1_000_000.0);
+            helper.succeed();
+        } finally {
+            for (var line : owned.all()) line.stop();
+            sources.forEach(Container::clearContent);
+            targets.forEach(group -> group.forEach(Container::clearContent));
+            created.forEach(relative -> helper.setBlock(relative, Blocks.AIR));
+            owner.discard();
+        }
+    }
+
+    private static void fill(Container container) {
+        for (int slot = 0; slot < container.getContainerSize(); slot++) {
+            container.setItem(slot, new ItemStack(Items.COBBLESTONE, 64));
+        }
+    }
+
+    private static BarrelBlockEntity barrel(GameTestHelper helper, BlockPos relative, List<BlockPos> created) {
+        helper.setBlock(relative, Blocks.BARREL);
+        created.add(relative);
+        return helper.getBlockEntity(relative);
     }
 
     @GameTest(template = "line_test")

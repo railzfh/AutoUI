@@ -6,6 +6,9 @@ import dev.autoui.logistics.LiveLineNetwork.ControlSource;
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
 import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.Devices;
+import dev.autoui.logistics.LiveLineNetwork.GroupKind;
+import dev.autoui.logistics.LiveLineNetwork.GroupMember;
+import dev.autoui.logistics.LiveLineNetwork.GroupReading;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection;
 import dev.autoui.logistics.LiveLineNetwork.MachineBinding;
 import dev.autoui.logistics.LiveLineNetwork.MachineState;
@@ -16,8 +19,7 @@ import dev.autoui.logistics.LiveLineNetwork.Route;
 import dev.autoui.logistics.LiveLineNetwork.RouteEdit;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.LiveLineNetwork.Status;
-import dev.autoui.logistics.LiveLineNetwork.SourceGroupReading;
-import dev.autoui.logistics.LiveLineNetwork.SourceMember;
+import dev.autoui.logistics.LiveLineNetwork.TargetDistribution;
 import dev.autoui.logistics.LiveLineNetwork.Telemetry;
 import dev.autoui.logistics.filter.ItemFilter;
 import dev.autoui.logistics.telemetry.LineTelemetry;
@@ -115,6 +117,7 @@ final class LiveLineData extends SavedData {
     static final class Line {
         static final int LEGACY_RELAY_LIMIT = 27;
         static final int MAX_SOURCES = 64;
+        static final int MAX_TARGETS = 64;
         final String id;
         final String name;
         Endpoint source;
@@ -125,6 +128,14 @@ final class LiveLineData extends SavedData {
         BlockPos lastSourceFault;
         Availability sourceFault = Availability.UNKNOWN;
         Endpoint target;
+        final ArrayList<Endpoint> additionalTargets = new ArrayList<>();
+        int nextTarget;
+        int nextTargetCheck;
+        final Map<BlockPos, Availability> targetAvailability = new HashMap<>();
+        BlockPos lastTargetFault;
+        Availability targetFault = Availability.UNKNOWN;
+        TargetDistribution distribution = TargetDistribution.PRIORITY;
+        ResourceLocation sourceBlockId, targetBlockId;
         BlockPos machine;
         MachineKind machineKind = MachineKind.UNKNOWN;
         ResourceLocation machineBlockId;
@@ -176,12 +187,21 @@ final class LiveLineData extends SavedData {
 
         int sourceCount() { return source == null ? 0 : additionalSources.size() + 1; }
         Endpoint sourceAt(int index) { return index == 0 ? source : additionalSources.get(index - 1); }
+        int targetCount() { return target == null ? 0 : additionalTargets.size() + 1; }
+        Endpoint targetAt(int index) { return index == 0 ? target : additionalTargets.get(index - 1); }
 
-        List<SourceMember> sourceMemberDetails() {
-            var result = new ArrayList<SourceMember>(sourceCount());
-            for (int i = 0; i < sourceCount(); i++) {
-                var endpoint = sourceAt(i);
-                result.add(new SourceMember(endpoint, sourceAvailability.getOrDefault(endpoint.pos(), Availability.UNKNOWN), i == 0));
+        Endpoint primary(GroupKind kind) { return kind == GroupKind.SOURCE ? source : target; }
+        List<Endpoint> additionalMembers(GroupKind kind) { return kind == GroupKind.SOURCE ? additionalSources : additionalTargets; }
+        int memberCount(GroupKind kind) { return kind == GroupKind.SOURCE ? sourceCount() : targetCount(); }
+        Endpoint memberAt(GroupKind kind, int index) { return kind == GroupKind.SOURCE ? sourceAt(index) : targetAt(index); }
+
+        List<GroupMember> memberDetails(GroupKind kind) {
+            int count = memberCount(kind);
+            var availability = kind == GroupKind.SOURCE ? sourceAvailability : targetAvailability;
+            var result = new ArrayList<GroupMember>(count);
+            for (int i = 0; i < count; i++) {
+                var endpoint = memberAt(kind, i);
+                result.add(new GroupMember(endpoint, availability.getOrDefault(endpoint.pos(), Availability.UNKNOWN), i == 0));
             }
             return result;
         }
@@ -192,7 +212,13 @@ final class LiveLineData extends SavedData {
             sourceAvailability.clear();
             lastSourceFault = null;
             sourceFault = Availability.UNKNOWN;
-            resetTransferHistory();
+        }
+
+        void resetTargetObservations() {
+            nextTarget = nextTargetCheck = 0;
+            targetAvailability.clear();
+            lastTargetFault = null;
+            targetFault = Availability.UNKNOWN;
         }
 
         void resetTransferHistory() {
@@ -216,6 +242,17 @@ final class LiveLineData extends SavedData {
             }
         }
 
+        void observeTarget(BlockPos pos, Availability availability) {
+            targetAvailability.put(pos, availability);
+            if (availability.fault()) {
+                lastTargetFault = pos;
+                targetFault = availability;
+            } else if (pos.equals(lastTargetFault)) {
+                lastTargetFault = null;
+                targetFault = Availability.UNKNOWN;
+            }
+        }
+
         Snapshot snapshot(long nowTick) {
             return snapshot(nowTick, null, RouteEdit.NONE, ControlEdit.NONE, null);
         }
@@ -226,19 +263,27 @@ final class LiveLineData extends SavedData {
                     : route == Route.DISCONNECTED ? Status.DISCONNECTED : Status.PAUSED, 0);
             return new Snapshot(source, target, machine, machineState, running, running ? feed.result : inactive,
                     running ? output.result : inactive, pendingCount(), relayReading, devices, route, routeEdit,
-                    new SourceGroupReading(sourceCount(), lastSourceFault, sourceFault), machineKind, controlEdit,
+                    new GroupReading(sourceCount(), lastSourceFault, sourceFault),
+                    new GroupReading(targetCount(), lastTargetFault, targetFault), distribution, machineKind, controlEdit,
                     selection, new MachineBinding(machineBlockId, machineInputSide, machineOutputSide),
-                    deviceTelemetry, filter, telemetry.snapshot(nowTick));
+                    deviceTelemetry, filter, telemetry.snapshot(nowTick), sourceBlockId, targetBlockId);
         }
     }
 
     static final class Leg {
+        record SlotPair(BlockPos source, BlockPos target) {}
+
         ItemStack pending = ItemStack.EMPTY;
         Result result = new Result(Status.WAITING, 0);
-        final Map<BlockPos, TransferSlots.Cursor> slotsBySource = new HashMap<>();
-        TransferSlots.Cursor pendingSlots = new TransferSlots.Cursor();
+        final Map<SlotPair, TransferSlots.Cursor> slotsByPair = new HashMap<>();
+        final Map<BlockPos, TransferSlots.Cursor> pendingSlotsByTarget = new HashMap<>();
         Status groupOutcome = Status.UNAVAILABLE;
+        Status targetOutcome = Status.UNAVAILABLE;
+        Status currentTargetOutcome = Status.UNAVAILABLE;
         int examinedSources;
+        int examinedTargets;
+        int checkedOrigins;
+        boolean currentTargetDry = true;
 
         void resetSourceSweep() {
             examinedSources = 0;
@@ -246,9 +291,22 @@ final class LiveLineData extends SavedData {
         }
 
         void resetScans() {
-            slotsBySource.clear();
-            pendingSlots = new TransferSlots.Cursor();
+            slotsByPair.clear();
+            pendingSlotsByTarget.clear();
             resetSourceSweep();
+            resetTargetSweep();
+        }
+
+        void resetTargetSweep() {
+            examinedTargets = 0;
+            targetOutcome = Status.UNAVAILABLE;
+            resetTargetOrigins();
+        }
+
+        void resetTargetOrigins() {
+            checkedOrigins = 0;
+            currentTargetOutcome = Status.UNAVAILABLE;
+            currentTargetDry = true;
         }
     }
 
@@ -332,6 +390,23 @@ final class LiveLineData extends SavedData {
                 }
             }
         }
+        if (line.target != null) {
+            var members = tag.getList("additional_targets", Tag.TAG_COMPOUND);
+            for (int i = 0; i < members.size() && line.targetCount() < Line.MAX_TARGETS; i++) {
+                var endpoint = readEndpoint(members.getCompound(i));
+                if (endpoint == null) continue;
+                var pos = endpoint.pos();
+                if (!pos.equals(line.target.pos()) && (line.source == null || !pos.equals(line.source.pos()))
+                        && !pos.equals(line.machine)
+                        && line.additionalTargets.stream().noneMatch(target -> target.pos().equals(pos))
+                        && line.additionalSources.stream().noneMatch(source -> source.pos().equals(pos)
+                                || !LiveLineService.inRange(source.pos(), pos))
+                        && LiveLineService.inGroupRange(pos, line.source == null ? null : line.source.pos(), line.target.pos(), line.machine)) {
+                    line.additionalTargets.add(endpoint);
+                }
+            }
+        }
+        if ("ROUND_ROBIN".equals(tag.getString("target_distribution"))) line.distribution = TargetDistribution.ROUND_ROBIN;
         line.route = tag.contains("route") ? switch (tag.getString("route")) {
             case "DIRECT" -> Route.DIRECT;
             case "FURNACE" -> Route.FURNACE;
@@ -384,6 +459,12 @@ final class LiveLineData extends SavedData {
             tag.put("additional_sources", members);
         }
         if (line.target != null) tag.put("target", writeEndpoint(line.target));
+        if (!line.additionalTargets.isEmpty()) {
+            var members = new ListTag();
+            line.additionalTargets.forEach(target -> members.add(writeEndpoint(target)));
+            tag.put("additional_targets", members);
+        }
+        tag.putString("target_distribution", line.distribution.name());
         if (line.machine != null) {
             tag.putLong("machine", line.machine.asLong());
             tag.putString("machine_kind", line.machineKind.name());

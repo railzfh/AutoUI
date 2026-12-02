@@ -32,23 +32,17 @@ record TransferSlots(IItemHandler backing, int start, int size) implements IItem
             outcome = Status.EMPTY;
         }
 
-        Status advance(Status status, boolean pending) {
-            if (pending) {
-                if (status == Status.BLOCKED) targetStart += Math.min(PER_STEP, targetSlots - targetStart);
-                if (targetStart == targetSlots) targetStart = 0;
-                return status;
-            }
+        Status advance(Status status) {
             if (status == Status.MOVED) {
                 outcome = Status.EMPTY;
                 return status;
             }
-            if (status == Status.BLOCKED) {
-                // Finish checking destinations for the current source slice before moving to another slice.
+            if (status == Status.BLOCKED || status == Status.REJECTED) {
+                // A slot in another window could accept this item. Keep the source slice until
+                // the last window and remember valid-but-full slots separately from rejection.
+                if (status == Status.BLOCKED || outcome != Status.BLOCKED) outcome = status;
                 targetStart += Math.min(PER_STEP, targetSlots - targetStart);
                 if (targetStart < targetSlots) return Status.SEARCHING;
-                outcome = Status.BLOCKED;
-            } else if (status == Status.REJECTED && outcome != Status.BLOCKED) {
-                outcome = Status.REJECTED;
             }
             targetStart = 0;
             sourceStart += Math.min(PER_STEP, sourceSlots - sourceStart);

@@ -6,6 +6,7 @@ import dev.autoui.client.highlight.HighlightTarget;
 import dev.autoui.client.highlight.WorldHighlighter;
 import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.LiveLineNetwork.Action;
+import dev.autoui.logistics.LiveLineNetwork.GroupKind;
 import dev.autoui.logistics.LiveLineNetwork.Request;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -58,8 +59,10 @@ public final class AutoUiClient {
         return OPEN.matches(key, scanCode);
     }
 
-    static net.minecraft.network.chat.Component sourceGroupKey() {
-        return TOGGLE_SOURCE_MEMBER.getTranslatedKeyMessage();
+    static Component groupKey(GroupKind kind) {
+        if (kind == GroupKind.SOURCE) return TOGGLE_SOURCE_MEMBER.getTranslatedKeyMessage();
+        return Component.empty().append(Minecraft.getInstance().options.keyShift.getTranslatedKeyMessage())
+                .append(" + ").append(BIND_TARGET.getTranslatedKeyMessage());
     }
 
     static boolean hasServer() {
@@ -81,8 +84,8 @@ public final class AutoUiClient {
         return connection != null && NetworkRegistry.hasChannel(connection, LiveLineNetwork.MemberRequest.ID.id());
     }
 
-    static void requestMembers(LiveLineNetwork.Endpoint removal, String expectedLine) {
-        if (hasMemberInspector()) PacketDistributor.sendToServer(new LiveLineNetwork.MemberRequest(removal, expectedLine));
+    static void requestMembers(LiveLineNetwork.Endpoint removal, String expectedLine, GroupKind kind) {
+        if (hasMemberInspector()) PacketDistributor.sendToServer(new LiveLineNetwork.MemberRequest(removal, expectedLine, kind));
     }
 
     record DeviceLocation(BlockPos pos, HighlightTarget.Kind kind, Component label) {}
@@ -147,8 +150,9 @@ public final class AutoUiClient {
                 screen = null;
                 return;
             }
-            if (BIND_SOURCE.consumeClick() && client.screen == null) send(Action.BIND_SOURCE);
-            if (BIND_TARGET.consumeClick() && client.screen == null) send(Action.BIND_TARGET);
+            boolean sneak = client.options.keyShift.isDown();
+            if (BIND_SOURCE.consumeClick() && client.screen == null) send(sneak ? Action.TOGGLE_SOURCE_MEMBER : Action.BIND_SOURCE);
+            if (BIND_TARGET.consumeClick() && client.screen == null) send(sneak ? Action.TOGGLE_TARGET_MEMBER : Action.BIND_TARGET);
             if (BIND_MACHINE.consumeClick() && client.screen == null) send(Action.BIND_MACHINE);
             if (TOGGLE_SOURCE_MEMBER.consumeClick() && client.screen == null) send(Action.TOGGLE_SOURCE_MEMBER);
             if (OPEN.consumeClick() && client.screen == null) {
