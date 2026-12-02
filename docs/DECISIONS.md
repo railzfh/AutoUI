@@ -93,7 +93,7 @@
 - **日期：** `2026-12-02`
 - **状态：** `已采纳`
 - **背景：** Alpha.14 已跑通单产线与富集机实机闭环，用户明确要求加快迭代节奏：通过 T3 编排把任务分配给 Codex 内价格与智力匹配的多个智能体（禁用 DeepSeek），将主程序编写与游戏内实机测试异步推进，并不局限于原定路线主动引入更实用的功能。
-- **决策：** 由 Gemini 4 Neon（XHigh）统筹并替代 [ADR-003](#adr-003由-codex-统一统筹与执行)；每轮开发与测试前优先检查 Codex 可用性，未超限时优先使用 Codex（核心开发用 `gpt-6.2-sol (max)`，避免 `gpt-6.2-astra`，禁用 DeepSeek）；当 Codex 触发配额上限或限流时自动兜底至 Antigravity 内可用模型并行推进编码与实机测试。现行规范统一在 [AGENTS.md](../AGENTS.md) 维护。
+- **决策：** 由 Gemini 4 Neon（XHigh）统筹并替代 [ADR-003](#adr-003由-codex-统一统筹与执行)；每轮开发与测试前优先检查 Codex 可用性，未超限时优先使用 Codex（核心开发用 `gpt-6.2-sol (max)`，避免 `gpt-6.2-astra`，禁用 DeepSeek）；当 Codex/GPT 触发 5 小时配额上限或限流时，默认先安全收尾再通过轻量 `gemini-4-hydrogen` 线程创建 T3 `schedule_task` 定时休眠，待额度窗口恢复后自动唤醒续跑（仅在收尾急件或用户明确要求不等时短期使用 Antigravity 兜底，代码统一 `gemini-4-neon (xhigh)`）。现行规范统一在 [AGENTS.md](../AGENTS.md) 维护。
 - **影响：** 编码子任务在独立 worktree 中完成编译、JUnit 与 GameTest，实机 MCP QA 在隔离 `run/` 夹具中异步回归，显著提升迭代吞吐并保持主线门禁不降级。
 
 ## ADR-013：分离产线的界面选择与服务端调度
