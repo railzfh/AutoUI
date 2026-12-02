@@ -11,6 +11,7 @@ import dev.autoui.logistics.LiveLineNetwork.RouteEdit;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.LiveLineNetwork.Status;
 import dev.autoui.logistics.LiveLineNetwork.SourceGroupReading;
+import dev.autoui.logistics.LiveLineNetwork.SourceMember;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
@@ -23,6 +24,7 @@ import net.minecraft.world.level.saveddata.SavedData;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -43,6 +45,8 @@ final class LiveLineData extends SavedData {
         Endpoint source;
         final ArrayList<Endpoint> additionalSources = new ArrayList<>();
         int nextSource;
+        int nextSourceCheck;
+        final Map<BlockPos, Availability> sourceAvailability = new HashMap<>();
         BlockPos lastSourceFault;
         Availability sourceFault = Availability.UNKNOWN;
         Endpoint target;
@@ -70,13 +74,25 @@ final class LiveLineData extends SavedData {
         int sourceCount() { return source == null ? 0 : additionalSources.size() + 1; }
         Endpoint sourceAt(int index) { return index == 0 ? source : additionalSources.get(index - 1); }
 
+        List<SourceMember> sourceMemberDetails() {
+            var result = new ArrayList<SourceMember>(sourceCount());
+            for (int i = 0; i < sourceCount(); i++) {
+                var endpoint = sourceAt(i);
+                result.add(new SourceMember(endpoint, sourceAvailability.getOrDefault(endpoint.pos(), Availability.UNKNOWN), i == 0));
+            }
+            return result;
+        }
+
         void resetSourceObservations() {
             nextSource = 0;
+            nextSourceCheck = 0;
+            sourceAvailability.clear();
             lastSourceFault = null;
             sourceFault = Availability.UNKNOWN;
         }
 
         void observeSource(BlockPos pos, Availability availability) {
+            sourceAvailability.put(pos, availability);
             if (availability.fault()) {
                 lastSourceFault = pos;
                 sourceFault = availability;

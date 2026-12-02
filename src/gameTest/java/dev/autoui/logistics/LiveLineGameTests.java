@@ -120,6 +120,57 @@ public final class LiveLineGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void inspectsAndRemovesAMissingMemberWithoutTouchingInventory(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        try {
+            var data = new LiveLineData();
+            var line = data.edit(owner.getUUID());
+            chest(helper, SOURCE);
+            chest(helper, TARGET);
+            line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+            for (int i = 1; i <= 6; i++) {
+                var position = SOURCE.above(i);
+                chest(helper, position).setItem(0, new ItemStack(Items.IRON_INGOT, 4));
+                line.additionalSources.add(new Endpoint(helper.absolutePos(position), Direction.UP));
+            }
+            var retained = line.sourceAt(1);
+            var missing = line.sourceAt(6);
+            helper.setBlock(SOURCE.above(6), Blocks.AIR);
+            LiveLineService.refreshSourceMembers(owner, line);
+            var rows = line.sourceMemberDetails();
+            helper.assertValueEqual(rows.size(), 7, "all bindings are available immediately");
+            helper.assertValueEqual(rows.get(1).availability(), Availability.AVAILABLE, "first checked member");
+            helper.assertValueEqual(rows.get(6).availability(), Availability.UNKNOWN, "unprobed member remains unknown");
+            LiveLineService.refreshSourceMembers(owner, line);
+            helper.assertValueEqual(line.sourceMemberDetails().get(6).availability(), Availability.MISSING, "next page of checks finds missing block");
+            helper.assertFalse(line.running, "inspecting a paused line never starts transport");
+            helper.assertValueEqual(((ChestBlockEntity) helper.getBlockEntity(SOURCE.above())).getItem(0).getCount(),
+                    4, "inspection does not extract inventory");
+            helper.assertValueEqual(LiveLineService.removeSourceMember(data, line, line.source),
+                    LiveLineNetwork.MemberEdit.NOT_MEMBER, "the primary cannot be removed here");
+            helper.assertValueEqual(LiveLineService.removeSourceMember(data, line, new Endpoint(missing.pos(), Direction.DOWN)),
+                    LiveLineNetwork.MemberEdit.NOT_MEMBER, "a stale face cannot remove a binding");
+            line.output.pending = new ItemStack(Items.STICK);
+            helper.assertValueEqual(LiveLineService.removeSourceMember(data, line, missing),
+                    LiveLineNetwork.MemberEdit.PENDING, "buffered items prevent removal");
+            line.output.pending = ItemStack.EMPTY;
+            LiveLineService.start(line);
+            helper.assertValueEqual(LiveLineService.removeSourceMember(data, line, missing),
+                    LiveLineNetwork.MemberEdit.REMOVED, "missing block need not be reachable to unbind");
+            helper.assertFalse(line.running, "accepted removal pauses transport");
+            var registries = helper.getLevel().registryAccess();
+            var restored = LiveLineData.load(data.save(new CompoundTag(), registries), registries).find(owner.getUUID());
+            helper.assertFalse(restored.additionalSources.contains(missing), "removed member remains unbound after load");
+            helper.assertTrue(restored.additionalSources.contains(retained), "other members are preserved");
+            helper.succeed();
+        } finally {
+            for (int i = 1; i <= 6; i++) helper.setBlock(SOURCE.above(i), Blocks.AIR);
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void inputGroupSkipsBrokenMembersWithoutGrowingTheBudget(GameTestHelper helper) {
         var owner = helper.makeMockServerPlayerInLevel();
         try {

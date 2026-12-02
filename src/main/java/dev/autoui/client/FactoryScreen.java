@@ -377,6 +377,9 @@ final class FactoryScreen extends Screen {
                             x, end + 9, panelW, c(ALERT));
                 }
                 p.paragraph(tr("live.group_hint", AutoUiClient.sourceGroupKey()), x, end + 12, panelW, c(MUTED));
+                if (AutoUiClient.hasMemberInspector()) {
+                    button(p, x, bottom() - 35, panelW, 23, tr("live.members.title"), c(ACCENT), mx, my);
+                }
             }
             return;
         }
@@ -487,6 +490,13 @@ final class FactoryScreen extends Screen {
             if (inside(x, y, themeX(), 15, THEME_W, 24)) { switchTheme(); return true; }
             if (inside(x, y, right - 73, HEADER + 6, 61, 23)) { fit(); return true; }
             if (inside(x, y, right - 166, HEADER + 6, FAULTS_W, 23)) { focusFault(); return true; }
+            var node = graph.node(selected);
+            if (live != null && snapshot != null && snapshot.source() != null && node != null
+                    && node.kind() == Kind.SOURCE && AutoUiClient.hasMemberInspector()
+                    && inside(x, y, right + 14, bottom() - 35, w - right - 28, 23)) {
+                minecraft.setScreen(new SourceGroupScreen(this, theme));
+                return true;
+            }
             if (live == null && inside(x, y, right + 14, bottom() - 31, w - right - 28, 21) && graph.node(selected) != null) {
                 deleteSelection();
                 return true;
