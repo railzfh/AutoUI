@@ -2,6 +2,8 @@ package dev.autoui.logistics;
 
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
 import dev.autoui.logistics.LiveLineNetwork.Availability;
+import dev.autoui.logistics.LiveLineNetwork.Route;
+import dev.autoui.logistics.LiveLineNetwork.RouteEdit;
 import dev.autoui.logistics.LiveLineNetwork.Status;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -83,6 +85,7 @@ public final class LiveLineGameTests {
         line.output.pending = new ItemStack(Items.IRON_INGOT, 3);
         line.feed.pending = new ItemStack(Items.RAW_IRON, 2);
         line.machine = helper.absolutePos(MACHINE);
+        line.route = Route.FURNACE;
         line.relay = helper.absolutePos(MACHINE.east());
         line.relayThreshold = 13;
         line.running = true;
@@ -92,6 +95,7 @@ public final class LiveLineGameTests {
         helper.assertValueEqual(restored.source, line.source, "source and face");
         helper.assertValueEqual(restored.target, line.target, "target and face");
         helper.assertValueEqual(restored.machine, line.machine, "furnace binding");
+        helper.assertValueEqual(restored.route, Route.FURNACE, "furnace route");
         helper.assertValueEqual(restored.relayThreshold, 13, "relay threshold persists");
         helper.assertTrue(restored.relay == null, "relay stays disarmed when loaded");
         helper.assertTrue(ItemStack.matches(restored.output.pending, line.output.pending), "buffered output survives save and load");
@@ -99,6 +103,10 @@ public final class LiveLineGameTests {
         helper.assertFalse(restored.running, "running is not persisted");
         helper.assertValueEqual(restored.snapshot().status(), Status.PAUSED, "restored status");
         var entry = saved.getList("lines", net.minecraft.nbt.Tag.TAG_COMPOUND).getCompound(0);
+        entry.remove("route");
+        helper.assertValueEqual(LiveLineData.load(saved, registries).find(owner).route, Route.FURNACE, "legacy furnace routing");
+        entry.remove("machine");
+        helper.assertValueEqual(LiveLineData.load(saved, registries).find(owner).route, Route.DIRECT, "legacy direct routing");
         entry.remove("relay_threshold");
         helper.assertValueEqual(LiveLineData.load(saved, registries).find(owner).relayThreshold, 21, "legacy default");
         entry.putInt("relay_threshold", 100);
@@ -109,6 +117,57 @@ public final class LiveLineGameTests {
     private static ChestBlockEntity chest(GameTestHelper helper, BlockPos position) {
         helper.setBlock(position, Blocks.CHEST);
         return helper.getBlockEntity(position);
+    }
+
+    @GameTest(template = "line_test")
+    public static void reroutesARealLineAndRejectsUnsafeEdits(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        try {
+            var input = chest(helper, SOURCE);
+            var output = chest(helper, TARGET);
+            helper.setBlock(MACHINE, Blocks.FURNACE);
+            FurnaceBlockEntity furnace = helper.getBlockEntity(MACHINE);
+            input.setItem(0, new ItemStack(Items.RAW_IRON, 5));
+            furnace.setItem(2, new ItemStack(Items.IRON_INGOT));
+            var data = new LiveLineData();
+            var line = data.edit(owner.getUUID());
+            line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+            line.machine = helper.absolutePos(MACHINE);
+            line.route = Route.FURNACE;
+            line.running = true;
+            line.feed.pending = new ItemStack(Items.RAW_IRON);
+            helper.assertValueEqual(LiveLineService.changeRoute(owner, data, line, Route.DIRECT), RouteEdit.PENDING,
+                    "editing while an item is in transit is rejected");
+            helper.assertValueEqual(line.route, Route.FURNACE, "the active route is preserved");
+            helper.assertTrue(line.running, "rejected edit does not pause the line");
+            helper.assertValueEqual(line.feed.pending.getCount(), 1, "the waiting item stays recoverable");
+            line.feed.pending = ItemStack.EMPTY;
+            helper.assertValueEqual(LiveLineService.changeRoute(owner, data, line, Route.DIRECT), RouteEdit.APPLIED,
+                    "can bypass a bound furnace");
+            helper.assertFalse(line.running, "an accepted edit pauses the line");
+            helper.assertTrue(LiveLineService.start(line), "direct route can start");
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(output.getItem(0).getItem(), Items.RAW_IRON, "direct path delivers unprocessed items");
+            helper.assertValueEqual(output.getItem(0).getCount(), 5, "the whole input arrives at the output");
+            helper.assertValueEqual(furnace.getItem(2).getCount(), 1, "bypassed furnace keeps its items");
+            helper.setBlock(MACHINE, Blocks.AIR);
+            helper.assertValueEqual(LiveLineService.changeRoute(owner, data, line, Route.FURNACE), RouteEdit.NOT_READY,
+                    "a removed furnace cannot be selected");
+            helper.assertValueEqual(LiveLineService.changeRoute(owner, data, line, Route.DISCONNECTED), RouteEdit.APPLIED,
+                    "a damaged line can still be disconnected");
+            helper.assertFalse(LiveLineService.start(line), "a disconnected line cannot start");
+            input.setItem(0, new ItemStack(Items.COPPER_INGOT));
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(input.getItem(0).getCount(), 1, "no inventory is drained while disconnected");
+            var registries = helper.getLevel().registryAccess();
+            var restored = LiveLineData.load(data.save(new CompoundTag(), registries), registries).find(owner.getUUID());
+            helper.assertValueEqual(restored.route, Route.DISCONNECTED, "disconnect persists independently of binding");
+            helper.assertValueEqual(restored.machine, line.machine, "the furnace binding survives disconnect");
+            helper.succeed();
+        } finally {
+            owner.discard();
+        }
     }
 
     @GameTest(template = "line_test")
@@ -155,6 +214,7 @@ public final class LiveLineGameTests {
         line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
         line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
         line.machine = helper.absolutePos(MACHINE);
+        line.route = Route.FURNACE;
         line.running = true;
         LiveLineService.runCycle(owner, data, line);
         helper.assertValueEqual(furnace.getItem(0).getCount(), 4, "bounded feed into cooking slot");
