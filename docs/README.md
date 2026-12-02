@@ -13,6 +13,7 @@
 | [docs/UI-PROTOTYPE.md](./UI-PROTOTYPE.md) | 游戏内画布设计、实施与验证记录 | 原型交互或验收变化时 | 首轮 UI 原型可试用 |
 | [docs/LIVE-LINE.md](./LIVE-LINE.md) | 真实物品产线的操作、边界与验证记录 | 真实设备原型变化时 | 单箱送料原型可试用 |
 | [docs/SOURCE-GROUP.md](./SOURCE-GROUP.md) | 聚合输入组的规则与验证 | 组绑定或调度变化时 | 原型可试用 |
+| [docs/MEKANISM-TEST.md](./MEKANISM-TEST.md) | 可选富集机接入与兼容验证 | 第三方设备支持变化时 | 首台第三方机器可试用 |
 | [docs/STOCK-RELAY.md](./STOCK-RELAY.md) | 实体库存继电器、接线与失效行为 | 控制规则或支持设备变化时 | 漏斗控制已实测 |
 | [docs/GOVERNANCE.md](./GOVERNANCE.md) | 分支保护、维护者权限和发版流程 | 规则或发布流程变化时 | 已制定维护基线 |
 | [docs/DECISIONS.md](./DECISIONS.md) | 关键决策及其依据 | 关键决策提出、采纳或被替代时 | 已建立 |

@@ -217,7 +217,9 @@ final class FactoryScreen extends Screen {
             p.text(tr("live.monitor_title"), 15, HEADER + 15, c(TEXT), true);
             int end = p.paragraph(tr("live.monitor_help"), 15, HEADER + 36, left - 31, c(MUTED));
             if (snapshot != null && snapshot.source() != null && snapshot.target() != null) {
-                p.text(tr("live.route." + id(snapshot.route())), 15, end + 6, c(ITEM), true);
+                String mode = snapshot.route() == Route.FURNACE && LiveLineScreen.enrichment(snapshot)
+                        ? "enrichment" : id(snapshot.route());
+                p.text(tr("live.route." + mode), 15, end + 6, c(ITEM), true);
             }
         } else {
         p.text(tr("library.title"), 15, HEADER + 15, c(TEXT), true);
@@ -311,7 +313,9 @@ final class FactoryScreen extends Screen {
             p.rect(1, 46, NODE_W - 2, 1, c(LINE));
             p.round(10, 10, 26, 25, 5, alpha(accent, 35));
             icon(p, node.kind(), 15, 15, accent);
-            p.text(nodeName(node), 44, 10, c(TEXT), true);
+            var title = live != null && node.kind() == Kind.FOUNDRY && LiveLineScreen.enrichment(snapshot)
+                    ? tr("live.enrichment_short") : nodeName(node);
+            p.text(title, 44, 10, c(TEXT), true);
             p.text(tr("group." + group(node.kind())), 44, 27, c(MUTED), false);
             p.dot(NODE_W - 12, 14, 2, state);
             if (zoom >= .46) {
@@ -791,12 +795,12 @@ final class FactoryScreen extends Screen {
     private void hint(Component message) { note = message; noteUntil = System.currentTimeMillis() + 5000; }
     private Component nodeName(Node node) {
         if (live == null) return tr((node.sample() ? "demo." : "kind.") + id(node.kind()));
+        if (node.kind() == Kind.FOUNDRY) return LiveLineScreen.machineName(snapshot);
         if (node.kind() == Kind.SOURCE && snapshot != null && snapshot.group().members() > 1) {
             return tr("live.input_group", snapshot.group().members());
         }
         return tr("live." + switch (node.kind()) {
             case SOURCE -> "input";
-            case FOUNDRY -> "machine";
             case RULE -> "relay_node";
             default -> "output";
         });
@@ -850,7 +854,7 @@ final class FactoryScreen extends Screen {
         var availability = availability(node);
         if (availability.fault()) return tr("live.device.short." + id(availability));
         if (snapshot != null) {
-            if (node.kind() == Kind.FOUNDRY) return tr("live.machine_state." + id(snapshot.machineState()));
+            if (node.kind() == Kind.FOUNDRY) return LiveLineScreen.machineState(snapshot);
             if (node.kind() == Kind.RULE && snapshot.relay() != null) {
                 return tr("live.signal_value", snapshot.relay().powered() ? 15 : 0);
             }

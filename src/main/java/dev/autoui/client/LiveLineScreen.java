@@ -5,6 +5,9 @@ import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
+import dev.autoui.logistics.LiveLineNetwork.MachineKind;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
 import dev.autoui.logistics.LiveLineNetwork.Result;
 import dev.autoui.logistics.LiveLineNetwork.Route;
 import dev.autoui.logistics.LiveLineNetwork.Status;
@@ -90,6 +93,7 @@ final class LiveLineScreen extends Screen {
         recover.active = recover.visible && !state.running();
         clear.visible = state != null && state.machine() != null && !recover.visible;
         clear.active = clear.visible && !state.running();
+        clear.setMessage(t(enrichment(state) ? "clear_enrichment" : "clear_machine"));
         disarm.visible = state != null && state.relay() != null;
         disarm.active = disarm.visible;
         lower.visible = raise.visible = disarm.visible;
@@ -136,8 +140,9 @@ final class LiveLineScreen extends Screen {
         if (hasMachine) {
             int mid = center - cardWidth / 2;
             var pos = state.machine();
-            drawCard(g, p, mid, cardWidth, Items.FURNACE, t("machine"), t("machine_position", pos.getX(), pos.getY(), pos.getZ()),
-                    t("machine_state." + state.machineState().name().toLowerCase(Locale.ROOT)), state.devices().machine());
+            var item = enrichment(state) ? BuiltInRegistries.ITEM.get(ResourceLocation.parse("mekanism:enrichment_chamber")) : Items.FURNACE;
+            drawCard(g, p, mid, cardWidth, item, machineName(state), t("machine_position", pos.getX(), pos.getY(), pos.getZ()),
+                    machineState(state), state.devices().machine());
             if (state.route() == Route.FURNACE) {
                 drawWire(p, first + cardWidth + 2, mid - 2, statusColor(state.feed().status()));
                 drawWire(p, mid + cardWidth + 2, last - 2, outputColor);
@@ -165,6 +170,19 @@ final class LiveLineScreen extends Screen {
                     relay.powered() ? c(SIGNAL) : c(MUTED));
         }
         super.render(g, mouseX, mouseY, delta);
+    }
+
+    static boolean enrichment(LiveLineNetwork.Snapshot state) {
+        return state != null && state.machineKind() == MachineKind.ENRICHMENT_CHAMBER;
+    }
+
+    static Component machineName(LiveLineNetwork.Snapshot state) {
+        return t(enrichment(state) ? "enrichment" : "machine");
+    }
+
+    static Component machineState(LiveLineNetwork.Snapshot state) {
+        String key = state.machineState().name().toLowerCase(Locale.ROOT);
+        return t((enrichment(state) ? "enrichment_state." : "machine_state.") + key);
     }
 
     private void drawCard(GuiGraphics g, UiPainter p, int x, int width, Item icon, Component title,

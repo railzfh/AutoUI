@@ -120,6 +120,37 @@ public final class LiveLineGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void boundMachineTypeIsPersistedAndCannotBeReplacedSilently(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        try {
+            chest(helper, SOURCE).setItem(0, new ItemStack(Items.RAW_IRON, 5));
+            var output = chest(helper, TARGET);
+            helper.setBlock(MACHINE, Blocks.FURNACE);
+            var data = new LiveLineData();
+            var line = data.edit(owner.getUUID());
+            line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+            line.machine = helper.absolutePos(MACHINE);
+            line.route = Route.FURNACE;
+            line.machineKind = LiveLineNetwork.MachineKind.ENRICHMENT_CHAMBER;
+            var registries = helper.getLevel().registryAccess();
+            var saved = data.save(new CompoundTag(), registries);
+            var restored = LiveLineData.load(saved, registries).find(owner.getUUID());
+            helper.assertValueEqual(restored.machineKind, line.machineKind, "type survives persistence");
+            LiveLineService.start(restored);
+            LiveLineService.runCycle(owner, data, restored);
+            helper.assertValueEqual(restored.snapshot().devices().machine(), Availability.MISSING, "wrong replacement type is rejected");
+            helper.assertTrue(output.isEmpty(), "replacement cannot silently change transport");
+            saved.getList("lines", net.minecraft.nbt.Tag.TAG_COMPOUND).getCompound(0).remove("machine_kind");
+            helper.assertValueEqual(LiveLineData.load(saved, registries).find(owner.getUUID()).machineKind,
+                    LiveLineNetwork.MachineKind.FURNACE, "old saves retain the furnace");
+            helper.succeed();
+        } finally {
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void inspectsAndRemovesAMissingMemberWithoutTouchingInventory(GameTestHelper helper) {
         var owner = helper.makeMockServerPlayerInLevel();
         try {

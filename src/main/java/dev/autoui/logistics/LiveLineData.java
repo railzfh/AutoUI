@@ -4,6 +4,7 @@ import dev.autoui.logistics.LiveLineNetwork.Endpoint;
 import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.Devices;
 import dev.autoui.logistics.LiveLineNetwork.MachineState;
+import dev.autoui.logistics.LiveLineNetwork.MachineKind;
 import dev.autoui.logistics.LiveLineNetwork.RelayReading;
 import dev.autoui.logistics.LiveLineNetwork.Result;
 import dev.autoui.logistics.LiveLineNetwork.Route;
@@ -51,6 +52,7 @@ final class LiveLineData extends SavedData {
         Availability sourceFault = Availability.UNKNOWN;
         Endpoint target;
         BlockPos machine;
+        MachineKind machineKind = MachineKind.FURNACE;
         BlockPos relay;
         int relayThreshold = 21;
         final Leg feed = new Leg();
@@ -111,7 +113,7 @@ final class LiveLineData extends SavedData {
                     : route == Route.DISCONNECTED ? Status.DISCONNECTED : Status.PAUSED, 0);
             return new Snapshot(source, target, machine, machineState, running, running ? feed.result : inactive,
                     running ? output.result : inactive, pendingCount(), relayReading, devices, route, routeEdit,
-                    new SourceGroupReading(sourceCount(), lastSourceFault, sourceFault));
+                    new SourceGroupReading(sourceCount(), lastSourceFault, sourceFault), machineKind);
         }
     }
 
@@ -129,6 +131,13 @@ final class LiveLineData extends SavedData {
             line.source = readEndpoint(lineTag.getCompound("source"));
             line.target = readEndpoint(lineTag.getCompound("target"));
             if (lineTag.contains("machine", Tag.TAG_LONG)) line.machine = BlockPos.of(lineTag.getLong("machine"));
+            if (lineTag.contains("machine_kind")) {
+                line.machineKind = switch (lineTag.getString("machine_kind")) {
+                    case "FURNACE" -> MachineKind.FURNACE;
+                    case "ENRICHMENT_CHAMBER" -> MachineKind.ENRICHMENT_CHAMBER;
+                    default -> MachineKind.UNKNOWN;
+                };
+            }
             if (line.source != null) {
                 var members = lineTag.getList("additional_sources", Tag.TAG_COMPOUND);
                 for (int i = 0; i < Math.min(members.size(), Line.MAX_SOURCES - 1); i++) {
@@ -170,7 +179,10 @@ final class LiveLineData extends SavedData {
                 lineTag.put("additional_sources", members);
             }
             if (line.target != null) lineTag.put("target", writeEndpoint(line.target));
-            if (line.machine != null) lineTag.putLong("machine", line.machine.asLong());
+            if (line.machine != null) {
+                lineTag.putLong("machine", line.machine.asLong());
+                lineTag.putString("machine_kind", line.machineKind.name());
+            }
             lineTag.putString("route", line.route.name());
             if (!line.output.pending.isEmpty()) lineTag.put("pending", line.output.pending.saveOptional(registries));
             if (!line.feed.pending.isEmpty()) lineTag.put("feed_pending", line.feed.pending.saveOptional(registries));
