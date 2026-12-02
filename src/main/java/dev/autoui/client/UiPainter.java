@@ -53,11 +53,12 @@ final class UiPainter {
         return font.width(value.copy().withStyle(bold ? EMPHASIS : BODY));
     }
 
-    void paragraph(Component value, int x, int y, int maxWidth, int color) {
+    int paragraph(Component value, int x, int y, int maxWidth, int color) {
         for (var line : font.split(value.copy().withStyle(BODY), maxWidth)) {
             graphics.drawString(font, line, x, y, color, false);
             y += 15;
         }
+        return y;
     }
 
     void dot(int x, int y, int radius, int color) {

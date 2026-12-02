@@ -6,6 +6,7 @@ import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
 import dev.autoui.logistics.LiveLineNetwork.Result;
+import dev.autoui.logistics.LiveLineNetwork.Route;
 import dev.autoui.logistics.LiveLineNetwork.Status;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
@@ -79,9 +80,12 @@ final class LiveLineScreen extends Screen {
 
     private void updateButtons() {
         var state = LiveLineNetwork.snapshot();
-        run.active = state != null && state.status() != Status.UNAUTHORIZED
+        boolean disconnected = state != null && state.route() == Route.DISCONNECTED
                 && state.source() != null && state.target() != null;
+        run.active = state != null && state.status() != Status.UNAUTHORIZED
+                && state.source() != null && state.target() != null && !disconnected;
         run.setMessage(t(state != null && state.running() ? "stop" : "start"));
+        run.setTooltip(disconnected ? Tooltip.create(t("reconnect_to_start")) : null);
         recover.visible = state != null && state.pending() > 0;
         recover.active = recover.visible && !state.running();
         clear.visible = state != null && state.machine() != null && !recover.visible;
@@ -134,13 +138,22 @@ final class LiveLineScreen extends Screen {
             var pos = state.machine();
             drawCard(g, p, mid, cardWidth, Items.FURNACE, t("machine"), t("machine_position", pos.getX(), pos.getY(), pos.getZ()),
                     t("machine_state." + state.machineState().name().toLowerCase(Locale.ROOT)), state.devices().machine());
-            drawWire(p, first + cardWidth + 2, mid - 2, statusColor(state.feed().status()));
-            drawWire(p, mid + cardWidth + 2, last - 2, outputColor);
-            drawResult(p, t("feed_status", describe(state.feed())), top + 122, statusColor(state.feed().status()));
-            drawResult(p, t("output_status", state.output().status() == Status.EMPTY ? t("no_product") : describe(state.output())),
-                    top + 136, outputColor);
+            if (state.route() == Route.FURNACE) {
+                drawWire(p, first + cardWidth + 2, mid - 2, statusColor(state.feed().status()));
+                drawWire(p, mid + cardWidth + 2, last - 2, outputColor);
+                drawResult(p, t("feed_status", describe(state.feed())), top + 122, statusColor(state.feed().status()));
+                drawResult(p, t("output_status", state.output().status() == Status.EMPTY ? t("no_product") : describe(state.output())),
+                        top + 136, outputColor);
+            } else if (state.route() == Route.DIRECT) {
+                drawResult(p, t("route.direct"), top + 122, c(ITEM));
+                drawResult(p, describe(state.output()), top + 136, outputColor);
+            } else {
+                drawResult(p, describe(state.output()), top + 125, outputColor);
+            }
         } else {
-            drawWire(p, first + cardWidth + 3, last - 4, outputColor);
+            if (state != null && state.route() == Route.DIRECT && state.source() != null && state.target() != null) {
+                drawWire(p, first + cardWidth + 3, last - 4, outputColor);
+            }
             drawResult(p, state == null ? t("status.connecting") : describe(state.output()), top + 125, outputColor);
         }
         if (state != null && state.pending() > 0) {

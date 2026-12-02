@@ -13,6 +13,8 @@ import dev.autoui.canvas.Viewport;
 import dev.autoui.canvas.CanvasLayout;
 import dev.autoui.canvas.LiveCanvas;
 import dev.autoui.logistics.LiveLineNetwork;
+import dev.autoui.logistics.LiveLineNetwork.Route;
+import dev.autoui.logistics.LiveLineNetwork.RouteEdit;
 import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.canvas.Viewport.Point;
 import net.minecraft.client.gui.GuiGraphics;
@@ -44,7 +46,9 @@ final class FactoryScreen extends Screen {
     private double scale = 1;
     private int w, h, left, right, selected = 3;
     private PortRef cableStart;
+    private boolean cableDragged;
     private Node dragging;
+    private Point dragOffset;
     private boolean panning;
     private int dragButton = -1;
     private Component note;
@@ -110,11 +114,18 @@ final class FactoryScreen extends Screen {
 
     private void syncLive() {
         var latest = LiveLineNetwork.snapshot();
+        var edit = LiveLineNetwork.takeRouteEdit();
+        if (edit != RouteEdit.NONE) {
+            hint(tr(edit == RouteEdit.APPLIED && latest != null && latest.route() == Route.DISCONNECTED
+                    ? "live.route_edit.disconnected" : "live.route_edit." + id(edit)));
+        }
         if (latest == snapshot && !graph.nodes().isEmpty()) return;
         boolean initial = snapshot == null;
         snapshot = latest;
         if (live.sync(latest != null && latest.source() != null, latest != null && latest.target() != null,
-                latest != null && latest.machine() != null, latest != null && latest.relay() != null)) {
+                latest != null && latest.machine() != null, latest != null && latest.relay() != null,
+                latest == null ? Route.DISCONNECTED : latest.route())) {
+            cableStart = null;
             if (dragging != null && graph.node(dragging.id()) == null) dragging = null;
             if (initial && latest != null && !layout.restore(view, canvasW(), canvasH())) fit();
         }
@@ -129,7 +140,9 @@ final class FactoryScreen extends Screen {
             catch (IOException e) { LogUtils.getLogger().warn("Could not save the AutoUI live canvas layout", e); }
         }
         cableStart = null;
+        cableDragged = false;
         dragging = null;
+        dragOffset = null;
         panning = false;
         dragButton = -1;
     }
@@ -202,7 +215,10 @@ final class FactoryScreen extends Screen {
         p.rect(left - 1, HEADER, 1, bottom() - HEADER, c(LINE));
         if (live != null) {
             p.text(tr("live.monitor_title"), 15, HEADER + 15, c(TEXT), true);
-            p.paragraph(tr("live.monitor_help"), 15, HEADER + 36, left - 31, c(MUTED));
+            int end = p.paragraph(tr("live.monitor_help"), 15, HEADER + 36, left - 31, c(MUTED));
+            if (snapshot != null && snapshot.source() != null && snapshot.target() != null) {
+                p.text(tr("live.route." + id(snapshot.route())), 15, end + 6, c(ITEM), true);
+            }
         } else {
         p.text(tr("library.title"), 15, HEADER + 15, c(TEXT), true);
         p.text(tr("library.hint"), 15, HEADER + 31, c(MUTED), false);
@@ -248,7 +264,7 @@ final class FactoryScreen extends Screen {
         if (Math.max(from.x(), to.x()) + 100 * view.zoom() < left ||
                 Math.min(from.x(), to.x()) - 100 * view.zoom() > right ||
                 Math.max(from.y(), to.y()) + 10 < top() || Math.min(from.y(), to.y()) - 10 > bottom()) return;
-        var points = UiPainter.curve(from, to, view.zoom());
+        var points = points(edge);
         p.path(points, 5.2, alpha(color, 35), false);
         p.path(points, blocked ? 2.35 : 1.9, color, blocked || type == Type.SIGNAL);
         if (blocked && view.zoom() >= .45) {
@@ -267,7 +283,9 @@ final class FactoryScreen extends Screen {
         var fixed = portScreen(cableStart);
         var hover = portAt(mx, my);
         var cursor = hover == null ? new Point(mx, my) : portScreen(hover);
-        int color = hover != null && connectResult(cableStart, hover) != ConnectResult.CONNECTED
+        boolean valid = hover == null || (live == null ? connectResult(cableStart, hover) == ConnectResult.CONNECTED
+                : hover.equals(cableStart) || live.routeFor(cableStart, hover) != null);
+        int color = !valid
                 ? c(ALERT) : typeColor(port.type());
         var points = port.output() ? UiPainter.curve(fixed, cursor, view.zoom()) : UiPainter.curve(cursor, fixed, view.zoom());
         p.path(points, 2.5, color, true);
@@ -475,14 +493,29 @@ final class FactoryScreen extends Screen {
         }
         if (!onCanvas(x, y)) return super.mouseClicked(rawX, rawY, button);
         if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
-            cableStart = live == null ? portAt(x, y) : null;
+            var endpoint = portAt(x, y);
+            if (live != null && cableStart != null) {
+                var start = cableStart;
+                cableStart = null;
+                if (endpoint != null) {
+                    if (start.equals(endpoint)) hint(tr("notice.cancelled"));
+                    else connectLive(start, endpoint);
+                    return true;
+                }
+            }
+            cableStart = live == null || live.editable(endpoint) ? endpoint : null;
+            cableDragged = false;
             if (cableStart != null) {
                 selected = cableStart.nodeId();
-                hint(tr("notice.drag"));
+                hint(tr(live == null ? "notice.drag" : "live.route_choose"));
             } else {
                 dragging = nodeAt(x, y);
                 selected = dragging == null ? -1 : dragging.id();
                 panning = dragging == null;
+                if (dragging != null) {
+                    var anchor = view.toGraph(x - left, y - top());
+                    dragOffset = new Point(anchor.x() - dragging.x(), anchor.y() - dragging.y());
+                }
             }
             dragButton = button;
             return true;
@@ -492,12 +525,19 @@ final class FactoryScreen extends Screen {
             dragButton = button;
             return true;
         }
-        if (live == null && button == GLFW.GLFW_MOUSE_BUTTON_RIGHT && nodeAt(x, y) == null) {
+        if (button == GLFW.GLFW_MOUSE_BUTTON_RIGHT && nodeAt(x, y) == null) {
             var edge = edgeAt(x, y);
             if (edge != null) {
-                graph.disconnect(edge);
-                hint(tr("notice.disconnected"));
-                return true;
+                if (live == null) {
+                    graph.disconnect(edge);
+                    hint(tr("notice.disconnected"));
+                    return true;
+                }
+                if (graph.type(edge.from()) == Type.ITEM) {
+                    cableStart = null;
+                    requestRoute(Route.DISCONNECTED);
+                    return true;
+                }
             }
         }
         return super.mouseClicked(rawX, rawY, button);
@@ -506,18 +546,27 @@ final class FactoryScreen extends Screen {
     @Override
     public boolean mouseDragged(double x, double y, int button, double dx, double dy) {
         if (button != dragButton) return super.mouseDragged(x, y, button, dx, dy);
+        if (cableStart != null && (dx != 0 || dy != 0)) cableDragged = true;
         if (panning) view.pan(dx / scale, dy / scale);
-        else if (dragging != null) dragging.move(dragging.x() + dx / (scale * view.zoom()), dragging.y() + dy / (scale * view.zoom()));
+        else if (dragging != null) moveDraggedNode(x, y);
         return true;
     }
 
     @Override
     public boolean mouseReleased(double rawX, double rawY, int button) {
         if (button != dragButton) return super.mouseReleased(rawX, rawY, button);
+        if (dragging != null) moveDraggedNode(rawX, rawY);
+        boolean keepCable = false;
         if (cableStart != null) {
             double x = rawX / scale, y = rawY / scale;
             var target = onCanvas(x, y) ? portAt(x, y) : null;
-            if (target != null) {
+            if (live != null && button == GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
+                keepCable = true;
+            } else if (live != null && !cableDragged && cableStart.equals(target)) {
+                keepCable = true;
+            } else if (live != null && target != null && !cableStart.equals(target)) {
+                connectLive(cableStart, target);
+            } else if (live == null && target != null) {
                 var start = graph.resolve(cableStart);
                 var result = start.output() ? graph.connect(cableStart, target) : graph.connect(target, cableStart);
                 hint(tr("notice." + id(result)));
@@ -525,11 +574,33 @@ final class FactoryScreen extends Screen {
                 hint(tr("notice.cancelled"));
             }
         }
-        cableStart = null;
+        if (!keepCable) cableStart = null;
         panning = false;
         dragging = null;
+        dragOffset = null;
         dragButton = -1;
         return true;
+    }
+
+    private void moveDraggedNode(double rawX, double rawY) {
+        // A press and release can occur between two frames without a mouseDragged callback.
+        var cursor = view.toGraph(rawX / scale - left, rawY / scale - top());
+        dragging.move(cursor.x() - dragOffset.x(), cursor.y() - dragOffset.y());
+    }
+
+    private void connectLive(PortRef first, PortRef second) {
+        var route = live.routeFor(first, second);
+        if (route == null) hint(tr("live.route_invalid"));
+        else requestRoute(route);
+    }
+
+    private void requestRoute(Route route) {
+        AutoUiClient.send(switch (route) {
+            case DIRECT -> Action.ROUTE_DIRECT;
+            case FURNACE -> Action.ROUTE_FURNACE;
+            case DISCONNECTED -> Action.ROUTE_DISCONNECT;
+        });
+        hint(tr("live.route_sent"));
     }
 
     @Override
@@ -648,7 +719,26 @@ final class FactoryScreen extends Screen {
         return null;
     }
 
-    private List<Point> points(Edge edge) { return UiPainter.curve(portScreen(edge.from()), portScreen(edge.to()), view.zoom()); }
+    private List<Point> points(Edge edge) {
+        var from = portScreen(edge.from());
+        var to = portScreen(edge.to());
+        var points = UiPainter.curve(from, to, view.zoom());
+        if (snapshot == null || snapshot.route() != Route.DIRECT || graph.type(edge.from()) != Type.ITEM) return points;
+        for (var node : graph.nodes()) {
+            if (node.kind() != Kind.FOUNDRY || points.stream().noneMatch(p -> containsNode(node, p.x(), p.y()))) continue;
+            var pos = nodeScreen(node);
+            var centerX = pos.x() + NODE_W * view.zoom() / 2;
+            if (centerX <= from.x() || centerX >= to.x()) return points;
+            double above = pos.y() - 16, below = pos.y() + NODE_H * view.zoom() + 16;
+            double y = above >= top() + 10 || below >= bottom() ? above : below;
+            var leftTurn = new Point(pos.x() - 12, y);
+            var rightTurn = new Point(pos.x() + NODE_W * view.zoom() + 12, y);
+            var detour = new ArrayList<>(UiPainter.curve(from, leftTurn, view.zoom()));
+            detour.addAll(UiPainter.curve(rightTurn, to, view.zoom()));
+            return detour;
+        }
+        return points;
+    }
     private Point nodeScreen(Node node) {
         var p = view.toScreen(node.x(), node.y());
         return new Point(left + p.x(), top() + p.y());
@@ -692,8 +782,9 @@ final class FactoryScreen extends Screen {
     private LiveLineNetwork.Result liveResult(Node node) {
         if (snapshot == null) return new LiveLineNetwork.Result(LiveLineNetwork.Status.WAITING, 0);
         return switch (node.kind()) {
-            case SOURCE -> snapshot.machine() == null ? snapshot.output() : snapshot.feed();
-            case FOUNDRY -> snapshot.feed();
+            case SOURCE -> snapshot.route() == Route.FURNACE ? snapshot.feed() : snapshot.output();
+            case FOUNDRY -> snapshot.route() == Route.FURNACE ? snapshot.feed()
+                    : new LiveLineNetwork.Result(LiveLineNetwork.Status.PAUSED, 0);
             default -> snapshot.output();
         };
     }
@@ -701,11 +792,12 @@ final class FactoryScreen extends Screen {
     private boolean fault(Node node) {
         if (live == null) return node.status() == Status.BLOCKED;
         if (node.kind() == Kind.RULE) return false;
+        if (node.kind() == Kind.FOUNDRY && snapshot != null && snapshot.route() != Route.FURNACE) return false;
         if (availability(node).fault()) return true;
         var reason = liveResult(node).status();
         if (node.kind() == Kind.SOURCE) {
             return reason == LiveLineNetwork.Status.REJECTED || reason == LiveLineNetwork.Status.EMPTY
-                    && snapshot != null && (snapshot.machine() == null || !snapshot.lit());
+                    && snapshot != null && (snapshot.route() != Route.FURNACE || !snapshot.lit());
         }
         return reason == LiveLineNetwork.Status.BLOCKED;
     }
@@ -763,7 +855,8 @@ final class FactoryScreen extends Screen {
             return tr("live.relay_reading", relay.occupied(), relay.threshold(), relay.powered() ? 15 : 0);
         }
         var result = liveResult(node);
-        if (node.kind() == Kind.STORAGE && snapshot.machine() != null && result.status() == LiveLineNetwork.Status.EMPTY) {
+        if (node.kind() == Kind.FOUNDRY && snapshot.route() != Route.FURNACE) return tr("live.furnace_bypassed");
+        if (node.kind() == Kind.STORAGE && snapshot.route() == Route.FURNACE && result.status() == LiveLineNetwork.Status.EMPTY) {
             return tr("live.no_product");
         }
         return tr("live.status." + id(result.status()), result.moved());

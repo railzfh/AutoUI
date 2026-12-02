@@ -8,6 +8,8 @@ import dev.autoui.logistics.LiveLineNetwork.Endpoint;
 import dev.autoui.logistics.LiveLineNetwork.MachineState;
 import dev.autoui.logistics.LiveLineNetwork.RelayReading;
 import dev.autoui.logistics.LiveLineNetwork.Result;
+import dev.autoui.logistics.LiveLineNetwork.Route;
+import dev.autoui.logistics.LiveLineNetwork.RouteEdit;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.LiveLineNetwork.Status;
 import net.minecraft.network.chat.Component;
@@ -68,6 +70,7 @@ public final class LiveLineService {
         }
         var data = LiveLineData.get(level);
         var line = data.find(player.getUUID());
+        var routeEdit = RouteEdit.NONE;
         switch (action) {
             case SYNC -> { }
             case BIND_SOURCE, BIND_TARGET, BIND_MACHINE -> {
@@ -94,6 +97,7 @@ public final class LiveLineService {
                             if (!Objects.equals(line.target, target)) stopRelay(level, line, player.getUUID());
                             line.source = source;
                             line.target = target;
+                            if (machine && line.machine == null && line.route == Route.DIRECT) line.route = Route.FURNACE;
                             line.machine = middle;
                             line.stop();
                             data.setDirty();
@@ -113,19 +117,23 @@ public final class LiveLineService {
                     if (line.pendingCount() > 0) feedback(player, "pending");
                     else {
                         line.machine = null;
+                        if (line.route == Route.FURNACE) line.route = Route.DIRECT;
                         line.stop();
                         data.setDirty();
                         feedback(player, "machine_cleared");
                     }
                 }
             }
-            case START -> {
-                if (line != null && validPair(line)) {
-                    line.running = true;
-                    line.resetResults();
-                }
-            }
+            case START -> { if (line != null) start(line); }
             case STOP -> { if (line != null) line.stop(); }
+            case ROUTE_DIRECT, ROUTE_FURNACE, ROUTE_DISCONNECT -> {
+                var route = switch (action) {
+                    case ROUTE_DIRECT -> Route.DIRECT;
+                    case ROUTE_FURNACE -> Route.FURNACE;
+                    default -> Route.DISCONNECTED;
+                };
+                routeEdit = changeRoute(player, data, line, route);
+            }
             case DISARM_RELAY -> stopRelay(level, line, player.getUUID());
             case LOWER_THRESHOLD, RAISE_THRESHOLD -> {
                 var relay = line == null ? null : relayEntity(level, line.relay);
@@ -154,7 +162,30 @@ public final class LiveLineService {
         }
         if (line != null) inspect(player, line);
         PacketDistributor.sendToPlayer(player, line == null ? Snapshot.empty(Status.UNBOUND)
-                : line.snapshot(relayReading(level, line, player.getUUID())));
+                : line.snapshot(relayReading(level, line, player.getUUID()), routeEdit));
+    }
+
+    static boolean start(LiveLineData.Line line) {
+        if (!validRoute(line, line.route)) return false;
+        line.running = true;
+        line.resetResults();
+        return true;
+    }
+
+    static RouteEdit changeRoute(ServerPlayer player, LiveLineData data, LiveLineData.Line line, Route route) {
+        if (line == null) return RouteEdit.NOT_READY;
+        if (line.route == route) return RouteEdit.UNCHANGED;
+        if (line.pendingCount() > 0) return RouteEdit.PENDING;
+        if (route != Route.DISCONNECTED) {
+            if (!validRoute(line, route)) return RouteEdit.NOT_READY;
+            var devices = inspect(player, line);
+            if (devices.source() == null || devices.target() == null
+                    || (route == Route.FURNACE && devices.machine() == null)) return RouteEdit.NOT_READY;
+        }
+        line.route = route;
+        line.stop();
+        data.setDirty();
+        return RouteEdit.APPLIED;
     }
 
     @SubscribeEvent
@@ -178,15 +209,19 @@ public final class LiveLineService {
     }
 
     static void runCycle(ServerPlayer player, LiveLineData data, LiveLineData.Line line) {
+        if (line.route == Route.DISCONNECTED) {
+            line.stop();
+            return;
+        }
         var level = player.serverLevel();
         var inspected = inspect(player, line);
-        if (!validPair(line)) {
+        if (!validRoute(line, line.route)) {
             line.feed.result = line.output.result = new Result(Status.UNAVAILABLE, 0);
             return;
         }
         var from = inspected.source();
         var to = inspected.target();
-        if (line.machine == null) {
+        if (line.route == Route.DIRECT) {
             transfer(data, line.output, from, to, from == null ? 0 : from.getSlots(), ITEMS_PER_CYCLE, null);
             return;
         }
@@ -240,12 +275,13 @@ public final class LiveLineService {
         leg.result = new Result(status, result.moved());
     }
 
-    private static boolean validPair(LiveLineData.Line line) {
-        if (line.source == null || line.target == null) return false;
+    private static boolean validRoute(LiveLineData.Line line, Route route) {
+        if (route == Route.DISCONNECTED || line.source == null || line.target == null) return false;
         var source = line.source.pos();
         var target = line.target.pos();
-        return !same(source, target) && !same(source, line.machine) && !same(target, line.machine)
-                && inRange(source, target) && inRange(source, line.machine) && inRange(target, line.machine);
+        return !same(source, target) && inRange(source, target)
+                && (route == Route.DIRECT || (line.machine != null && !same(source, line.machine)
+                && !same(target, line.machine) && inRange(source, line.machine) && inRange(target, line.machine)));
     }
 
     private static boolean same(BlockPos a, BlockPos b) { return a != null && a.equals(b); }

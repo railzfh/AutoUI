@@ -5,6 +5,8 @@ import dev.autoui.logistics.LiveLineNetwork.Devices;
 import dev.autoui.logistics.LiveLineNetwork.MachineState;
 import dev.autoui.logistics.LiveLineNetwork.RelayReading;
 import dev.autoui.logistics.LiveLineNetwork.Result;
+import dev.autoui.logistics.LiveLineNetwork.Route;
+import dev.autoui.logistics.LiveLineNetwork.RouteEdit;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.LiveLineNetwork.Status;
 import net.minecraft.core.BlockPos;
@@ -43,6 +45,7 @@ final class LiveLineData extends SavedData {
         final Leg output = new Leg();
         MachineState machineState = MachineState.UNKNOWN;
         Devices devices = Devices.UNKNOWN;
+        Route route = Route.DIRECT;
         boolean running;
 
         void stop() {
@@ -57,13 +60,14 @@ final class LiveLineData extends SavedData {
         int pendingCount() { return feed.pending.getCount() + output.pending.getCount(); }
 
         Snapshot snapshot() {
-            return snapshot(null);
+            return snapshot(null, RouteEdit.NONE);
         }
 
-        Snapshot snapshot(RelayReading relayReading) {
-            var inactive = new Result(source == null || target == null ? Status.UNBOUND : Status.PAUSED, 0);
+        Snapshot snapshot(RelayReading relayReading, RouteEdit routeEdit) {
+            var inactive = new Result(source == null || target == null ? Status.UNBOUND
+                    : route == Route.DISCONNECTED ? Status.DISCONNECTED : Status.PAUSED, 0);
             return new Snapshot(source, target, machine, machineState, running, running ? feed.result : inactive,
-                    running ? output.result : inactive, pendingCount(), relayReading, devices);
+                    running ? output.result : inactive, pendingCount(), relayReading, devices, route, routeEdit);
         }
     }
 
@@ -81,6 +85,11 @@ final class LiveLineData extends SavedData {
             line.source = readEndpoint(lineTag.getCompound("source"));
             line.target = readEndpoint(lineTag.getCompound("target"));
             if (lineTag.contains("machine", Tag.TAG_LONG)) line.machine = BlockPos.of(lineTag.getLong("machine"));
+            line.route = lineTag.contains("route") ? switch (lineTag.getString("route")) {
+                case "DIRECT" -> Route.DIRECT;
+                case "FURNACE" -> Route.FURNACE;
+                default -> Route.DISCONNECTED;
+            } : line.machine == null ? Route.DIRECT : Route.FURNACE;
             line.output.pending = ItemStack.parseOptional(registries, lineTag.getCompound("pending"));
             line.feed.pending = ItemStack.parseOptional(registries, lineTag.getCompound("feed_pending"));
             if (lineTag.contains("relay_threshold", Tag.TAG_INT)) {
@@ -99,6 +108,7 @@ final class LiveLineData extends SavedData {
             if (line.source != null) lineTag.put("source", writeEndpoint(line.source));
             if (line.target != null) lineTag.put("target", writeEndpoint(line.target));
             if (line.machine != null) lineTag.putLong("machine", line.machine.asLong());
+            lineTag.putString("route", line.route.name());
             if (!line.output.pending.isEmpty()) lineTag.put("pending", line.output.pending.saveOptional(registries));
             if (!line.feed.pending.isEmpty()) lineTag.put("feed_pending", line.feed.pending.saveOptional(registries));
             lineTag.putInt("relay_threshold", line.relayThreshold);
