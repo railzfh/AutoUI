@@ -107,7 +107,11 @@ class Smoke:
     def aim(self, x):
         self.command(f"tp @s {x + 0.5} {Y} 2.35 180 33")
         expect = {"x": x, "y": Y, "z": 0}
-        require(self.call("target").get("blockPosition") == expect, f"Player is not targeting {expect}")
+        for _ in range(6):
+            if self.call("target").get("blockPosition") == expect:
+                return
+            self.wait(4)
+        raise RuntimeError(f"Player is not targeting {expect} after the teleport")
 
     def seed(self):
         self.command("fill -4 299 -4 24 299 6 minecraft:stone")
