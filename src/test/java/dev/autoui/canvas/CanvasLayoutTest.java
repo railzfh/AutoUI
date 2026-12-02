@@ -15,6 +15,22 @@ class CanvasLayoutTest {
     @TempDir Path folder;
 
     @Test
+    void keepsLegacyFileForLineOneAndIsolatesOtherLines() throws Exception {
+        var legacy = folder.resolve("world.properties");
+        var first = CanvasLayout.fileForLine(legacy, "line-1");
+        var second = CanvasLayout.fileForLine(legacy, "line-2");
+        assertEquals(legacy, first);
+        assertNotEquals(first, second);
+        assertEquals(folder, second.getParent());
+        var layout = new CanvasLayout();
+        layout.move(FOUNDRY, 21, 5);
+        layout.write(first);
+        assertEquals(new Viewport.Point(21, 5), CanvasLayout.read(first).position(FOUNDRY, 0, 0));
+        assertEquals(new Viewport.Point(0, 0), CanvasLayout.read(second).position(FOUNDRY, 0, 0));
+        assertNull(CanvasLayout.fileForLine(legacy, "../other-world"));
+    }
+
+    @Test
     void restoresNodeAfterReloadAndRetainsViewportAnchorAtANewSize() throws Exception {
         var layout = new CanvasLayout();
         layout.move(FOUNDRY, 31.5, -12);

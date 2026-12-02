@@ -8,7 +8,6 @@ import dev.autoui.logistics.adapter.UniversalDeviceAdapter.MachineHandle;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.ProbeResult;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.SingleSlotItemHandler;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.SlotCounts;
-import dev.autoui.logistics.adapter.UniversalDeviceAdapter.SlotIsolation;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
@@ -50,15 +49,16 @@ final class UniversalDeviceWorldProbe {
 
     static ProbeResult<IItemHandler> probeContainer(
             ServerLevel level, ServerPlayer player, BlockPos pos, Direction side) {
-        var access = checkAccess(level, player, pos);
+        var access = containerAccess(level, player, pos);
         if (access != Availability.AVAILABLE) {
             return new ProbeResult<>(access, null);
         }
-        var state = level.getBlockState(pos);
-        if (!isContainerAccessible(level, pos, state, player)) {
-            return new ProbeResult<>(Availability.INACCESSIBLE, null);
-        }
         var handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, side);
+        if (handler == null && side != null) {
+            // An unsided query cannot override an explicitly sided interface.
+            if (hasOtherItemFace(level, pos, side, null)) return new ProbeResult<>(Availability.INACCESSIBLE, null);
+            handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, null);
+        }
         if (handler == null) {
             return new ProbeResult<>(Availability.MISSING, null);
         }
@@ -68,29 +68,44 @@ final class UniversalDeviceWorldProbe {
         return new ProbeResult<>(Availability.AVAILABLE, handler);
     }
 
+    static boolean canBindMachine(ServerLevel level, ServerPlayer player, BlockPos pos) {
+        if (containerAccess(level, player, pos) != Availability.AVAILABLE) return false;
+        if (level.getBlockEntity(pos) instanceof AbstractFurnaceBlockEntity) return true;
+        var unsided = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, null);
+        return unsided != null && unsided.getSlots() > 0 || hasOtherItemFace(level, pos, null, null);
+    }
+
+    private static boolean hasOtherItemFace(ServerLevel level, BlockPos pos, Direction checkedIn, Direction checkedOut) {
+        for (var face : Direction.values()) {
+            if (face == checkedIn || face == checkedOut) continue;
+            var handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, face);
+            if (handler != null && handler.getSlots() > 0) return true;
+        }
+        return false;
+    }
+
     static ProbeResult<MachineHandle> probeMachine(
             ServerLevel level, ServerPlayer player, BlockPos pos, Direction inputSide, Direction outputSide) {
-        var access = checkAccess(level, player, pos);
+        var access = containerAccess(level, player, pos);
         if (access != Availability.AVAILABLE) {
             return new ProbeResult<>(access, null);
         }
         var state = level.getBlockState(pos);
         var blockEntity = level.getBlockEntity(pos);
-        if (!isBlockEntityAccessible(blockEntity, player)) {
-            return new ProbeResult<>(Availability.INACCESSIBLE, null);
-        }
+        var effectiveIn = inputSide == null ? Direction.UP : inputSide;
+        var effectiveOut = outputSide == null ? Direction.DOWN : outputSide;
 
         if (blockEntity instanceof AbstractFurnaceBlockEntity furnace) {
-            if (SidedInvWrapper.getSlot(furnace, 0, Direction.UP) != 0
-                    || SidedInvWrapper.getSlot(furnace, 0, Direction.DOWN) != 2) {
+            int inputSlot = faceSlot(furnace, effectiveIn, 0);
+            int outputSlot = faceSlot(furnace, effectiveOut, 2);
+            if (inputSlot < 0 || outputSlot < 0) {
                 return new ProbeResult<>(Availability.INACCESSIBLE, null);
             }
             var inputWrapper = new SingleSlotItemHandler(
-                    new SidedInvWrapper(furnace, Direction.UP), SlotIsolation.FURNACE_INPUT);
-            // Down face exposes both result slot (index 0 -> slot 2) and fuel bucket slot (index 1 -> slot 1);
-            // wrapping index 0 isolates the result slot and prevents ever touching the fuel slot.
+                    new SidedInvWrapper(furnace, effectiveIn), inputSlot, true, false);
+            // The selected face can also expose the fuel slot. Only expose the result.
             var outputWrapper = new SingleSlotItemHandler(
-                    new SidedInvWrapper(furnace, Direction.DOWN), SlotIsolation.FURNACE_OUTPUT);
+                    new SidedInvWrapper(furnace, effectiveOut), outputSlot, false, true);
             var machineState = state.hasProperty(AbstractFurnaceBlock.LIT)
                     ? (state.getValue(AbstractFurnaceBlock.LIT) ? MachineState.LIT : MachineState.IDLE)
                     : detectMachineState(state);
@@ -99,12 +114,12 @@ final class UniversalDeviceWorldProbe {
                     new MachineHandle(inputWrapper, outputWrapper, machineState, recipeKind));
         }
 
-        var effectiveIn = inputSide == null ? Direction.UP : inputSide;
-        var effectiveOut = outputSide == null ? Direction.DOWN : outputSide;
         var input = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, effectiveIn);
         var output = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, effectiveOut);
         if (input == null && output == null) {
-            return new ProbeResult<>(Availability.MISSING, null);
+            if (hasOtherItemFace(level, pos, effectiveIn, effectiveOut)) return new ProbeResult<>(Availability.INACCESSIBLE, null);
+            input = output = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, null);
+            if (input == null) return new ProbeResult<>(Availability.MISSING, null);
         }
         if (input == null || output == null || input.getSlots() <= 0 || output.getSlots() <= 0) {
             return new ProbeResult<>(Availability.INACCESSIBLE, null);
@@ -113,46 +128,34 @@ final class UniversalDeviceWorldProbe {
                 new MachineHandle(input, output, detectMachineState(state), null));
     }
 
+    private static int faceSlot(AbstractFurnaceBlockEntity furnace, Direction side, int slot) {
+        var slots = furnace.getSlotsForFace(side);
+        for (int index = 0; index < slots.length; index++) if (slots[index] == slot) return index;
+        return -1;
+    }
+
     static DeviceTelemetry probeTelemetry(
             ServerLevel level, ServerPlayer player, BlockPos pos, Direction side) {
-        if (checkAccess(level, player, pos) != Availability.AVAILABLE) {
-            return DeviceTelemetry.UNKNOWN;
-        }
-        var state = level.getBlockState(pos);
-        int occupiedSlots = DeviceTelemetry.UNKNOWN_SLOTS;
-        int totalSlots = DeviceTelemetry.UNKNOWN_SLOTS;
-        if (isContainerAccessible(level, pos, state, player)) {
-            var itemHandler = queryCapabilityWithFallback(level, Capabilities.ItemHandler.BLOCK, pos, side);
-            if (itemHandler != null) {
-                var counts = countInventorySlots(itemHandler);
-                occupiedSlots = counts.occupied();
-                totalSlots = counts.total();
-            }
-        }
+        if (containerAccess(level, player, pos) != Availability.AVAILABLE) return DeviceTelemetry.UNKNOWN;
+        return readings(queryCapability(level, Capabilities.ItemHandler.BLOCK, pos, false, side, null),
+                queryCapability(level, Capabilities.EnergyStorage.BLOCK, pos, false, side, null),
+                queryCapability(level, Capabilities.FluidHandler.BLOCK, pos, false, side, null));
+    }
 
-        long energyStored = DeviceTelemetry.UNKNOWN_AMOUNT;
-        long energyCapacity = DeviceTelemetry.UNKNOWN_AMOUNT;
-        var energyStorage = queryCapabilityWithFallback(level, Capabilities.EnergyStorage.BLOCK, pos, side);
-        if (energyStorage != null) {
-            var summary = summarizeEnergy(energyStorage);
-            energyStored = summary.current();
-            energyCapacity = summary.capacity();
-        }
+    static DeviceTelemetry probeMachineTelemetry(
+            ServerLevel level, ServerPlayer player, BlockPos pos, Direction inputSide, Direction outputSide) {
+        if (containerAccess(level, player, pos) != Availability.AVAILABLE) return DeviceTelemetry.UNKNOWN;
+        return readings(queryCapability(level, Capabilities.ItemHandler.BLOCK, pos, true, null, inputSide, outputSide),
+                queryCapability(level, Capabilities.EnergyStorage.BLOCK, pos, true, null, inputSide, outputSide),
+                queryCapability(level, Capabilities.FluidHandler.BLOCK, pos, true, null, inputSide, outputSide));
+    }
 
-        long fluidAmount = DeviceTelemetry.UNKNOWN_AMOUNT;
-        long fluidCapacity = DeviceTelemetry.UNKNOWN_AMOUNT;
-        var fluidHandler = queryCapabilityWithFallback(level, Capabilities.FluidHandler.BLOCK, pos, side);
-        if (fluidHandler != null) {
-            var summary = summarizeFluid(fluidHandler);
-            fluidAmount = summary.current();
-            fluidCapacity = summary.capacity();
-        }
-
-        return new DeviceTelemetry(
-                occupiedSlots, totalSlots,
-                energyStored, energyCapacity,
-                fluidAmount, fluidCapacity
-        );
+    private static DeviceTelemetry readings(IItemHandler items, IEnergyStorage energy, IFluidHandler fluids) {
+        var counts = countInventorySlots(items);
+        var electricity = summarizeEnergy(energy);
+        var liquid = summarizeFluid(fluids);
+        return new DeviceTelemetry(counts.occupied(), counts.total(), electricity.current(), electricity.capacity(),
+                liquid.current(), liquid.capacity());
     }
 
     static Optional<CookingRecipeKind> cookingRecipeFor(AbstractFurnaceBlockEntity furnace) {
@@ -193,35 +196,46 @@ final class UniversalDeviceWorldProbe {
         );
     }
 
-    private static <T> T queryCapabilityWithFallback(
-            ServerLevel level,
-            BlockCapability<T, Direction> capability,
-            BlockPos pos,
-            Direction side) {
-        var value = level.getCapability(capability, pos, side);
-        if (value == null && side != null) {
-            value = level.getCapability(capability, pos, null);
+    private static <T> T queryCapability(ServerLevel level, BlockCapability<T, Direction> capability, BlockPos pos,
+                                         boolean scanFaces, Direction... preferred) {
+        int checked = 0;
+        for (var side : preferred) {
+            int flag = 1 << (side == null ? Direction.values().length : side.ordinal());
+            if ((checked & flag) != 0) continue;
+            checked |= flag;
+            var value = level.getCapability(capability, pos, side);
+            if (value != null) return value;
         }
-        return value;
-    }
-
-    private static boolean isContainerAccessible(
-            ServerLevel level, BlockPos pos, BlockState state, ServerPlayer player) {
-        if (!isBlockEntityAccessible(level.getBlockEntity(pos), player)) {
-            return false;
-        }
-        if (state.getBlock() instanceof ChestBlock
-                && state.hasProperty(ChestBlock.TYPE)
-                && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
-            var partnerPos = pos.relative(ChestBlock.getConnectedDirection(state));
-            if (level.hasChunkAt(partnerPos)) {
-                if (!player.mayInteract(level, partnerPos)
-                        || !isBlockEntityAccessible(level.getBlockEntity(partnerPos), player)) {
-                    return false;
-                }
+        if (scanFaces) {
+            for (var side : Direction.values()) {
+                if ((checked & (1 << side.ordinal())) != 0) continue;
+                var value = level.getCapability(capability, pos, side);
+                if (value != null) return value;
             }
         }
-        return true;
+        return null;
+    }
+
+    static BlockPos connectedChestPartner(BlockState state, BlockPos pos) {
+        return state.getBlock() instanceof ChestBlock && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE
+                ? pos.relative(ChestBlock.getConnectedDirection(state)) : null;
+    }
+
+    private static Availability containerAccess(ServerLevel level, ServerPlayer player, BlockPos pos) {
+        var access = checkAccess(level, player, pos);
+        if (access != Availability.AVAILABLE) return access;
+        if (!isBlockEntityAccessible(level.getBlockEntity(pos), player)) {
+            return Availability.INACCESSIBLE;
+        }
+        var partnerPos = connectedChestPartner(level.getBlockState(pos), pos);
+        if (partnerPos != null) {
+            var partnerAccess = checkAccess(level, player, partnerPos);
+            if (partnerAccess != Availability.AVAILABLE) return partnerAccess;
+            if (!isBlockEntityAccessible(level.getBlockEntity(partnerPos), player)) {
+                return Availability.INACCESSIBLE;
+            }
+        }
+        return Availability.AVAILABLE;
     }
 
     private static boolean isBlockEntityAccessible(BlockEntity blockEntity, ServerPlayer player) {

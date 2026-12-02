@@ -191,6 +191,11 @@ public final class UniversalDeviceAdapter {
         return UniversalDeviceWorldProbe.checkAccess(level, player, pos);
     }
 
+    /** Returns a paired chest position without fetching its chunk. */
+    public static BlockPos connectedChestPartner(ServerLevel level, BlockPos pos) {
+        return level.hasChunkAt(pos) ? UniversalDeviceWorldProbe.connectedChestPartner(level.getBlockState(pos), pos) : null;
+    }
+
     /**
      * Probes any vanilla or modded item container via {@link net.neoforged.neoforge.capabilities.Capabilities.ItemHandler#BLOCK},
      * enforcing world bounds, chunk load state, player interaction permission, unopened loot-table
@@ -199,6 +204,11 @@ public final class UniversalDeviceAdapter {
     public static ProbeResult<IItemHandler> probeContainer(
             ServerLevel level, ServerPlayer player, BlockPos pos, Direction side) {
         return UniversalDeviceWorldProbe.probeContainer(level, player, pos, side);
+    }
+
+    /** A machine can be bound before the player configures its working faces. */
+    public static boolean canBindMachine(ServerLevel level, ServerPlayer player, BlockPos pos) {
+        return UniversalDeviceWorldProbe.canBindMachine(level, player, pos);
     }
 
     /**
@@ -211,7 +221,8 @@ public final class UniversalDeviceAdapter {
     /**
      * Probes either a vanilla cooking furnace ({@link AbstractFurnaceBlockEntity} with strict fuel-slot
      * isolation and matching cooking recipe validation) or any modded machine exposing
-     * {@link net.neoforged.neoforge.capabilities.Capabilities.ItemHandler#BLOCK} on the configured input/output sides.
+     * {@link net.neoforged.neoforge.capabilities.Capabilities.ItemHandler#BLOCK} on the configured input/output sides
+     * or providing only an unsided view.
      */
     public static ProbeResult<MachineHandle> probeMachine(
             ServerLevel level, ServerPlayer player, BlockPos pos, Direction inputSide, Direction outputSide) {
@@ -232,6 +243,12 @@ public final class UniversalDeviceAdapter {
     public static DeviceTelemetry probeTelemetry(
             ServerLevel level, ServerPlayer player, BlockPos pos, Direction side) {
         return UniversalDeviceWorldProbe.probeTelemetry(level, player, pos, side);
+    }
+
+    /** Prefers the complete item view and detects media exposed on any machine face. */
+    public static DeviceTelemetry probeMachineTelemetry(
+            ServerLevel level, ServerPlayer player, BlockPos pos, Direction inputSide, Direction outputSide) {
+        return UniversalDeviceWorldProbe.probeMachineTelemetry(level, player, pos, inputSide, outputSide);
     }
 
     /**

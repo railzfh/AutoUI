@@ -6,21 +6,15 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParseException;
-import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
-import com.google.gson.stream.JsonReader;
-import com.google.gson.stream.JsonToken;
 
-import java.io.IOException;
-import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * Gson-backed JSON codec used whenever NeoForge's built-in Gson library is on the classpath.
+ * Blueprint serialization and object conversion for NeoForge's built-in Gson library.
  */
 final class GsonBlueprintBackend {
     private static final Gson PRETTY_GSON = new GsonBuilder()
@@ -32,20 +26,6 @@ final class GsonBlueprintBackend {
             .create();
 
     private GsonBlueprintBackend() {}
-
-    static Object parse(String json) {
-        try {
-            var reader = new JsonReader(new StringReader(json));
-            reader.setLenient(false);
-            JsonElement root = JsonParser.parseReader(reader);
-            if (reader.peek() != JsonToken.END_DOCUMENT) {
-                throw new BlueprintJson.JsonSyntaxException("Trailing content after JSON root");
-            }
-            return toJavaValue(root);
-        } catch (JsonParseException | IOException | IllegalStateException | NumberFormatException ex) {
-            throw new BlueprintJson.JsonSyntaxException(ex.getMessage());
-        }
-    }
 
     static String stringify(Map<String, Object> root, boolean pretty) {
         JsonObject obj = toJsonObject(root);
@@ -61,10 +41,13 @@ final class GsonBlueprintBackend {
     }
 
     static Object fromJsonObject(JsonObject obj) {
-        return toJavaValue(obj);
+        return toJavaValue(obj, 0);
     }
 
-    private static Object toJavaValue(JsonElement element) {
+    private static Object toJavaValue(JsonElement element, int depth) {
+        if (depth > BlueprintJson.MAX_DEPTH) {
+            throw new BlueprintJson.JsonSyntaxException("JSON nesting depth exceeds " + BlueprintJson.MAX_DEPTH);
+        }
         if (element == null || element.isJsonNull()) return null;
         if (element.isJsonPrimitive()) {
             JsonPrimitive primitive = element.getAsJsonPrimitive();
@@ -83,7 +66,7 @@ final class GsonBlueprintBackend {
             JsonArray arr = element.getAsJsonArray();
             var list = new ArrayList<Object>(arr.size());
             for (var item : arr) {
-                list.add(toJavaValue(item));
+                list.add(toJavaValue(item, depth + 1));
             }
             return list;
         }
@@ -91,7 +74,7 @@ final class GsonBlueprintBackend {
             JsonObject obj = element.getAsJsonObject();
             var map = new LinkedHashMap<String, Object>(obj.size());
             for (var entry : obj.entrySet()) {
-                map.put(entry.getKey(), toJavaValue(entry.getValue()));
+                map.put(entry.getKey(), toJavaValue(entry.getValue(), depth + 1));
             }
             return map;
         }

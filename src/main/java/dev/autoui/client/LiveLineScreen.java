@@ -9,7 +9,6 @@ import dev.autoui.logistics.LiveLineNetwork.ControlSource;
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
 import dev.autoui.logistics.LiveLineNetwork.MachineKind;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.ResourceLocation;
 import dev.autoui.logistics.LiveLineNetwork.Result;
 import dev.autoui.logistics.LiveLineNetwork.Route;
 import dev.autoui.logistics.LiveLineNetwork.Status;
@@ -20,6 +19,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.level.block.Block;
 
 import java.util.List;
 import java.util.Locale;
@@ -27,6 +27,7 @@ import java.util.Locale;
 import static dev.autoui.client.UiTheme.Color.*;
 
 final class LiveLineScreen extends Screen {
+    private static final int LINE_ROW = 24;
     private final Component sourceKey;
     private final Component targetKey;
     private final Component machineKey;
@@ -37,6 +38,8 @@ final class LiveLineScreen extends Screen {
     private Button disarm;
     private Button lower;
     private Button raise;
+    private Button previousLine, nextLine, createLine, deleteLine, lineCounter;
+    private LiveLineNetwork.Snapshot state;
     private int left, top, panelWidth, ticks;
 
     LiveLineScreen(Component sourceKey, Component targetKey, Component machineKey) {
@@ -53,28 +56,43 @@ final class LiveLineScreen extends Screen {
         theme = options.stream().filter(option -> option.id().equals(id)).findFirst().orElse(options.getFirst());
         panelWidth = Math.min(width - 24, 500);
         left = (width - panelWidth) / 2;
-        top = Math.max(6, (height - 214) / 2);
+        top = Math.max(6, (height - 214 - LINE_ROW) / 2);
         int buttonWidth = Math.min(100, (panelWidth - 42) / 3);
         run = addRenderableWidget(Button.builder(t("start"), b -> {
-            var state = LiveLineNetwork.snapshot();
-            if (state != null) AutoUiClient.send(state.running() ? Action.STOP : Action.START);
-        }).bounds(left + 12, top + 174, buttonWidth, 20).build());
-        recover = addRenderableWidget(Button.builder(t("recover"), b -> AutoUiClient.send(Action.RECOVER))
-                .bounds(left + 18 + buttonWidth, top + 174, buttonWidth, 20).build());
-        clear = addRenderableWidget(Button.builder(t("clear_machine"), b -> AutoUiClient.send(Action.CLEAR_MACHINE))
-                .bounds(left + 18 + buttonWidth, top + 174, buttonWidth, 20).build());
+            if (state != null) send(state.running() ? Action.STOP : Action.START);
+        }).bounds(left + 12, top + 174 + LINE_ROW, buttonWidth, 20).build());
+        recover = addRenderableWidget(Button.builder(t("recover"), b -> send(Action.RECOVER))
+                .bounds(left + 18 + buttonWidth, top + 174 + LINE_ROW, buttonWidth, 20).build());
+        clear = addRenderableWidget(Button.builder(t("clear_machine"), b -> send(Action.CLEAR_MACHINE))
+                .bounds(left + 18 + buttonWidth, top + 174 + LINE_ROW, buttonWidth, 20).build());
         addRenderableWidget(Button.builder(t("demo"), b -> AutoUiClient.openDemo())
-                .bounds(left + panelWidth - buttonWidth - 12, top + 174, buttonWidth, 20).build());
+                .bounds(left + panelWidth - buttonWidth - 12, top + 174 + LINE_ROW, buttonWidth, 20).build());
         addRenderableWidget(Button.builder(t("canvas"), b -> AutoUiClient.openLiveCanvas())
                 .bounds(left + (panelWidth - buttonWidth) / 2, top + 6, buttonWidth, 18).build());
-        disarm = addRenderableWidget(Button.builder(t("disarm_relay"), b -> AutoUiClient.send(Action.DISARM_RELAY))
+        disarm = addRenderableWidget(Button.builder(t("disarm_relay"), b -> send(Action.DISARM_RELAY))
                 .bounds(left + panelWidth - 108, top + 6, 96, 18).build());
-        lower = addRenderableWidget(Button.builder(Component.literal("-"), b -> AutoUiClient.send(Action.LOWER_THRESHOLD))
-                .bounds(left + 12, top + 145, 18, 16).tooltip(Tooltip.create(t("lower_threshold"))).build());
-        raise = addRenderableWidget(Button.builder(Component.literal("+"), b -> AutoUiClient.send(Action.RAISE_THRESHOLD))
-                .bounds(left + panelWidth - 30, top + 145, 18, 16).tooltip(Tooltip.create(t("raise_threshold"))).build());
+        lower = addRenderableWidget(Button.builder(Component.literal("-"), b -> send(Action.LOWER_THRESHOLD))
+                .bounds(left + 12, top + 145 + LINE_ROW, 18, 16).tooltip(Tooltip.create(t("lower_threshold"))).build());
+        raise = addRenderableWidget(Button.builder(Component.literal("+"), b -> send(Action.RAISE_THRESHOLD))
+                .bounds(left + panelWidth - 30, top + 145 + LINE_ROW, 18, 16).tooltip(Tooltip.create(t("raise_threshold"))).build());
+        previousLine = lineButton(Component.literal("<"), "line.previous", Action.PREV_LINE, 12, 20);
+        lineCounter = addRenderableWidget(Button.builder(Component.empty(), b -> {})
+                .bounds(left + 36, top + 27, 50, 18).build());
+        lineCounter.active = false;
+        nextLine = lineButton(Component.literal(">"), "line.next", Action.NEXT_LINE, 90, 20);
+        createLine = lineButton(Component.literal("+"), "line.create", Action.CREATE_LINE, 114, 20);
+        deleteLine = lineButton(t("line.delete"), "line.safe_delete", Action.DELETE_LINE, 138, 48);
         AutoUiClient.send(Action.SYNC);
         updateButtons();
+    }
+
+    private Button lineButton(Component label, String tooltip, Action action, int x, int width) {
+        return addRenderableWidget(Button.builder(label, b -> send(action))
+                .bounds(left + x, top + 27, width, 18).tooltip(Tooltip.create(t(tooltip))).build());
+    }
+
+    private void send(Action action) {
+        AutoUiClient.send(action, state == null ? null : state.lineId());
     }
 
     @Override
@@ -84,7 +102,12 @@ final class LiveLineScreen extends Screen {
     }
 
     private void updateButtons() {
-        var state = LiveLineNetwork.snapshot();
+        state = LiveLineNetwork.snapshot();
+        var selection = state == null ? null : state.selection();
+        previousLine.active = nextLine.active = selection != null && selection.count() > 1;
+        createLine.active = selection != null && selection.canCreate();
+        deleteLine.active = selection != null && selection.canDelete();
+        lineCounter.setMessage(lineCounter(selection));
         boolean disconnected = state != null && state.route() == Route.DISCONNECTED
                 && state.source() != null && state.target() != null;
         run.active = state != null && state.status() != Status.UNAUTHORIZED
@@ -95,12 +118,13 @@ final class LiveLineScreen extends Screen {
         recover.active = recover.visible && !state.running();
         clear.visible = state != null && state.machine() != null && !recover.visible;
         clear.active = clear.visible && !state.running();
-        clear.setMessage(t(enrichment(state) ? "clear_enrichment" : "clear_machine"));
+        clear.setMessage(t(enrichment(state) ? "clear_enrichment"
+                : state != null && state.machineKind() != MachineKind.FURNACE ? "clear_device" : "clear_machine"));
         disarm.visible = state != null && state.relay() != null;
         disarm.active = disarm.visible;
         lower.visible = raise.visible = disarm.visible;
         lower.active = lower.visible && state.relay().threshold() > 1;
-        raise.active = raise.visible && state.relay().threshold() < 27;
+        raise.active = raise.visible && state.relay().threshold() < state.relay().maxThreshold();
     }
 
     @Override
@@ -121,13 +145,20 @@ final class LiveLineScreen extends Screen {
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
         var p = new UiPainter(g, font);
-        var state = LiveLineNetwork.snapshot();
         int center = left + panelWidth / 2;
         p.rect(0, 0, width, height, c(BACKGROUND));
-        p.frame(left, top, panelWidth, 207, 8, c(LINE), c(PANEL));
+        p.frame(left, top, panelWidth, 207 + LINE_ROW, 8, c(LINE), c(PANEL));
         p.text(t("title"), left + 12, top + 12, c(ACCENT), true);
-        p.text(t("hint", sourceKey, targetKey), left + 12, top + 28, c(MUTED), false);
-        p.text(t("machine_hint", machineKey), left + 12, top + 41, c(MUTED), false);
+        if (state != null && state.selection() != null && panelWidth > 206) {
+            g.enableScissor(left + 193, top + 27, left + panelWidth - 8, top + 45);
+            try {
+                p.text(Component.literal(state.selection().name()), left + 193, top + 31, c(TEXT), true);
+            } finally {
+                g.disableScissor();
+            }
+        }
+        p.text(t("hint", sourceKey, targetKey), left + 12, top + 28 + LINE_ROW, c(MUTED), false);
+        p.text(t("machine_hint", machineKey), left + 12, top + 41 + LINE_ROW, c(MUTED), false);
         boolean hasMachine = state != null && state.machine() != null;
         int gap = hasMachine ? 18 : 48;
         int cardWidth = hasMachine ? (panelWidth - 24 - 2 * gap) / 3 : (panelWidth - 24 - gap) / 2;
@@ -142,7 +173,9 @@ final class LiveLineScreen extends Screen {
         if (hasMachine) {
             int mid = center - cardWidth / 2;
             var pos = state.machine();
-            var item = enrichment(state) ? BuiltInRegistries.ITEM.get(ResourceLocation.parse("mekanism:enrichment_chamber")) : Items.FURNACE;
+            var blockId = state.binding().blockId();
+            var item = blockId == null ? Items.FURNACE : BuiltInRegistries.BLOCK.getOptional(blockId)
+                    .map(Block::asItem).orElse(Items.FURNACE);
             drawCard(g, p, mid, cardWidth, item, machineName(state), t("machine_position", pos.getX(), pos.getY(), pos.getZ()),
                     machineState(state), state.devices().machine());
             if (state.route() == Route.FURNACE) {
@@ -168,8 +201,7 @@ final class LiveLineScreen extends Screen {
         }
         if (state != null && state.relay() != null) {
             var relay = state.relay();
-            String slots = relay.hasReading() ? Integer.toString(relay.occupied()) : "--";
-            drawResult(p, t("relay_reading", controlSourceName(relay.source()), slots,
+            drawResult(p, t("relay_reading", controlSourceName(relay.source()), relaySlots(relay),
                     compareSymbol(relay.compare()), relay.threshold(), relay.powered() ? 15 : 0), top + 149,
                     relay.powered() ? c(SIGNAL) : c(MUTED));
         }
@@ -189,17 +221,29 @@ final class LiveLineScreen extends Screen {
     }
 
     static Component machineName(LiveLineNetwork.Snapshot state) {
-        return t(enrichment(state) ? "enrichment" : "machine");
+        if (state == null || state.binding().blockId() == null) return t("machine");
+        var id = state.binding().blockId();
+        return BuiltInRegistries.BLOCK.getOptional(id).map(Block::getName)
+                .orElseGet(() -> Component.literal(id.toString()));
     }
 
     static Component machineState(LiveLineNetwork.Snapshot state) {
         String key = state.machineState().name().toLowerCase(Locale.ROOT);
-        return t((enrichment(state) ? "enrichment_state." : "machine_state.") + key);
+        return t((state.machineKind() == MachineKind.FURNACE ? "machine_state." : "enrichment_state.") + key);
+    }
+
+    static Component lineCounter(LiveLineNetwork.LineSelection selection) {
+        return selection == null ? Component.literal("#–/–")
+                : Component.literal("#" + (selection.index() + 1) + "/" + selection.count());
+    }
+
+    static String relaySlots(LiveLineNetwork.RelayReading relay) {
+        return relay.hasReading() ? relay.occupied() + "/" + relay.totalSlots() : "--";
     }
 
     private void drawCard(GuiGraphics g, UiPainter p, int x, int width, Item icon, Component title,
                           Component location, Component extra, Availability availability) {
-        int y = top + 57;
+        int y = top + 57 + LINE_ROW;
         p.frame(x, y, width, 57, 5, availability.fault() ? c(ALERT) : c(LINE), c(SURFACE));
         g.enableScissor(x + 3, y + 2, x + width - 3, y + 55);
         try {
@@ -215,13 +259,13 @@ final class LiveLineScreen extends Screen {
     }
 
     private void drawWire(UiPainter p, int x, int end, int color) {
-        int y = top + 81;
+        int y = top + 81 + LINE_ROW;
         p.path(List.of(new Point(x, y), new Point(end, y)), 1.4, color, false);
         p.path(List.of(new Point(end - 3, y - 3), new Point(end, y), new Point(end - 3, y + 3)), 1.4, color, false);
     }
 
     private void drawResult(UiPainter p, Component text, int y, int color) {
-        p.text(text, (width - p.width(text, true)) / 2, y, color, true);
+        p.text(text, (width - p.width(text, true)) / 2, y + LINE_ROW, color, true);
     }
 
     private static Component coords(Endpoint endpoint) {

@@ -1,9 +1,12 @@
 package dev.autoui.canvas.blueprint;
 
 import dev.autoui.canvas.CanvasModel;
+import dev.autoui.canvas.LiveCanvas;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.EdgeSpec;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.ErrorCode;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.NodeSpec;
+import dev.autoui.logistics.LiveLineNetwork.ControlSource;
+import dev.autoui.logistics.LiveLineNetwork.Route;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -12,6 +15,21 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class WorkflowBlueprintTest {
+
+    @Test
+    void decodesTheLiveCanvasTopologyWithoutBindingData() {
+        var live = new LiveCanvas();
+        live.sync(true, true, true, true, Route.FURNACE, ControlSource.SOURCE);
+        var copied = WorkflowBlueprint.fromCanvas("Line 1", live.graph()).toCompactJson();
+        var decoded = WorkflowBlueprint.decode(copied);
+        assertTrue(decoded.isSuccess(), () -> "Unexpected errors: " + decoded.errors());
+        assertEquals(4, decoded.blueprint().nodes().size());
+        assertTrue(decoded.blueprint().nodes().stream().allMatch(node -> node.params().isEmpty()));
+        var model = decoded.blueprint().toCanvas();
+        assertEquals(3, model.edges().size());
+        assertTrue(model.edges().stream().anyMatch(edge -> edge.from().portId().equals("level_out")
+                && model.node(edge.from().nodeId()).kind() == CanvasModel.Kind.SOURCE));
+    }
 
     @Test
     void roundTripsDemoCanvasWhileStrippingRuntimeAndSampleState() {

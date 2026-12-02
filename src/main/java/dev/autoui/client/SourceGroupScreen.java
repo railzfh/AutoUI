@@ -13,6 +13,7 @@ import net.minecraft.network.chat.Component;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.function.Supplier;
 
 import static dev.autoui.client.UiTheme.Color.*;
@@ -69,7 +70,7 @@ final class SourceGroupScreen extends Screen {
         remove = control(t("remove"), b -> removeSelected(), left + 8, footer + 5, 118);
         control(t("back"), b -> onClose(), left + panelWidth - 92, footer + 5, 84);
         updateRows();
-        AutoUiClient.requestMembers(null);
+        AutoUiClient.requestMembers(null, null);
     }
 
     @Override
@@ -85,10 +86,17 @@ final class SourceGroupScreen extends Screen {
 
     @Override
     public void tick() {
-        if (++ticks % 20 == 0) AutoUiClient.requestMembers(null);
+        if (++ticks % 20 == 0) AutoUiClient.requestMembers(null, null);
         var latest = LiveLineNetwork.memberDetails();
         if (latest != lastSeen) {
             lastSeen = latest;
+            if (latest == null || details != null && !Objects.equals(details.lineId(), latest.lineId())) {
+                selected = null;
+                confirming = false;
+                page = 0;
+                requestTick = -1;
+                feedback = null;
+            }
             details = latest;
             if (details != null && details.edit() != MemberEdit.NONE) {
                 requestTick = -1;
@@ -154,7 +162,7 @@ final class SourceGroupScreen extends Screen {
             confirming = false;
             requestTick = ticks;
             feedback = null;
-            AutoUiClient.requestMembers(selected);
+            AutoUiClient.requestMembers(selected, details.lineId());
         }
         updateRows();
     }

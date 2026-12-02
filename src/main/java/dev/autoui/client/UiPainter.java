@@ -49,6 +49,11 @@ final class UiPainter {
         graphics.drawString(font, value.copy().withStyle(bold ? EMPHASIS : BODY), x, y, color, false);
     }
 
+    void textLine(Component value, int x, int y, int maxWidth, int color, boolean bold) {
+        var lines = font.split(value.copy().withStyle(bold ? EMPHASIS : BODY), maxWidth);
+        if (!lines.isEmpty()) graphics.drawString(font, lines.getFirst(), x, y, color, false);
+    }
+
     int width(Component value, boolean bold) {
         return font.width(value.copy().withStyle(bold ? EMPHASIS : BODY));
     }

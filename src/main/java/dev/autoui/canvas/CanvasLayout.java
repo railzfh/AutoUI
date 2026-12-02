@@ -40,6 +40,14 @@ public final class CanvasLayout {
         return true;
     }
 
+    public static Path fileForLine(Path legacy, String lineId) {
+        if (legacy == null || lineId == null || !lineId.matches("line-[1-9][0-9]{0,18}")) return null;
+        if (lineId.equals("line-1")) return legacy;
+        var fileName = legacy.getFileName().toString();
+        var base = fileName.endsWith(".properties") ? fileName.substring(0, fileName.length() - ".properties".length()) : fileName;
+        return legacy.resolveSibling(base + "-" + lineId + ".properties");
+    }
+
     public static CanvasLayout read(Path file) throws IOException {
         var layout = new CanvasLayout();
         if (!Files.isRegularFile(file) || Files.size(file) > 4096) return layout;

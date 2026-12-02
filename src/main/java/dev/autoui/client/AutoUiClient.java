@@ -63,7 +63,12 @@ public final class AutoUiClient {
     }
 
     static void send(Action action) {
-        if (hasServer()) PacketDistributor.sendToServer(new Request(action));
+        var snapshot = LiveLineNetwork.snapshot();
+        send(action, snapshot == null ? null : snapshot.lineId());
+    }
+
+    static void send(Action action, String expectedLine) {
+        if (hasServer()) PacketDistributor.sendToServer(new Request(action, action == Action.SYNC ? null : expectedLine));
     }
 
     static boolean hasMemberInspector() {
@@ -71,8 +76,8 @@ public final class AutoUiClient {
         return connection != null && NetworkRegistry.hasChannel(connection, LiveLineNetwork.MemberRequest.ID.id());
     }
 
-    static void requestMembers(LiveLineNetwork.Endpoint removal) {
-        if (hasMemberInspector()) PacketDistributor.sendToServer(new LiveLineNetwork.MemberRequest(removal));
+    static void requestMembers(LiveLineNetwork.Endpoint removal, String expectedLine) {
+        if (hasMemberInspector()) PacketDistributor.sendToServer(new LiveLineNetwork.MemberRequest(removal, expectedLine));
     }
 
     static void openDemo() {

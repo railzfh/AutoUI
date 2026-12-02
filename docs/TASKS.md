@@ -36,6 +36,7 @@
 - [x] 验证[输入组原型](./SOURCE-GROUP.md)的轮询与故障定位
 - [x] 验证[输入组成员检查器](./SOURCE-GROUP.md)：分页、异常筛选、服务端安全解绑
 - [x] 验证[富集机适配](./MEKANISM-TEST.md)：真实送料、侧面约束、反压与独立红石控制
+- [x] 实现 [Alpha.16](./PRD.md#alpha16-验收切片)：多产线、通用能力适配、输入过滤及蓝图剪贴板。自动化验收见[实施记录](./superpowers/plans/2026-12-03-alpha16-live-line.md#verification)。
 - [ ] 验证标签组扩容、成员展开与定位，记录服务端负载与实际吞吐（[性能验证](./ARCHITECTURE.md#构建测试与质量保障基线)）
 
 后续生态集成和工作流复用能力见 [PRD 候选分期](./PRD.md#功能范围)。

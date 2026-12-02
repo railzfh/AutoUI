@@ -292,11 +292,16 @@ public record WorkflowBlueprint(
         return root;
     }
 
-    /**
-     * Parses and strictly validates a workflow blueprint JSON string without throwing uncaught
-     * exceptions. Returns structured errors on any schema, limit, topology, or sanitization failure.
-     */
+    /** @see #decode(String) */
     public static DecodeResult fromJson(String json) {
+        return decode(json);
+    }
+
+    /**
+     * Parses and strictly validates a workflow blueprint JSON string. Returns structured errors
+     * on any schema, limit, topology, or sanitization failure.
+     */
+    public static DecodeResult decode(String json) {
         if (json == null || json.isBlank()) {
             return DecodeResult.fail(new ValidationError(ErrorCode.INVALID_JSON, "$", "Blueprint JSON is empty"));
         }

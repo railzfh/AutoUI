@@ -7,11 +7,11 @@ import java.util.Map;
 
 /**
  * JSON parsing and serialization facade for {@link WorkflowBlueprint}.
- * Uses NeoForge's built-in Gson when available on the runtime classpath and falls back to a
- * strict RFC-8259 pure-Java implementation in standalone unit-test environments without Gson.
+ * Reads clipboard input with the same strict, depth-limited parser on every runtime.
+ * Serialization uses NeoForge's built-in Gson when available.
  */
 final class BlueprintJson {
-    private static final int MAX_DEPTH = 32;
+    static final int MAX_DEPTH = 32;
     private static final boolean GSON_AVAILABLE = detectGson();
 
     private BlueprintJson() {}
@@ -23,7 +23,7 @@ final class BlueprintJson {
     }
 
     static Object parse(String json) {
-        return GSON_AVAILABLE ? GsonBlueprintBackend.parse(json) : new StrictParser(json).parseRoot();
+        return new StrictParser(json).parseRoot();
     }
 
     static String stringify(Map<String, Object> root, boolean pretty) {
@@ -37,7 +37,7 @@ final class BlueprintJson {
 
     private static boolean detectGson() {
         try {
-            Class.forName("com.google.gson.JsonParser", false, BlueprintJson.class.getClassLoader());
+            Class.forName("com.google.gson.Gson", false, BlueprintJson.class.getClassLoader());
             return true;
         } catch (ClassNotFoundException | LinkageError ignored) {
             return false;

@@ -1,6 +1,8 @@
 package dev.autoui.logistics;
 
+import dev.autoui.AutoUi;
 import dev.autoui.logistics.LiveLineNetwork.Availability;
+import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.logistics.LiveLineNetwork.ControlCompare;
 import dev.autoui.logistics.LiveLineNetwork.ControlEdit;
 import dev.autoui.logistics.LiveLineNetwork.ControlSource;
@@ -8,28 +10,79 @@ import dev.autoui.logistics.LiveLineNetwork.Endpoint;
 import dev.autoui.logistics.LiveLineNetwork.Route;
 import dev.autoui.logistics.LiveLineNetwork.RouteEdit;
 import dev.autoui.logistics.LiveLineNetwork.Status;
+import dev.autoui.logistics.filter.ItemFilter;
+import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ClientInformation;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.HopperBlock;
+import net.minecraft.world.level.block.entity.BarrelBlockEntity;
+import net.minecraft.world.level.block.entity.BlastFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.FurnaceBlockEntity;
+import net.minecraft.world.level.block.state.properties.ChestType;
+import net.minecraft.world.level.material.Fluids;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.capabilities.Capabilities;
+import net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent;
+import net.neoforged.neoforge.energy.EnergyStorage;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.fluids.FluidStack;
+import net.neoforged.neoforge.fluids.capability.templates.FluidTank;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+import net.neoforged.neoforge.items.ItemStackHandler;
 
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
+@EventBusSubscriber(modid = AutoUi.ID)
 @GameTestHolder("autoui")
 @PrefixGameTestTemplate(false)
 public final class LiveLineGameTests {
     private static final BlockPos SOURCE = new BlockPos(1, 1, 1);
     private static final BlockPos MACHINE = new BlockPos(4, 1, 1);
     private static final BlockPos TARGET = new BlockPos(7, 1, 1);
+    private static final Map<BlockPos, DeviceFixture> DEVICES = new HashMap<>();
+    private static final Map<BlockPos, ItemStackHandler> UNSIDED_INVENTORIES = new HashMap<>();
+
+    private record DeviceFixture(ItemStackHandler input, ItemStackHandler output, EnergyStorage energy, FluidTank fluid) {}
+
+    @SubscribeEvent
+    public static void registerTestCapabilities(RegisterCapabilitiesEvent event) {
+        event.registerBlock(Capabilities.ItemHandler.BLOCK, (level, pos, state, entity, side) -> {
+            if (side == null) return UNSIDED_INVENTORIES.get(pos);
+            var device = DEVICES.get(pos);
+            return device == null ? null : side == Direction.WEST ? device.input()
+                    : side == Direction.EAST ? device.output() : null;
+        }, Blocks.COPPER_BLOCK);
+        event.registerBlock(Capabilities.EnergyStorage.BLOCK, (level, pos, state, entity, side) -> {
+            var device = DEVICES.get(pos);
+            return device == null || side != Direction.NORTH ? null : device.energy();
+        }, Blocks.COPPER_BLOCK);
+        event.registerBlock(Capabilities.FluidHandler.BLOCK, (level, pos, state, entity, side) -> {
+            var device = DEVICES.get(pos);
+            return device == null || side != Direction.SOUTH ? null : device.fluid();
+        }, Blocks.COPPER_BLOCK);
+    }
 
     @GameTest(template = "line_test")
     public static void movesBetweenRealChestsAndRecoversAfterBlockage(GameTestHelper helper) {
@@ -87,7 +140,7 @@ public final class LiveLineGameTests {
         line.target = new Endpoint(helper.absolutePos(TARGET), Direction.WEST);
         line.output.pending = new ItemStack(Items.IRON_INGOT, 3);
         line.feed.pending = new ItemStack(Items.RAW_IRON, 2);
-        line.machine = helper.absolutePos(MACHINE);
+        line.setMachine(helper.absolutePos(MACHINE), ResourceLocation.parse("minecraft:furnace"));
         line.route = Route.FURNACE;
         line.relay = helper.absolutePos(MACHINE.east());
         line.relayThreshold = 13;
@@ -109,26 +162,110 @@ public final class LiveLineGameTests {
         helper.assertTrue(ItemStack.matches(restored.feed.pending, line.feed.pending), "buffered input survives save and load");
         helper.assertFalse(restored.running, "running is not persisted");
         helper.assertValueEqual(restored.snapshot().status(), Status.PAUSED, "restored status");
-        var entry = saved.getList("lines", net.minecraft.nbt.Tag.TAG_COMPOUND).getCompound(0);
+        // Alpha.14/15 used one flat entry per player, with no explicit line identity or machine block ID.
+        var entry = new CompoundTag();
+        entry.putUUID("owner", owner);
+        entry.put("source", legacyEndpoint(line.source));
+        entry.put("target", legacyEndpoint(line.target));
+        entry.putLong("machine", line.machine.asLong());
+        entry.putString("machine_kind", "FURNACE");
+        entry.putString("route", "FURNACE");
+        entry.put("pending", new ItemStack(Items.IRON_INGOT, 3).saveOptional(registries));
+        entry.put("feed_pending", new ItemStack(Items.RAW_IRON, 2).saveOptional(registries));
+        entry.putInt("relay_threshold", 13);
+        entry.putString("control_source", "SOURCE");
+        entry.putString("control_compare", "AT_MOST");
+        var member = new Endpoint(helper.absolutePos(SOURCE.south()), Direction.UP);
+        var members = new ListTag();
+        members.add(legacyEndpoint(member));
+        entry.put("additional_sources", members);
+        var old = new CompoundTag();
+        var entries = new ListTag();
+        entries.add(entry);
+        old.put("lines", entries);
+        var migratedData = LiveLineData.load(old, registries);
+        var migrated = migratedData.find(owner);
+        helper.assertValueEqual(migratedData.editLines(owner).size(), 1, "one migrated line");
+        helper.assertValueEqual(migrated.id, "line-1", "legacy identity keeps its layout");
+        helper.assertValueEqual(migrated.name, "Line 1", "legacy default name");
+        helper.assertValueEqual(migrated.source, line.source, "migrated source and side");
+        helper.assertValueEqual(migrated.target, line.target, "migrated target and side");
+        helper.assertValueEqual(migrated.additionalSources.getFirst(), member, "migrated input group member and side");
+        helper.assertValueEqual(migrated.machineBlockId, ResourceLocation.parse("minecraft:furnace"), "legacy furnace block ID");
+        helper.assertValueEqual(migrated.route, Route.FURNACE, "legacy explicit route");
+        helper.assertValueEqual(migrated.relayThreshold, 13, "legacy relay threshold");
+        helper.assertValueEqual(migrated.controlSource, ControlSource.SOURCE, "legacy control source");
+        helper.assertValueEqual(migrated.controlCompare, ControlCompare.AT_MOST, "legacy control compare");
+        helper.assertTrue(ItemStack.matches(migrated.feed.pending, line.feed.pending)
+                && ItemStack.matches(migrated.output.pending, line.output.pending), "migration keeps both pending stacks");
+        helper.assertValueEqual(migrated.filter, ItemFilter.ALLOW_ALL, "legacy filter default");
+        helper.assertFalse(migrated.running, "legacy remains paused");
+
         entry.remove("route");
-        helper.assertValueEqual(LiveLineData.load(saved, registries).find(owner).route, Route.FURNACE, "legacy furnace routing");
+        helper.assertValueEqual(LiveLineData.load(old, registries).find(owner).route, Route.FURNACE, "legacy furnace routing");
         entry.remove("machine");
-        helper.assertValueEqual(LiveLineData.load(saved, registries).find(owner).route, Route.DIRECT, "legacy direct routing");
+        helper.assertValueEqual(LiveLineData.load(old, registries).find(owner).route, Route.DIRECT, "legacy direct routing");
         entry.remove("relay_threshold");
-        helper.assertValueEqual(LiveLineData.load(saved, registries).find(owner).relayThreshold, 21, "legacy default");
+        helper.assertValueEqual(LiveLineData.load(old, registries).find(owner).relayThreshold, 21, "legacy default");
         entry.putInt("relay_threshold", 100);
-        helper.assertValueEqual(LiveLineData.load(saved, registries).find(owner).relayThreshold, 27, "out-of-range clamp");
+        helper.assertValueEqual(LiveLineData.load(old, registries).find(owner).relayThreshold, 27, "old-format out-of-range clamp");
         entry.remove("control_source");
         entry.remove("control_compare");
-        var legacy = LiveLineData.load(saved, registries).find(owner);
+        var legacy = LiveLineData.load(old, registries).find(owner);
         helper.assertValueEqual(legacy.controlSource, ControlSource.TARGET, "legacy saves default to target control");
         helper.assertValueEqual(legacy.controlCompare, ControlCompare.AT_LEAST, "legacy saves default to at-least compare");
         entry.putString("control_source", "UNKNOWN_SOURCE");
         entry.putString("control_compare", "UNKNOWN_COMPARE");
-        var malformed = LiveLineData.load(saved, registries).find(owner);
+        var malformed = LiveLineData.load(old, registries).find(owner);
         helper.assertValueEqual(malformed.controlSource, ControlSource.NONE, "unknown control source fails safe to unwired");
         helper.assertValueEqual(malformed.controlCompare, ControlCompare.AT_LEAST, "unknown compare fails safe to at-least");
         helper.succeed();
+    }
+
+    private static CompoundTag legacyEndpoint(Endpoint endpoint) {
+        var tag = new CompoundTag();
+        tag.putLong("pos", endpoint.pos().asLong());
+        tag.putString("side", endpoint.side().getName());
+        return tag;
+    }
+
+    private static CompoundTag savedLine(CompoundTag saved) {
+        return saved.getList("players", Tag.TAG_COMPOUND).getCompound(0).getList("lines", Tag.TAG_COMPOUND).getCompound(0);
+    }
+
+    @GameTest(template = "line_test")
+    public static void acceptsUnsidedOnlyContainersWithoutBypassingSidedPorts(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var source = helper.absolutePos(SOURCE);
+        var target = helper.absolutePos(TARGET);
+        try {
+            helper.setBlock(SOURCE, Blocks.COPPER_BLOCK);
+            helper.setBlock(TARGET, Blocks.COPPER_BLOCK);
+            var unsidedOnly = new ItemStackHandler(1);
+            var sided = new ItemStackHandler(1);
+            unsidedOnly.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 8));
+            UNSIDED_INVENTORIES.put(source, unsidedOnly);
+            UNSIDED_INVENTORIES.put(target, sided);
+            DEVICES.put(target, new DeviceFixture(sided, null, null, null));
+            var data = new LiveLineData();
+            var line = data.edit(owner.getUUID());
+            line.source = new Endpoint(source, Direction.NORTH);
+            line.target = new Endpoint(target, Direction.SOUTH);
+            LiveLineService.start(line);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.snapshot().devices().source(), Availability.AVAILABLE, "unsided-only capability can be used");
+            helper.assertValueEqual(line.snapshot().devices().target(), Availability.INACCESSIBLE, "sided capability rejects the wrong face");
+            helper.assertTrue(sided.getStackInSlot(0).isEmpty(), "wrong face does not fall back to unrestricted insertion");
+            line.target = new Endpoint(target, Direction.WEST);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(sided.getStackInSlot(0).getCount(), 8, "unsided-only input reaches the explicitly allowed face");
+            helper.succeed();
+        } finally {
+            UNSIDED_INVENTORIES.remove(source);
+            UNSIDED_INVENTORIES.remove(target);
+            DEVICES.remove(target);
+            owner.discard();
+        }
     }
 
     private static ChestBlockEntity chest(GameTestHelper helper, BlockPos position) {
@@ -147,9 +284,8 @@ public final class LiveLineGameTests {
             var line = data.edit(owner.getUUID());
             line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
             line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
-            line.machine = helper.absolutePos(MACHINE);
             line.route = Route.FURNACE;
-            line.machineKind = LiveLineNetwork.MachineKind.ENRICHMENT_CHAMBER;
+            line.setMachine(helper.absolutePos(MACHINE), ResourceLocation.parse("mekanism:enrichment_chamber"));
             var registries = helper.getLevel().registryAccess();
             var saved = data.save(new CompoundTag(), registries);
             var restored = LiveLineData.load(saved, registries).find(owner.getUUID());
@@ -158,11 +294,378 @@ public final class LiveLineGameTests {
             LiveLineService.runCycle(owner, data, restored);
             helper.assertValueEqual(restored.snapshot().devices().machine(), Availability.MISSING, "wrong replacement type is rejected");
             helper.assertTrue(output.isEmpty(), "replacement cannot silently change transport");
-            saved.getList("lines", net.minecraft.nbt.Tag.TAG_COMPOUND).getCompound(0).remove("machine_kind");
+            var entry = savedLine(saved);
+            entry.remove("machine_block_id");
+            helper.assertValueEqual(LiveLineData.load(saved, registries).find(owner.getUUID()).machineBlockId,
+                    ResourceLocation.parse("mekanism:enrichment_chamber"), "old Mekanism block ID stays locked");
+            entry.remove("machine_kind");
             helper.assertValueEqual(LiveLineData.load(saved, registries).find(owner.getUUID()).machineKind,
                     LiveLineNetwork.MachineKind.FURNACE, "old saves retain the furnace");
             helper.succeed();
         } finally {
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void schedulesMultipleLinesAndProtectsRunningPendingAndArmedLines(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        try {
+            var secondSource = SOURCE.south();
+            var secondTarget = TARGET.south();
+            chest(helper, SOURCE).setItem(0, new ItemStack(Items.IRON_INGOT, 24));
+            chest(helper, secondSource).setItem(0, new ItemStack(Items.GOLD_INGOT, 24));
+            var firstOut = chest(helper, TARGET);
+            var secondOut = chest(helper, secondTarget);
+            var data = LiveLineData.get(helper.getLevel());
+            var first = data.edit(owner.getUUID());
+            first.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            first.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+            LiveLineService.start(first);
+            helper.assertValueEqual(LiveLineService.manageLine(owner, data, Action.DELETE_LINE), "line_last", "keep one line");
+            helper.assertValueEqual(LiveLineService.manageLine(owner, data, Action.CREATE_LINE), "line_created", "create a line");
+            var second = data.find(owner.getUUID());
+            helper.assertValueEqual(second.id, "line-2", "creation selects a fresh identity");
+            second.source = new Endpoint(helper.absolutePos(secondSource), Direction.UP);
+            second.target = new Endpoint(helper.absolutePos(secondTarget), Direction.UP);
+            LiveLineService.start(second);
+            helper.assertValueEqual(LiveLineService.manageLine(owner, data, Action.DELETE_LINE), "line_running", "running cannot be deleted");
+            LiveLineService.runScheduledLines(List.of(owner));
+            helper.assertValueEqual(firstOut.getItem(0).getCount(), 8, "non-selected first line gets its turn");
+            helper.assertValueEqual(secondOut.getItem(0).getItem(), Items.GOLD_INGOT, "second line moves only its items");
+            helper.assertValueEqual(secondOut.getItem(0).getCount(), 8, "both lines use their share of the interval budget");
+            LiveLineService.manageLine(owner, data, Action.PREV_LINE);
+            LiveLineService.runScheduledLines(List.of(owner));
+            helper.assertValueEqual(secondOut.getItem(0).getCount(), 16, "switching does not affect scheduling");
+            helper.assertValueEqual(firstOut.getItem(0).getCount(), 16, "first line gets the next turn");
+
+            var relayPos = helper.absolutePos(MACHINE);
+            helper.setBlock(MACHINE, StockRelay.BLOCK.get());
+            helper.assertTrue(StockRelay.toggleArmed(helper.getLevel(), owner, relayPos, data), "arm first line's relay");
+            LiveLineService.manageLine(owner, data, Action.NEXT_LINE);
+            var registries = helper.getLevel().registryAccess();
+            var restored = LiveLineData.load(data.save(new CompoundTag(), registries), registries);
+            helper.assertValueEqual(restored.find(owner.getUUID()).id, second.id, "active line persists");
+            helper.assertValueEqual(restored.editLines(owner.getUUID()).size(), 2, "both lines persist");
+            helper.assertFalse(restored.find(owner.getUUID()).running, "new-format lines reload paused");
+            helper.assertTrue(LiveLineService.relayReading(helper.getLevel(), first, owner.getUUID()) != null,
+                    "switching does not disarm the original line");
+            helper.assertTrue(StockRelay.toggleArmed(helper.getLevel(), owner, relayPos, data), "right-click a non-selected line's relay");
+            helper.assertTrue(first.relay == null, "the actual owning line is detached");
+            helper.assertTrue(StockRelay.toggleArmed(helper.getLevel(), owner, relayPos, data), "arm second line");
+            second.stop();
+            second.output.pending = new ItemStack(Items.GOLD_INGOT);
+            helper.assertValueEqual(LiveLineService.manageLine(owner, data, Action.DELETE_LINE), "pending", "buffered items block deletion");
+            second.output.pending = ItemStack.EMPTY;
+            helper.assertValueEqual(LiveLineService.manageLine(owner, data, Action.DELETE_LINE), "line_relay", "armed relay blocks deletion");
+            LiveLineService.onLogout(new PlayerEvent.PlayerLoggedOutEvent(owner));
+            helper.assertFalse(first.running, "logout stops a non-selected line");
+            helper.assertTrue(second.relay == null, "logout releases the relay");
+            helper.assertValueEqual(LiveLineService.manageLine(owner, data, Action.DELETE_LINE), "line_deleted", "safe removal");
+            helper.assertTrue(data.find(owner.getUUID()) == first, "remaining selection is the original line");
+            for (int i = 0; i < 7; i++) LiveLineService.manageLine(owner, data, Action.CREATE_LINE);
+            helper.assertValueEqual(data.find(owner.getUUID()).id, "line-9", "deleted identities are not reused");
+            helper.assertValueEqual(LiveLineService.manageLine(owner, data, Action.CREATE_LINE), "line_full", "cap is eight");
+            helper.succeed();
+        } finally {
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void sharesGlobalCycleBudgetAndGivesDeferredLinesTheNextTurn(GameTestHelper helper) {
+        var first = helper.makeMockServerPlayerInLevel();
+        var second = helper.makeMockServerPlayerInLevel();
+        try {
+            var input = chest(helper, SOURCE);
+            for (int i = 0; i < 3; i++) input.setItem(i, new ItemStack(Items.IRON_INGOT, 64));
+            var output = chest(helper, TARGET);
+            var data = LiveLineData.get(helper.getLevel());
+            var players = List.of(first, second);
+            for (var player : players) {
+                for (int i = 0; i < 5; i++) {
+                    if (i > 0) LiveLineService.manageLine(player, data, Action.CREATE_LINE);
+                    var line = data.edit(player.getUUID());
+                    line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+                    line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+                    LiveLineService.start(line);
+                }
+            }
+            LiveLineService.runScheduledLines(players);
+            helper.assertValueEqual(output.getItem(0).getCount(), 64, "eight transfers are allowed globally");
+            helper.assertTrue(output.getItem(1).isEmpty(), "the ninth line waits");
+            for (var player : players) {
+                helper.assertValueEqual(data.find(player.getUUID()).snapshot().status(), Status.WAITING,
+                        "each owner deferred their fifth line");
+            }
+            LiveLineService.runScheduledLines(players);
+            for (var player : players) {
+                helper.assertValueEqual(data.find(player.getUUID()).snapshot().status(), Status.MOVED,
+                        "both deferred lines get a turn on the next interval");
+            }
+            helper.assertValueEqual(output.getItem(1).getCount(), 64, "the next interval is also within budget");
+            helper.assertTrue(output.getItem(2).isEmpty(), "no extra cycles overrun the interval");
+            helper.succeed();
+        } finally {
+            first.discard();
+            second.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void respawningInAnotherDimensionStopsEveryLineInTheOriginalDimension(GameTestHelper helper) {
+        var replacement = helper.makeMockServerPlayerInLevel();
+        try {
+            var server = helper.getLevel().getServer();
+            var oldLevel = server.getLevel(Level.NETHER);
+            var original = new ServerPlayer(server, oldLevel, replacement.getGameProfile(), ClientInformation.createDefault());
+            var data = LiveLineData.get(oldLevel);
+            var first = data.edit(original.getUUID());
+            first.running = true;
+            first.output.pending = new ItemStack(Items.IRON_INGOT, 7);
+            LiveLineService.manageLine(original, data, Action.CREATE_LINE);
+            var second = data.find(original.getUUID());
+            second.running = true;
+
+            NeoForge.EVENT_BUS.post(new PlayerEvent.Clone(replacement, original, true));
+            helper.assertFalse(first.running, "old dimension's non-selected line stays stopped");
+            helper.assertFalse(second.running, "old dimension's selected line stays stopped");
+            helper.assertValueEqual(first.output.pending.getCount(), 7, "respawn does not discard buffered items");
+            helper.succeed();
+        } finally {
+            replacement.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void probesBarrelsDoubleChestsAndBlastFurnaceWithoutTouchingFuel(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        try {
+            var partner = TARGET.south();
+            helper.setBlock(SOURCE, Blocks.BARREL);
+            helper.setBlock(TARGET, Blocks.CHEST.defaultBlockState().setValue(ChestBlock.FACING, Direction.EAST)
+                    .setValue(ChestBlock.TYPE, ChestType.LEFT));
+            helper.setBlock(partner, Blocks.CHEST.defaultBlockState().setValue(ChestBlock.FACING, Direction.EAST)
+                    .setValue(ChestBlock.TYPE, ChestType.RIGHT));
+            helper.setBlock(MACHINE, Blocks.BLAST_FURNACE);
+            BarrelBlockEntity barrel = helper.getBlockEntity(SOURCE);
+            BlastFurnaceBlockEntity furnace = helper.getBlockEntity(MACHINE);
+            barrel.setItem(0, new ItemStack(Items.SAND, 6));
+            barrel.setItem(1, new ItemStack(Items.RAW_IRON, 6));
+            furnace.setItem(1, new ItemStack(Items.COAL, 3));
+            furnace.setItem(2, new ItemStack(Items.IRON_INGOT, 2));
+            var data = new LiveLineData();
+            var line = data.edit(owner.getUUID());
+            line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+            line.setMachine(helper.absolutePos(MACHINE), ResourceLocation.parse("minecraft:blast_furnace"));
+            line.route = Route.FURNACE;
+            var alias = new Endpoint(helper.absolutePos(partner), Direction.UP);
+            helper.assertValueEqual(LiveLineService.toggleSourceMember(owner, data, line, alias), "group_overlap",
+                    "the other half of the output is also the output");
+            helper.assertTrue(LiveLineService.start(line), "route starts with the bound devices");
+            helper.assertTrue(LiveLineService.cycleMachineSide(data, line, true), "machine input side can be changed");
+            helper.assertFalse(line.running, "changing a face pauses the line");
+            LiveLineService.start(line);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.snapshot().devices().machine(), Availability.INACCESSIBLE, "a non-inlet face cannot feed fuel");
+            helper.assertTrue(furnace.getItem(0).isEmpty(), "no input through the wrong side");
+            line.feed.pending = new ItemStack(Items.RAW_IRON);
+            helper.assertFalse(LiveLineService.cycleMachineSide(data, line, false), "pending items lock side configuration");
+            line.feed.pending = ItemStack.EMPTY;
+            while (line.machineInputSide != Direction.UP) LiveLineService.cycleMachineSide(data, line, true);
+            LiveLineService.start(line);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(furnace.getItem(0).getItem(), Items.RAW_IRON, "blast recipe accepts ore");
+            helper.assertValueEqual(furnace.getItem(0).getCount(), 4, "blast feed respects the leg budget");
+            helper.assertValueEqual(barrel.getItem(0).getCount(), 6, "ordinary smelting recipe is rejected");
+            helper.assertValueEqual(furnace.getItem(1).getCount(), 3, "blast furnace fuel is untouched");
+            helper.assertTrue(furnace.getItem(2).isEmpty(), "finished products are removed from the output slot");
+            LiveLineService.inspect(owner, line);
+            var telemetry = line.snapshot().telemetry();
+            helper.assertValueEqual(telemetry.source().totalSlots(), 27, "barrel inventory telemetry");
+            helper.assertValueEqual(telemetry.target().totalSlots(), 54, "double chest telemetry");
+            helper.assertValueEqual(telemetry.target().occupiedSlots(), 1, "real occupancy after transfer");
+            helper.assertFalse(telemetry.machine().hasEnergy(), "unsupported energy stays unknown");
+            helper.assertFalse(telemetry.machine().hasFluid(), "unsupported fluid stays unknown");
+            var relayPos = helper.absolutePos(MACHINE.south());
+            helper.setBlock(MACHINE.south(), StockRelay.BLOCK.get());
+            helper.assertTrue(StockRelay.toggleArmed(helper.getLevel(), owner, relayPos, data), "arm on a large inventory");
+            for (int i = 0; i < 40; i++) LiveLineService.adjustRelayThreshold(owner, data, line, 1);
+            var relay = LiveLineService.relayReading(helper.getLevel(), line, owner.getUUID());
+            helper.assertValueEqual(relay.totalSlots(), 54, "relay reports both chest halves");
+            helper.assertValueEqual(relay.threshold(), 54, "dynamic threshold reaches the larger capacity");
+            var registries = helper.getLevel().registryAccess();
+            var restored = LiveLineData.load(data.save(new CompoundTag(), registries), registries).find(owner.getUUID());
+            helper.assertValueEqual(restored.relayThreshold, 54, "large threshold survives reload");
+            helper.assertValueEqual(restored.machineBlockId, line.machineBlockId, "exact blast furnace ID survives reload");
+            helper.succeed();
+        } finally {
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void filtersOnlyInputsAndNeverConsumesRejectedItems(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        try {
+            var input = chest(helper, SOURCE);
+            var output = chest(helper, TARGET);
+            input.setItem(0, new ItemStack(Items.STICK, 9));
+            input.setItem(1, new ItemStack(Items.RAW_IRON, 10));
+            helper.setBlock(MACHINE, Blocks.FURNACE);
+            FurnaceBlockEntity furnace = helper.getBlockEntity(MACHINE);
+            furnace.setItem(2, new ItemStack(Items.IRON_INGOT, 3));
+            var data = new LiveLineData();
+            var line = data.edit(owner.getUUID());
+            line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+            line.setMachine(helper.absolutePos(MACHINE), ResourceLocation.parse("minecraft:furnace"));
+            line.route = Route.FURNACE;
+            owner.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.RAW_IRON));
+            LiveLineService.editFilter(owner, data, line, Action.FILTER_TOGGLE_MODE);
+            LiveLineService.editFilter(owner, data, line, Action.FILTER_ADD_HELD_ITEM);
+            LiveLineService.start(line);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(furnace.getItem(0).getCount(), 4, "exact whitelist accepts only the ore");
+            helper.assertValueEqual(output.getItem(0).getCount(), 3, "the same whitelist cannot block finished products");
+            helper.assertValueEqual(input.getItem(0).getCount(), 9, "nonmatching stack is unchanged");
+            LiveLineService.editFilter(owner, data, line, Action.FILTER_ADD_HELD_ITEM);
+            LiveLineService.start(line);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.snapshot().feed().status(), Status.REJECTED, "empty whitelist rejects the offered stacks");
+            helper.assertValueEqual(input.getItem(1).getCount(), 6, "whitelist rejection does not extract");
+
+            line.route = Route.DIRECT;
+            LiveLineService.editFilter(owner, data, line, Action.FILTER_TOGGLE_MODE);
+            LiveLineService.editFilter(owner, data, line, Action.FILTER_ADD_HELD_MOD);
+            LiveLineService.start(line);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.snapshot().status(), Status.REJECTED, "namespace blacklist works on direct transport");
+            helper.assertValueEqual(input.getItem(0).getCount() + input.getItem(1).getCount(), 15, "all rejected input remains");
+            helper.assertValueEqual(line.pendingCount(), 0, "no rejected items are taken into the buffer");
+            var registries = helper.getLevel().registryAccess();
+            var restored = LiveLineData.load(data.save(new CompoundTag(), registries), registries).find(owner.getUUID());
+            helper.assertValueEqual(restored.filter.formatRules(), "@minecraft", "namespace filter survives save");
+            helper.assertValueEqual(restored.filter.mode(), ItemFilter.Mode.BLACKLIST, "mode survives save");
+            LiveLineService.editFilter(owner, data, line, Action.FILTER_CLEAR);
+            LiveLineService.start(line);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(input.getItem(0).getCount(), 1, "clearing the filter restores the eight-item transfer");
+            helper.succeed();
+        } finally {
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void genericMachineUsesItsConfiguredPortsAndReportsReadOnlyMedia(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var machinePos = helper.absolutePos(MACHINE);
+        try {
+            helper.setBlock(MACHINE, Blocks.COPPER_BLOCK);
+            var inlet = new ItemStackHandler(4);
+            var outlet = new ItemStackHandler(4);
+            var energy = new EnergyStorage(2000, 2000, 2000, 900);
+            var fluid = new FluidTank(4000);
+            fluid.setFluid(new FluidStack(Fluids.WATER, 1250));
+            outlet.setStackInSlot(3, new ItemStack(Items.GOLD_INGOT, 3));
+            DEVICES.put(machinePos, new DeviceFixture(inlet, outlet, energy, fluid));
+            var source = chest(helper, SOURCE);
+            var target = chest(helper, TARGET);
+            source.setItem(0, new ItemStack(Items.RAW_GOLD, 6));
+            var data = new LiveLineData();
+            var owned = data.editLines(owner.getUUID());
+            var line = owned.active();
+            line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+            var machineId = LiveLineService.bindableMachineBlock(helper.getLevel(), owner, machinePos);
+            helper.assertValueEqual(machineId, ResourceLocation.parse("minecraft:copper_block"), "binding finds non-default machine ports");
+            line.setMachine(machinePos, machineId);
+            line.route = Route.FURNACE;
+            LiveLineService.start(line);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(source.getItem(0).getCount(), 6, "default faces on a differently configured machine do not move items");
+            while (line.machineInputSide != Direction.WEST) LiveLineService.cycleMachineSide(data, line, true);
+            while (line.machineOutputSide != Direction.EAST) LiveLineService.cycleMachineSide(data, line, false);
+            owner.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.RAW_GOLD));
+            LiveLineService.editFilter(owner, data, line, Action.FILTER_TOGGLE_MODE);
+            LiveLineService.editFilter(owner, data, line, Action.FILTER_ADD_HELD_ITEM);
+            LiveLineService.start(line);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(inlet.getStackInSlot(0).getCount(), 4, "feed through west-facing port");
+            helper.assertValueEqual(target.getItem(0).getCount(), 3, "collect from any exposed output slot on the east face");
+            LiveLineService.inspect(owner, line);
+            var snapshot = line.snapshot(null, RouteEdit.NONE, ControlEdit.NONE, owned.selection());
+            var readings = snapshot.telemetry().machine();
+            helper.assertValueEqual(readings.occupiedSlots(), 1, "item telemetry uses exposed inventory");
+            helper.assertValueEqual(readings.energyStored(), 900L, "energy is detected on a different side");
+            helper.assertValueEqual(readings.energyCapacity(), 2000L, "energy capacity");
+            helper.assertValueEqual(readings.fluidAmount(), 1250L, "fluid is detected independently of energy");
+            helper.assertValueEqual(readings.fluidCapacity(), 4000L, "fluid capacity");
+            helper.assertValueEqual(energy.getEnergyStored(), 900, "inspection does not extract energy");
+            helper.assertValueEqual(fluid.getFluidAmount(), 1250, "inspection does not drain fluid");
+            var registries = helper.getLevel().registryAccess();
+            var frame = new RegistryFriendlyByteBuf(Unpooled.buffer(), registries);
+            try {
+                LiveLineNetwork.Snapshot.CODEC.encode(frame, snapshot);
+                helper.assertValueEqual(LiveLineNetwork.Snapshot.CODEC.decode(frame), snapshot, "v10 snapshot round trips");
+                helper.assertValueEqual(frame.readableBytes(), 0, "snapshot decoding consumes the entire payload");
+            } finally {
+                frame.release();
+            }
+            var saved = LiveLineData.load(data.save(new CompoundTag(), registries), registries).find(owner.getUUID());
+            helper.assertValueEqual(saved.machineInputSide, Direction.WEST, "configured input face persists");
+            helper.assertValueEqual(saved.machineOutputSide, Direction.EAST, "configured output face persists");
+            helper.succeed();
+        } finally {
+            DEVICES.remove(machinePos);
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void visitsLateSlotsInLargeHandlersWithoutAnUnboundedScan(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var sourcePos = helper.absolutePos(SOURCE);
+        var targetPos = helper.absolutePos(TARGET);
+        try {
+            helper.setBlock(SOURCE, Blocks.COPPER_BLOCK);
+            helper.setBlock(TARGET, Blocks.COPPER_BLOCK);
+            int[] probes = {0};
+            var extractOnlyAtTail = new ItemStackHandler(128) {
+                @Override
+                public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                    if (simulate) probes[0]++;
+                    return super.extractItem(slot, amount, simulate);
+                }
+            };
+            var insertOnlyAtTail = new ItemStackHandler(128) {
+                @Override
+                public boolean isItemValid(int slot, ItemStack stack) { return slot == 96; }
+            };
+            extractOnlyAtTail.setStackInSlot(80, new ItemStack(Items.GOLD_INGOT, 8));
+            DEVICES.put(sourcePos, new DeviceFixture(null, extractOnlyAtTail, null, null));
+            DEVICES.put(targetPos, new DeviceFixture(insertOnlyAtTail, null, null, null));
+            var data = new LiveLineData();
+            var line = data.edit(owner.getUUID());
+            line.source = new Endpoint(sourcePos, Direction.EAST);
+            line.target = new Endpoint(targetPos, Direction.WEST);
+            LiveLineService.start(line);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.snapshot().status(), Status.SEARCHING, "stop after the initial slot window");
+            helper.assertTrue(probes[0] > 0 && probes[0] <= 64, "the first turn probes no more than one window");
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.snapshot().status(), Status.SEARCHING, "continue looking for a receptive destination slot");
+            helper.assertValueEqual(extractOnlyAtTail.getStackInSlot(80).getCount(), 8, "no extraction until the target can take items");
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.snapshot().status(), Status.MOVED, "late source and destination slots meet on the rotation");
+            helper.assertTrue(extractOnlyAtTail.getStackInSlot(80).isEmpty(), "successful source extraction");
+            helper.assertValueEqual(insertOnlyAtTail.getStackInSlot(96).getCount(), 8, "all items reached the late destination slot");
+            helper.succeed();
+        } finally {
+            DEVICES.remove(sourcePos);
+            DEVICES.remove(targetPos);
             owner.discard();
         }
     }
@@ -322,7 +825,7 @@ public final class LiveLineGameTests {
             var line = data.edit(owner.getUUID());
             line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
             line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
-            line.machine = helper.absolutePos(MACHINE);
+            line.setMachine(helper.absolutePos(MACHINE), ResourceLocation.parse("minecraft:furnace"));
             line.route = Route.FURNACE;
             line.running = true;
             line.feed.pending = new ItemStack(Items.RAW_IRON);
@@ -563,7 +1066,7 @@ public final class LiveLineGameTests {
         var line = data.edit(owner.getUUID());
         line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
         line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
-        line.machine = helper.absolutePos(MACHINE);
+        line.setMachine(helper.absolutePos(MACHINE), ResourceLocation.parse("minecraft:furnace"));
         line.route = Route.FURNACE;
         line.running = true;
         LiveLineService.runCycle(owner, data, line);
