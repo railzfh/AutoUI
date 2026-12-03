@@ -97,7 +97,12 @@ class DagNodeFeaturesTest {
         assertEquals("\u21942", badges.getFirst().label(), "one input and one output peer form a bidirectional handoff");
         assertEquals(Color.ALERT, badges.getFirst().tone(), "blocked takes precedence over paused");
         assertEquals("\u00d72", badges.getLast().label(), "the main device counts toward array size");
-        assertEquals(Color.ALERT, badges.getLast().tone(), "a missing member degrades the array");
+        assertEquals(Color.ENERGY, badges.getLast().tone(), "one missing member gives the partial array an amber warning");
+        assertTrue(badges.getLast().warning());
+        var offline = node(5, MediaType.FLUID, false,
+                List.of(new MemberView(0, PRIMARY.pos(), "unloaded"), BROKEN), List.of());
+        assertEquals(Color.ALERT, DagLayout.create(layout.frame(), reply("line-1", offline))
+                .nodes().getFirst().badges().getFirst().tone(), "the red alert is reserved for total failure");
 
         var hiddenPeers = node(5, MediaType.FLUID, true, List.of(PRIMARY), List.of());
         var onlyPaused = node(5, MediaType.FLUID, true, List.of(PRIMARY), List.of(UPSTREAM));

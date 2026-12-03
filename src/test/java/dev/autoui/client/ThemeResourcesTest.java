@@ -85,7 +85,7 @@ class ThemeResourcesTest {
         loadThemes().forEach((id, theme) -> {
             for (var background : List.of(Color.PANEL, Color.HOVER)) {
                 double base = luminance(colorValue(id, theme, background));
-                for (var foreground : List.of(Color.ACCENT, Color.MUTED, Color.ITEM, Color.ALERT, Color.NUMBER)) {
+                for (var foreground : List.of(Color.ACCENT, Color.MUTED, Color.ITEM, Color.ALERT, Color.NUMBER, Color.ENERGY)) {
                     double ink = luminance(colorValue(id, theme, foreground));
                     double ratio = (Math.max(base, ink) + 0.05) / (Math.min(base, ink) + 0.05);
                     assertTrue(ratio >= 4.5, () -> id + " badge " + foreground + " on " + background + ": " + ratio);

@@ -178,8 +178,9 @@ final class DagNodeInspector {
                 var position = member.pos();
                 var coordinates = position == null ? Component.empty()
                         : Component.literal(position.getX() + ", " + position.getY() + ", " + position.getZ());
-                drawLine(painter, row, 0, state, theme.get(DagBadge.healthy(member) ? ACCENT : ALERT), true);
-                drawLine(painter, row, 11, title.copy().append(" ").append(coordinates), theme.get(TEXT), false);
+                drawLine(painter, row, 0, title.copy().append(" ").append(state),
+                        theme.get(DagBadge.healthy(member) ? ACCENT : ALERT), true);
+                drawLine(painter, row, 11, coordinates, theme.get(TEXT), false);
                 if (row.contains(x, y)) {
                     tooltip = title.copy().append(" / ").append(state).append("\n").append(coordinates);
                 }

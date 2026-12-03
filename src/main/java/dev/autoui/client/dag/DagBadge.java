@@ -38,8 +38,9 @@ record DagBadge(Kind kind, Rect box, String label, Color tone) {
             top += STEP;
         }
         if (node.members().size() > 1) {
+            long healthy = node.members().stream().filter(DagBadge::healthy).count();
             badges.add(new DagBadge(Kind.ARRAY, new Rect(left, top, width, STEP - 1), "\u00d7" + node.members().size(),
-                    node.members().stream().allMatch(DagBadge::healthy) ? NUMBER : ALERT));
+                    healthy == node.members().size() ? NUMBER : healthy == 0 ? ALERT : ENERGY));
         }
         return List.copyOf(badges);
     }
@@ -63,5 +64,5 @@ record DagBadge(Kind kind, Rect box, String label, Color tone) {
 
     static boolean healthy(MemberView member) { return "healthy".equals(member.status()); }
 
-    boolean warning() { return tone == ALERT || tone == ITEM; }
+    boolean warning() { return tone == ALERT || tone == ITEM || tone == ENERGY; }
 }
