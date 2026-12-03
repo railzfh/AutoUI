@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.WeakHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 
@@ -33,6 +34,8 @@ public final class LiveLineData extends SavedData {
     private static final int VERSION = 7;
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Factory<LiveLineData> FACTORY = new Factory<>(LiveLineData::new, LiveLineData::load);
+    // The diagnostics path must never load (and therefore migrate) a dormant dimension's table.
+    private static final Map<ServerLevel, LiveLineData> ACTIVE = new WeakHashMap<>();
     private final Map<UUID, PlayerLines> players = new HashMap<>();
     final ExecutionProfile profile;
 
@@ -40,10 +43,13 @@ public final class LiveLineData extends SavedData {
     LiveLineData(ExecutionProfile profile) { this.profile = Objects.requireNonNull(profile); }
 
     public static LiveLineData get(ServerLevel level) {
-        return level.getDataStorage().computeIfAbsent(FACTORY, FILE_ID);
+        var data = level.getDataStorage().computeIfAbsent(FACTORY, FILE_ID);
+        ACTIVE.put(level, data);
+        return data;
     }
 
-    static LiveLineData existing(ServerLevel level) { return level.getDataStorage().get(FACTORY, FILE_ID); }
+    static LiveLineData existing(ServerLevel level) { return ACTIVE.get(level); }
+    static void forget(ServerLevel level) { ACTIVE.remove(level); }
 
     void forEachOwner(BiConsumer<UUID, PlayerLines> visitor) { players.forEach(visitor); }
 

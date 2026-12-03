@@ -40,6 +40,7 @@ class ZeroMixinArchitectureTest {
     private static final Pattern PRIVATE_ACCESS = Pattern.compile(
             "\\b(?:ObfuscationReflectionHelper|getDeclared(?:Fields?|Methods?|Constructors?)|privateLookupIn|(?:tryS|s)etAccessible)\\b");
     private static final Pattern OPTIONAL_MOD_CLASS = Pattern.compile("(?<![\\w.])mekanism\\.(?:api|common)\\.");
+    private static final Pattern MEKANISM_ARTIFACT = Pattern.compile("(?i)['\"][^'\"\\r\\n]*(?:mekanism[^'\"\\r\\n]*:[^'\"\\r\\n]+|:mekanism[^'\"\\r\\n]*|mekanism[^'\"\\r\\n]*\\.jar)['\"]");
     private static final Pattern TRANSFORM_PACKAGE = Pattern.compile("/(?:mixins?|asm|accesstransformers?|coremods?)/");
     private static final Pattern MIXIN_CONFIG = Pattern.compile("(?:mixins?(?:\\..+)?|.+\\.(?:mixins?|refmap))\\.json");
     private static final String MANIFEST_KEYS = "(?:MixinConfigs|MixinConnector|FMLAT|FMLCorePlugin)";
@@ -101,6 +102,10 @@ class ZeroMixinArchitectureTest {
                 Arguments.of("src/main/java/a/Read.java", "import net.neoforged.fml.util.ObfuscationReflectionHelper;"),
                 Arguments.of("build.gradle", "plugins { id 'org.spongepowered.mixin' version '0.7-SNAPSHOT' }"),
                 Arguments.of("build.gradle", "dependencies { implementation 'org.ow2.asm:asm:9.7' }"),
+                Arguments.of("build.gradle", "dependencies { implementation 'mekanism:Mekanism:1.21.1-10.7.19.85' }"),
+                Arguments.of("build.gradle", "dependencies { compileOnly group: 'mekanism', name: 'Mekanism', version: '10.7' }"),
+                Arguments.of("src/main/resources/META-INF/neoforge.mods.toml",
+                        "[[dependencies.autoui]]\ntype='required'\nmodId=\"mekanism\""),
                 Arguments.of("build.gradle", "dependencies { implementation('net.fabricmc:sponge-mixin:1') }"),
                 Arguments.of("build.gradle", "dependencies { implementation group: 'org.ow2.asm', name: 'asm-tree' }"),
                 Arguments.of("build.gradle", "dependencies { implementation name: 'at-parser', version: '13.0.1', "
@@ -238,8 +243,13 @@ class ZeroMixinArchitectureTest {
         if (!Files.isRegularFile(project.resolve(CONTAINER_LOCK_AT_PATH))) {
             violations.add(CONTAINER_LOCK_AT_PATH + ": missing audited container lock rule");
         }
-        if (declaresGradleTransform(withoutComments(Files.readString(project.resolve("build.gradle"))))) {
+        var build = withoutComments(Files.readString(project.resolve("build.gradle")));
+        if (declaresGradleTransform(build)) {
             violations.add("build.gradle: bytecode transform dependency, plugin, or registration");
+        }
+        if (MEKANISM_ARTIFACT.matcher(build).find()
+                || Pattern.compile("(?i)\\b(?:group|name)\\s*:\\s*['\"]mekanism['\"]").matcher(build).find()) {
+            violations.add("build.gradle: Mekanism build dependency");
         }
         try (var files = Files.walk(project.resolve("src/main"))) {
             for (var file : files.filter(Files::isRegularFile).sorted().toList()) {
@@ -295,6 +305,13 @@ class ZeroMixinArchitectureTest {
             // Match loader keys without requiring placeholders in metadata templates to be expanded.
             var metadata = TOML_MULTILINE_LITERAL.matcher(Files.readString(file)).replaceAll(" ");
             if (TRANSFORM_MOD_METADATA.matcher(metadata).find()) return "bytecode transform mod metadata";
+            for (var table : metadata.split("(?m)(?=^\\h*\\[)")) {
+                if (table.stripLeading().startsWith("[[dependencies.")
+                        && Pattern.compile("(?m)^\\h*modId\\h*=\\h*['\"]mekanism['\"]").matcher(table).find()
+                        && !Pattern.compile("(?m)^\\h*type\\h*=\\h*['\"]optional['\"]").matcher(table).find()) {
+                    return "Mekanism must be optional";
+                }
+            }
         }
         return null;
     }

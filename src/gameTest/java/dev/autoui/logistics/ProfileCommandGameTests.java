@@ -73,6 +73,15 @@ public final class ProfileCommandGameTests {
                     List.of(2, 0), "command does not move or discard any stock");
             FactoryScheduler.runInterval(server, List.of(f.owner));
             helper.assertValueEqual(target.countItem(Items.IRON_INGOT), 0, "reset does not wake the resting edge");
+            LiveLineData.forget(f.level);
+            try {
+                helper.assertTrue(command(operator, output, "line \"" + key + "\"").contains("Unknown"),
+                        "a diagnostics query cannot open a dormant table to resolve an ID");
+                command(operator, output, "reset");
+                helper.assertTrue(LiveLineData.existing(f.level) == null, "reset must not reopen a dormant table");
+            } finally {
+                LiveLineData.get(f.level);
+            }
             helper.succeed();
         }
     }

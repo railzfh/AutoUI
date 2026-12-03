@@ -21,7 +21,7 @@ public final class FactoryProfiles {
     }
 
     public record EdgeView(int id, String media, int from, int to, int backoffMultiplier, long lastAttemptNanos,
-                           EdgeDiagnostic diagnostic) {}
+                           EdgeDiagnostic diagnostic, String lastResult) {}
 
     private FactoryProfiles() {}
 
@@ -72,9 +72,12 @@ public final class FactoryProfiles {
         if (line == null) return List.of();
         // No port or visibility checks in an operator report. Follow only locally established graph evidence.
         var diagnostics = BottleneckAnalyzer.analyze(line, level.getGameTime(), (peer, node) -> List.of(), (peer, edge) -> false);
-        return line.dag.graph.edges().stream().map(edge -> new EdgeView(edge.id(), edge.type().name(), edge.from(), edge.to(),
-                line.dag.backoffMultiplier(edge.id()), line.dag.transit.containsKey(edge.id())
-                ? line.dag.transit.get(edge.id()).lastAttemptNanos : -1, diagnostics.get(edge.id())))
+        return line.dag.graph.edges().stream().map(edge -> {
+                    var transit = line.dag.transit.get(edge.id());
+                    return new EdgeView(edge.id(), edge.type().name(), edge.from(), edge.to(),
+                            line.dag.backoffMultiplier(edge.id()), transit == null ? -1 : transit.lastAttemptNanos,
+                            diagnostics.get(edge.id()), transit == null ? null : transit.state);
+                })
                 .sorted(Comparator.comparingInt(EdgeView::id)).toList();
     }
 

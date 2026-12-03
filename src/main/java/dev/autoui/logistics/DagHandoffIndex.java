@@ -83,7 +83,7 @@ final class DagHandoffIndex {
             var line = reader.line();
             if (line == writer || !line.running || !device.block().equals(reader.device().block())
                     || (reader.reads() & medium(edge.type())) == 0) continue;
-            long deferred = line.dag.backoff.deferred();
+            long deferred = line.dag.waitingEdgeIds();
             if (deferred == 0) continue;
             long wake = 0;
             for (var entry : reader.ports().entrySet()) {

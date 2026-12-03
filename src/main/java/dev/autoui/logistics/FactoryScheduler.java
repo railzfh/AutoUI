@@ -54,6 +54,7 @@ public final class FactoryScheduler {
     @SubscribeEvent
     public static void onLevelUnload(LevelEvent.Unload event) {
         if (event.getLevel() instanceof ServerLevel level) {
+            LiveLineData.forget(level);
             var rotation = ROTATIONS.get(level.getServer());
             if (rotation != null) rotation.timings.clear(level.dimension());
         }

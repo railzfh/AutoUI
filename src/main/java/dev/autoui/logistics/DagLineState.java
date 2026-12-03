@@ -309,7 +309,7 @@ final class DagLineState {
                 state = DagDeviceAccess.relayState(scope, device);
                 if (("ok".equals(state) || "gated".equals(state))
                         && scope.level().getBlockEntity(device.pos()) instanceof StockRelay.Entity relay) {
-                    revision = relay.redstoneRevision();
+                    revision = relay.visibleRevision(scope);
                 }
             } catch (RuntimeException unusableRelay) {
                 state = "unavailable";
@@ -333,6 +333,14 @@ final class DagLineState {
     }
 
     int backoffMultiplier(int edgeId) { return backoff.multiplier(edgeId); }
+
+    long waitingEdgeIds() {
+        long waiting = backoff.deferred();
+        for (long rest = quietEdges; rest != 0; rest &= rest - 1) {
+            waiting |= 1L << ordered.get(Long.numberOfTrailingZeros(rest)).id();
+        }
+        return waiting;
+    }
 
     private static boolean membersInRange(BlockPos from, Map<Integer, Device> extras, int radius) {
         return extras == null || extras.values().stream().allMatch(device -> ControllerAccess.inRange(from, device.pos(), radius));

@@ -204,8 +204,13 @@ abstract class LiveLineScreen extends Screen {
                     if (edge.enabled()) enabled++;
                 }
             }
-            button.setMessage(t("media_edges", DagText.media(type), total));
-            button.setTooltip(button.active ? Tooltip.create(t("media_enabled", enabled, total)) : null);
+            var label = t("media_edges", DagText.media(type), total);
+            if (type == MediaType.CHEMICAL && font.width(label) > button.getWidth() - 6) {
+                label = t("media_edges", DagText.t("layer.chemical.short"), total);
+            }
+            button.setMessage(label);
+            button.setTooltip(button.active ? Tooltip.create(Component.empty().append(DagText.media(type))
+                    .append(": ").append(t("media_enabled", enabled, total))) : null);
         }
     }
 

@@ -111,7 +111,8 @@ public final class ProfileCommand {
         var root = diagnostic == null ? null : diagnostic.cause();
         String state = diagnostic == null || diagnostic.state() == null ? "UNOBSERVED" : diagnostic.state().name();
         return "edge=" + edge.id() + " " + edge.media() + " " + edge.from() + " -> " + edge.to()
-                + " | " + state + " " + edge.backoffMultiplier() + "x | last attempt="
+                + " | " + state + " " + edge.backoffMultiplier() + "x"
+                + (edge.lastResult() == null ? "" : " | result=" + edge.lastResult()) + " | last attempt="
                 + (edge.lastAttemptNanos() < 0 ? "not sampled" : String.format(Locale.ROOT, "%.2f us", edge.lastAttemptNanos() / 1000.0))
                 + (root == null ? "" : " | root=edge " + root.edge() + " node " + root.node() + " member " + root.member()
                         + " " + root.state());

@@ -49,6 +49,34 @@ public final class AdaptiveEdgeBackoffGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void aPowerPulseOutsideTheControllerRadiusCannotWakeOrLeakThroughTheRelay(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var relay = f.anchor.above(64);
+            var outside = relay.above();
+            var oldRelay = f.level.getBlockState(relay);
+            var oldOutside = f.level.getBlockState(outside);
+            try {
+                f.level.setBlockAndUpdate(relay, StockRelay.BLOCK.get().defaultBlockState());
+                var line = f.owned.active();
+                f.bindItems(line, f.source, f.target);
+                add(f, line, relay);
+                edit(f, line, BIND_RELAY, 0, 2);
+                f.start(line);
+                warmToMax(f, line, 0);
+                f.level.setBlockAndUpdate(outside, Blocks.REDSTONE_BLOCK.defaultBlockState());
+                f.level.setBlockAndUpdate(outside, Blocks.AIR.defaultBlockState());
+                turn(f);
+                helper.assertValueEqual(line.dag.backoffMultiplier(0), 8, "hidden power changes leave the published tier unchanged");
+                helper.assertValueEqual(count(f, f.target), 0, "hidden power never authorizes a transfer");
+            } finally {
+                f.level.setBlockAndUpdate(outside, oldOutside);
+                f.level.setBlockAndUpdate(relay, oldRelay);
+            }
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void sixtyFourLinesCutRealCapabilityLookupsWithoutSlowingBusyLines(GameTestHelper helper) {
         try (var f = new Fixture(helper)) {
             f.owner.permission = 2;
@@ -201,6 +229,14 @@ public final class AdaptiveEdgeBackoffGameTests {
                 turn(f);
                 helper.assertValueEqual(List.of(count(f, buffer), count(f, f.target)), List.of(0, 2),
                         "the real buffer receipt wakes the reader on its next normal turn");
+                // A contended consumer can be quiet before it reaches the 2x adaptive tier.
+                reader.dag.resetBackoff();
+                reader.dag.quietEdges = 1L;
+                container(f, f.source).setItem(0, new ItemStack(Items.IRON_INGOT, 1));
+                var scope = ControllerAccess.graph(f.owner, f.anchor);
+                DagDispatch.run(scope, f.data, writer, 10_000);
+                helper.assertValueEqual(count(f, buffer), 1, "writer committed into the shared barrel");
+                helper.assertValueEqual(reader.dag.backoff.begin(10_020), 1L, "a quiet 1x consumer receives the next-round wake");
                 helper.succeed();
             } finally {
                 f.level.removeBlock(buffer, false);

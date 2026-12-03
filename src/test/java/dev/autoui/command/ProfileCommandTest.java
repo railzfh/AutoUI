@@ -25,9 +25,11 @@ class ProfileCommandTest {
 
     @Test
     void formatterDistinguishesUnmeasuredFromMeasuredSubmicrosecondWork() {
-        assertTrue(ProfileCommand.describe(new EdgeView(1, "ITEM", 2, 3, 1, -1, null))
+        assertTrue(ProfileCommand.describe(new EdgeView(1, "ITEM", 2, 3, 1, -1, null, null))
                 .contains("last attempt=not sampled"));
-        assertTrue(ProfileCommand.describe(new EdgeView(1, "ITEM", 2, 3, 1, 500, null))
+        assertTrue(ProfileCommand.describe(new EdgeView(1, "ITEM", 2, 3, 1, 500, null, "rejected"))
                 .contains("last attempt=0.50 us"));
+        assertTrue(ProfileCommand.describe(new EdgeView(1, "ITEM", 2, 3, 1, 500, null, "rejected"))
+                .contains("result=rejected"));
     }
 }

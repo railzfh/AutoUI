@@ -45,7 +45,7 @@ final class DagDispatch {
 
     /** A caller requesting an immediate turn does not advance the periodic scheduler. */
     static void run(ProbeScope scope, LiveLineData data, Line line) {
-        run(scope, data, line, 0, 1, WORLD);
+        run(scope, data, line, 0, 0, WORLD);
     }
 
     static void run(ProbeScope scope, LiveLineData data, Line line, long tick) {
@@ -60,7 +60,7 @@ final class DagDispatch {
         var dag = line.dag;
         int count = dag.ordered.size(), attempts = line.profile.maxEdgeAttempts();
         if (!line.running || count == 0) return;
-        boolean paced = maxBackoff > 1;
+        boolean paced = maxBackoff > 0;
         long woken = paced ? dag.backoff.begin(tick) : 0;
         if (paced && scope != null) woken |= dag.relayChanges(scope);
         int[] visits = dag.turnVisits, remaining = dag.turnBudget;

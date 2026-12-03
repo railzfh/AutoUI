@@ -3,6 +3,9 @@ package dev.autoui.logistics;
 import com.mojang.serialization.MapCodec;
 import dev.autoui.AutoUi;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.level.EmptyBlockGetter;
+import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.BaseEntityBlock;
@@ -44,13 +47,39 @@ public final class StockRelay extends BaseEntityBlock {
 
     @Override
     protected void neighborChanged(BlockState state, Level level, BlockPos pos, Block neighbor, BlockPos from, boolean moving) {
-        if (!level.isClientSide && level.getBlockEntity(pos) instanceof Entity relay) relay.redstoneRevision++;
+        if (level.isClientSide || pos.distManhattan(from) != 1 || !level.hasChunkAt(from)
+                || !(level.getBlockEntity(pos) instanceof Entity relay)) return;
+        var side = Direction.fromDelta(from.getX() - pos.getX(), from.getY() - pos.getY(), from.getZ() - pos.getZ());
+        // For pulses between rounds, record only power emitted by this neighbor itself.
+        // The normal scoped read still handles conduction and signals that require a world view.
+        try {
+            var input = level.getBlockState(from);
+            relay.directSignal(side, input.isSignalSource() && input.getSignal(EmptyBlockGetter.INSTANCE, from, side) > 0);
+        } catch (RuntimeException unsupportedIsolatedRead) {
+            // No pulse evidence; the scheduler rechecks the actual scoped level next round.
+        }
     }
 
     static final class Entity extends BlockEntity {
-        private long redstoneRevision;
+        private static final Direction[] SIDES = Direction.values();
+        private final long[] revisions = new long[SIDES.length];
+        private int powered;
 
         Entity(BlockPos pos, BlockState state) { super(TYPE.get(), pos, state); }
-        long redstoneRevision() { return redstoneRevision; }
+        private void directSignal(Direction side, boolean on) {
+            int bit = 1 << side.ordinal();
+            if (((powered & bit) != 0) == on) return;
+            powered ^= bit;
+            revisions[side.ordinal()]++;
+        }
+
+        long visibleRevision(ControllerAccess.ProbeScope scope) {
+            long sum = 0;
+            for (var side : SIDES) {
+                long rev = revisions[side.ordinal()];
+                if (rev != 0 && scope.check(worldPosition.relative(side)) == Availability.AVAILABLE) sum += rev;
+            }
+            return sum;
+        }
     }
 }
