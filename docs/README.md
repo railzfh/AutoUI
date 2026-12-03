@@ -24,7 +24,7 @@
 | [docs/STOCK-RELAY.md](./STOCK-RELAY.md) | 实体库存继电器、接线与失效行为 | 控制规则或支持设备变化时 | 漏斗控制已实测 |
 | [docs/GOVERNANCE.md](./GOVERNANCE.md) | 分支保护、维护者权限和发版流程 | 规则或发布流程变化时 | 已制定维护基线 |
 | [docs/DECISIONS.md](./DECISIONS.md) | 关键决策及其依据 | 关键决策提出、采纳或被替代时 | 已建立 |
-| [docs/TASKS.md](./TASKS.md) | 里程碑与任务状态 | 新增任务、进度变化或验收时 | QA-23 完成 |
+| [docs/TASKS.md](./TASKS.md) | 里程碑与任务状态 | 新增任务、进度变化或验收时 | Wave 11、QA-24 |
 
 ## 维护原则
 
