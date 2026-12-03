@@ -45,7 +45,7 @@
 - [x] Alpha.22 [产线耗时与蓝图预览绑定](./PROFILER-AND-BLUEPRINT-MATCH.md)完成 v16 离线验收。
 - [x] [QA-22 实机验收](./PROFILER-AND-BLUEPRINT-MATCH.md#qa-22-实机验收)：中控台、Laboratory / Terminal、耗时与扫描确认后暂停。
 - [x] Alpha.23 [有界 DAG 执行图](./DAG-EXECUTION-GRAPH.md)：v17 离线门禁 JUnit 220/220（含 `ChineseFontTest`）、GameTest 76/76，其中新增 DAG 世界用例 14 项。原协议通道用例随版本从 v16 更新为 v17。
-- [ ] QA-23：在真实存档核对分流库存、独立继电器与旧线操控，复核中英文画布。
+- [x] [QA-23 实机验收](./DAG-EXECUTION-GRAPH.md#qa-23-实机记录)：服务端库存守恒、双继电器独立门控、旧线快捷键及双语画布复拍通过，已清场。
 - [ ] 在隔离 Mekanism 实例完成 [Phase C 实机验收](./MEDIA-TRANSPORT.md#mekanism-实机适配)。
 - [ ] 验证标签组扩容、成员展开与定位，记录服务端负载与实际吞吐（[性能验证](./ARCHITECTURE.md#构建测试与质量保障基线)）
 
