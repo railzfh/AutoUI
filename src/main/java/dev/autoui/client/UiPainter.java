@@ -1,11 +1,9 @@
 package dev.autoui.client;
 
-import com.mojang.blaze3d.vertex.VertexConsumer;
 import dev.autoui.AutoUi;
 import dev.autoui.canvas.Viewport.Point;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.renderer.RenderType;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
 import net.minecraft.resources.ResourceLocation;
@@ -88,28 +86,6 @@ public final class UiPainter {
     }
 
     public void path(List<Point> points, double width, int color, boolean dashed) {
-        if (points.size() < 2) return;
-        var vertices = graphics.bufferSource().getBuffer(RenderType.gui());
-        double distance = 0;
-        for (int i = 1; i < points.size(); i++) {
-            var a = points.get(i - 1);
-            var b = points.get(i);
-            double length = Math.hypot(b.x() - a.x(), b.y() - a.y());
-            if (!dashed || (distance + length / 2) % 12 < 7) segment(vertices, a, b, width, color);
-            distance += length;
-        }
+        RibbonPainter.path(graphics, points, width, color, dashed);
     }
-
-    private void segment(VertexConsumer vertices, Point a, Point b, double width, int color) {
-        double dx = b.x() - a.x(), dy = b.y() - a.y();
-        double length = Math.hypot(dx, dy);
-        if (length < 0.001) return;
-        var matrix = graphics.pose().last().pose();
-        float x = (float) (-dy / length * width / 2), y = (float) (dx / length * width / 2);
-        vertices.addVertex(matrix, (float) a.x() + x, (float) a.y() + y, 0).setColor(color);
-        vertices.addVertex(matrix, (float) b.x() + x, (float) b.y() + y, 0).setColor(color);
-        vertices.addVertex(matrix, (float) b.x() - x, (float) b.y() - y, 0).setColor(color);
-        vertices.addVertex(matrix, (float) a.x() - x, (float) a.y() - y, 0).setColor(color);
-    }
-
 }
