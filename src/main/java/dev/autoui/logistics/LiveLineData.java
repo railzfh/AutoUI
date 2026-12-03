@@ -23,6 +23,7 @@ import dev.autoui.logistics.LiveLineNetwork.Status;
 import dev.autoui.logistics.LiveLineNetwork.TargetDistribution;
 import dev.autoui.logistics.LiveLineNetwork.Telemetry;
 import dev.autoui.logistics.filter.ItemFilter;
+import dev.autoui.logistics.media.MediaLineSection;
 import dev.autoui.logistics.telemetry.LineTelemetry;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -44,14 +45,14 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
-final class LiveLineData extends SavedData {
+public final class LiveLineData extends SavedData {
     static final int MAX_LINES = 8;
     static final ResourceLocation FURNACE = ResourceLocation.withDefaultNamespace("furnace");
     static final ResourceLocation ENRICHMENT_CHAMBER = ResourceLocation.fromNamespaceAndPath("mekanism", "enrichment_chamber");
     private static final Factory<LiveLineData> FACTORY = new Factory<>(LiveLineData::new, LiveLineData::load);
     private final Map<UUID, PlayerLines> players = new HashMap<>();
 
-    static LiveLineData get(ServerLevel level) {
+    public static LiveLineData get(ServerLevel level) {
         return level.getDataStorage().computeIfAbsent(FACTORY, "autoui_item_lines");
     }
 
@@ -66,6 +67,16 @@ final class LiveLineData extends SavedData {
         return lines == null ? null : lines.byId(id);
     }
     Line edit(UUID player) { return editLines(player).active(); }
+
+    public MediaLineSection activeMedia(UUID owner, String expectedLine) {
+        var line = find(owner);
+        return line != null && line.id.equals(expectedLine) ? line.media : null;
+    }
+
+    public List<MediaLineSection> mediaSections(UUID owner) {
+        var owned = findLines(owner);
+        return owned == null ? List.of() : owned.lines.stream().map(line -> line.media).toList();
+    }
 
     static final class PlayerLines {
         private final ArrayList<Line> lines = new ArrayList<>();
@@ -86,7 +97,7 @@ final class LiveLineData extends SavedData {
         LineSelection selection() {
             var line = active();
             return new LineSelection(line.id, line.name, activeIndex, size(),
-                    size() > 1 && !line.running && line.pendingCount() == 0 && line.relay == null);
+                    size() > 1 && !line.running && !line.media.hasRunning() && line.pendingCount() == 0 && line.relay == null);
         }
 
         void selectRelative(int offset) { activeIndex = Math.floorMod(activeIndex + offset, size()); }
@@ -102,7 +113,7 @@ final class LiveLineData extends SavedData {
         }
 
         List<LineOverview> overview(long tick) {
-            return lines.stream().map(line -> new LineOverview(line.id, line.name, line.running, line.hasFault(),
+            return lines.stream().map(line -> new LineOverview(line.id, line.name, line.running || line.media.hasRunning(), line.hasFault(),
                     line.telemetry.snapshot(tick).outputPerMin())).toList();
         }
 
@@ -179,6 +190,7 @@ final class LiveLineData extends SavedData {
         final Leg feed = new Leg();
         final Leg output = new Leg();
         final LineTelemetry telemetry = new LineTelemetry();
+        final MediaLineSection media = new MediaLineSection();
         MachineState machineState = MachineState.UNKNOWN;
         Devices devices = Devices.UNKNOWN;
         Telemetry deviceTelemetry = Telemetry.UNKNOWN;
@@ -328,7 +340,7 @@ final class LiveLineData extends SavedData {
         }
 
         private boolean hasFault() {
-            return devices.source().fault() || devices.target().fault() || devices.machine().fault()
+            return media.hasFault() || devices.source().fault() || devices.target().fault() || devices.machine().fault()
                     || lastSourceFault != null || lastTargetFault != null || lastMachineFault != null || pendingCount() > 0
                     || running && (transferFault(feed.result.status()) || transferFault(output.result.status())
                     || (route == Route.DIRECT ? output.result.status() : feed.result.status()) == Status.EMPTY
@@ -358,7 +370,7 @@ final class LiveLineData extends SavedData {
                     new GroupReading(targetCount(), lastTargetFault, targetFault),
                     new GroupReading(machineCount(), lastMachineFault, machineFault), distribution, machineKind, controlEdit,
                     selection, new MachineBinding(machineBlockId, machineInputSide, machineOutputSide),
-                    deviceTelemetry, filter, telemetry.snapshot(nowTick), sourceBlockId, targetBlockId, overview);
+                    deviceTelemetry, filter, telemetry.snapshot(nowTick), sourceBlockId, targetBlockId, overview, media.snapshot(nowTick));
         }
     }
 
@@ -529,6 +541,7 @@ final class LiveLineData extends SavedData {
         line.output.pending = ItemStack.parseOptional(registries, tag.getCompound("pending"));
         line.feed.pending = ItemStack.parseOptional(registries, tag.getCompound("feed_pending"));
         line.filter = ItemFilter.fromTag(tag.getCompound("filter"));
+        if (!legacy && tag.contains("media", Tag.TAG_COMPOUND)) line.media.read(tag.getCompound("media"));
         if (tag.contains("relay_threshold", Tag.TAG_INT)) {
             line.relayThreshold = Math.clamp(tag.getInt("relay_threshold"), 1,
                     legacy ? Line.LEGACY_RELAY_LIMIT : Integer.MAX_VALUE);
@@ -598,6 +611,8 @@ final class LiveLineData extends SavedData {
         tag.putString("control_source", line.controlSource.name());
         tag.putString("control_compare", line.controlCompare.name());
         if (!line.filter.isAllowAll()) tag.put("filter", line.filter.toTag());
+        var media = line.media.write();
+        if (!media.isEmpty()) tag.put("media", media);
         return tag;
     }
 

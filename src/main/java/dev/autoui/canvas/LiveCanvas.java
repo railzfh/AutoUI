@@ -3,6 +3,8 @@ package dev.autoui.canvas;
 import dev.autoui.logistics.LiveLineNetwork.ControlSource;
 import dev.autoui.logistics.LiveLineNetwork.Route;
 import dev.autoui.logistics.LiveLineNetwork.Status;
+import dev.autoui.logistics.media.MediaSnapshot;
+import java.util.EnumMap;
 import java.util.List;
 import dev.autoui.canvas.CanvasModel.Kind;
 import dev.autoui.canvas.CanvasModel.PortRef;
@@ -10,8 +12,23 @@ import static dev.autoui.canvas.CanvasModel.Kind.*;
 
 /** Layout is local. Each device group shares one node; relay control reads its primary container. */
 public final class LiveCanvas {
+    public static final int NODE_WIDTH = 168, NODE_HEIGHT = 152;
+    private static final int ROW_PITCH = NODE_HEIGHT + 44;
+    private enum MediaNodes {
+        ENERGY(ENERGY_SOURCE, ENERGY_TARGET, ROW_PITCH), FLUID(FLUID_SOURCE, FLUID_TARGET, 2 * ROW_PITCH);
+
+        final Kind source, target;
+        final int row;
+        MediaNodes(Kind source, Kind target, int row) {
+            this.source = source;
+            this.target = target;
+            this.row = row;
+        }
+    }
+
     private final CanvasModel graph = new CanvasModel();
     private final CanvasLayout layout;
+    private final EnumMap<Kind, CanvasModel.Node> mediaNodes = new EnumMap<>(Kind.class);
     private final CanvasModel.Node source;
     private final CanvasModel.Node target;
     private CanvasModel.Node machine;
@@ -40,14 +57,45 @@ public final class LiveCanvas {
         return graph.add(kind, pos.x(), pos.y());
     }
 
+    private CanvasModel.Node mediaNode(Kind kind, boolean bound, int x, int y) {
+        var node = mediaNodes.get(kind);
+        if (!bound && node != null) {
+            layout.move(kind, node.x(), node.y());
+            graph.remove(node.id());
+            mediaNodes.remove(kind);
+        }
+        if (!bound || node != null) return bound ? node : null;
+        var preferred = layout.position(kind, x, y);
+        double row = preferred.y();
+        // A previously arranged lane may use the default row of a newly bound kind.
+        while (overlap(preferred.x(), row)) row += ROW_PITCH;
+        var added = graph.add(kind, preferred.x(), row);
+        mediaNodes.put(kind, added);
+        return added;
+    }
+
+    private boolean overlap(double x, double y) {
+        for (var node : graph.nodes()) {
+            if (Math.abs(node.x() - x) < NODE_WIDTH && Math.abs(node.y() - y) < NODE_HEIGHT) return true;
+        }
+        return false;
+    }
+
     public void rememberPositions() {
         for (var node : graph.nodes()) layout.move(node.kind(), node.x(), node.y());
     }
 
     public boolean sync(boolean input, boolean output, boolean furnace, boolean stockRelay,
                         Route route, ControlSource controlSource) {
+        return sync(input, output, furnace, stockRelay, route, controlSource, MediaSnapshot.EMPTY);
+    }
+
+    public boolean sync(boolean input, boolean output, boolean furnace, boolean stockRelay,
+                        Route route, ControlSource controlSource, MediaSnapshot media) {
         var nextControl = stockRelay && controlSource != null ? controlSource : ControlSource.NONE;
-        int next = (input ? 1 : 0) | (output ? 2 : 0) | (furnace ? 4 : 0) | (stockRelay ? 8 : 0);
+        int next = (input ? 1 : 0) | (output ? 2 : 0) | (furnace ? 4 : 0) | (stockRelay ? 8 : 0)
+                | (media.energy().source().bound() ? 16 : 0) | (media.energy().target().bound() ? 32 : 0)
+                | (media.fluid().source().bound() ? 64 : 0) | (media.fluid().target().bound() ? 128 : 0);
         if (next == mask && route == this.route && nextControl == this.controlSource) return false;
         mask = next;
         this.route = route;
@@ -76,6 +124,14 @@ public final class LiveCanvas {
                 graph.connect(target.port("level_out"), relay.port("level_in"));
             } else if (nextControl == ControlSource.SOURCE && input) {
                 graph.connect(source.port("level_out"), relay.port("level_in"));
+            }
+        }
+        for (var nodes : MediaNodes.values()) {
+            var link = media.link(nodes.source.mediaKind());
+            var from = mediaNode(nodes.source, link.source().bound(), 0, nodes.row);
+            var to = mediaNode(nodes.target, link.target().bound(), 235, nodes.row);
+            if (from != null && to != null) {
+                graph.connect(from.port(from.kind().ports().getFirst().id()), to.port(to.kind().ports().getFirst().id()));
             }
         }
         return true;

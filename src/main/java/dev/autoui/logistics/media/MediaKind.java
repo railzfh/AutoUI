@@ -13,6 +13,7 @@ public enum MediaKind {
     }
 
     public int defaultBudget() { return defaultBudget; }
+    public String slotId() { return this == ENERGY ? "energy-1" : "fluid-1"; }
     public String unit() { return unit; }
     public String rateUnit() { return unit + "/s"; }
 

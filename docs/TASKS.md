@@ -40,6 +40,8 @@
 - [x] 实现 Alpha.17 [实时画布增强](./LIVE-LINE.md#实时节点总览)：v11 吞吐速率与继电器位置、3D 设备定位、流动脉冲、卡片绕线与一键自动整理。已通过 76 项 JUnit、离线构建与 21 项专用服 GameTest 门禁。
 - [x] 实现 Alpha.18 [输出组](./SOURCE-GROUP.md#alpha18-输出组)：优先填充、轮询分流、成员检查器、动态容器图标、机器拒收诊断和八条线的服务端调度基线。离线构建、77 项 JUnit 与 28 项专用服 GameTest 通过。
 - [x] 实现 Alpha.19 [并行机器组](./SOURCE-GROUP.md#alpha19-机器组)、[产线命名与健康总览](./LIVE-LINE.md#产线命名与总览)及 [Mekanism 空槽拒收修复](./DECISIONS.md#adr-016区分空槽拒收与容量堵塞)。v13 离线构建、84 项 JUnit（含 `ChineseFontTest`）和 37 项专用服 GameTest 全部通过；[验证命令](./superpowers/plans/2026-12-03-alpha19-machine-arrays.md#验证)。
+- [x] 实现 Alpha.20 [独立 FE 与流体链路](./MEDIA-TRANSPORT.md)，通过 v14 离线门禁；[实施与验证记录](./superpowers/plans/2026-12-03-alpha20-fluid-energy.md#phase-b接入-alpha19-之后的真实产线)。
+- [ ] 在隔离 Mekanism 实例完成 [Phase C 实机验收](./MEDIA-TRANSPORT.md#mekanism-实机适配)。
 - [ ] 验证标签组扩容、成员展开与定位，记录服务端负载与实际吞吐（[性能验证](./ARCHITECTURE.md#构建测试与质量保障基线)）
 
 后续生态集成和工作流复用能力见 [PRD 候选分期](./PRD.md#功能范围)。

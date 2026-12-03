@@ -2,6 +2,7 @@ package dev.autoui.canvas;
 
 import dev.autoui.canvas.CanvasModel.Kind;
 import dev.autoui.canvas.Viewport.Point;
+import dev.autoui.logistics.media.MediaKind;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -24,12 +25,22 @@ public final class CanvasLayout {
                 case SOURCE -> 0;
                 case FOUNDRY, MACHINE -> 1;
                 case STORAGE -> 2;
-                case WATCH, RULE -> -1;
+                default -> -1;
             };
             if (column >= 0) node.move(column * columnPitch, rows[column]++ * rowPitch);
         }
         int controlRow = Math.max(1, Math.max(rows[0], Math.max(rows[1], rows[2])));
-        int watchRow = controlRow, ruleRow = controlRow;
+        int mediaRow = controlRow;
+        for (var kind : MediaKind.values()) {
+            int sources = 0, targets = 0;
+            for (var node : graph.nodes()) {
+                if (node.kind().mediaKind() != kind) continue;
+                if (node.kind().mediaSource()) node.move(0, (mediaRow + sources++) * rowPitch);
+                else node.move(columnPitch, (mediaRow + targets++) * rowPitch);
+            }
+            mediaRow += Math.max(sources, targets);
+        }
+        int watchRow = mediaRow, ruleRow = controlRow;
         for (var node : graph.nodes()) {
             if (node.kind() == Kind.WATCH) node.move(0, watchRow++ * rowPitch);
             if (node.kind() == Kind.RULE) node.move(2 * columnPitch, ruleRow++ * rowPitch);
@@ -39,6 +50,8 @@ public final class CanvasLayout {
     public Point position(Kind kind, double defaultX, double defaultY) {
         return nodes.getOrDefault(kind, new Point(defaultX, defaultY));
     }
+
+    public boolean hasPosition(Kind kind) { return nodes.containsKey(kind); }
 
     public void move(Kind kind, double x, double y) {
         if (validCoordinate(x) && validCoordinate(y)) nodes.put(kind, new Point(x, y));

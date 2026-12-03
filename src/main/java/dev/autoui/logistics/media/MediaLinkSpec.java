@@ -2,7 +2,7 @@ package dev.autoui.logistics.media;
 
 import java.util.regex.Pattern;
 
-/** Persistent configuration; a line's owning world supplies the dimension. */
+/** A link and its runtime enable state; the owning world supplies the dimension. */
 public record MediaLinkSpec(String id, MediaKind kind, Endpoint source, Endpoint target, boolean enabled,
                             int budget, FluidFilter fluidFilter) {
     public static final int MAX_ID_LENGTH = 24;

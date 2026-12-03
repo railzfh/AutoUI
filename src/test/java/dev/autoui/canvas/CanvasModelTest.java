@@ -8,6 +8,25 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class CanvasModelTest {
     @Test
+    void mediaOutputsConnectOnlyToInputsOfTheirOwnResource() {
+        var graph = new CanvasModel();
+        var energy = graph.add(ENERGY_SOURCE, 0, 0).port("energy_out");
+        var fluid = graph.add(FLUID_SOURCE, 0, 200).port("fluid_out");
+        var battery = graph.add(ENERGY_TARGET, 235, 0).port("energy_in");
+        var tank = graph.add(FLUID_TARGET, 235, 200).port("fluid_in");
+        var chest = graph.add(STORAGE, 470, 0).port("items_in");
+        var rule = graph.add(RULE, 470, 200);
+        var machine = graph.add(MACHINE, 470, 400);
+        assertEquals(TYPE_MISMATCH, graph.canConnect(fluid, battery));
+        assertEquals(TYPE_MISMATCH, graph.canConnect(energy, tank));
+        assertEquals(TYPE_MISMATCH, graph.canConnect(fluid, chest));
+        assertEquals(TYPE_MISMATCH, graph.canConnect(energy, rule.port("level_in")));
+        assertEquals(TYPE_MISMATCH, graph.canConnect(energy, machine.port("enable_in")));
+        assertEquals(CONNECTED, graph.connect(energy, battery));
+        assertEquals(CONNECTED, graph.connect(fluid, tank));
+    }
+
+    @Test
     void resourceAndControlPortsOnlyAcceptTheirOwnTypeAndDirection() {
         var graph = new CanvasModel();
         var source = graph.add(SOURCE, 0, 0);

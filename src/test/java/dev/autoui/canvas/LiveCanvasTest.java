@@ -1,14 +1,76 @@
 package dev.autoui.canvas;
 
 import dev.autoui.logistics.LiveLineNetwork.ControlSource;
+import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.Route;
+import dev.autoui.logistics.media.MediaKind;
+import dev.autoui.logistics.media.MediaLinkSpec;
+import dev.autoui.logistics.media.MediaSnapshot;
 import org.junit.jupiter.api.Test;
 import java.util.List;
+import static dev.autoui.canvas.CanvasModel.Type.ENERGY;
+import static dev.autoui.canvas.CanvasModel.Type.FLUID;
+import static dev.autoui.canvas.CanvasModel.Type.ITEM;
+import static dev.autoui.canvas.CanvasModel.Type.NUMBER;
 import static dev.autoui.canvas.CanvasModel.Kind.*;
 import static dev.autoui.logistics.LiveLineNetwork.Status.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LiveCanvasTest {
+    @Test
+    void projectsIndependentMediaPortsAndArrangesThemWithoutCoveringOtherNodes() {
+        var projection = new LiveCanvas();
+        var graph = projection.graph();
+        var energyHalf = mediaLink(MediaKind.ENERGY, false);
+        var energy = mediaLink(MediaKind.ENERGY, true);
+        var fluid = mediaLink(MediaKind.FLUID, true);
+        assertTrue(projection.sync(true, true, true, true, Route.FURNACE, ControlSource.TARGET,
+                new MediaSnapshot(energyHalf, MediaSnapshot.EMPTY.fluid())));
+        assertEquals(5, graph.nodes().size(), "unpaired binding still has a node");
+        assertEquals(List.of(ITEM, ITEM, NUMBER), graph.edges().stream().map(e -> graph.type(e.from())).toList());
+
+        var media = new MediaSnapshot(energy, fluid);
+        assertTrue(projection.sync(true, true, true, true, Route.FURNACE, ControlSource.TARGET, media));
+        assertEquals(List.of(ITEM, ITEM, NUMBER, ENERGY, FLUID), graph.edges().stream().map(e -> graph.type(e.from())).toList());
+        assertFalse(projection.sync(true, true, true, true, Route.FURNACE, ControlSource.TARGET, media));
+        assertNonOverlapping(graph);
+        CanvasLayout.arrange(graph, 168, 152);
+        assertNonOverlapping(graph);
+        assertTrue(projection.sync(false, false, false, false, Route.DISCONNECTED, ControlSource.NONE,
+                new MediaSnapshot(MediaSnapshot.EMPTY.energy(), fluid)));
+        CanvasLayout.arrange(graph, 168, 152);
+        projection.sync(false, false, false, false, Route.DISCONNECTED, ControlSource.NONE, media);
+        assertNonOverlapping(graph);
+    }
+
+    private static MediaSnapshot.Link mediaLink(MediaKind kind, boolean paired) {
+        var from = new MediaSnapshot.Port(new MediaLinkSpec.Endpoint(10, 60, 15, MediaLinkSpec.Side.NORTH),
+                null, Availability.AVAILABLE, 500, 1000);
+        var to = paired ? new MediaSnapshot.Port(new MediaLinkSpec.Endpoint(12, 60, 15, MediaLinkSpec.Side.SOUTH),
+                null, Availability.AVAILABLE, 0, 1000) : new MediaSnapshot.Port(null, null, Availability.UNBOUND, -1, -1);
+        return new MediaSnapshot.Link(kind, from, to, kind.defaultBudget(), null, false, null, 0, 0, 0);
+    }
+
+    private static void assertNonOverlapping(CanvasModel graph) {
+        var nodes = List.copyOf(graph.nodes());
+        for (int i = 0; i < nodes.size(); i++) {
+            for (int j = i + 1; j < nodes.size(); j++) {
+                var a = nodes.get(i);
+                var b = nodes.get(j);
+                assertTrue(Math.abs(a.x() - b.x()) >= 168 || Math.abs(a.y() - b.y()) >= 152,
+                        () -> a.kind() + " overlaps " + b.kind());
+            }
+        }
+        double left = nodes.stream().mapToDouble(CanvasModel.Node::x).min().orElseThrow();
+        double top = nodes.stream().mapToDouble(CanvasModel.Node::y).min().orElseThrow();
+        double right = nodes.stream().mapToDouble(CanvasModel.Node::x).max().orElseThrow() + 168;
+        double bottom = nodes.stream().mapToDouble(CanvasModel.Node::y).max().orElseThrow() + 152;
+        var view = new Viewport();
+        view.fit(left, top, right, bottom, 480, 359);
+        assertTrue(view.toScreen(left, top).x() >= 0 && view.toScreen(left, top).y() >= 0);
+        assertTrue(view.toScreen(right, bottom).x() <= 480 && view.toScreen(right, bottom).y() <= 359);
+    }
+
     @Test
     void pulseRequiresARealMoveOrRecentRateWhileWaitingAndStopsForKnownStalls() {
         assertTrue(LiveCanvas.isFlowing(true, MOVED, 2));

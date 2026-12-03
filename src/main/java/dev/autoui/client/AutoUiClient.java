@@ -7,7 +7,10 @@ import dev.autoui.client.highlight.WorldHighlighter;
 import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.logistics.LiveLineNetwork.GroupKind;
+import dev.autoui.logistics.LiveLineNetwork.MediaAction;
+import dev.autoui.logistics.LiveLineNetwork.MediaRequest;
 import dev.autoui.logistics.LiveLineNetwork.Request;
+import dev.autoui.logistics.media.MediaKind;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -41,9 +44,14 @@ public final class AutoUiClient {
             GLFW.GLFW_KEY_F9, "key.categories.autoui");
     private static final KeyMapping TOGGLE_SOURCE_MEMBER = new KeyMapping("key.autoui.toggle_source_member",
             InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_F10, "key.categories.autoui");
+    private static final KeyMapping BIND_ENERGY = new KeyMapping("key.autoui.bind_energy",
+            InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_J, "key.categories.autoui");
+    private static final KeyMapping BIND_FLUID = new KeyMapping("key.autoui.bind_fluid",
+            InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_K, "key.categories.autoui");
     private static FactoryScreen screen;
     private static FactoryScreen liveCanvas;
     private static ClientLevel lastLevel;
+    private static boolean requestedMediaLine;
 
     private AutoUiClient() {}
 
@@ -54,6 +62,8 @@ public final class AutoUiClient {
         event.register(BIND_TARGET);
         event.register(BIND_MACHINE);
         event.register(TOGGLE_SOURCE_MEMBER);
+        event.register(BIND_ENERGY);
+        event.register(BIND_FLUID);
     }
 
     static boolean matchesKey(int key, int scanCode) {
@@ -73,6 +83,32 @@ public final class AutoUiClient {
 
     static boolean hasServer() { return hasChannel(Request.ID); }
     static boolean canRenameLine() { return hasChannel(LiveLineNetwork.RenameLineRequest.ID); }
+    static boolean hasMedia() { return hasChannel(MediaRequest.ID); }
+
+    static Component mediaKey(MediaKind kind) {
+        return (kind == MediaKind.ENERGY ? BIND_ENERGY : BIND_FLUID).getTranslatedKeyMessage();
+    }
+
+    static Component mediaBindHint(MediaKind kind) {
+        return MediaUi.text("bind_hint", mediaKey(kind), Minecraft.getInstance().options.keyShift.getTranslatedKeyMessage());
+    }
+
+    static void sendMedia(MediaKind kind, MediaAction action, String expectedLine) {
+        if (expectedLine != null && hasMedia()) PacketDistributor.sendToServer(new MediaRequest(kind, action, expectedLine));
+    }
+
+    private static void bindMedia(MediaKind kind, boolean target) {
+        if (!hasMedia()) return;
+        var snapshot = LiveLineNetwork.snapshot();
+        if (snapshot == null) {
+            send(Action.SYNC);
+            Minecraft.getInstance().player.displayClientMessage(MediaUi.text("waiting_for_line"), true);
+        } else if (snapshot.status() == LiveLineNetwork.Status.UNAUTHORIZED) {
+            Minecraft.getInstance().player.displayClientMessage(Component.translatable("autoui.live.status.unauthorized"), true);
+        } else {
+            sendMedia(kind, target ? MediaAction.BIND_TARGET : MediaAction.BIND_SOURCE, snapshot.lineId());
+        }
+    }
 
     static void renameLine(String lineId, String name) {
         if (canRenameLine()) PacketDistributor.sendToServer(new LiveLineNetwork.RenameLineRequest(lineId, name));
@@ -156,12 +192,19 @@ public final class AutoUiClient {
                 lastLevel = client.level;
                 liveCanvas = null;
                 LiveLineNetwork.clearSnapshot();
+                requestedMediaLine = false;
             }
             if (client.level == null) {
                 screen = null;
                 return;
             }
+            if (client.player != null && !requestedMediaLine && hasMedia()) {
+                requestedMediaLine = true;
+                send(Action.SYNC);
+            }
             boolean sneak = client.options.keyShift.isDown();
+            if (BIND_ENERGY.consumeClick() && client.screen == null && client.player != null) bindMedia(MediaKind.ENERGY, sneak);
+            if (BIND_FLUID.consumeClick() && client.screen == null && client.player != null) bindMedia(MediaKind.FLUID, sneak);
             if (BIND_SOURCE.consumeClick() && client.screen == null) send(sneak ? Action.TOGGLE_SOURCE_MEMBER : Action.BIND_SOURCE);
             if (BIND_TARGET.consumeClick() && client.screen == null) send(sneak ? Action.TOGGLE_TARGET_MEMBER : Action.BIND_TARGET);
             if (BIND_MACHINE.consumeClick() && client.screen == null) send(sneak ? Action.TOGGLE_MACHINE_MEMBER : Action.BIND_MACHINE);
@@ -170,6 +213,7 @@ public final class AutoUiClient {
                 if (hasServer()) openLive();
                 else openDemo();
             }
+            if (client.screen == null) LiveLineNetwork.takeMediaReply();
         }
     }
 }

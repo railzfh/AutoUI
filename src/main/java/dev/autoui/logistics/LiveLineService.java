@@ -28,6 +28,7 @@ import dev.autoui.logistics.adapter.UniversalDeviceAdapter.MachineHandle;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.ProbeResult;
 import dev.autoui.logistics.filter.FilterRule;
 import dev.autoui.logistics.filter.ItemFilter;
+import dev.autoui.logistics.media.MediaLinkService;
 import net.minecraft.network.chat.Component;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -71,7 +72,7 @@ public final class LiveLineService {
 
     private LiveLineService() {}
 
-    private static boolean acceptRequest(ServerPlayer player, boolean sync) {
+    static boolean acceptRequest(ServerPlayer player, boolean sync) {
         if (!NetworkRegistry.hasChannel(player.connection, Snapshot.ID.id())) return false;
         int tick = player.serverLevel().getServer().getTickCount();
         var requests = sync ? LAST_SYNC : LAST_REQUEST;
@@ -172,12 +173,12 @@ public final class LiveLineService {
         sendSnapshot(player, owned, routeEdit, controlEdit);
     }
 
-    private static void sendSnapshot(ServerPlayer player, LiveLineData.PlayerLines owned, RouteEdit routeEdit,
-                                     ControlEdit controlEdit) {
+    static void sendSnapshot(ServerPlayer player, LiveLineData.PlayerLines owned, RouteEdit routeEdit, ControlEdit controlEdit) {
         var line = owned.active();
         var level = player.serverLevel();
         inspect(player, line);
         refreshRelay(level, player, line);
+        MediaLinkService.inspectPaused(player, line.media);
         long now = level.getGameTime();
         PacketDistributor.sendToPlayer(player, line.snapshot(now,
                 relayReading(level, line, player.getUUID()), routeEdit, controlEdit, owned.selection(), owned.overview(now)));
@@ -297,7 +298,7 @@ public final class LiveLineService {
             case DELETE_LINE -> {
                 var line = owned.active();
                 if (owned.size() <= 1) return "line_last";
-                if (line.running) return "line_running";
+                if (line.running || line.media.hasRunning()) return "line_running";
                 if (line.pendingCount() > 0) return "pending";
                 if (line.relay != null) {
                     var level = player.serverLevel();
@@ -1052,7 +1053,7 @@ public final class LiveLineService {
         return UniversalDeviceAdapter.probeContainer(level, player, pos(endpoint), endpoint == null ? null : endpoint.side());
     }
 
-    static boolean allowed(ServerPlayer player) {
+    public static boolean allowed(ServerPlayer player) {
         return player.isAlive() && !player.isSpectator()
                 && (player.hasPermissions(2) || player.serverLevel().getServer().isSingleplayerOwner(player.getGameProfile()));
     }
@@ -1093,6 +1094,7 @@ public final class LiveLineService {
         if (owned == null) return;
         for (var line : owned.all()) {
             line.stop();
+            line.media.pauseAll();
             stopRelay(level, line, owner);
         }
     }
@@ -1212,7 +1214,7 @@ public final class LiveLineService {
                 ? relay : null;
     }
 
-    private static void feedback(ServerPlayer player, String key) {
+    static void feedback(ServerPlayer player, String key) {
         player.displayClientMessage(Component.translatable("autoui.live.feedback." + key), true);
     }
 }
