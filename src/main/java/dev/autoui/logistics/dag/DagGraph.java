@@ -32,6 +32,7 @@ public final class DagGraph {
     private final List<Edge> edges;
     private final List<Port> ports;
     private final Map<Integer, NodePolicy> policies;
+    private final Map<Integer, CanvasPosition> layout;
     private final Topology topology;
     private final List<Edge> orderedEdges;
     private final int[] bucketStarts = new int[SCHEDULE_BUCKETS + 1];
@@ -52,6 +53,11 @@ public final class DagGraph {
 
     public DagGraph(List<Integer> nodes, List<Edge> edges, List<Port> ports, Map<Integer, NodePolicy> policies,
                     ExecutionProfile profile) {
+        this(nodes, edges, ports, policies, Map.of(), profile);
+    }
+
+    public DagGraph(List<Integer> nodes, List<Edge> edges, List<Port> ports, Map<Integer, NodePolicy> policies,
+                    Map<Integer, CanvasPosition> layout, ExecutionProfile profile) {
         this.nodes = boundedCopy(nodes, MAX_NODES, "Node");
         this.edges = boundedCopy(edges, MAX_EDGES, "Edge");
         this.ports = boundedCopy(ports, this.nodes.size() * MAX_PORTS_PER_NODE, "Port");
@@ -61,6 +67,11 @@ public final class DagGraph {
         var overrides = new HashMap<>(policies);
         overrides.values().removeIf(NodePolicy.DEFAULT::equals);
         this.policies = Map.copyOf(overrides);
+        if (layout == null || layout.size() > this.nodes.size() || layout.entrySet().stream().anyMatch(entry ->
+                entry.getKey() == null || !this.nodes.contains(entry.getKey()) || entry.getValue() == null)) {
+            throw new IllegalArgumentException("Invalid canvas layout");
+        }
+        this.layout = Map.copyOf(layout);
         topology = structure.topology();
         for (var edge : this.edges) bucketStarts[bucket(edge) + 1]++;
         for (int i = 1; i < bucketStarts.length; i++) bucketStarts[i] += bucketStarts[i - 1];
@@ -212,6 +223,8 @@ public final class DagGraph {
     public List<Port> ports() { return ports; }
     public Map<Integer, NodePolicy> policies() { return policies; }
     public NodePolicy policy(int node) { return policies.getOrDefault(node, NodePolicy.DEFAULT); }
+    public Map<Integer, CanvasPosition> layout() { return layout; }
+    public CanvasPosition position(int node) { return layout.get(node); }
 
     /** Topological order, choosing the smallest ID whenever more than one node is ready. */
     public List<Integer> order() { return topology.order(); }
@@ -421,12 +434,13 @@ public final class DagGraph {
     @Override
     public boolean equals(Object other) {
         return other instanceof DagGraph graph && nodes.equals(graph.nodes) && edges.equals(graph.edges)
-                && ports.equals(graph.ports) && policies.equals(graph.policies);
+                && ports.equals(graph.ports) && policies.equals(graph.policies) && layout.equals(graph.layout);
     }
 
-    @Override public int hashCode() { return Objects.hash(nodes, edges, ports, policies); }
+    @Override public int hashCode() { return Objects.hash(nodes, edges, ports, policies, layout); }
 
     @Override public String toString() {
-        return "DagGraph[nodes=" + nodes + ", edges=" + edges + ", ports=" + ports + ", policies=" + policies + "]";
+        return "DagGraph[nodes=" + nodes + ", edges=" + edges + ", ports=" + ports + ", policies=" + policies
+                + ", layout=" + layout + "]";
     }
 }

@@ -7,6 +7,7 @@ import dev.autoui.client.dag.WorldPortCapture;
 import dev.autoui.client.highlight.HighlightTarget;
 import dev.autoui.client.highlight.WorldHighlighter;
 import dev.autoui.logistics.DagNetwork;
+import dev.autoui.logistics.productivity.CanvasEditNetwork;
 import dev.autoui.logistics.DagNetwork.MemberView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.LiveLineNetwork;
@@ -63,7 +64,10 @@ public final class AutoUiClient {
 
     static boolean hasServer() { return hasChannel(Request.ID); }
     static boolean canRenameLine() { return hasChannel(LiveLineNetwork.RenameLineRequest.ID); }
-    public static boolean hasDag() { return hasChannel(DagNetwork.Request.ID) && hasChannel(DagNetwork.Reply.ID); }
+    public static boolean hasDag() {
+        return hasChannel(DagNetwork.Request.ID) && hasChannel(DagNetwork.Reply.ID)
+                && hasChannel(CanvasEditNetwork.Request.ID) && hasChannel(CanvasEditNetwork.Result.ID);
+    }
     public static boolean canJump() { return hasChannel(DagNetwork.JumpRequest.ID) && hasChannel(DagNetwork.JumpResult.ID); }
     public static Component portKey(MediaType type) { return PORT_CAPTURE.keyName(type); }
 
@@ -94,7 +98,7 @@ public final class AutoUiClient {
 
     public static void locateGraphNode(String lineId, NodeView node, boolean fault) {
         var current = LiveLineNetwork.snapshot();
-        if (current == null || !lineId.equals(current.lineId()) || node.pos() == null) return;
+        if (current != null && !lineId.equals(current.lineId()) || node.pos() == null) return;
         var kind = fault ? HighlightTarget.Kind.FAULT
                 : ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "stock_relay").equals(node.block())
                     ? HighlightTarget.Kind.RELAY : HighlightTarget.Kind.MACHINE;
@@ -107,7 +111,7 @@ public final class AutoUiClient {
 
     public static void locateGraphMember(String lineId, MemberView member, Component label) {
         var current = LiveLineNetwork.snapshot();
-        if (current == null || !lineId.equals(current.lineId()) || member.pos() == null) return;
+        if (current != null && !lineId.equals(current.lineId()) || member.pos() == null) return;
         locateBlock(member.pos(), "healthy".equals(member.status()) ? HighlightTarget.Kind.MACHINE : HighlightTarget.Kind.FAULT, label);
     }
 
@@ -162,6 +166,7 @@ public final class AutoUiClient {
                 LiveLineNetwork.clearSnapshot();
                 DagNetwork.clearJump();
                 DagNetwork.takeReply();
+                CanvasEditNetwork.clear();
                 PORT_CAPTURE.reset();
                 requestedLineSync = openAfterCapture = false;
             }
@@ -179,8 +184,7 @@ public final class AutoUiClient {
                 requestedLineSync = true;
                 send(Action.SYNC);
             }
-            PORT_CAPTURE.tick(client, aimingDag == null ? null : aimingDag.lineId(),
-                    aimingDag == null ? null : aimingDag.memberAim());
+            PORT_CAPTURE.tick(client, aimingDag);
             if (OPEN.consumeClick() && client.screen == null) openAfterCapture = true;
             if (openAfterCapture && !PORT_CAPTURE.pending() && client.screen == null) {
                 openAfterCapture = false;

@@ -92,12 +92,12 @@ public final class LiveLineData extends SavedData {
                     size() > 1 && !line.running && !line.hasPendingItems());
         }
 
-        void selectRelative(int offset) { activeIndex = Math.floorMod(activeIndex + offset, size()); }
+        void selectRelative(int offset) { activate(Math.floorMod(activeIndex + offset, size())); }
 
         boolean select(String id) {
             for (int i = 0; i < size(); i++) {
                 if (lines.get(i).id.equals(id)) {
-                    activeIndex = i;
+                    activate(i);
                     return true;
                 }
             }
@@ -112,7 +112,7 @@ public final class LiveLineData extends SavedData {
         boolean create() {
             if (size() >= MAX_LINES || nextId == Long.MAX_VALUE) return false;
             lines.add(new Line(nextId++, "", profile, handoffs));
-            activeIndex = size() - 1;
+            activate(size() - 1);
             return true;
         }
 
@@ -123,6 +123,14 @@ public final class LiveLineData extends SavedData {
             if (activeIndex < cursor) cursor--;
             cursor %= size();
             activeIndex = Math.min(activeIndex, size() - 1);
+            active().graphRevision = UUID.randomUUID();
+        }
+
+        private void activate(int index) {
+            if (index != activeIndex) {
+                activeIndex = index;
+                active().graphRevision = UUID.randomUUID();
+            }
         }
 
         Line nextLine(Set<Line> scheduled, Predicate<Line> eligible) {
@@ -143,6 +151,7 @@ public final class LiveLineData extends SavedData {
         private final DagHandoffIndex handoffs;
         String name;
         DagLineState dag = DagLineState.empty();
+        UUID graphRevision = UUID.randomUUID();
         final LineTelemetry telemetry = new LineTelemetry();
         LineTimingRegistry.Binding timing;
         long nextTurn;
@@ -171,6 +180,7 @@ public final class LiveLineData extends SavedData {
                 handoffs.add(this, next);
             }
             dag = next;
+            graphRevision = UUID.randomUUID();
         }
 
         void releaseTiming() {

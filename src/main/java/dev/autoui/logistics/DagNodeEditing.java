@@ -130,6 +130,21 @@ final class DagNodeEditing {
         }
     }
 
+    static void requireRestoredBindings(ProbeScope scope, DagLineState dag, ExecutionProfile profile, int node) {
+        var primary = dag.devices.get(node);
+        if (primary.relay()) {
+            DagGraphEditing.requireAvailable(DagDeviceAccess.relayAvailability(scope, primary));
+            return;
+        }
+        var ports = dag.ports.getOrDefault(node, List.of());
+        for (int member : dag.memberIds(node)) {
+            var device = dag.device(node, member);
+            DagGraphEditing.requireAvailable(DagDeviceAccess.access(scope, device.pos(), dag));
+            if (member != 0) requireDistance(scope, profile, primary.pos(), device.pos());
+            requireFaces(scope, node, device, dag.devices, ports, dag.graph.edges());
+        }
+    }
+
     private static void requireFaces(ProbeScope scope, int node, Device device, Map<Integer, Device> devices,
                                      List<Port> ports, List<Edge> edges) {
         DagGraphEditing.requireAvailable(DagDeviceAccess.access(scope, device.pos(), devices));

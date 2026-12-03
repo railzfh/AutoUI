@@ -43,6 +43,8 @@ final class DagXray {
 
     record Controls(Rect toggle, Rect filter, Rect previous, Rect row, Rect next, Rect locate) {}
 
+    static int titleLimit(Frame frame) { return DagCanvasTools.titleLimit(frame) - TOGGLE_WIDTH - GAP; }
+
     static Controls controls(Frame frame, int width) {
         var board = frame.board();
         int y = board.y() + GAP;
@@ -51,7 +53,7 @@ final class DagXray {
         var filter = new Rect(board.x(), y + strip - STRIP_HEIGHT, filterWidth, 16);
         if (strip > STRIP_HEIGHT) {
             var locate = new Rect(board.right() - 16, y, 16, 16);
-            return new Controls(new Rect(width - TOGGLE_WIDTH - 8, 5, TOGGLE_WIDTH, 16), filter,
+            return new Controls(new Rect(titleLimit(frame) + GAP, 5, TOGGLE_WIDTH, 16), filter,
                     new Rect(board.right() - 30, filter.y(), 14, 16),
                     new Rect(board.x(), y, locate.x() - GAP - board.x(), 16),
                     new Rect(board.right() - 14, filter.y(), 14, 16), locate);
@@ -60,7 +62,7 @@ final class DagXray {
         var locate = new Rect(board.right() - 16, y, 16, 16);
         var next = new Rect(locate.x() - GAP - 14, y, 14, 16);
         var row = new Rect(previous.right() + GAP, y, Math.max(1, next.x() - previous.right() - 2 * GAP), 16);
-        return new Controls(new Rect(width - TOGGLE_WIDTH - 8, 5, TOGGLE_WIDTH, 16), filter, previous, row, next, locate);
+        return new Controls(new Rect(titleLimit(frame) + GAP, 5, TOGGLE_WIDTH, 16), filter, previous, row, next, locate);
     }
 
     private static int stripHeight(Frame frame) { return frame.board().width() < 160 ? 2 * STRIP_HEIGHT : STRIP_HEIGHT; }

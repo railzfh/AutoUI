@@ -59,6 +59,7 @@ class WorkflowBlueprintTest {
                 "{\"schemaVersion\":3,\"nodes\":[{\"id\":0,\"worldPos\":[1,2,3]}],\"edges\":[]}");
         assertError(ErrorCode.LEGACY_VERSION,
                 "{\"schemaVersion\":4,\"nodes\":[{\"id\":0,\"worldPos\":[1,2,3]}],\"edges\":[]}");
+        assertError(ErrorCode.LEGACY_VERSION, envelope("5", "[]", "[]"));
         assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("7", "[]", "[]"));
         assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("\"6\"", "[]", "[]"));
         assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("6.000000000000000000001", "[]", "[]"));

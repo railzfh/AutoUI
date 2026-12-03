@@ -5,6 +5,7 @@ import dev.autoui.canvas.blueprint.WorkflowBlueprint.ErrorCode;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.InvalidBlueprint;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.MemberSpec;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.NodeSpec;
+import dev.autoui.logistics.dag.CanvasPosition;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
@@ -24,7 +25,7 @@ import java.util.Set;
 
 final class WorkflowBlueprintJson {
     private static final Set<String> ROOT = Set.of("schemaVersion", "name", "nodes", "edges");
-    private static final Set<String> NODE = Set.of("id", "block", "ports", "handoff", "mode", "members");
+    private static final Set<String> NODE = Set.of("id", "block", "ports", "handoff", "mode", "members", "layout");
     private static final Set<String> MEMBER = Set.of("id", "offset");
     private static final Set<String> EDGE = Set.of("id", "from", "to", "allow", "enabled", "relay", "type", "fromFace", "toFace",
             "role", "priority", "threshold");
@@ -82,7 +83,22 @@ final class WorkflowBlueprintJson {
                 WorkflowBlueprint.MAX_MEMBERS_PER_NODE - 1, code);
         var members = new ArrayList<MemberSpec>(rawMembers.size());
         for (int i = 0; i < rawMembers.size(); i++) members.add(member(rawMembers.get(i), path + ".members[" + i + "]"));
-        return new NodeSpec(node, block(fields.get("block"), path + ".block", code), nativePorts, enabled, mode, members);
+        var layout = fields.containsKey("layout") ? layout(fields.get("layout"), path + ".layout") : null;
+        return new NodeSpec(node, block(fields.get("block"), path + ".block", code), nativePorts, enabled, mode, members, layout);
+    }
+
+    private static CanvasPosition layout(Object value, String path) {
+        var code = ErrorCode.INVALID_NODE;
+        if (!(value instanceof List<?> coords) || coords.size() != 2) {
+            throw new InvalidBlueprint(code, path, "Expected two canvas coordinates");
+        }
+        int x = integer(coords.get(0), path + "[0]", code);
+        int y = integer(coords.get(1), path + "[1]", code);
+        try {
+            return new CanvasPosition(x, y);
+        } catch (IllegalArgumentException error) {
+            throw new InvalidBlueprint(code, path, error.getMessage());
+        }
     }
 
     private static MemberSpec member(Object value, String path) {
@@ -229,6 +245,7 @@ final class WorkflowBlueprintJson {
             var fields = new LinkedHashMap<String, Object>();
             fields.put("id", node.id());
             if (node.block() != null) fields.put("block", node.block().toString());
+            if (node.layout() != null) fields.put("layout", List.of(node.layout().x(), node.layout().y()));
             fields.put("ports", node.ports().stream().map(port -> {
                 var encoded = new LinkedHashMap<String, Object>();
                 encoded.put("type", port.type().name().toLowerCase(Locale.ROOT));

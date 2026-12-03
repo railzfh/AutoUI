@@ -2,6 +2,7 @@ package dev.autoui.logistics;
 
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection;
+import dev.autoui.logistics.dag.CanvasPosition;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ExecutionProfile;
@@ -34,7 +35,7 @@ import java.util.regex.Pattern;
 public final class DagNetwork {
     public static final int MAX_NODES = DagGraph.MAX_NODES, MAX_EDGES = DagGraph.MAX_EDGES;
     // Includes 512 member views, 256 peer views and the full topology plus either envelope.
-    static final int MAX_GRAPH_PACKET_BYTES = 256 * 1024;
+    public static final int MAX_GRAPH_PACKET_BYTES = 256 * 1024;
     private static final int POLICY_BYTES = 4 + Integer.BYTES;
     private static final int MAX_REQUEST_BYTES = 1 + LiveLineNetwork.MAX_LINE_ID_LENGTH + 2 + 4 * 5 + POLICY_BYTES;
     private static final int UUID_BYTES = 2 * Long.BYTES;
@@ -184,12 +185,18 @@ public final class DagNetwork {
 
     public record NodeView(int id, String name, BlockPos pos, ResourceLocation block, Direction input, Direction output,
                            List<DagGraph.Port> ports, boolean handoff, ParallelDispatchMode mode,
-                           List<MemberView> members, List<PeerView> peers) {
+                           List<MemberView> members, List<PeerView> peers, CanvasPosition layout) {
         public NodeView {
             ports = List.copyOf(ports);
             members = List.copyOf(members);
             peers = List.copyOf(peers);
             if (pos != null) pos = pos.immutable();
+        }
+
+        public NodeView(int id, String name, BlockPos pos, ResourceLocation block, Direction input, Direction output,
+                        List<DagGraph.Port> ports, boolean handoff, ParallelDispatchMode mode,
+                        List<MemberView> members, List<PeerView> peers) {
+            this(id, name, pos, block, input, output, ports, handoff, mode, members, peers, null);
         }
 
         public NodeView(int id, String name, BlockPos pos, ResourceLocation block, Direction input, Direction output,
@@ -220,7 +227,7 @@ public final class DagNetwork {
 
     public record Reply(String lineId, boolean running, List<NodeView> nodes, List<EdgeView> edges,
                         String diagnostic, ExecutionProfile profile, int blockedNode, int blockedEdge, int focusedNode,
-                        Map<Integer, EdgeDiagnostic> xray)
+                        Map<Integer, EdgeDiagnostic> xray, UUID revision)
             implements CustomPacketPayload {
         public static final Type<Reply> ID = new Type<>(LiveLineNetwork.channel("dag_reply"));
         public static final StreamCodec<FriendlyByteBuf, Reply> CODEC = StreamCodec.of(Reply::write,
@@ -233,8 +240,13 @@ public final class DagNetwork {
         }
 
         public Reply(String lineId, boolean running, List<NodeView> nodes, List<EdgeView> edges, String diagnostic,
-                     ExecutionProfile profile, int blockedNode, int blockedEdge, int focusedNode) {
-            this(lineId, running, nodes, edges, diagnostic, profile, blockedNode, blockedEdge, focusedNode, Map.of());
+                     ExecutionProfile profile, int blockedNode, int blockedEdge, int focusedNode, Map<Integer, EdgeDiagnostic> xray) {
+            this(lineId, running, nodes, edges, diagnostic, profile, blockedNode, blockedEdge, focusedNode, xray, null);
+        }
+
+        public Reply(String lineId, boolean running, List<NodeView> nodes, List<EdgeView> edges, String diagnostic,
+                     ExecutionProfile profile, int blockedNode, int blockedEdge, int focusedNode, UUID revision) {
+            this(lineId, running, nodes, edges, diagnostic, profile, blockedNode, blockedEdge, focusedNode, Map.of(), revision);
         }
 
         public Reply(String lineId, boolean running, List<NodeView> nodes, List<EdgeView> edges, String diagnostic) {
@@ -251,6 +263,11 @@ public final class DagNetwork {
             this(lineId, running, nodes, edges, diagnostic, profile, blockedNode, blockedEdge, -1);
         }
 
+        public Reply(String lineId, boolean running, List<NodeView> nodes, List<EdgeView> edges, String diagnostic,
+                     ExecutionProfile profile, int blockedNode, int blockedEdge, int focusedNode) {
+            this(lineId, running, nodes, edges, diagnostic, profile, blockedNode, blockedEdge, focusedNode, Map.of(), null);
+        }
+
         @Override public Type<Reply> type() { return ID; }
 
         private static void write(FriendlyByteBuf buf, Reply reply) {
@@ -260,7 +277,8 @@ public final class DagNetwork {
             PROFILE_CODEC.encode(buf, reply.profile());
             writeTopology(buf, reply.nodes(), reply.edges(), reply.profile());
             buf.writeUtf(reply.diagnostic(), MAX_KEY).writeVarInt(reply.blockedNode()).writeVarInt(reply.blockedEdge())
-                    .writeVarInt(reply.focusedNode());
+                    .writeVarInt(reply.focusedNode()).writeBoolean(reply.revision() != null);
+            if (reply.revision() != null) buf.writeUUID(reply.revision());
             DagXrayCodec.write(buf, reply.xray());
         }
 
@@ -269,14 +287,17 @@ public final class DagNetwork {
             boolean running = readFlag(buf, "DAG running");
             var profile = PROFILE_CODEC.decode(buf);
             var topology = readTopology(buf, profile);
-            var reply = new Reply(line, running, topology.nodes(), topology.edges(), buf.readUtf(MAX_KEY),
-                    profile, buf.readVarInt(), buf.readVarInt(), buf.readVarInt(), DagXrayCodec.read(buf, topology.edges().size()));
+            var diagnostic = buf.readUtf(MAX_KEY);
+            int blockedNode = buf.readVarInt(), blockedEdge = buf.readVarInt(), focusedNode = buf.readVarInt();
+            UUID revision = readFlag(buf, "DAG revision") ? buf.readUUID() : null;
+            var reply = new Reply(line, running, topology.nodes(), topology.edges(), diagnostic, profile,
+                    blockedNode, blockedEdge, focusedNode, DagXrayCodec.read(buf, topology.edges().size()), revision);
             reply.validateEnvelope();
             return reply;
         }
 
         private void validateEnvelope() {
-            if (lineId == null ? running || !nodes.isEmpty() || !edges.isEmpty()
+            if (lineId == null ? running || !nodes.isEmpty() || !edges.isEmpty() || revision != null
                     : !LiveLineNetwork.validLineId(lineId)) throw new IllegalArgumentException("Invalid DAG line id");
             if (!validKey(diagnostic)) throw new IllegalArgumentException("Invalid DAG diagnostic");
             validateLocation(nodes, edges, blockedNode, blockedEdge);
@@ -289,7 +310,9 @@ public final class DagNetwork {
 
         public DagGraph graph() {
             var logical = logicalTopology(nodes, edges);
-            return new DagGraph(logical.nodes(), logical.edges(), logical.ports(), logical.policies(), profile);
+            var layout = new HashMap<Integer, CanvasPosition>();
+            for (var node : nodes) if (node.layout() != null) layout.put(node.id(), node.layout());
+            return new DagGraph(logical.nodes(), logical.edges(), logical.ports(), logical.policies(), layout, profile);
         }
     }
 
@@ -341,6 +364,8 @@ public final class DagNetwork {
                         .writeEnum(PeerDirection.valueOf(peer.direction())).writeEnum(PeerState.valueOf(peer.state()))
                         .writeEnum(BlockingReason.valueOf(peer.reason()));
             }
+            buf.writeBoolean(node.layout() != null);
+            if (node.layout() != null) buf.writeShort(node.layout().x()).writeShort(node.layout().y());
         }
         buf.writeVarInt(edges.size());
         for (var edge : edges) {
@@ -385,7 +410,8 @@ public final class DagNetwork {
                         PEER_STATES[readRange(buf, 0, PEER_STATES.length - 1, "DAG peer state")].name(),
                         BLOCKING_REASONS[readRange(buf, 0, BLOCKING_REASONS.length - 1, "DAG peer reason")].name()));
             }
-            nodes.add(new NodeView(id, name, pos, block, in, out, ports, handoff, mode, members, peers));
+            var layout = readFlag(buf, "DAG canvas position") ? new CanvasPosition(buf.readUnsignedShort(), buf.readUnsignedShort()) : null;
+            nodes.add(new NodeView(id, name, pos, block, in, out, ports, handoff, mode, members, peers, layout));
         }
         int edgeCount = readRange(buf, 0, profile.maxEdges(), "DAG edge count");
         var edges = new ArrayList<EdgeView>(edgeCount);
@@ -530,13 +556,13 @@ public final class DagNetwork {
         return role != null && priority >= 0 && priority <= DagGraph.MAX_PRIORITY && threshold != null;
     }
 
-    static boolean readFlag(FriendlyByteBuf buf, String field) {
+    public static boolean readFlag(FriendlyByteBuf buf, String field) {
         int value = buf.readUnsignedByte();
         if (value > 1) throw new DecoderException("Invalid " + field);
         return value == 1;
     }
 
-    static <T> T decodeBounded(FriendlyByteBuf buf, int max, String label, Function<FriendlyByteBuf, T> read) {
+    public static <T> T decodeBounded(FriendlyByteBuf buf, int max, String label, Function<FriendlyByteBuf, T> read) {
         if (buf.readableBytes() > max) throw new DecoderException(label + " exceeds size limit");
         try {
             var value = read.apply(buf);
@@ -591,12 +617,7 @@ public final class DagNetwork {
     static void register(PayloadRegistrar registrar) {
         registrar.playToServer(Request.ID, Request.CODEC, (request, context) -> {
             if (context.player() instanceof ServerPlayer player && NetworkRegistry.hasChannel(player.connection, Reply.ID.id())) {
-                var reply = LiveLineService.handleGraph(player, request);
-                PacketDistributor.sendToPlayer(player, reply);
-                if (request.op() != Op.READ && "ok".equals(reply.diagnostic())) {
-                    var owned = LiveLineData.get(player.serverLevel()).findLines(player.getUUID());
-                    LiveLineService.sendSnapshot(player, owned);
-                }
+                PacketDistributor.sendToPlayer(player, LiveLineService.handleGraph(player, request));
             }
         });
         registrar.playToClient(Reply.ID, Reply.CODEC, (reply, context) -> latest = reply);

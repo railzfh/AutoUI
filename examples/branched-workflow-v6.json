@@ -2,11 +2,11 @@
   "schemaVersion": 6,
   "name": "Parallel ore processing",
   "nodes": [
-    { "id": 0, "block": "minecraft:hopper", "ports": [{ "type": "item", "face": 2 }] },
+    { "id": 0, "block": "minecraft:hopper", "ports": [{ "type": "item", "face": 2 }], "layout": [480, 1830] },
     { "id": 2, "block": "minecraft:furnace", "ports": [{ "type": "item", "face": 1 }, { "type": "item", "face": 0 }],
-      "mode": "priority_fill", "members": [{ "id": 1, "offset": [0, 0, 2] }] },
-    { "id": 3, "block": "minecraft:barrel", "ports": [{ "type": "item", "face": 2 }], "handoff": true },
-    { "id": 5, "block": "autoui:stock_relay", "ports": [] }
+      "mode": "priority_fill", "members": [{ "id": 1, "offset": [0, 0, 2] }], "layout": [2048, 1230] },
+    { "id": 3, "block": "minecraft:barrel", "ports": [{ "type": "item", "face": 2 }], "handoff": true, "layout": [3800, 1830] },
+    { "id": 5, "block": "autoui:stock_relay", "ports": [], "layout": [620, 3300] }
   ],
   "edges": [
     { "id": 1, "from": 0, "to": 2, "type": "item", "fromFace": 2, "toFace": 1, "allow": ["minecraft:iron_ore"], "enabled": true, "relay": 5,

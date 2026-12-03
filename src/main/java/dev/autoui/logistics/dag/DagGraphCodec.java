@@ -12,6 +12,7 @@ import java.util.HashMap;
 
 /**
  * Versioned binary form for logical graphs; world bindings and transit are stored separately.
+ * Version 6 adds a sparse table of canvas coordinates after the node policies.
  */
 public final class DagGraphCodec {
     private static final int VERSION = 6;
@@ -23,7 +24,7 @@ public final class DagGraphCodec {
     private static final int MAX_EXTRA_MEMBERS = NodePolicy.MAX_MEMBER_ID;
     private static final int MAX_PORTS = DagGraph.MAX_NODES * DagGraph.MAX_PORTS_PER_NODE;
     private static final int EDGE_POLICY_BYTES = 4 + Integer.BYTES;
-    private static final int MAX_PAYLOAD_BYTES = 6 + DagGraph.MAX_NODES * (5 + MAX_EXTRA_MEMBERS) + 3 * MAX_PORTS
+    private static final int MAX_PAYLOAD_BYTES = 7 + DagGraph.MAX_NODES * (10 + MAX_EXTRA_MEMBERS) + 3 * MAX_PORTS
             + DagGraph.MAX_EDGES * (9 + EDGE_POLICY_BYTES + DagGraph.MAX_ALLOW * (Short.BYTES + DagGraph.MAX_FLUID_RULE_LENGTH));
 
     private DagGraphCodec() {}
@@ -74,6 +75,14 @@ public final class DagGraphCodec {
                 output.writeByte(policy.members().size());
                 for (int member : policy.members()) output.writeByte(member);
             }
+            output.writeByte(graph.layout().size());
+            for (int id : graph.nodes()) {
+                var position = graph.position(id);
+                if (position == null) continue;
+                output.writeByte(id);
+                output.writeShort(position.x());
+                output.writeShort(position.y());
+            }
         } catch (IOException error) {
             throw new UncheckedIOException(error);
         }
@@ -117,8 +126,17 @@ public final class DagGraphCodec {
                 for (int member = 0; member < count; member++) members.add(input.readUnsignedByte());
                 policies.put(id, new NodePolicy(handoff == 1, mode, members));
             }
+            int positioned = readCount(input, nodeCount, "Canvas position");
+            var layout = new HashMap<Integer, CanvasPosition>(positioned);
+            for (int i = 0; i < positioned; i++) {
+                int id = input.readUnsignedByte();
+                if (!nodes.contains(id) || layout.containsKey(id)) {
+                    throw new IllegalArgumentException("Unknown or duplicate canvas position");
+                }
+                layout.put(id, new CanvasPosition(input.readUnsignedShort(), input.readUnsignedShort()));
+            }
             if (input.read() != -1) throw new IllegalArgumentException("Trailing bytes in graph payload");
-            return new DagGraph(nodes, edges, ports, policies, ExecutionProfile.DEFAULT);
+            return new DagGraph(nodes, edges, ports, policies, layout, ExecutionProfile.DEFAULT);
         } catch (IOException error) {
             throw new IllegalArgumentException("Malformed graph payload", error);
         }

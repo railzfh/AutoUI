@@ -15,6 +15,7 @@ import net.minecraft.resources.ResourceLocation;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 
 final class DagEditor {
     private static final ResourceLocation STOCK_RELAY = ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "stock_relay");
@@ -72,8 +73,22 @@ final class DagEditor {
         deselect();
     }
 
+    boolean focusNode(int id) {
+        var match = node(id);
+        if (match == null) return false;
+        if (!layer.includes(match)) layer(DagLayer.ALL);
+        cancel();
+        pickNode(id);
+        return true;
+    }
+
+    boolean canLocate(boolean currentLine, boolean switching) {
+        return currentLine && !switching && snapshot != null && node() != null && node().pos() != null;
+    }
+
     String expectedLine() { return expectedLine; }
     Reply snapshot() { return snapshot; }
+    boolean revisionChanged(Reply next) { return snapshot != null && !Objects.equals(snapshot.revision(), next.revision()); }
     String diagnostic() { return diagnostic; }
     Mode mode() { return mode; }
     DagLayer layer() { return layer; }

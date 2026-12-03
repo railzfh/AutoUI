@@ -28,7 +28,7 @@ final class DagLineView {
                         (canvas, node) -> links.getOrDefault(node, List.of()),
                         (canvas, edge) -> visiblePeerEdge(scope, canvas.dag, edge));
         return new Reply(line.id, line.running, nodes, edges(line), diagnostic,
-                line.profile, readiness.node(), readiness.edge(), focusedNode, xray);
+                line.profile, readiness.node(), readiness.edge(), focusedNode, xray, line.graphRevision);
     }
 
     static List<NodeView> nodes(ProbeScope scope, PlayerLines owner, Line line) {
@@ -50,7 +50,7 @@ final class DagLineView {
                     ? links.apply(id).stream().map(link -> DagHandoffView.peer(scope, link)).toList()
                     : List.<DagNetwork.PeerView>of();
             return new NodeView(id, device.block().toString(), device.pos(), device.block(), device.input(), device.output(),
-                    dag.ports.getOrDefault(id, List.of()), policy.handoff(), policy.mode(), members, peers);
+                    dag.ports.getOrDefault(id, List.of()), policy.handoff(), policy.mode(), members, peers, dag.graph.position(id));
         }).toList();
     }
 

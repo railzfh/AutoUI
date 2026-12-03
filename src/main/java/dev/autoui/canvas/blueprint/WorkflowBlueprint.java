@@ -4,6 +4,7 @@ import com.google.gson.JsonObject;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
+import dev.autoui.logistics.dag.CanvasPosition;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.NodePolicy;
@@ -43,7 +44,12 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
 
     /** Block IDs are preferences except for relay nodes; port faces and the array's footprint are exact. */
     public record NodeSpec(int id, ResourceLocation block, List<DagGraph.Port> ports, boolean handoff,
-                           ParallelDispatchMode mode, List<MemberSpec> members) {
+                           ParallelDispatchMode mode, List<MemberSpec> members, CanvasPosition layout) {
+        public NodeSpec(int id, ResourceLocation block, List<DagGraph.Port> ports, boolean handoff,
+                        ParallelDispatchMode mode, List<MemberSpec> members) {
+            this(id, block, ports, handoff, mode, members, null);
+        }
+
         public NodeSpec(int id, ResourceLocation block, List<DagGraph.Port> ports) {
             this(id, block, ports, false, NodePolicy.DEFAULT.mode(), List.of());
         }
@@ -112,12 +118,14 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
 
     private static DagGraph graph(List<NodeSpec> nodes, List<DagGraph.Edge> edges) {
         var policies = new HashMap<Integer, NodePolicy>();
+        var layout = new HashMap<Integer, CanvasPosition>();
         for (var node : nodes) {
             var policy = node.policy();
             if (!policy.equals(NodePolicy.DEFAULT)) policies.put(node.id(), policy);
+            if (node.layout() != null) layout.put(node.id(), node.layout());
         }
         return new DagGraph(nodes.stream().map(NodeSpec::id).toList(), edges,
-                nodes.stream().flatMap(node -> node.ports().stream()).toList(), policies, ExecutionProfile.DEFAULT);
+                nodes.stream().flatMap(node -> node.ports().stream()).toList(), policies, layout, ExecutionProfile.DEFAULT);
     }
 
     private static void checkTopology(List<NodeSpec> nodes, List<DagGraph.Edge> edges) {
@@ -196,7 +204,7 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
     static WorkflowBlueprint fromViews(String name, List<NodeView> nodeViews, List<EdgeView> edgeViews) {
         var nodes = nodeViews.stream().map(node -> new NodeSpec(node.id(), portableBlock(node.block()), node.ports(),
                 node.handoff(), node.mode(), node.members().stream().filter(member -> member.id() != 0)
-                        .map(member -> new MemberSpec(member.id(), member.pos().subtract(node.pos()))).toList())).toList();
+                        .map(member -> new MemberSpec(member.id(), member.pos().subtract(node.pos()))).toList(), node.layout())).toList();
         var edges = edgeViews.stream().map(edge -> new DagGraph.Edge(edge.id(), edge.from(), edge.to(),
                 edge.allow(), edge.enabled(), edge.relay(), edge.type(), edge.fromFace(), edge.toFace(),
                 edge.role(), edge.priority(), edge.threshold())).toList();

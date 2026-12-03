@@ -399,9 +399,8 @@ public final class LiveLineService {
     }
 
     static Reply handleGraph(ServerPlayer player, Request request) {
-        if (request == null || !request.valid()) return emptyReply("invalid");
-        boolean read = request.op() == Op.READ;
-        if (!admit(player, read ? GRAPH_READS : GRAPH_WRITES, read ? 10 : 2)) return emptyReply("throttled");
+        if (request == null || request.op() != Op.READ || !request.valid()) return emptyReply("invalid");
+        if (!admit(player, GRAPH_READS, 10)) return emptyReply("throttled");
         return applyGraph(player, request);
     }
 
@@ -427,18 +426,22 @@ public final class LiveLineService {
         DagLineState candidate;
         try {
             candidate = DagGraphEditing.edit(scope, player, line.dag, request, line.profile);
-        } catch (DagGraphEditing.Refused refusal) {
-            return editReply(scope, owner, line, refusal.getMessage());
-        } catch (IllegalArgumentException invalid) {
-            String reason = invalid.getMessage();
-            return editReply(scope, owner, line, reason != null && reason.startsWith("Cycle rejected") ? "cycle"
-                    : reason != null && reason.contains("exceeds limit") ? "limit" : "invalid");
         } catch (RuntimeException unusableDevice) {
-            return editReply(scope, owner, line, "unavailable");
+            return editReply(scope, owner, line, editFailure(unusableDevice));
         }
         if (candidate != line.dag) publishGraph(data, line, candidate);
         return editReply(scope, owner, line, "ok");
     }
+
+    static String editFailure(RuntimeException failure) {
+        if (failure instanceof DagGraphEditing.Refused) return failure.getMessage();
+        if (!(failure instanceof IllegalArgumentException)) return "unavailable";
+        String reason = failure.getMessage();
+        return reason != null && reason.startsWith("Cycle rejected") ? "cycle"
+                : reason != null && reason.contains("exceeds limit") ? "limit" : "invalid";
+    }
+
+    static boolean admitGraphWrite(ServerPlayer player) { return admit(player, GRAPH_WRITES, 2); }
 
     static Reply handleJump(ServerPlayer player, JumpRequest request) {
         if (!admit(player, GRAPH_WRITES, 2)) return emptyReply("throttled");
@@ -453,6 +456,11 @@ public final class LiveLineService {
         if (supportsSnapshot(player)) PacketDistributor.sendToPlayer(player, snapshot(player, owned));
     }
 
+    static void syncGraph(ServerPlayer player) {
+        var owned = LiveLineData.get(player.serverLevel()).findLines(player.getUUID());
+        if (owned != null) sendSnapshot(player, owned);
+    }
+
     static Snapshot snapshot(ServerPlayer player, PlayerLines owned) {
         var line = owned.active();
         var level = player.serverLevel();
@@ -464,10 +472,10 @@ public final class LiveLineService {
                 DagLineView.nodes(scope, owned, line), DagLineView.edges(line), line.pendingCount(),
                 line.telemetry.snapshot(now), owned.overview(now), line.profile, anchor,
                 ControllerAccess.available(level, player, anchor), line.autoResume,
-                line.autoResume && line.desiredRunning && !line.running);
+                line.autoResume && line.desiredRunning && !line.running, line.graphRevision);
     }
 
-    private static Reply editReply(ProbeScope scope, PlayerLines owner, Line line, String diagnostic) {
+    static Reply editReply(ProbeScope scope, PlayerLines owner, Line line, String diagnostic) {
         return DagLineView.reply(scope, owner, line, diagnostic, Readiness.READY, -1);
     }
 
@@ -483,6 +491,7 @@ public final class LiveLineService {
         SYNCS.remove(player);
         GRAPH_WRITES.remove(player);
         GRAPH_READS.remove(player);
+        CanvasEditService.clear(player);
     }
 
     static void feedback(ServerPlayer player, String key) {

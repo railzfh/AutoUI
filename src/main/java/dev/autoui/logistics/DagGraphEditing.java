@@ -35,6 +35,7 @@ final class DagGraphEditing {
         var edges = new ArrayList<>(current.graph.edges());
         var devices = new HashMap<>(current.devices);
         var policies = new HashMap<>(current.graph.policies());
+        var layout = new HashMap<>(current.graph.layout());
         var members = new HashMap<>(current.members);
         int a = request.a(), b = request.b(), acknowledge = -1;
         switch (request.op()) {
@@ -47,6 +48,7 @@ final class DagGraphEditing {
             case REMOVE_NODE -> {
                 if (devices.remove(a) == null) throw new Refused("invalid");
                 policies.remove(a);
+                layout.remove(a);
                 members.remove(a);
                 nodes.remove(Integer.valueOf(a));
                 ports.removeIf(port -> port.node() == a);
@@ -92,7 +94,7 @@ final class DagGraphEditing {
                 }
             }
         }
-        var next = new DagLineState(new DagGraph(nodes, edges, ports, policies, profile), devices, members);
+        var next = new DagLineState(new DagGraph(nodes, edges, ports, policies, layout, profile), devices, members);
         if (request.op() == Op.ADD_EDGE || request.op() == Op.QUICK_CONNECT) {
             for (var edge : edges) {
                 if (current.graph.edges().contains(edge)) continue;
@@ -111,7 +113,7 @@ final class DagGraphEditing {
         return next;
     }
 
-    private static void requireHandoffFace(ProbeScope scope, DagLineState dag, Edge edge, boolean output) {
+    static void requireHandoffFace(ProbeScope scope, DagLineState dag, Edge edge, boolean output) {
         int node = output ? edge.from() : edge.to();
         if (!dag.graph.policy(node).handoff()) return;
         var reason = DagHandoffBuffer.edgeFace(scope, dag, dag.devices.get(node), edge, output);
@@ -228,7 +230,7 @@ final class DagGraphEditing {
         return after;
     }
 
-    private static void requireReady(ProbeScope scope, Map<Integer, Device> devices, Edge edge) {
+    static void requireReady(ProbeScope scope, Map<Integer, Device> devices, Edge edge) {
         var ready = LiveLineService.checkEdge(scope, devices, edge);
         if (!ready.runnable()) throw new Refused(ready.diagnostic());
     }

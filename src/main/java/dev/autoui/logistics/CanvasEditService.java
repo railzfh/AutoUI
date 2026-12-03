@@ -1,0 +1,182 @@
+package dev.autoui.logistics;
+
+import dev.autoui.logistics.ControllerAccess.ProbeScope;
+import dev.autoui.logistics.DagGraphEditing.Refused;
+import dev.autoui.logistics.DagLineState.Device;
+import dev.autoui.logistics.LiveLineData.Line;
+import dev.autoui.logistics.LiveLineData.PlayerLines;
+import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.DagGraph.Edge;
+import dev.autoui.logistics.dag.ExecutionProfile;
+import dev.autoui.logistics.productivity.CanvasEditNetwork.*;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.Level;
+
+import java.util.ArrayList;
+import java.util.Map;
+import java.util.UUID;
+import java.util.WeakHashMap;
+import java.util.function.Function;
+
+import static dev.autoui.logistics.productivity.CanvasEditNetwork.HISTORY_LIMIT;
+
+/** Server validation and bounded proof of which graph configurations this connection may restore. */
+final class CanvasEditService {
+    private static final Map<ServerPlayer, Session> SESSIONS = new WeakHashMap<>();
+
+    private CanvasEditService() {}
+
+    static Result handle(ServerPlayer player, Request request) {
+        return LiveLineService.admitGraphWrite(player) ? apply(player, request) : failure(request.ticket(), "throttled");
+    }
+
+    static Result apply(ServerPlayer player, Request request) {
+        return transact(player, request.ticket(), tx -> switch (request.change()) {
+            case Run run -> {
+                if (run.start()) {
+                    var ready = LiveLineService.start(tx.scope(), tx.data(), tx.line());
+                    yield new Result(tx.ticket().id(), DagLineView.reply(tx.scope(), tx.owner(), tx.line(), ready.diagnostic(), ready, -1),
+                            null, null);
+                }
+                LiveLineService.stop(tx.data(), tx.line());
+                yield tx.reply("ok", null, null);
+            }
+            case Copy copy -> {
+                if (!tx.line().dag.valid()) throw new Refused("invalid");
+                yield tx.reply("ok", null, tx.session().copy(CanvasGraphEdits.edge(tx.line().dag, copy.edge())));
+            }
+            default -> tx.reply("ok", edit(tx, request.change()), null);
+        });
+    }
+
+    /** Feature-specific packets use the same guards, pause behavior and history as native canvas edits. */
+    static Result applyExternal(ServerPlayer player, Ticket ticket, Mutation mutation) {
+        if (!LiveLineService.admitGraphWrite(player)) return failure(ticket, "throttled");
+        return transact(player, ticket, tx -> tx.reply("ok", commit(tx, -1, mutation), null));
+    }
+
+    interface Mutation {
+        DagLineState build(ProbeScope scope, DagLineState current, ExecutionProfile profile);
+    }
+
+    private record Transaction(Ticket ticket, ProbeScope scope, LiveLineData data, PlayerLines owner, Line line, Session session) {
+        Result reply(String diagnostic, Step step, UUID clipboard) {
+            return new Result(ticket.id(), LiveLineService.editReply(scope, owner, line, diagnostic), step, clipboard);
+        }
+    }
+
+    private static Result transact(ServerPlayer player, Ticket ticket, Function<Transaction, Result> operation) {
+        var data = LiveLineData.get(player.serverLevel());
+        var owner = data.findLines(player.getUUID());
+        var scope = ControllerAccess.graph(player, owner == null ? null : owner.controllerPos);
+        if (scope == null) return failure(ticket, "denied");
+        if (owner == null || !owner.active().id.equals(ticket.line())) return failure(ticket, "stale");
+        var line = owner.active();
+        if (!line.graphRevision.equals(ticket.expectedRevision())) {
+            return new Result(ticket.id(), LiveLineService.editReply(scope, owner, line, "edit_conflict"), null, null);
+        }
+        var session = SESSIONS.computeIfAbsent(player, ignored -> new Session());
+        session.observe(line, scope.level().dimension());
+        var tx = new Transaction(ticket, scope, data, owner, line, session);
+        try {
+            return operation.apply(tx);
+        } catch (RuntimeException rejected) {
+            return tx.reply(LiveLineService.editFailure(rejected), null, null);
+        }
+    }
+
+    private static Step edit(Transaction tx, Change change) {
+        var session = tx.session();
+        int checkpoint = change instanceof Restore restore ? session.neighbor(restore.checkpoint()) : -1;
+        return commit(tx, checkpoint, (scope, current, profile) -> switch (change) {
+            case Apply apply -> DagGraphEditing.edit(scope, scope.player(), current, apply.operation(), profile);
+            case Move move -> CanvasGraphEdits.move(current, profile, move.node(), move.position());
+            case AutoLayout ignored -> CanvasGraphEdits.autoLayout(current, profile);
+            case Paste paste -> CanvasGraphEdits.paste(scope, current, profile, paste.edge(), session.clipboard(paste.clipboard()));
+            case Restore ignored -> CanvasGraphEdits.restore(scope, current, profile, session.path.get(checkpoint).configuration());
+            default -> throw new Refused("invalid");
+        });
+    }
+
+    private static Step commit(Transaction tx, int checkpoint, Mutation mutation) {
+        var line = tx.line();
+        if (line.hasPendingItems()) throw new Refused("held");
+        var current = line.dag;
+        if (!current.valid()) throw new Refused("invalid");
+        var next = mutation.build(tx.scope(), current, line.profile);
+        if (next == current || checkpoint == -1 && next.valid() && next.pendingCount() == 0
+                && current.graph.equals(next.graph) && current.devices.equals(next.devices) && current.members.equals(next.members)) {
+            return null;
+        }
+        LiveLineService.replaceGraph(tx.data(), line, next);
+        var session = tx.session();
+        session.revision = line.graphRevision;
+        if (checkpoint != -1) {
+            session.cursor = checkpoint;
+            return null;
+        }
+        return session.remember(current, next);
+    }
+
+    private static Result failure(Ticket ticket, String diagnostic) {
+        return new Result(ticket.id(), LiveLineService.emptyReply(diagnostic), null, null);
+    }
+
+    static void clear(ServerPlayer player) { SESSIONS.remove(player); }
+
+    record Configuration(DagGraph graph, Map<Integer, Device> devices, Map<Integer, Map<Integer, Device>> members) {
+        Configuration(DagLineState dag) { this(dag.graph, dag.devices, dag.members); }
+    }
+
+    private record Checkpoint(UUID id, Configuration configuration) {
+        Checkpoint(DagLineState dag) { this(UUID.randomUUID(), new Configuration(dag)); }
+    }
+
+    private static final class Session {
+        private final ArrayList<Checkpoint> path = new ArrayList<>(HISTORY_LIMIT + 1);
+        private Line line;
+        private UUID revision, clipboardId;
+        private ResourceKey<Level> dimension;
+        private Edge clipboard;
+        private int cursor;
+
+        void observe(Line active, ResourceKey<Level> currentDimension) {
+            if (line == active && active.graphRevision.equals(revision) && currentDimension.equals(dimension)) return;
+            path.clear();
+            clipboard = null;
+            clipboardId = null;
+            cursor = 0;
+            line = active;
+            revision = active.graphRevision;
+            dimension = currentDimension;
+        }
+
+        Step remember(DagLineState before, DagLineState after) {
+            if (path.isEmpty()) path.add(new Checkpoint(before));
+            path.subList(cursor + 1, path.size()).clear();
+            var previous = path.getLast();
+            var next = new Checkpoint(after);
+            if (path.size() > HISTORY_LIMIT) path.removeFirst();
+            path.add(next);
+            cursor = path.size() - 1;
+            return new Step(previous.id(), next.id());
+        }
+
+        int neighbor(UUID id) {
+            if (cursor > 0 && path.get(cursor - 1).id().equals(id)) return cursor - 1;
+            if (cursor + 1 < path.size() && path.get(cursor + 1).id().equals(id)) return cursor + 1;
+            throw new Refused("edit_conflict");
+        }
+
+        UUID copy(Edge edge) {
+            clipboard = edge;
+            return clipboardId = UUID.randomUUID();
+        }
+
+        Edge clipboard(UUID id) {
+            if (!id.equals(clipboardId)) throw new Refused("clipboard_stale");
+            return clipboard;
+        }
+    }
+}
