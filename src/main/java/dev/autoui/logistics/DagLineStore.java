@@ -2,6 +2,7 @@ package dev.autoui.logistics;
 
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraphCodec;
+import dev.autoui.logistics.dag.MediaType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
@@ -16,7 +17,7 @@ import java.util.Map;
 
 /** Keeps logical graph data, physical bindings and recoverable stacks in separate fields. */
 final class DagLineStore {
-    private static final String GRAPH = "item_dag", TRANSIT = "item_dag_transit";
+    private static final String GRAPH = "dag", TRANSIT = "dag_transit";
 
     private DagLineStore() {}
 
@@ -33,13 +34,20 @@ final class DagLineStore {
         DagLineState state;
         try {
             state = readGraph(graph);
-            for (int id : buffers.keySet()) {
-                if (state.graph.edges().stream().noneMatch(edge -> edge.id() == id)) {
-                    throw new IllegalArgumentException("Buffer has no edge");
-                }
-            }
         } catch (IllegalArgumentException invalid) {
             state = new DagLineState(graph, null);
+        }
+        if (state.valid()) {
+            var edges = new DagGraph.Edge[DagGraph.MAX_EDGES];
+            for (var edge : state.ordered) edges[edge.id()] = edge;
+            for (var entry : buffers.entrySet()) {
+                var edge = edges[entry.getKey()];
+                var observation = entry.getValue();
+                if (edge == null || edge.type() != MediaType.ITEM
+                        && (!observation.pending.isEmpty() || !"lost".equals(observation.fault))) {
+                    return new DagLineState(graph, transit);
+                }
+            }
         }
         state.transit.putAll(buffers);
         return state;

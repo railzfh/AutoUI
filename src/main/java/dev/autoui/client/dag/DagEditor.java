@@ -1,23 +1,29 @@
 package dev.autoui.client.dag;
 
 import dev.autoui.AutoUi;
-import dev.autoui.logistics.DagNetwork;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.DagNetwork.Request;
+import dev.autoui.logistics.dag.DagGraph.Port;
+import dev.autoui.logistics.dag.MediaType;
 import net.minecraft.resources.ResourceLocation;
+
+import java.util.Arrays;
+import java.util.List;
 
 final class DagEditor {
     private static final ResourceLocation STOCK_RELAY = ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "stock_relay");
-    enum Mode { SELECT, EDGE_TARGET, RELAY_TARGET }
+    enum Mode { SELECT, EDGE_TARGET, EDGE_CONFIRM, RELAY_TARGET }
 
     private final String expectedLine;
     private Reply snapshot;
     private String diagnostic = "connecting";
-    private int selectedNode = -1, selectedEdge = -1;
+    private int selectedNode = -1, selectedEdge = -1, targetNode = -1, sourceFace = -1, targetFace = -1;
     private Mode mode = Mode.SELECT;
+    private DagLayer layer = DagLayer.ALL;
+    private MediaType recordType = MediaType.ITEM;
 
     DagEditor(String expectedLine) { this.expectedLine = expectedLine; }
 
@@ -31,16 +37,17 @@ final class DagEditor {
             invalidate("stale");
             return;
         }
+        var previousMedia = activeMedia();
         snapshot = reply;
         diagnostic = reply.diagnostic();
-        if (node() == null) {
-            selectedNode = -1;
-            if (mode == Mode.EDGE_TARGET) cancel();
+        if (!allows(recordType)) {
+            recordType = allowedMedia().stream().findFirst().orElse(MediaType.ITEM);
         }
-        if (edge() == null) {
-            selectedEdge = -1;
-            if (mode == Mode.RELAY_TARGET) cancel();
+        if (previousMedia != activeMedia()) {
+            sourceFace = -1;
+            cancel();
         }
+        validateSelection();
     }
 
     void invalidate(String reason) {
@@ -53,18 +60,70 @@ final class DagEditor {
     Reply snapshot() { return snapshot; }
     String diagnostic() { return diagnostic; }
     Mode mode() { return mode; }
+    DagLayer layer() { return layer; }
+    MediaType activeMedia() { return layer == DagLayer.ALL ? recordType : layer.type(); }
+    int sourceFace() { return sourceFace; }
+    int targetFace() { return targetFace; }
+    NodeView target() { return node(targetNode); }
+
+    void layer(DagLayer next) {
+        if (layer == next) return;
+        layer = next;
+        sourceFace = -1;
+        cancel();
+        validateSelection();
+    }
+
+    void cycleRecordType() {
+        if (layer != DagLayer.ALL) return;
+        var choices = allowedMedia();
+        if (choices.isEmpty()) return;
+        changeRecordType(choices.get((choices.indexOf(recordType) + 1) % choices.size()));
+    }
+
+    List<MediaType> allowedMedia() {
+        return Arrays.stream(MediaType.values()).filter(this::allows).toList();
+    }
+
+    private boolean allows(MediaType type) { return snapshot == null || snapshot.profile().allowedMedia().contains(type); }
+
+    private void changeRecordType(MediaType type) {
+        if (layer != DagLayer.ALL || recordType == type || !allows(type)) return;
+        recordType = type;
+        sourceFace = preferredFace(node(), recordType, true);
+        cancel();
+    }
+
+    private void validateSelection() {
+        if (node() == null) selectedNode = -1;
+        if (edge() == null) selectedEdge = -1;
+        if (!faces(node(), activeMedia(), true).contains(sourceFace)) {
+            if (mode == Mode.EDGE_TARGET || mode == Mode.EDGE_CONFIRM) cancel();
+            sourceFace = preferredFace(node(), activeMedia(), true);
+        }
+        if ((mode == Mode.EDGE_TARGET || mode == Mode.EDGE_CONFIRM) && !canBegin(Mode.EDGE_TARGET)
+                || mode == Mode.EDGE_CONFIRM && (!canTarget(target()) || !faces(target(), activeMedia(), false).contains(targetFace))
+                || mode == Mode.RELAY_TARGET && !canBegin(Mode.RELAY_TARGET)) cancel();
+    }
+
     boolean cancel() {
         boolean wasPicking = mode != Mode.SELECT;
         mode = Mode.SELECT;
+        targetNode = targetFace = -1;
         return wasPicking;
     }
 
     void deselect() {
-        selectedNode = selectedEdge = -1;
+        selectedNode = selectedEdge = sourceFace = -1;
         cancel();
     }
 
-    NodeView node() { return node(selectedNode); }
+    NodeView node() { return visibleNode(selectedNode); }
+
+    NodeView visibleNode(int id) {
+        var node = node(id);
+        return layer.includes(node) ? node : null;
+    }
 
     NodeView node(int id) {
         if (id < 0 || snapshot == null) return null;
@@ -76,7 +135,7 @@ final class DagEditor {
 
     EdgeView edge(int id) {
         if (id < 0 || snapshot == null) return null;
-        for (var edge : snapshot.edges()) if (edge.id() == id) return edge;
+        for (var edge : snapshot.edges()) if (edge.id() == id && layer.includes(edge.type())) return edge;
         return null;
     }
 
@@ -92,13 +151,17 @@ final class DagEditor {
     void selectEdge(int id) {
         if (edge(id) == null) return;
         selectedEdge = id;
-        selectedNode = -1;
+        selectedNode = sourceFace = -1;
         cancel();
     }
 
+    boolean hasVisibleEdges() {
+        return snapshot != null && snapshot.edges().stream().anyMatch(edge -> layer.includes(edge.type()));
+    }
+
     void cycleEdge(int step) {
-        if (snapshot == null || snapshot.edges().isEmpty()) return;
-        var ids = snapshot.edges().stream().map(EdgeView::id).sorted().toList();
+        if (!hasVisibleEdges()) return;
+        var ids = snapshot.edges().stream().filter(edge -> layer.includes(edge.type())).map(EdgeView::id).sorted().toList();
         int at = ids.indexOf(selectedEdge);
         if (at < 0) selectEdge(step < 0 ? ids.getLast() : ids.getFirst());
         else selectEdge(ids.get(Math.floorMod(at + step, ids.size())));
@@ -107,10 +170,11 @@ final class DagEditor {
     boolean canBegin(Mode pick) {
         if (!editable()) return false;
         return switch (pick) {
-            case SELECT -> false;
-            case EDGE_TARGET -> selectedNode >= 0 && !isRelay(node())
-                    && snapshot.nodes().stream().anyMatch(node -> node.id() != selectedNode && !isRelay(node))
-                    && snapshot.edges().size() < DagNetwork.MAX_EDGES;
+            case SELECT, EDGE_CONFIRM -> false;
+            case EDGE_TARGET -> sourceFace >= 0 && allows(activeMedia())
+                    && snapshot.profile().maxDepth() >= 2
+                    && snapshot.edges().size() < snapshot.profile().maxEdges()
+                    && snapshot.nodes().stream().anyMatch(this::canTarget);
             case RELAY_TARGET -> selectedEdge >= 0 && snapshot.nodes().stream().anyMatch(DagEditor::isRelay);
         };
     }
@@ -121,33 +185,99 @@ final class DagEditor {
         return true;
     }
 
+    boolean canTarget(NodeView node) {
+        return layer.includes(node) && node.id() != selectedNode && !faces(node, activeMedia(), false).isEmpty();
+    }
+
+    Request pickPort(DagLayout.PortGroup port) {
+        if (!layer.includes(port.type())) return null;
+        if (mode == Mode.SELECT) changeRecordType(port.type());
+        else if ((mode != Mode.EDGE_TARGET && mode != Mode.EDGE_CONFIRM) || port.output() || port.type() != activeMedia()) return null;
+        return pickNode(port.node());
+    }
+
     Request pickNode(int id) {
-        if (node(id) == null) return null;
-        var request = switch (mode) {
-            case EDGE_TARGET -> id == selectedNode || isRelay(node(id)) || !canBegin(mode)
-                    ? null : send(Op.ADD_EDGE, selectedNode, id);
-            case RELAY_TARGET -> !isRelay(node(id)) || !canBegin(mode) ? null : send(Op.BIND_RELAY, selectedEdge, id);
+        var picked = visibleNode(id);
+        if (picked == null) return null;
+        return switch (mode) {
+            case EDGE_TARGET, EDGE_CONFIRM -> {
+                if (!canTarget(picked) || !canBegin(Mode.EDGE_TARGET)) yield null;
+                targetNode = id;
+                targetFace = preferredFace(picked, activeMedia(), false);
+                mode = Mode.EDGE_CONFIRM;
+                yield faces(picked, activeMedia(), false).size() == 1 ? confirmEdge() : null;
+            }
+            case RELAY_TARGET -> {
+                if (!isRelay(picked) || !canBegin(mode)) yield null;
+                cancel();
+                yield send(Op.BIND_RELAY, selectedEdge, id);
+            }
             case SELECT -> {
+                if (selectedNode != id) sourceFace = preferredFace(picked, activeMedia(), true);
                 selectedNode = id;
                 selectedEdge = -1;
                 yield null;
             }
         };
-        if (request != null) cancel();
+    }
+
+    void cycleFace(boolean output, int step) {
+        var choices = faces(output ? node() : target(), activeMedia(), output);
+        if (choices.isEmpty()) return;
+        int selected = output ? sourceFace : targetFace;
+        int next = choices.get(Math.floorMod(choices.indexOf(selected) + step, choices.size()));
+        if (output) sourceFace = next;
+        else targetFace = next;
+    }
+
+    Request confirmEdge() {
+        if (mode != Mode.EDGE_CONFIRM || !canBegin(Mode.EDGE_TARGET) || !canTarget(target()) || targetFace < 0) return null;
+        var request = new Request(expectedLine, Op.ADD_EDGE, selectedNode, targetNode, activeMedia(), sourceFace, targetFace);
+        cancel();
         return request;
+    }
+
+    static List<Integer> faces(NodeView node, MediaType type) {
+        return node == null || isRelay(node) ? List.of()
+                : node.ports().stream().filter(port -> port.type() == type).map(Port::face).sorted().toList();
+    }
+
+    private static int preferredFace(NodeView node, MediaType type, boolean output) {
+        var faces = faces(node, type, output);
+        if (faces.isEmpty()) return -1;
+        var preferred = type != MediaType.ITEM ? null : output ? node.output() : node.input();
+        return preferred != null && faces.contains(preferred.ordinal()) ? preferred.ordinal() : faces.getFirst();
+    }
+
+    static List<Integer> faces(NodeView node, MediaType type, boolean output) {
+        var available = faces(node, type);
+        if (available.isEmpty() || type != MediaType.ITEM || !"minecraft".equals(node.block().getNamespace())) return available;
+        return switch (node.block().getPath()) {
+            // These vanilla devices only admit ingredients from the top and expose results below.
+            case "furnace", "blast_furnace", "smoker" -> {
+                int face = (output ? net.minecraft.core.Direction.DOWN : net.minecraft.core.Direction.UP).ordinal();
+                yield available.contains(face) ? List.of(face) : List.of();
+            }
+            default -> available;
+        };
     }
 
     Request request(Op op) {
         if (op == Op.READ) return send(op, -1, -1);
         if (!editable()) return null;
         return switch (op) {
-            case ADD_NODE -> send(op, -1, -1);
-            case QUICK_CONNECT -> snapshot.nodes().size() == 3 && snapshot.edges().isEmpty()
-                    && snapshot.nodes().stream().noneMatch(DagEditor::isRelay) ? send(op, -1, -1) : null;
-            case REMOVE_NODE -> selectedNode >= 0 ? send(op, selectedNode, -1) : null;
+            case ADD_NODE -> allows(activeMedia()) && snapshot.profile().maxNodes() > 0
+                    ? new Request(expectedLine, op, -1, -1, activeMedia(), -1, -1) : null;
+            case QUICK_CONNECT -> activeMedia() == MediaType.ITEM && allows(MediaType.ITEM)
+                    && snapshot.profile().maxEdges() >= 2 && snapshot.profile().maxDepth() >= 3
+                    && snapshot.nodes().size() == 3 && snapshot.edges().isEmpty()
+                    && snapshot.nodes().stream().allMatch(node -> !faces(node, MediaType.ITEM).isEmpty())
+                    ? send(op, -1, -1) : null;
+            case REMOVE_NODE -> selectedNode >= 0 && layer == DagLayer.ALL ? send(op, selectedNode, -1) : null;
             case TOGGLE_LINE -> snapshot.running() || snapshot.edges().stream().anyMatch(EdgeView::enabled)
                     ? send(op, -1, -1) : null;
-            case REMOVE_EDGE, SET_HELD, TOGGLE_EDGE -> selectedEdge >= 0 ? send(op, selectedEdge, -1) : null;
+            case REMOVE_EDGE, TOGGLE_EDGE -> selectedEdge >= 0 ? send(op, selectedEdge, -1) : null;
+            case SET_HELD -> selectedEdge >= 0 && edge().type() != MediaType.ENERGY ? send(op, selectedEdge, -1) : null;
             case CLEAR_FILTER -> selectedEdge >= 0 && !edge().allow().isEmpty() ? send(op, selectedEdge, -1) : null;
             case CLEAR_RELAY -> selectedEdge >= 0 && edge().relay() >= 0 ? send(op, selectedEdge, -1) : null;
             default -> null;

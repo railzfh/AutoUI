@@ -2,11 +2,13 @@ package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.MissingReason;
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Need;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Placement;
-import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Port;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Slot;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
+import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.MediaType;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.Direction;
 import net.minecraft.network.FriendlyByteBuf;
@@ -22,15 +24,15 @@ import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
 import java.util.ArrayList;
-import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
 
-/** The v18 channel validates portable JSON server-side; physical bindings only travel to clients. */
+/** Validates portable JSON server-side; physical bindings only travel to clients as previews. */
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class BlueprintScanNetwork {
-    private static final int MAX_LINE_ID = 24;
+    private static final String PROTOCOL = "19";
+    private static final int MAX_LINE_ID = LiveLineNetwork.MAX_LINE_ID_LENGTH;
     private static volatile Reply latest;
 
     private BlueprintScanNetwork() {}
@@ -41,7 +43,7 @@ public final class BlueprintScanNetwork {
     }
 
     public record ScanRequest(UUID requestId, String expectedLine, String blueprintJson) implements CustomPacketPayload {
-        public static final Type<ScanRequest> ID = id("blueprint_scan_v18");
+        public static final Type<ScanRequest> ID = id("blueprint_scan");
         static final StreamCodec<FriendlyByteBuf, ScanRequest> CODEC = StreamCodec.of((buf, request) -> {
             if (!request.valid()) throw new IllegalArgumentException("Invalid blueprint scan envelope");
             buf.writeUUID(request.requestId()).writeUtf(request.expectedLine(), MAX_LINE_ID);
@@ -65,7 +67,7 @@ public final class BlueprintScanNetwork {
     }
 
     public record ConfirmRequest(UUID requestId, String expectedLine, UUID token) implements CustomPacketPayload {
-        public static final Type<ConfirmRequest> ID = id("blueprint_confirm_v18");
+        public static final Type<ConfirmRequest> ID = id("blueprint_confirm");
         static final StreamCodec<FriendlyByteBuf, ConfirmRequest> CODEC = StreamCodec.of((buf, request) -> {
             if (!request.valid()) throw new IllegalArgumentException("Invalid blueprint confirmation");
             buf.writeUUID(request.requestId()).writeUtf(request.expectedLine(), MAX_LINE_ID).writeUUID(request.token());
@@ -82,9 +84,9 @@ public final class BlueprintScanNetwork {
 
     public record Reply(UUID requestId, Status status, UUID token, boolean truncated, List<Slot> slots)
             implements CustomPacketPayload {
-        public static final Type<Reply> ID = id("blueprint_preview_v18");
+        public static final Type<Reply> ID = id("blueprint_preview");
         static final StreamCodec<FriendlyByteBuf, Reply> CODEC = StreamCodec.of((buf, reply) -> {
-            if (reply.slots().size() > WorkflowBlueprint.MAX_BINDINGS) throw new IllegalArgumentException("Too many blueprint bindings");
+            if (reply.slots().size() > WorkflowBlueprint.MAX_NODES) throw new IllegalArgumentException("Too many blueprint bindings");
             buf.writeUUID(reply.requestId()).writeEnum(reply.status()).writeBoolean(reply.truncated());
             if (reply.status() == Status.READY) buf.writeUUID(reply.token());
             buf.writeVarInt(reply.slots().size());
@@ -99,21 +101,20 @@ public final class BlueprintScanNetwork {
             boolean truncated = buf.readBoolean();
             var token = status == Status.READY ? buf.readUUID() : null;
             int count = buf.readVarInt();
-            if (count < 0 || count > WorkflowBlueprint.MAX_BINDINGS) throw new DecoderException("Invalid blueprint binding count");
+            if (count < 0 || count > WorkflowBlueprint.MAX_NODES) throw new DecoderException("Invalid blueprint binding count");
             var slots = new ArrayList<Slot>(count);
             var ids = new HashSet<Integer>();
             for (int i = 0; i < count; i++) {
                 int device = buf.readVarInt();
                 boolean relay = buf.readBoolean();
-                if (device < 0 || device >= WorkflowBlueprint.MAX_BINDINGS || !ids.add(device)
-                        || relay && device >= WorkflowBlueprint.MAX_NODES) {
+                if (device < 0 || device >= WorkflowBlueprint.MAX_NODES || !ids.add(device)) {
                     throw new DecoderException("Invalid blueprint device ID");
                 }
                 if (!buf.readBoolean()) {
                     if (status == Status.READY) throw new DecoderException("Incomplete ready preview");
                     slots.add(new Slot(device, relay, null, readEnum(buf, MissingReason.values())));
                 } else {
-                    slots.add(new Slot(device, relay, readPlacement(buf, device, relay), null));
+                    slots.add(new Slot(device, relay, readPlacement(buf, relay), null));
                 }
             }
             return new Reply(request, status, token, truncated, slots);
@@ -126,15 +127,16 @@ public final class BlueprintScanNetwork {
 
     private static void writePlacement(FriendlyByteBuf buf, Placement placement) {
         buf.writeBlockPos(placement.pos()).writeUtf(placement.block().toString(), WorkflowBlueprint.MAX_BLOCK_ID_LENGTH);
-        int mask = 0;
-        for (var port : placement.faces().keySet()) mask |= 1 << port.ordinal();
-        buf.writeByte(mask);
-        for (var port : Port.values()) {
-            if ((mask & 1 << port.ordinal()) != 0) buf.writeEnum(placement.faces().get(port));
+        var ports = placement.ports();
+        if (ports.size() > DagGraph.MAX_PORTS_PER_NODE) throw new IllegalArgumentException("Too many preview ports");
+        buf.writeVarInt(ports.size());
+        for (var port : ports) {
+            buf.writeEnum(port.type()).writeEnum(port.side());
+            buf.writeByte((port.input() ? 1 : 0) | (port.output() ? 2 : 0));
         }
     }
 
-    private static Placement readPlacement(FriendlyByteBuf buf, int device, boolean relay) {
+    private static Placement readPlacement(FriendlyByteBuf buf, boolean relay) {
         var pos = buf.readBlockPos();
         var rawBlock = buf.readUtf(WorkflowBlueprint.MAX_BLOCK_ID_LENGTH);
         var block = ResourceLocation.tryParse(rawBlock);
@@ -142,22 +144,26 @@ public final class BlueprintScanNetwork {
                 || relay != WorkflowBlueprint.RELAY_BLOCK.equals(block)) {
             throw new DecoderException("Invalid blueprint preview block");
         }
-        int mask = buf.readUnsignedByte();
-        var ports = Port.values();
-        int itemMask = (1 << Port.ITEM_INPUT.ordinal()) | (1 << Port.ITEM_OUTPUT.ordinal());
-        boolean itemDevice = device < WorkflowBlueprint.MAX_NODES && !relay;
-        if (mask >>> ports.length != 0 || ((mask & itemMask) != 0) != itemDevice || (mask == 0) != relay) {
-            throw new DecoderException("Invalid blueprint preview faces");
+        int count = buf.readVarInt();
+        if (count < 0 || count > DagGraph.MAX_PORTS_PER_NODE || (count == 0) != relay) {
+            throw new DecoderException("Invalid blueprint preview port count");
         }
-        var faces = new EnumMap<Port, Direction>(Port.class);
-        for (var port : ports) {
-            if ((mask & 1 << port.ordinal()) != 0) faces.put(port, readEnum(buf, Direction.values()));
+        var ports = new ArrayList<Need>(count);
+        int seen = 0;
+        for (int i = 0; i < count; i++) {
+            var type = readEnum(buf, MediaType.values());
+            var side = readEnum(buf, Direction.values());
+            int flags = buf.readUnsignedByte();
+            int bit = 1 << (type.ordinal() * DagGraph.FACE_COUNT + side.ordinal());
+            if ((seen & bit) != 0 || (flags & ~3) != 0) throw new DecoderException("Invalid blueprint preview port");
+            seen |= bit;
+            ports.add(new Need(type, side, (flags & 1) != 0, (flags & 2) != 0));
         }
-        return new Placement(pos, block, faces);
+        return new Placement(pos, block, ports);
     }
 
     private static <T extends CustomPacketPayload> Type<T> id(String path) {
-        return new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, path));
+        return new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, path + "_v" + PROTOCOL));
     }
 
     private static <E extends Enum<E>> E readEnum(FriendlyByteBuf buf, E[] values) {
@@ -175,7 +181,7 @@ public final class BlueprintScanNetwork {
 
     @SubscribeEvent
     public static void register(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar("18").optional();
+        var registrar = event.registrar(PROTOCOL).optional();
         registrar.playToServer(ScanRequest.ID, ScanRequest.CODEC, (request, ctx) -> {
             if (ctx.player() instanceof ServerPlayer player && hasReplyChannel(player)) {
                 PacketDistributor.sendToPlayer(player, BlueprintScanService.scan(player, request));

@@ -11,9 +11,9 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 public final class BlueprintGameTests {
     @GameTest(template = "line_test")
     public static void clipboardJsonStaysStrictWithGsonOnTheGameClasspath(GameTestHelper helper) {
-        var lenient = WorkflowBlueprint.decode("{schemaVersion:2,nodes:[],edges:[]}");
+        var lenient = WorkflowBlueprint.decode("{schemaVersion:3,nodes:[],edges:[]}");
         helper.assertFalse(lenient.isSuccess(), "reject unquoted property names in clipboard JSON");
-        var nested = "{\"schemaVersion\":2,\"nodes\":[],\"edges\":[],\"extra\":"
+        var nested = "{\"schemaVersion\":3,\"nodes\":[],\"edges\":[],\"extra\":"
                 + "[".repeat(40) + "null" + "]".repeat(40) + "}";
         var tooDeep = WorkflowBlueprint.decode(nested);
         helper.assertFalse(tooDeep.isSuccess(), "clipboard JSON has a bounded nesting depth");
@@ -29,6 +29,12 @@ public final class BlueprintGameTests {
         var decoded = WorkflowBlueprint.fromGsonObject(old);
         helper.assertFalse(decoded.isSuccess(), "v1 must not be interpreted as an executable graph");
         helper.assertValueEqual(decoded.errors().getFirst().code(), ErrorCode.LEGACY_VERSION, "explicit old version error");
+        var v2 = com.google.gson.JsonParser.parseString("""
+                {"schemaVersion":2,"nodes":[],"edges":[],"media":[]}
+                """).getAsJsonObject();
+        var legacy = WorkflowBlueprint.fromGsonObject(v2);
+        helper.assertFalse(legacy.isSuccess(), "v2 must not be interpreted as an executable graph");
+        helper.assertValueEqual(legacy.errors().getFirst().code(), ErrorCode.LEGACY_VERSION, "v2 uses the same legacy error");
         helper.succeed();
     }
 }

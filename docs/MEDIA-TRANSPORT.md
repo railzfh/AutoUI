@@ -1,5 +1,7 @@
 # Wave 6：真实流体与 FE 能量传输
 
+本文记录历史独立媒体链路及传输内核的验证；Wave 12 起，端口、接线、诊断与恢复的现行规范见 [ADR-023](./DECISIONS.md#adr-023多介质端口与执行能力边界)。
+
 本设计扩展[架构](./ARCHITECTURE.md)和[真实物品产线](./LIVE-LINE.md)的执行边界。Phase A 交付独立传输引擎；Phase B（Alpha.20）把它接入存档、协议和画布。实机验收另见[实施计划](./superpowers/plans/2026-12-03-alpha20-fluid-energy.md)。
 
 ## 玩法和边界

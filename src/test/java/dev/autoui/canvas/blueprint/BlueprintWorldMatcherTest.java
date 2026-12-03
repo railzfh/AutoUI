@@ -2,14 +2,11 @@ package dev.autoui.canvas.blueprint;
 
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Candidate;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Need;
-import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Port;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Requirement;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Slot;
-import dev.autoui.canvas.blueprint.WorkflowBlueprint.MediaPort;
-import dev.autoui.canvas.blueprint.WorkflowBlueprint.MediaSpec;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.NodeSpec;
 import dev.autoui.logistics.dag.DagGraph;
-import dev.autoui.logistics.media.MediaKind;
+import dev.autoui.logistics.dag.MediaType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
@@ -18,65 +15,63 @@ import org.junit.jupiter.api.Test;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 import static dev.autoui.canvas.blueprint.BlueprintWorldMatcher.MissingReason.COMPATIBLE_DEVICES_EXHAUSTED;
 import static dev.autoui.canvas.blueprint.BlueprintWorldMatcher.MissingReason.NO_COMPATIBLE_DEVICE;
 import static dev.autoui.canvas.blueprint.BlueprintWorldMatcher.match;
+import static dev.autoui.logistics.dag.MediaType.*;
+import static net.minecraft.core.Direction.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class BlueprintWorldMatcherTest {
     @Test
-    void sharedNodeAggregatesIndependentItemAndMediaFaces() {
-        var blueprint = new WorkflowBlueprint(2, "Mixed", List.of(
-                new NodeSpec(2, id("test:processor"), Direction.UP, Direction.DOWN),
-                new NodeSpec(7, null, null, null),
-                new NodeSpec(9, WorkflowBlueprint.RELAY_BLOCK, null, null)),
-                List.of(new DagGraph.Edge(3, 2, 7, List.of(), true, 9)),
-                List.of(new MediaSpec(MediaKind.ENERGY, new MediaPort(16, id("test:cell"), null),
-                        new MediaPort(2, null, Direction.NORTH), 256, null)));
-
+    void sameNodeNeedsAllDeclaredPortsEvenIfAnEdgeIsDisabledOrAPortIsUnused() {
+        var blueprint = new WorkflowBlueprint(3, "Mixed", List.of(
+                new NodeSpec(2, id("test:processor"), List.of(port(2, ITEM, DOWN), port(2, FLUID, WEST),
+                        port(2, FLUID, EAST), port(2, ENERGY, NORTH))),
+                new NodeSpec(7, null, List.of(port(7, ITEM, UP), port(7, FLUID, UP))),
+                new NodeSpec(9, WorkflowBlueprint.RELAY_BLOCK, List.of())),
+                List.of(new DagGraph.Edge(3, 2, 7, List.of(), true, 9, ITEM, DOWN.ordinal(), UP.ordinal()),
+                        new DagGraph.Edge(4, 2, 7, List.of(), false, DagGraph.NO_RELAY, FLUID, WEST.ordinal(), UP.ordinal())));
+        var all = List.of(out(ITEM, DOWN), out(FLUID, WEST), new Need(FLUID, EAST, false, false), new Need(ENERGY, NORTH, false, false));
         var requirements = BlueprintWorldMatcher.requirementsFrom(blueprint);
-        assertEquals(List.of(
-                new Requirement(2, id("test:processor"), List.of(new Need(Port.ITEM_OUTPUT, Direction.DOWN),
-                        new Need(Port.ENERGY_INPUT, Direction.NORTH))),
-                need(7, Port.ITEM_INPUT),
-                new Requirement(9, WorkflowBlueprint.RELAY_BLOCK, List.of()),
-                new Requirement(16, id("test:cell"), List.of(new Need(Port.ENERGY_OUTPUT, null)))), requirements);
-        var plan = match(requirements, List.of(
-                candidate(1, 0, 0, "test:processor", 1, itemFaces(Direction.NORTH)),
-                candidate(2, 0, 0, "test:processor", 4, Map.of(Port.ITEM_OUTPUT, List.of(Direction.DOWN),
-                        Port.ENERGY_INPUT, List.of(Direction.NORTH))),
-                candidate(3, 0, 0, "autoui:stock_relay", 9, Map.of()),
-                candidate(4, 0, 0, "test:cell", 16, Map.of(Port.ENERGY_OUTPUT, List.of(Direction.EAST)))));
+        assertEquals(List.of(new Requirement(2, id("test:processor"), all),
+                new Requirement(7, null, List.of(in(ITEM, UP), in(FLUID, UP))),
+                new Requirement(9, WorkflowBlueprint.RELAY_BLOCK, List.of())), requirements);
 
+        var decoy = candidate(1, "test:processor", out(ITEM, DOWN), out(FLUID, WEST), in(ENERGY, NORTH));
+        var partial = candidate(2, "test:processor", in(FLUID, EAST));
+        var relay = candidate(3, "autoui:stock_relay");
+        var receiver = candidate(4, "test:receiver", in(ITEM, UP), in(FLUID, UP));
+        var complete = candidate(5, "test:processor", out(ITEM, DOWN), out(FLUID, WEST), in(FLUID, EAST), in(ENERGY, NORTH));
+        var withoutComplete = match(requirements, List.of(decoy, partial, receiver, relay));
+        assertEquals(NO_COMPATIBLE_DEVICE, withoutComplete.slots().getFirst().missing());
+        var plan = match(requirements, List.of(decoy, partial, receiver, relay, complete));
         assertTrue(plan.isComplete());
-        assertEquals(new BlockPos(2, 0, 0), plan.slots().getFirst().placement().pos());
-        assertEquals(Direction.DOWN, plan.slots().getFirst().placement().faces().get(Port.ITEM_OUTPUT));
-        assertEquals(Direction.NORTH, plan.slots().getFirst().placement().faces().get(Port.ENERGY_INPUT));
-        assertEquals(new BlockPos(3, 0, 0), plan.slots().get(2).placement().pos());
+        assertEquals(complete.pos(), plan.slots().getFirst().placement().pos());
+        assertEquals(all, plan.slots().getFirst().placement().ports());
+        assertEquals(relay.pos(), plan.slots().getLast().placement().pos());
     }
 
     @Test
-    void disabledEdgesStillDefineRolesAndIsolatedItemsRequireBothFaces() {
-        var blueprint = new WorkflowBlueprint(2, "Roles", List.of(
-                new NodeSpec(0, null, Direction.WEST, null),
-                new NodeSpec(1, null, null, null),
-                new NodeSpec(2, null, null, Direction.EAST),
-                new NodeSpec(3, null, Direction.NORTH, Direction.SOUTH)),
-                List.of(new DagGraph.Edge(0, 0, 1, List.of(), false, DagGraph.NO_RELAY),
-                        new DagGraph.Edge(1, 1, 2, List.of(), true, DagGraph.NO_RELAY)), List.of());
-
-        assertEquals(List.of(need(0, Port.ITEM_OUTPUT), item(1, null), need(2, Port.ITEM_INPUT),
-                        new Requirement(3, null, List.of(new Need(Port.ITEM_INPUT, Direction.NORTH),
-                                new Need(Port.ITEM_OUTPUT, Direction.SOUTH)))),
-                BlueprintWorldMatcher.requirementsFrom(blueprint));
+    void duplexPortRequiresBothDirectionsOnTheSameFace() {
+        var blueprint = new WorkflowBlueprint(3, "Duplex", List.of(
+                new NodeSpec(0, null, List.of(port(0, ENERGY, NORTH))),
+                new NodeSpec(1, null, List.of(port(1, ENERGY, NORTH))),
+                new NodeSpec(2, null, List.of(port(2, ENERGY, NORTH)))),
+                List.of(new DagGraph.Edge(0, 0, 1, List.of(), true, DagGraph.NO_RELAY, ENERGY, 2, 2),
+                        new DagGraph.Edge(1, 1, 2, List.of(), true, DagGraph.NO_RELAY, ENERGY, 2, 2)));
+        var middle = BlueprintWorldMatcher.requirementsFrom(blueprint).get(1);
+        var oneWay = candidate(1, "test:cell", out(ENERGY, NORTH), in(ENERGY, EAST));
+        var duplex = candidate(2, "test:cell", new Need(ENERGY, NORTH, true, true));
+        var plan = match(List.of(middle), List.of(oneWay, duplex));
+        assertEquals(duplex.pos(), plan.slots().getFirst().placement().pos());
     }
 
     @Test
     void reservesExactCompatibleMatchesBeforeEarlierSlotsCanClaimFallbacks() {
-        var exact = candidate(4, 0, 0, "minecraft:barrel", 16, itemFaces(Direction.EAST));
-        var alternate = candidate(5, 0, 0, "minecraft:chest", 25, itemFaces(Direction.WEST));
+        var exact = candidate(4, "minecraft:barrel", in(ITEM, NORTH), out(ITEM, NORTH));
+        var alternate = candidate(5, "minecraft:chest", in(ITEM, NORTH), out(ITEM, NORTH));
         var plan = match(List.of(item(1, null), item(2, "minecraft:barrel")), List.of(alternate, exact));
 
         assertTrue(plan.isComplete());
@@ -87,10 +82,10 @@ class BlueprintWorldMatcherTest {
 
     @Test
     void fallbackRepairsConflictsEvenIfOnlyTheExactMatchCanServeAnotherPort() {
-        var shared = candidate(1, 0, 0, "test:battery", 1, Map.of(Port.ITEM_INPUT, List.of(Direction.NORTH),
-                Port.ITEM_OUTPUT, List.of(Direction.NORTH), Port.ENERGY_OUTPUT, List.of(Direction.EAST)));
-        var chest = candidate(2, 0, 0, "minecraft:chest", 4, itemFaces(Direction.NORTH));
-        var plan = match(List.of(item(1, "test:battery"), need(16, Port.ENERGY_OUTPUT)), List.of(shared, chest));
+        var shared = candidate(1, "test:battery", in(ITEM, NORTH), out(ENERGY, EAST));
+        var chest = candidate(2, "minecraft:chest", in(ITEM, NORTH));
+        var plan = match(List.of(item(1, "test:battery"), new Requirement(16, null, List.of(out(ENERGY, EAST)))),
+                List.of(shared, chest));
 
         assertTrue(plan.isComplete());
         assertEquals(chest.pos(), plan.slots().getFirst().placement().pos());
@@ -99,22 +94,23 @@ class BlueprintWorldMatcherTest {
 
     @Test
     void exactHintCannotBypassTheRequiredSidedCapability() {
-        var receiver = candidate(1, 0, 0, "test:cell", 1, Map.of(Port.ENERGY_INPUT, List.of(Direction.WEST)));
-        var cellOnWrongFace = candidate(2, 0, 0, "test:cell", 4, Map.of(Port.ENERGY_OUTPUT, List.of(Direction.NORTH)));
-        var generator = candidate(3, 0, 0, "test:generator", 9, Map.of(Port.ENERGY_OUTPUT, List.of(Direction.EAST)));
-        var plan = match(List.of(new Requirement(16, id("test:cell"), List.of(new Need(Port.ENERGY_OUTPUT, Direction.EAST)))),
+        var receiver = candidate(1, "test:cell", in(ENERGY, EAST));
+        var cellOnWrongFace = candidate(2, "test:cell", out(ENERGY, NORTH));
+        var generator = candidate(3, "test:generator", out(ENERGY, EAST));
+        var plan = match(List.of(new Requirement(16, id("test:cell"), List.of(out(ENERGY, EAST)))),
                 List.of(receiver, cellOnWrongFace, generator));
         assertEquals(generator.pos(), plan.slots().getFirst().placement().pos());
     }
 
     @Test
     void deterministicAmbiguityNeverAssignsTheSameCoordinateTwice() {
-        var near = candidate(0, 0, 1, "minecraft:chest", 1, itemFaces(Direction.NORTH));
-        var duplicate = candidate(0, 0, 1, "minecraft:chest", 1, itemFaces(Direction.SOUTH));
-        var west = candidate(-2, 0, 1, "minecraft:chest", 5, itemFaces(Direction.NORTH));
-        var east = candidate(2, 0, 1, "minecraft:barrel", 5, itemFaces(Direction.NORTH));
+        var near = candidate(1, "minecraft:chest", in(ITEM, NORTH), in(FLUID, EAST));
+        var duplicate = candidate(1, "minecraft:chest", in(ITEM, NORTH));
+        var west = candidate(-2, "minecraft:chest", in(ITEM, NORTH));
+        var east = candidate(2, "minecraft:barrel", in(ITEM, NORTH));
         var candidates = List.of(east, duplicate, west, near);
-        var requirements = List.of(item(0, null), item(1, null), item(2, null), item(3, null), need(16, Port.FLUID_OUTPUT));
+        var requirements = List.of(item(0, null), item(1, null), item(2, null), item(3, null),
+                new Requirement(16, null, List.of(out(FLUID, EAST))));
         var plan = match(requirements, candidates);
 
         assertEquals(List.of(near.pos(), west.pos(), east.pos()),
@@ -126,8 +122,8 @@ class BlueprintWorldMatcherTest {
 
     @Test
     void respectsTheProbeBudgetAndDoesNotReturnMutablePlans() {
-        var tank = candidate(255, 0, 0, "test:tank", 65_025, Map.of(Port.FLUID_OUTPUT, List.of(Direction.EAST)));
-        var chest = candidate(0, 0, 0, "minecraft:chest", 0, itemFaces(Direction.NORTH));
+        var tank = candidate(255, "test:tank", out(FLUID, EAST));
+        var chest = candidate(0, "minecraft:chest", in(ITEM, NORTH));
         var candidates = new AbstractList<Candidate>() {
             @Override public Candidate get(int index) {
                 assertTrue(index < 256, "Read beyond the candidate budget");
@@ -136,31 +132,30 @@ class BlueprintWorldMatcherTest {
 
             @Override public int size() { return 257; }
         };
-        var requirements = new ArrayList<>(List.of(need(16, Port.FLUID_OUTPUT)));
+        var requirements = new ArrayList<>(List.of(new Requirement(16, null, List.of(out(FLUID, EAST)))));
         var plan = match(requirements, candidates);
         assertTrue(plan.truncated());
         assertTrue(plan.isComplete());
         assertEquals(tank.pos(), plan.slots().getFirst().placement().pos());
         assertFalse(match(requirements, candidates.subList(0, 256)).truncated());
-        requirements.clear();
         assertThrows(UnsupportedOperationException.class, () -> plan.slots().clear());
-        assertThrows(UnsupportedOperationException.class, () -> plan.slots().getFirst().placement().faces().clear());
+        assertThrows(UnsupportedOperationException.class, () -> plan.slots().getFirst().placement().ports().clear());
     }
 
     private static ResourceLocation id(String value) { return ResourceLocation.parse(value); }
 
+    private static DagGraph.Port port(int node, MediaType type, Direction side) {
+        return new DagGraph.Port(node, type, side.ordinal());
+    }
+
     private static Requirement item(int device, String block) {
-        return new Requirement(device, block == null ? null : id(block),
-                List.of(new Need(Port.ITEM_INPUT, null), new Need(Port.ITEM_OUTPUT, null)));
+        return new Requirement(device, block == null ? null : id(block), List.of(in(ITEM, NORTH)));
     }
 
-    private static Requirement need(int id, Port port) { return new Requirement(id, null, List.of(new Need(port, null))); }
-
-    private static Candidate candidate(int x, int y, int z, String block, long distance, Map<Port, List<Direction>> faces) {
-        return new Candidate(new BlockPos(x, y, z), id(block), distance, faces);
+    private static Candidate candidate(int x, String block, Need... ports) {
+        return new Candidate(new BlockPos(x, 0, 0), id(block), (long) x * x, List.of(ports));
     }
 
-    private static Map<Port, List<Direction>> itemFaces(Direction side) {
-        return Map.of(Port.ITEM_INPUT, List.of(side), Port.ITEM_OUTPUT, List.of(side));
-    }
+    private static Need in(MediaType type, Direction side) { return new Need(type, side, true, false); }
+    private static Need out(MediaType type, Direction side) { return new Need(type, side, false, true); }
 }

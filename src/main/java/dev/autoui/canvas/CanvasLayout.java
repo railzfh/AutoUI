@@ -1,7 +1,9 @@
 package dev.autoui.canvas;
 
 import dev.autoui.canvas.CanvasModel.Kind;
-import dev.autoui.logistics.media.MediaKind;
+import dev.autoui.canvas.CanvasModel.Type;
+
+import java.util.List;
 
 public final class CanvasLayout {
     private CanvasLayout() {}
@@ -20,11 +22,12 @@ public final class CanvasLayout {
         }
         int controlRow = Math.max(1, Math.max(rows[0], Math.max(rows[1], rows[2])));
         int mediaRow = controlRow;
-        for (var kind : MediaKind.values()) {
+        for (var type : List.of(Type.ENERGY, Type.FLUID)) {
             int sources = 0, targets = 0;
             for (var node : graph.nodes()) {
-                if (node.kind().mediaKind() != kind) continue;
-                if (node.kind().mediaSource()) node.move(0, (mediaRow + sources++) * rowPitch);
+                var port = node.kind().ports().getFirst();
+                if (port.type() != type) continue;
+                if (port.output()) node.move(0, (mediaRow + sources++) * rowPitch);
                 else node.move(columnPitch, (mediaRow + targets++) * rowPitch);
             }
             mediaRow += Math.max(sources, targets);

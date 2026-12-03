@@ -5,12 +5,16 @@ import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.DagNetwork.Request;
+import dev.autoui.logistics.dag.DagGraph.Port;
+import dev.autoui.logistics.dag.ExecutionProfile;
+import dev.autoui.logistics.dag.MediaType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -18,6 +22,19 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DagEditorTest {
+    @Test
+    void filteredLayersCannotRemoveWholeDevicesAndFurnaceTopCannotStartAnOutputLink() {
+        var editor = new DagEditor("line-2");
+        editor.receive(new Reply("line-2", false, List.of(node(0, "minecraft:furnace"), node(1, "minecraft:barrel")),
+                List.of(), "ok"));
+        editor.layer(DagLayer.ITEM);
+        editor.pickNode(0);
+        assertNull(editor.request(Op.REMOVE_NODE));
+        assertFalse(editor.begin(DagEditor.Mode.EDGE_TARGET));
+        editor.layer(DagLayer.ALL);
+        assertEquals(new Request("line-2", Op.REMOVE_NODE, 0, -1), editor.request(Op.REMOVE_NODE));
+    }
+
     private static final List<NodeView> NODES = List.of(
             node(8, "minecraft:chest"), node(1, "minecraft:barrel"), node(3, "minecraft:chest"),
             node(4, "minecraft:chest"), node(9, "autoui:stock_relay"));
@@ -58,9 +75,113 @@ class DagEditorTest {
         assertEquals(new Request("line-2", Op.REMOVE_NODE, 8, -1), editor.request(Op.REMOVE_NODE));
         assertTrue(editor.begin(DagEditor.Mode.EDGE_TARGET));
         assertNull(editor.pickNode(8));
-        assertEquals(new Request("line-2", Op.ADD_EDGE, 8, 1), editor.pickNode(1));
+        assertEquals(new Request("line-2", Op.ADD_EDGE, 8, 1, MediaType.ITEM, 1, 1), editor.pickNode(1));
         assertTrue(editor.snapshot().edges().isEmpty(), "no optimistic edge is added");
         assertEquals(DagEditor.Mode.SELECT, editor.mode());
+    }
+
+    @Test
+    void multiFaceLinkRequiresExplicitConfirmationAndSendsBothChosenFaces() {
+        var editor = new DagEditor("line-2");
+        var from = fluidDevice(5, 0, 2);
+        var to = fluidDevice(7, 1, 4);
+        editor.receive(new Reply("line-2", false, List.of(from, to, NODES.getFirst()), List.of(), "ok"));
+        editor.layer(DagLayer.FLUID);
+        assertEquals(new Request("line-2", Op.ADD_NODE, -1, -1, MediaType.FLUID, -1, -1), editor.request(Op.ADD_NODE));
+        assertNull(editor.pickNode(8));
+        assertNull(editor.node());
+        editor.pickNode(5);
+        editor.cycleFace(true, 1);
+        assertTrue(editor.begin(DagEditor.Mode.EDGE_TARGET));
+        assertNull(editor.pickNode(8), "an item-only device cannot be a fluid target");
+        assertNull(editor.pickNode(7), "multiple destination faces require confirmation");
+        assertEquals(DagEditor.Mode.EDGE_CONFIRM, editor.mode());
+        editor.cycleFace(false, 1);
+        assertEquals(new Request("line-2", Op.ADD_EDGE, 5, 7, MediaType.FLUID, 2, 4), editor.confirmEdge());
+        assertTrue(editor.snapshot().edges().isEmpty(), "the server is authoritative");
+    }
+
+    @Test
+    void hiddenEdgesCannotBeCycledSelectedOrEditedAndEnergyCannotSampleAFilter() {
+        var editor = new DagEditor("line-2");
+        var from = new NodeView(5, "Source", new BlockPos(5, 64, 0), ResourceLocation.withDefaultNamespace("chest"),
+                Direction.UP, Direction.DOWN, List.of(new Port(5, MediaType.ENERGY, 3)));
+        var to = new NodeView(7, "Target", new BlockPos(7, 64, 0), ResourceLocation.withDefaultNamespace("chest"),
+                Direction.UP, Direction.DOWN, List.of(new Port(7, MediaType.ENERGY, 5)));
+        var energy = new EdgeView(2, 5, 7, List.of(), true, -1, "paused", 0, MediaType.ENERGY, 3, 5);
+        editor.receive(new Reply("line-2", false, List.of(from, to, NODES.getFirst(), NODES.get(1), NODES.getLast()),
+                List.of(energy, EDGE), "ok"));
+        editor.selectEdge(23);
+        editor.layer(DagLayer.ENERGY);
+        assertNull(editor.edge());
+        assertNull(editor.request(Op.REMOVE_EDGE));
+        editor.cycleEdge(1);
+        editor.selectEdge(23);
+        editor.cycleEdge(1);
+        assertEquals(energy, editor.edge());
+        assertNull(editor.request(Op.SET_HELD));
+        assertEquals(new Request("line-2", Op.TOGGLE_EDGE, 2, -1), editor.request(Op.TOGGLE_EDGE));
+        assertTrue(editor.begin(DagEditor.Mode.RELAY_TARGET), "relays are shared across media");
+        assertEquals(new Request("line-2", Op.BIND_RELAY, 2, 9), editor.pickNode(9));
+    }
+
+    @Test
+    void changingLayersCancelsThePendingPortChoice() {
+        var editor = new DagEditor("line-2");
+        editor.receive(new Reply("line-2", false, List.of(fluidDevice(5, 0), fluidDevice(7, 2, 4)), List.of(), "ok"));
+        editor.layer(DagLayer.FLUID);
+        editor.pickNode(5);
+        assertTrue(editor.begin(DagEditor.Mode.EDGE_TARGET));
+        editor.pickNode(7);
+        editor.layer(DagLayer.ALL);
+        assertEquals(DagEditor.Mode.SELECT, editor.mode());
+        assertNull(editor.confirmEdge());
+        assertEquals(5, editor.node().id());
+    }
+
+    @Test
+    void refreshedPortsCannotSilentlyReplaceTheChosenSourceFace() {
+        var editor = new DagEditor("line-2");
+        var target = fluidDevice(7, 2, 4);
+        editor.receive(new Reply("line-2", false, List.of(fluidDevice(5, 0, 3), target), List.of(), "ok"));
+        editor.layer(DagLayer.FLUID);
+        editor.pickNode(5);
+        assertTrue(editor.begin(DagEditor.Mode.EDGE_TARGET));
+        editor.pickNode(7);
+        editor.receive(new Reply("line-2", false, List.of(fluidDevice(5, 3), target), List.of(), "ok"));
+
+        assertEquals(DagEditor.Mode.SELECT, editor.mode());
+        assertNull(editor.confirmEdge());
+        assertEquals(5, editor.node().id(), "the device remains inspectable");
+    }
+
+    @Test
+    void executionProfileRestrictsCaptureAndLinkingButDoesNotSelectTheLayer() {
+        var editor = new DagEditor("line-2");
+        var profile = new ExecutionProfile(5, 8, 1, Set.of(MediaType.FLUID), false, false, 2, 0, 100, 0, 20, 64, 128);
+        editor.receive(new Reply("line-2", false, List.of(fluidDevice(5, 0), fluidDevice(7, 2)), List.of(), "ok", profile));
+        assertEquals(DagLayer.ALL, editor.layer());
+        assertEquals(MediaType.FLUID, editor.activeMedia());
+        editor.pickNode(5);
+        assertFalse(editor.canBegin(DagEditor.Mode.EDGE_TARGET), "depth 1 cannot fit any connection");
+        editor.layer(DagLayer.ITEM);
+        assertNull(editor.request(Op.ADD_NODE));
+        assertNull(editor.request(Op.QUICK_CONNECT));
+    }
+
+    @Test
+    void fluidSampleAndClearOperateOnTheSelectedLinkWithoutChangingRunIntent() {
+        var editor = new DagEditor("line-2");
+        var fluid = new EdgeView(5, 5, 7, List.of("minecraft:water#" + "0".repeat(64)), true, -1,
+                "moved", 100, MediaType.FLUID, 0, 2);
+        editor.receive(new Reply("line-2", true, List.of(fluidDevice(5, 0), fluidDevice(7, 2)), List.of(fluid), "ok"));
+        editor.layer(DagLayer.FLUID);
+        editor.selectEdge(5);
+        assertEquals(new Request("line-2", Op.SET_HELD, 5, -1), editor.request(Op.SET_HELD));
+        assertEquals(new Request("line-2", Op.CLEAR_FILTER, 5, -1), editor.request(Op.CLEAR_FILTER));
+        editor.layer(DagLayer.ENERGY);
+        assertNull(editor.request(Op.CLEAR_FILTER));
+        assertEquals(new Request("line-2", Op.TOGGLE_LINE, -1, -1), editor.request(Op.TOGGLE_LINE));
     }
 
     @Test
@@ -149,6 +270,12 @@ class DagEditorTest {
 
     private static NodeView node(int id, String block) {
         return new NodeView(id, "Device " + id, new BlockPos(id, 64, 0), ResourceLocation.parse(block),
-                Direction.UP, Direction.DOWN);
+                Direction.UP, Direction.DOWN, block.equals("autoui:stock_relay")
+                        ? List.of() : List.of(new Port(id, MediaType.ITEM, 1)));
+    }
+
+    private static NodeView fluidDevice(int id, int... faces) {
+        return new NodeView(id, "Device " + id, new BlockPos(id, 64, 0), ResourceLocation.withDefaultNamespace("chest"),
+                Direction.UP, Direction.DOWN, java.util.Arrays.stream(faces).mapToObj(f -> new Port(id, MediaType.FLUID, f)).toList());
     }
 }

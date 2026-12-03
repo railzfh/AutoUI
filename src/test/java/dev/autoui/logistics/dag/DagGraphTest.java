@@ -8,9 +8,20 @@ import java.util.Collections;
 import java.util.List;
 import java.util.stream.IntStream;
 
+import static dev.autoui.logistics.dag.MediaType.ENERGY;
+import static dev.autoui.logistics.dag.MediaType.FLUID;
+import static dev.autoui.logistics.dag.MediaType.ITEM;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DagGraphTest {
+    @Test
+    void aPhysicalItemPortCannotOwnAnImplicitAndExplicitRouteTable() {
+        var paused = new DagGraph.Edge(0, 0, 1, List.of("minecraft:stone"), false, -1, ITEM, 5, 0);
+        var fallback = edge(1, 0, 2);
+        assertThrows(IllegalArgumentException.class, () -> new DagGraph(List.of(0, 1, 2),
+                List.of(paused, fallback), List.of(port(0, ITEM, 5), port(1, ITEM, 0))));
+    }
+
     @Test
     void usesStableIdsForTopologicalTiesAndLongestPathsForLayers() {
         var nodes = List.of(12, 9, 7, 5, 3, 1);
@@ -34,23 +45,23 @@ class DagGraphTest {
         assertEquals(0, empty.depth());
         assertEquals(-1, empty.route(0, "minecraft:stone"));
 
-        var singleton = new DagGraph(List.of(15), List.of());
-        assertEquals(List.of(List.of(15)), singleton.layers());
+        var singleton = new DagGraph(List.of(31), List.of());
+        assertEquals(List.of(List.of(31)), singleton.layers());
         assertEquals(1, singleton.depth());
     }
 
     @Test
     void acceptsTheMaximumNodeEdgeAndDepthBudgets() {
-        var nodes = IntStream.range(0, 16).boxed().toList();
+        var nodes = IntStream.range(0, 32).boxed().toList();
         var edges = new ArrayList<DagGraph.Edge>();
         for (int from = 0; from < 6; from++) {
-            for (int to = 6; to < 10; to++) {
+            for (int to = 24; to < 32; to++) {
                 edges.add(edge(edges.size(), from, to));
             }
         }
         assertEquals(nodes, new DagGraph(nodes, edges).order());
-        assertEquals(23, new DagGraph(nodes, edges).edges().getLast().id());
-        assertEquals(6, new DagGraph(nodes, chain(6)).depth());
+        assertEquals(47, new DagGraph(nodes, edges).edges().getLast().id());
+        assertEquals(8, new DagGraph(nodes, chain(8)).depth());
     }
 
     @Test
@@ -64,11 +75,11 @@ class DagGraphTest {
 
     @Test
     void rejectsAnOverDepthPathEvenWhenAShorterPathExists() {
-        var edges = new ArrayList<>(chain(7));
-        edges.add(edge(8, 0, 6));
+        var edges = new ArrayList<>(chain(9));
+        edges.add(edge(8, 0, 8));
 
         assertThrows(IllegalArgumentException.class,
-                () -> new DagGraph(List.of(0, 1, 2, 3, 4, 5, 6), edges));
+                () -> new DagGraph(IntStream.range(0, 9).boxed().toList(), edges));
     }
 
     @Test
@@ -77,9 +88,9 @@ class DagGraphTest {
         assertThrows(IllegalArgumentException.class, () -> new DagGraph(Arrays.asList(0, null), List.of()));
         assertThrows(IllegalArgumentException.class, () -> new DagGraph(List.of(1, 1), List.of()));
         assertThrows(IllegalArgumentException.class, () -> new DagGraph(List.of(-1), List.of()));
-        assertThrows(IllegalArgumentException.class, () -> new DagGraph(List.of(16), List.of()));
+        assertThrows(IllegalArgumentException.class, () -> new DagGraph(List.of(32), List.of()));
         assertThrows(IllegalArgumentException.class,
-                () -> new DagGraph(IntStream.range(0, 17).boxed().toList(), List.of()));
+                () -> new DagGraph(IntStream.range(0, 33).boxed().toList(), List.of()));
     }
 
     @Test
@@ -88,7 +99,7 @@ class DagGraphTest {
         assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes, null));
         assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes, Arrays.asList(edge(0, 0, 1), null)));
         assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes, List.of(edge(-1, 0, 1))));
-        assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes, List.of(edge(24, 0, 1))));
+        assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes, List.of(edge(48, 0, 1))));
         assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes, List.of(edge(0, 0, 3))));
         assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes, List.of(edge(0, 3, 1))));
         assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes, List.of(edge(0, 1, 1))));
@@ -96,7 +107,7 @@ class DagGraphTest {
         assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes,
                 List.of(edge(0, 0, 1), new DagGraph.Edge(1, 0, 1, List.of("minecraft:stone"), false, -1))));
         assertThrows(IllegalArgumentException.class,
-                () -> new DagGraph(nodes, Collections.nCopies(25, edge(0, 0, 1))));
+                () -> new DagGraph(nodes, Collections.nCopies(49, edge(0, 0, 1))));
     }
 
     @Test
@@ -182,6 +193,116 @@ class DagGraphTest {
         assertFalse(gated.isOpen(false, relay -> fail("A paused line must not probe relays")));
         assertTrue(fallback.isOpen(true, relay -> fail("An unbound edge must not probe relays")));
         assertEquals(2, graph.route(0, "minecraft:dirt"));
+    }
+
+    @Test
+    void parallelEdgesHaveOneTopologyAndAStablePrecompiledSchedule() {
+        var ports = new ArrayList<>(List.of(port(3, FLUID, 0), port(3, FLUID, 2), port(7, FLUID, 1), port(7, FLUID, 4),
+                port(3, ENERGY, 0), port(7, ENERGY, 1), port(7, ITEM, 3), port(31, ITEM, 5)));
+        var edges = List.of(typedEdge(47, 3, 7, FLUID, 0, 1), typedEdge(20, 3, 7, FLUID, 2, 1),
+                typedEdge(6, 3, 7, FLUID, 0, 4), typedEdge(14, 3, 7, ENERGY, 0, 1),
+                typedEdge(0, 7, 31, ITEM, 3, 5));
+        var graph = new DagGraph(List.of(31, 8, 7, 3), edges, ports);
+        ports.clear();
+
+        assertEquals(List.of(3, 7, 8, 31), graph.order());
+        assertEquals(List.of(List.of(3, 8), List.of(7), List.of(31)), graph.layers());
+        assertEquals(List.of(6, 14, 20, 47, 0), graph.orderedEdges().stream().map(DagGraph.Edge::id).toList());
+        assertEquals(8, graph.ports().size());
+        assertThrows(UnsupportedOperationException.class, () -> graph.ports().clear());
+        assertSame(graph.order(), graph.order());
+        assertSame(graph.layers(), graph.layers());
+        assertSame(graph.orderedEdges(), graph.orderedEdges());
+    }
+
+    @Test
+    void rejectsACycleInTheUnionOfDifferentMediaEvenIfTheClosingEdgeIsPaused() {
+        var ports = List.of(port(0, ITEM, 0), port(1, ITEM, 1), port(1, FLUID, 2), port(31, FLUID, 3),
+                port(31, ENERGY, 4), port(0, ENERGY, 5));
+        var edges = List.of(typedEdge(0, 0, 1, ITEM, 0, 1), typedEdge(1, 1, 31, FLUID, 2, 3),
+                new DagGraph.Edge(47, 31, 0, List.of(), false, -1, ENERGY, 4, 5));
+        assertTrue(assertThrows(IllegalArgumentException.class,
+                () -> new DagGraph(List.of(0, 1, 31), edges, ports)).getMessage().startsWith("Cycle rejected"));
+    }
+
+    @Test
+    void cannotUseUndeclaredPortsOrRepeatAnIdenticalConnection() {
+        var nodes = List.of(0, 31);
+        var source = port(0, FLUID, 0);
+        var target = port(31, FLUID, 5);
+        var edge = typedEdge(47, 0, 31, FLUID, 0, 5);
+        assertThrows(IllegalArgumentException.class, () -> port(0, FLUID, -1));
+        assertThrows(IllegalArgumentException.class, () -> port(0, ITEM, 6));
+        assertThrows(IllegalArgumentException.class, () -> port(0, null, 0));
+        assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes, List.of(), List.of(port(1, ITEM, 0))));
+        assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes, List.of(), List.of(source, source)));
+        assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes, List.of(edge), List.of(source)));
+        assertThrows(IllegalArgumentException.class,
+                () -> new DagGraph(nodes, List.of(edge), List.of(source, port(31, ENERGY, 5))));
+        assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes,
+                List.of(edge, typedEdge(1, 0, 31, FLUID, 0, 5)), List.of(source, target)));
+        assertThrows(IllegalArgumentException.class, () -> typedEdge(0, 0, 31, ITEM, -1, 5));
+        assertThrows(IllegalArgumentException.class, () -> typedEdge(0, 0, 31, FLUID, -1, -1));
+    }
+
+    @Test
+    void componentAndFluidIdRulesWinBeforeFallbackOnTheirOwnSourcePort() {
+        var a = "a".repeat(64);
+        var b = "b".repeat(64);
+        var ports = List.of(port(0, FLUID, 0), port(0, FLUID, 2), port(0, ITEM, 2), port(0, ENERGY, 0),
+                port(1, FLUID, 1), port(2, FLUID, 1), port(3, FLUID, 1), port(4, FLUID, 1), port(5, FLUID, 1),
+                port(1, ITEM, 1), port(1, ENERGY, 1));
+        var paused = new DagGraph.Edge(30, 0, 2, List.of("minecraft:water#" + a), false, -1, FLUID, 0, 1);
+        var graph = new DagGraph(List.of(0, 1, 2, 3, 4, 5), List.of(
+                new DagGraph.Edge(20, 0, 3, List.of("minecraft:water#" + b), true, -1, FLUID, 0, 1),
+                new DagGraph.Edge(40, 0, 4, List.of("test:oil", "minecraft:water"), true, -1, FLUID, 0, 1),
+                typedEdge(45, 0, 5, FLUID, 2, 1), typedEdge(2, 0, 1, ITEM, 2, 1),
+                typedEdge(3, 0, 1, ENERGY, 0, 1), typedEdge(0, 0, 1, FLUID, 0, 1), paused), ports);
+
+        assertEquals(30, graph.route(0, FLUID, 0, "minecraft:water", a));
+        assertFalse(paused.isOpen(true, null));
+        assertEquals(20, graph.route(0, FLUID, 0, "minecraft:water", b));
+        assertEquals(40, graph.route(0, FLUID, 0, "minecraft:water", null));
+        assertEquals(40, graph.route(0, FLUID, 0, "test:oil", b));
+        assertEquals(0, graph.route(0, FLUID, 0, "minecraft:lava", a));
+        assertEquals(45, graph.route(0, FLUID, 2, "minecraft:water", a));
+        assertEquals(-1, graph.route(0, FLUID, 1, "minecraft:water", a));
+        assertEquals(2, graph.route(0, ITEM, 2, "minecraft:stone", null));
+        assertEquals(-1, graph.route(0, ENERGY, 0, null, null));
+        assertEquals(-1, graph.route(32, ENERGY, 0, null, null));
+    }
+
+    @Test
+    void componentRulesAreCanonicalAndOnlyFluidsCanUseThem() {
+        var hash = "f".repeat(64);
+        for (var rule : List.of("@minecraft", "water", "minecraft:", "minecraft:Water",
+                "minecraft:water#" + "f".repeat(63), "minecraft:water#" + "F".repeat(64),
+                "minecraft:water#" + hash + "#", "a:" + "x".repeat(127) + "#" + hash)) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> new DagGraph.Edge(0, 0, 1, List.of(rule), true, -1, FLUID, 0, 1));
+        }
+        assertThrows(IllegalArgumentException.class,
+                () -> new DagGraph.Edge(0, 0, 1, List.of("minecraft:water#" + hash), true, -1));
+        assertThrows(IllegalArgumentException.class,
+                () -> new DagGraph.Edge(0, 0, 1, List.of("minecraft:water"), true, -1, ENERGY, 0, 1));
+    }
+
+    @Test
+    void energyEdgesShareAPortWithoutElectingAMaterialRoute() {
+        var ports = List.of(port(0, ENERGY, 0), port(1, ENERGY, 1), port(1, ENERGY, 2));
+        var paused = new DagGraph.Edge(5, 0, 1, List.of(), false, -1, ENERGY, 0, 2);
+        var graph = new DagGraph(List.of(0, 1), List.of(typedEdge(12, 0, 1, ENERGY, 0, 1), paused), ports);
+        assertFalse(paused.isOpen(true, null));
+        assertEquals(-1, graph.route(0, ENERGY, 0, null, null));
+        assertTrue(graph.orderedEdges().getLast().isOpen(true, null));
+    }
+
+    private static DagGraph.Port port(int node, MediaType type, int face) {
+        return new DagGraph.Port(node, type, face);
+    }
+
+    private static DagGraph.Edge typedEdge(int id, int from, int to, MediaType type, int fromFace, int toFace) {
+        return new DagGraph.Edge(id, from, to, List.of(), true, -1, type, fromFace, toFace);
     }
 
     private static List<DagGraph.Edge> chain(int nodes) {

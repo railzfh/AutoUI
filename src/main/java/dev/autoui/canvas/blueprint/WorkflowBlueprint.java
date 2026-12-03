@@ -5,46 +5,33 @@ import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.dag.DagGraph;
-import dev.autoui.logistics.media.MediaKind;
-import dev.autoui.logistics.media.MediaLinkSpec.FluidFilter;
-import dev.autoui.logistics.media.MediaSnapshot;
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
 
-import java.util.ArrayList;
-import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 
-/** A portable item DAG and its optional fluid and FE links. Device IDs are local to the blueprint. */
+/** Portable native graph with block hints, but without physical bindings or line run state. */
 public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> nodes,
-                                List<DagGraph.Edge> edges, List<MediaSpec> media) {
-    public static final int SCHEMA_VERSION = 2;
+                                List<DagGraph.Edge> edges) {
+    public static final int SCHEMA_VERSION = 3;
     public static final int MAX_NODES = DagGraph.MAX_NODES;
     public static final int MAX_EDGES = DagGraph.MAX_EDGES;
     public static final int MAX_JSON_LENGTH = 256 * 1024;
     public static final int MAX_NAME_LENGTH = 64;
     public static final int MAX_BLOCK_ID_LENGTH = 256;
-    public static final int MAX_MEDIA_LINKS = MediaKind.values().length;
-    public static final int MAX_BINDINGS = MAX_NODES + MAX_MEDIA_LINKS * 2;
     public static final ResourceLocation RELAY_BLOCK = ResourceLocation.fromNamespaceAndPath("autoui", "stock_relay");
 
-    /** Block IDs are preferences except for relay nodes; a missing face asks the server to choose one. */
-    public record NodeSpec(int id, ResourceLocation block, Direction input, Direction output) {
+    /** Block IDs are preferences except for relay nodes; port faces are exact. */
+    public record NodeSpec(int id, ResourceLocation block, List<DagGraph.Port> ports) {
+        public NodeSpec { ports = List.copyOf(ports); }
         public boolean relay() { return RELAY_BLOCK.equals(block); }
     }
 
-    /** IDs below MAX_NODES reference an item-graph node; higher IDs are standalone media devices. */
-    public record MediaPort(int device, ResourceLocation block, Direction side) {}
-
-    public record MediaSpec(MediaKind kind, MediaPort source, MediaPort target, int budget, FluidFilter filter) {}
-
     public enum ErrorCode {
         INVALID_JSON, LEGACY_VERSION, UNSUPPORTED_VERSION, INVALID_NAME, TOO_MANY_NODES, TOO_MANY_EDGES,
-        INVALID_NODE, INVALID_EDGE, INVALID_GRAPH, INVALID_MEDIA, SENSITIVE_FIELD_FORBIDDEN, UNKNOWN_FIELD
+        INVALID_NODE, INVALID_EDGE, INVALID_GRAPH, SENSITIVE_FIELD_FORBIDDEN, UNKNOWN_FIELD
     }
 
     public record ValidationError(ErrorCode code, String path, String message) {}
@@ -82,72 +69,60 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
         name = name.trim();
         if (nodes.size() > MAX_NODES) throw new InvalidBlueprint(ErrorCode.TOO_MANY_NODES, "$.nodes", "Too many nodes");
         if (edges.size() > MAX_EDGES) throw new InvalidBlueprint(ErrorCode.TOO_MANY_EDGES, "$.edges", "Too many edges");
-        if (media.size() > MAX_MEDIA_LINKS) throw new InvalidBlueprint(ErrorCode.INVALID_MEDIA, "$.media", "Too many media links");
         nodes = List.copyOf(nodes);
         edges = List.copyOf(edges);
-        media = List.copyOf(media);
-        checkTopology(nodes, edges, media);
+        checkTopology(nodes, edges);
     }
 
-    public DagGraph graph() { return new DagGraph(nodes.stream().map(NodeSpec::id).toList(), edges); }
+    public DagGraph graph() { return graph(nodes, edges); }
 
-    private static void checkTopology(List<NodeSpec> nodes, List<DagGraph.Edge> edges, List<MediaSpec> media) {
-        try {
-            new DagGraph(nodes.stream().map(NodeSpec::id).toList(), edges);
-        } catch (IllegalArgumentException error) {
-            throw new InvalidBlueprint(ErrorCode.INVALID_GRAPH, "$", error.getMessage());
-        }
+    public DagGraph pausedGraph() {
+        return graph(nodes, edges.stream().map(edge -> edge.enabled() ? new DagGraph.Edge(edge.id(), edge.from(), edge.to(),
+                edge.allow(), false, edge.relay(), edge.type(), edge.fromFace(), edge.toFace()) : edge).toList());
+    }
+
+    private static DagGraph graph(List<NodeSpec> nodes, List<DagGraph.Edge> edges) {
+        return new DagGraph(nodes.stream().map(NodeSpec::id).toList(), edges,
+                nodes.stream().flatMap(node -> node.ports().stream()).toList());
+    }
+
+    private static void checkTopology(List<NodeSpec> nodes, List<DagGraph.Edge> edges) {
         var byId = new HashMap<Integer, NodeSpec>();
         for (int i = 0; i < nodes.size(); i++) {
             var node = nodes.get(i);
+            String path = "$.nodes[" + i + "]";
             if (node.block() != null && !validBlockId(node.block())) {
-                throw new InvalidBlueprint(ErrorCode.INVALID_NODE, "$.nodes[" + i + "].block", "Invalid block ID");
+                throw new InvalidBlueprint(ErrorCode.INVALID_NODE, path + ".block", "Invalid block ID");
+            }
+            var ports = node.ports();
+            if (ports.size() > DagGraph.MAX_PORTS_PER_NODE || node.relay() != ports.isEmpty()) {
+                throw new InvalidBlueprint(ErrorCode.INVALID_NODE, path + ".ports",
+                        "Expected distinct device ports, and none for a relay");
+            }
+            var unique = new HashSet<DagGraph.Port>();
+            for (var port : ports) {
+                if (port.node() != node.id() || !unique.add(port)) {
+                    throw new InvalidBlueprint(ErrorCode.INVALID_NODE, path + ".ports", "Duplicate or misassigned port");
+                }
             }
             byId.put(node.id(), node);
         }
         for (int i = 0; i < edges.size(); i++) {
             var edge = edges.get(i);
-            var path = "$.edges[" + i + "]";
+            if (!DagGraph.explicitFace(edge.fromFace()) || !DagGraph.explicitFace(edge.toFace())) {
+                throw new InvalidBlueprint(ErrorCode.INVALID_EDGE, "$.edges[" + i + "]", "Expected explicit edge faces");
+            }
+        }
+        try {
+            graph(nodes, edges);
+        } catch (IllegalArgumentException error) {
+            throw new InvalidBlueprint(ErrorCode.INVALID_GRAPH, "$", error.getMessage());
+        }
+        for (int i = 0; i < edges.size(); i++) {
+            var edge = edges.get(i);
             if (byId.get(edge.from()).relay() || byId.get(edge.to()).relay()
                     || edge.relay() != DagGraph.NO_RELAY && !byId.get(edge.relay()).relay()) {
-                throw new InvalidBlueprint(ErrorCode.INVALID_GRAPH, path, "Invalid relay or item device reference");
-            }
-            for (var item : edge.allow()) {
-                if (canonicalId(item, DagGraph.MAX_ITEM_ID_LENGTH) == null) {
-                    throw new InvalidBlueprint(ErrorCode.INVALID_EDGE, path + ".allow", "Expected an exact item ID");
-                }
-            }
-        }
-        var kinds = EnumSet.noneOf(MediaKind.class);
-        var hints = new HashMap<Integer, ResourceLocation>();
-        for (int i = 0; i < media.size(); i++) {
-            var link = media.get(i);
-            var path = "$.media[" + i + "]";
-            if (link.kind() == null || !kinds.add(link.kind()) || link.budget() != link.kind().clampBudget(link.budget())
-                    || link.kind() == MediaKind.ENERGY && link.filter() != null) {
-                throw new InvalidBlueprint(ErrorCode.INVALID_MEDIA, path, "Invalid or repeated media link");
-            }
-            checkMediaPort(link.source(), path + ".source", byId, hints);
-            checkMediaPort(link.target(), path + ".target", byId, hints);
-            if (link.source() != null && link.target() != null && link.source().device() == link.target().device()) {
-                throw new InvalidBlueprint(ErrorCode.INVALID_MEDIA, path, "Media endpoints must use different devices");
-            }
-        }
-    }
-
-    private static void checkMediaPort(MediaPort port, String path, Map<Integer, NodeSpec> nodes,
-                                       Map<Integer, ResourceLocation> hints) {
-        if (port == null) return;
-        int id = port.device();
-        var n = nodes.get(id);
-        if (id < 0 || id >= MAX_BINDINGS || id < MAX_NODES && (n == null || n.relay() || port.block() != null)) {
-            throw new InvalidBlueprint(ErrorCode.INVALID_MEDIA, path + ".device", "Invalid media device reference");
-        }
-        var block = port.block();
-        if (block != null) {
-            var previous = hints.putIfAbsent(id, block);
-            if (!validBlockId(block) || RELAY_BLOCK.equals(block) || previous != null && !block.equals(previous)) {
-                throw new InvalidBlueprint(ErrorCode.INVALID_MEDIA, path + ".block", "Invalid or conflicting block ID");
+                throw new InvalidBlueprint(ErrorCode.INVALID_GRAPH, "$.edges[" + i + "]", "Invalid relay or device reference");
             }
         }
     }
@@ -164,39 +139,14 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
 
     /** Export the actual execution topology, never a projection of the visual canvas. */
     public static WorkflowBlueprint fromSnapshot(String name, Snapshot snapshot) {
-        return fromViews(name, snapshot.nodes(), snapshot.edges(), snapshot.media());
+        return fromViews(name, snapshot.nodes(), snapshot.edges());
     }
 
-    static WorkflowBlueprint fromViews(String name, List<NodeView> nodeViews, List<EdgeView> edgeViews, MediaSnapshot snapshot) {
-        var devices = new HashMap<BlockPos, Integer>();
-        var nodes = new ArrayList<NodeSpec>(nodeViews.size());
-        for (var node : nodeViews) {
-            if (node.pos() != null) devices.put(node.pos(), node.id());
-            nodes.add(new NodeSpec(node.id(), portableBlock(node.block()), node.input(), node.output()));
-        }
+    static WorkflowBlueprint fromViews(String name, List<NodeView> nodeViews, List<EdgeView> edgeViews) {
+        var nodes = nodeViews.stream().map(node -> new NodeSpec(node.id(), portableBlock(node.block()), node.ports())).toList();
         var edges = edgeViews.stream().map(edge -> new DagGraph.Edge(edge.id(), edge.from(), edge.to(),
-                edge.allow(), edge.enabled(), edge.relay())).toList();
-        var media = new ArrayList<MediaSpec>(MAX_MEDIA_LINKS);
-        var hints = new HashMap<Integer, ResourceLocation>();
-        for (var kind : MediaKind.values()) {
-            var link = snapshot.link(kind);
-            if (!link.configured() && link.budget() == kind.defaultBudget()) continue;
-            media.add(new MediaSpec(kind, exportPort(link.source(), devices, hints), exportPort(link.target(), devices, hints),
-                    link.budget(), link.filter()));
-        }
-        return new WorkflowBlueprint(SCHEMA_VERSION, exportName(name), nodes, edges, media);
-    }
-
-    private static MediaPort exportPort(MediaSnapshot.Port port, Map<BlockPos, Integer> devices,
-                                        Map<Integer, ResourceLocation> hints) {
-        if (!port.bound()) return null;
-        var endpoint = port.endpoint();
-        int device = devices.computeIfAbsent(new BlockPos(endpoint.x(), endpoint.y(), endpoint.z()), ignored -> {
-            for (int id = MAX_NODES; id < MAX_BINDINGS; id++) if (!devices.containsValue(id)) return id;
-            throw new IllegalArgumentException("Too many media bindings");
-        });
-        if (device >= MAX_NODES && portableBlock(port.blockId()) != null) hints.putIfAbsent(device, port.blockId());
-        return new MediaPort(device, hints.get(device), Direction.valueOf(endpoint.side().name()));
+                edge.allow(), edge.enabled(), edge.relay(), edge.type(), edge.fromFace(), edge.toFace())).toList();
+        return new WorkflowBlueprint(SCHEMA_VERSION, exportName(name), nodes, edges);
     }
 
     private static ResourceLocation portableBlock(ResourceLocation block) {

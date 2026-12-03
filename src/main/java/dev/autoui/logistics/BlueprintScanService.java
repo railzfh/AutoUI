@@ -2,7 +2,6 @@ package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher;
-import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Placement;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Port;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Slot;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint;
@@ -13,8 +12,7 @@ import dev.autoui.logistics.BlueprintScanNetwork.ScanRequest;
 import dev.autoui.logistics.BlueprintScanNetwork.Status;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
-import dev.autoui.logistics.media.BlueprintMediaBindings;
-import dev.autoui.logistics.media.MediaLinkSpec;
+import dev.autoui.logistics.dag.DagGraph;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceKey;
@@ -45,16 +43,9 @@ public final class BlueprintScanService {
         Preview preview;
     }
 
-    private record Install(DagLineState dag, BlueprintMediaBindings.Prepared media) {}
-
     private record Preview(UUID token, int tick, ResourceKey<Level> dimension, BlockPos anchor,
                            WeakReference<FactoryController.Entity> controller, WeakReference<Line> line,
-                           DagLineState oldDag, List<MediaLinkSpec> oldMedia, Install install,
-                           List<Slot> slots, Map<BlockPos, Identity> identities) {
-        boolean matches(Line current) {
-            return current.dag == oldDag && oldMedia.equals(BlueprintMediaBindings.configuration(current.media));
-        }
-    }
+                           DagLineState oldDag, DagLineState pausedDag, List<Slot> slots, Map<BlockPos, Identity> identities) {}
 
     static Reply scan(ServerPlayer player, ScanRequest request) {
         var id = request.requestId();
@@ -80,15 +71,22 @@ public final class BlueprintScanService {
         var line = owned.active();
         if (line.hasPendingItems()) return status(id, Status.PENDING_ITEMS);
         var blueprint = decoded.blueprint();
+        DagGraph pausedGraph;
+        try {
+            pausedGraph = blueprint.pausedGraph();
+            pausedGraph.validate(line.profile);
+        } catch (IllegalArgumentException error) {
+            return status(id, Status.INVALID_REQUIREMENTS);
+        }
         var requirements = BlueprintWorldMatcher.requirementsFrom(blueprint);
-        var candidates = BlueprintDeviceScan.collect(player, anchor, requirements);
+        var candidates = BlueprintDeviceScan.collect(player, anchor, line.profile.controllerRadius(), requirements);
         var plan = BlueprintWorldMatcher.match(requirements, candidates.candidates());
         boolean truncated = candidates.truncated() || plan.truncated();
         if (!plan.isComplete()) return new Reply(id, Status.INCOMPLETE, null, truncated, plan.slots());
 
-        Install install;
+        DagLineState pausedDag;
         try {
-            install = prepare(blueprint, plan.slots(), candidates.identities());
+            pausedDag = prepare(pausedGraph, plan.slots(), candidates.identities());
         } catch (IllegalArgumentException error) {
             return new Reply(id, Status.INVALID_REQUIREMENTS, null, truncated, plan.slots());
         }
@@ -100,7 +98,7 @@ public final class BlueprintScanService {
         }
         session.preview = new Preview(token, now, level.dimension(), anchor,
                 new WeakReference<>(FactoryController.loaded(level, anchor)), new WeakReference<>(line),
-                line.dag, BlueprintMediaBindings.configuration(line.media), install, plan.slots(), Map.copyOf(identities));
+                line.dag, pausedDag, plan.slots(), Map.copyOf(identities));
         return new Reply(id, Status.READY, token, truncated, plan.slots());
     }
 
@@ -129,7 +127,7 @@ public final class BlueprintScanService {
             return status(id, Status.STALE_PREVIEW);
         }
         var line = owned.active();
-        if (!preview.matches(line)) return status(id, Status.STALE_PREVIEW);
+        if (line.dag != preview.oldDag()) return status(id, Status.STALE_PREVIEW);
         if (line.hasPendingItems()) return status(id, Status.PENDING_ITEMS);
         var scope = ControllerAccess.world(level, player.getUUID(), anchor);
         for (var slot : preview.slots()) {
@@ -137,29 +135,25 @@ public final class BlueprintScanService {
                 return status(id, Status.DEVICE_CHANGED);
             }
         }
-        if (!preview.matches(line)) return status(id, Status.STALE_PREVIEW);
+        if (line.dag != preview.oldDag()) return status(id, Status.STALE_PREVIEW);
         if (line.hasPendingItems()) return status(id, Status.PENDING_ITEMS);
 
-        // Both replacements are already built and validated; no world lookup or fallible binding follows.
-        LiveLineService.replaceGraph(data, line, preview.install().dag());
-        preview.install().media().applyTo(line.media);
+        // The replacement is built and validated, and replaceGraph clears the line's run intent.
+        LiveLineService.replaceGraph(data, line, preview.pausedDag());
         return status(id, Status.APPLIED);
     }
 
-    private static Install prepare(WorkflowBlueprint blueprint, List<Slot> slots, Map<BlockPos, Identity> identities) {
-        var placements = new HashMap<Integer, Placement>();
-        for (var slot : slots) placements.put(slot.id(), slot.placement());
+    private static DagLineState prepare(DagGraph graph, List<Slot> slots, Map<BlockPos, Identity> identities) {
         var devices = new HashMap<Integer, DagLineState.Device>();
-        for (var node : blueprint.nodes()) {
-            var placement = placements.get(node.id());
+        for (var slot : slots) {
+            var placement = slot.placement();
             boolean furnace = identities.get(placement.pos()).entity().get() instanceof AbstractFurnaceBlockEntity;
-            var defaultIn = node.input() != null ? node.input() : furnace ? Direction.UP : Direction.NORTH;
-            var defaultOut = node.output() != null ? node.output() : furnace ? Direction.DOWN : Direction.NORTH;
-            var in = placement.faces().getOrDefault(Port.ITEM_INPUT, defaultIn);
-            var out = placement.faces().getOrDefault(Port.ITEM_OUTPUT, defaultOut);
-            devices.put(node.id(), new DagLineState.Device(placement.pos(), placement.block(), in, out));
+            var roles = placement.faces();
+            var in = roles.getOrDefault(Port.ITEM_INPUT, furnace ? Direction.UP : Direction.NORTH);
+            var out = roles.getOrDefault(Port.ITEM_OUTPUT, furnace ? Direction.DOWN : Direction.NORTH);
+            devices.put(slot.id(), new DagLineState.Device(placement.pos(), placement.block(), in, out));
         }
-        return new Install(new DagLineState(blueprint.graph(), devices), BlueprintMediaBindings.prepare(blueprint.media(), placements));
+        return new DagLineState(graph, devices);
     }
 
     static boolean expired(int created, int now) { return now - created >= PREVIEW_TTL; }

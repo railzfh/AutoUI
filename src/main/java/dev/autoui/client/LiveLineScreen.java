@@ -1,26 +1,22 @@
 package dev.autoui.client;
 
-import dev.autoui.client.highlight.HighlightTarget;
+import dev.autoui.client.dag.DagText;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.LiveLineNetwork.LineOverview;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection;
-import dev.autoui.logistics.LiveLineNetwork.MediaAction;
-import dev.autoui.logistics.LiveLineNetwork.MediaReply;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
-import dev.autoui.logistics.media.MediaKind;
-import dev.autoui.logistics.media.MediaLinkService.Edit;
-import dev.autoui.logistics.media.MediaSnapshot;
+import dev.autoui.logistics.dag.MediaType;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
 
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -28,18 +24,16 @@ import java.util.Objects;
 import static dev.autoui.client.UiTheme.Color.*;
 
 abstract class LiveLineScreen extends Screen {
-    private static final int PANEL_HEIGHT = 240, MARGIN = 10, BUTTON_HEIGHT = 18;
+    private static final int PANEL_HEIGHT = 220, MARGIN = 10, BUTTON_HEIGHT = 18;
     private final LineOverviewOverlay overview = new LineOverviewOverlay();
+    private final EnumMap<MediaType, Button> layerButtons = new EnumMap<>(MediaType.class);
     private List<UiTheme> themes;
     protected UiTheme theme;
     private Snapshot state;
     private Button themeButton, previous, next, lineCounter, create, delete, rename;
     private Button dag, copy, scan, autoResume, locateController, run, recover, locateFault;
-    private Button heldFilter, clearFilter;
-    private List<MediaRow> mediaRows;
-    private MediaReply mediaNotice;
     private Component note;
-    private int left, top, panelWidth, ticks, mediaNoticeUntil, noteUntil;
+    private int left, top, panelWidth, ticks, noteUntil;
 
     LiveLineScreen() { super(t("title")); }
 
@@ -67,7 +61,7 @@ abstract class LiveLineScreen extends Screen {
             if (line != null) minecraft.setScreen(new RenameLineScreen(this, theme, line));
         });
 
-        int actionWidth = (end - x - 12) / 4;
+        int actionWidth = (end - x - 8) / 3;
         dag = button(Component.translatable("autoui.dag.entry"), x, 46, actionWidth,
                 () -> AutoUiClient.openDag(this, selection()));
         copy = button(Component.translatable("autoui.blueprint.export_short"), x + actionWidth + 4, 46,
@@ -77,7 +71,6 @@ abstract class LiveLineScreen extends Screen {
         copy.setTooltip(Tooltip.create(Component.translatable("autoui.blueprint.copy")));
         scan = button(t("scan_short"), x + 2 * (actionWidth + 4), 46, actionWidth, () -> openPreview(selection()));
         scan.setTooltip(Tooltip.create(BlueprintPreviewScreen.entryLabel()));
-        button(t("demo"), x + 3 * (actionWidth + 4), 46, actionWidth, AutoUiClient::openDemo);
 
         autoResume = button(ControllerUi.resume(null), end - 154, 75, 104, () -> ControllerUi.toggle(state));
         locateController = button(ControllerUi.text("locate"), end - 46, 75, 46, () -> ControllerUi.locate(state));
@@ -89,13 +82,10 @@ abstract class LiveLineScreen extends Screen {
         recover = button(t("recover"), x + runWidth + 4, 141, runWidth, () -> send(Action.RECOVER));
         locateFault = button(t("locate_fault"), x + 2 * (runWidth + 4), 141, runWidth, this::locateFault);
 
-        mediaRows = List.of(mediaRow(MediaKind.ENERGY, 164), mediaRow(MediaKind.FLUID, 186));
-        heldFilter = button(MediaUi.text("held_short"), end - 128, 209, 62,
-                () -> sendMedia(MediaKind.FLUID, MediaAction.SET_HELD_FILTER));
-        heldFilter.setTooltip(Tooltip.create(MediaUi.text("set_held_filter")));
-        clearFilter = button(MediaUi.text("clear_short"), end - 62, 209, 62,
-                () -> sendMedia(MediaKind.FLUID, MediaAction.CLEAR_FILTER));
-        clearFilter.setTooltip(Tooltip.create(MediaUi.text("clear_filter")));
+        for (var type : MediaType.values()) {
+            layerButtons.put(type, button(DagText.media(type), x + (actionWidth + 4) * type.ordinal(), 179, actionWidth,
+                    () -> AutoUiClient.openDag(this, selection(), -1, type)));
+        }
         AutoUiClient.send(Action.SYNC);
         updateButtons();
     }
@@ -113,30 +103,8 @@ abstract class LiveLineScreen extends Screen {
         return button;
     }
 
-    private record MediaRow(MediaKind kind, int y, Button source, Button target, Button run, Button clear) {}
-
-    private MediaRow mediaRow(MediaKind kind, int y) {
-        int wide = Math.clamp((panelWidth - 180) / 2, 40, 64), end = right();
-        var clear = button(MediaUi.text("unbind"), end - wide, y + 1, wide, () -> sendMedia(kind, MediaAction.CLEAR));
-        clear.setTooltip(Tooltip.create(MediaUi.text("unbind_hint")));
-        var run = button(MediaUi.text("start"), end - 2 * wide - 4, y + 1, wide, () -> {
-            sendMedia(kind, mediaLink(kind).running() ? MediaAction.STOP : MediaAction.START);
-        });
-        var target = button(Component.literal(">"), run.getX() - 23, y + 1, 19, () -> locateMedia(kind, false));
-        var source = button(Component.literal("<"), target.getX() - 23, y + 1, 19, () -> locateMedia(kind, true));
-        return new MediaRow(kind, y, source, target, run, clear);
-    }
-
-    private MediaSnapshot.Link mediaLink(MediaKind kind) {
-        return (state == null ? MediaSnapshot.EMPTY : state.media()).link(kind);
-    }
-
     private LineSelection selection() { return state == null ? null : state.selection(); }
     private List<LineOverview> lines() { return state == null ? List.of() : state.overview(); }
-
-    private void sendMedia(MediaKind kind, MediaAction action) {
-        if (state != null) AutoUiClient.sendMedia(kind, action, state.lineId());
-    }
 
     private void send(Action action) {
         if (state != null) AutoUiClient.send(action, state.lineId());
@@ -150,22 +118,12 @@ abstract class LiveLineScreen extends Screen {
     }
 
     private void locateFault() {
+        if (state != null && state.blockedEdge() >= 0 && AutoUiClient.hasDag()) {
+            AutoUiClient.openDag(this, selection(), state.blockedEdge(), null);
+            return;
+        }
         var node = faultDevice();
         if (node != null) AutoUiClient.locateGraphNode(state.lineId(), node, true);
-        else if (state != null && state.blockedEdge() >= 0) AutoUiClient.openDag(this, selection(), state.blockedEdge());
-    }
-
-    private void locateMedia(MediaKind kind, boolean source) {
-        var current = LiveLineNetwork.snapshot();
-        if (state == null || state.lineId() == null || current == null || !state.lineId().equals(current.lineId())) return;
-        var link = current.media().link(kind);
-        var port = source ? link.source() : link.target();
-        var endpoint = port.endpoint();
-        if (endpoint != null) {
-            var tone = port.availability().fault() ? HighlightTarget.Kind.FAULT
-                    : source ? HighlightTarget.Kind.SOURCE : HighlightTarget.Kind.TARGET;
-            AutoUiClient.locateBlock(new BlockPos(endpoint.x(), endpoint.y(), endpoint.z()), tone, MediaUi.blockName(port));
-        }
     }
 
     private void cycleTheme() {
@@ -183,11 +141,6 @@ abstract class LiveLineScreen extends Screen {
     public void tick() {
         if (++ticks % 20 == 0) AutoUiClient.send(Action.SYNC);
         updateButtons();
-        var reply = LiveLineNetwork.takeMediaReply();
-        if (reply != null) {
-            mediaNotice = reply.edit() == Edit.UPDATED ? null : reply;
-            mediaNoticeUntil = ticks + 60;
-        }
     }
 
     private void updateButtons() {
@@ -195,7 +148,6 @@ abstract class LiveLineScreen extends Screen {
         if (state != null && !Objects.equals(state.lineId(), latest == null ? null : latest.lineId())) {
             overview.close();
             note = null;
-            mediaNotice = null;
         }
         state = latest;
         var line = selection();
@@ -208,8 +160,7 @@ abstract class LiveLineScreen extends Screen {
         lineCounter.setTooltip(Tooltip.create(line == null ? t("overview.title")
                 : t("line.current", line.name()).copy().append("\n").append(t("overview.title"))));
         dag.active = line != null && AutoUiClient.hasDag();
-        copy.active = line != null && (!state.nodes().isEmpty()
-                || mediaRows.stream().anyMatch(row -> mediaLink(row.kind()).configured()));
+        copy.active = line != null && !state.nodes().isEmpty();
         scan.active = BlueprintPreviewScreen.canOpen(line);
         autoResume.active = ControllerUi.canToggle(state);
         autoResume.setMessage(ControllerUi.resume(state));
@@ -222,27 +173,24 @@ abstract class LiveLineScreen extends Screen {
         run.setTooltip(!running && hasBlocker() ? Tooltip.create(blockingMessage()) : null);
         recover.active = line != null && state.pending() > 0 && !running;
         locateFault.active = faultDevice() != null || state != null && state.blockedEdge() >= 0 && AutoUiClient.hasDag();
-        boolean mediaAvailable = line != null && AutoUiClient.hasMedia();
-        heldFilter.active = mediaAvailable;
-        clearFilter.active = mediaAvailable && mediaLink(MediaKind.FLUID).filter() != null;
-        for (var row : mediaRows) {
-            var link = mediaLink(row.kind());
-            row.run().active = mediaAvailable && link.complete();
-            row.run().setMessage(MediaUi.runLabel(link));
-            row.run().setTooltip(Tooltip.create(MediaUi.status(link).copy().append("\n").append(AutoUiClient.mediaBindHint(row.kind()))));
-            row.clear().active = mediaAvailable && link.configured();
-            updatePort(row.source(), link.source(), true, row.kind());
-            updatePort(row.target(), link.target(), false, row.kind());
-        }
+        updateLayerButtons();
     }
 
-    private static void updatePort(Button button, MediaSnapshot.Port port, boolean source, MediaKind kind) {
-        button.active = port.endpoint() != null;
-        var label = MediaUi.text(source ? "source" : "target");
-        button.setTooltip(Tooltip.create(button.active
-                ? label.copy().append(": ").append(MediaUi.blockName(port)).append("\n").append(MediaUi.location(port))
-                    .append(port.hasStorage() ? "\n" + port.amount() + " / " + port.capacity() + " " + kind.unit() : "")
-                : label.copy().append(": ").append(t("unbound"))));
+    private void updateLayerButtons() {
+        for (var entry : layerButtons.entrySet()) {
+            var type = entry.getKey();
+            var button = entry.getValue();
+            button.active = dag.active;
+            int total = 0, enabled = 0;
+            if (state != null) for (var edge : state.edges()) {
+                if (edge.type() == type) {
+                    total++;
+                    if (edge.enabled()) enabled++;
+                }
+            }
+            button.setMessage(t("media_edges", DagText.media(type), total));
+            button.setTooltip(button.active ? Tooltip.create(t("media_enabled", enabled, total)) : null);
+        }
     }
 
     private boolean hasBlocker() { return state != null && state.blockingReason() != BlockingReason.NONE; }
@@ -297,14 +245,14 @@ abstract class LiveLineScreen extends Screen {
                 c(state != null && state.controllerAvailable() ? ACCENT : MUTED), true);
         p.textLine(ControllerUi.position(state), x, top + 86, controllerWidth, c(TEXT), false);
         Component tip = drawGraphSummary(p, x, room, mouseX, mouseY);
-        for (var row : mediaRows) {
-            var rowTip = drawMediaRow(p, row, mouseX, mouseY);
-            if (rowTip != null) tip = rowTip;
+        p.rect(x, top + 164, room, 1, c(LINE));
+        p.textLine(t("graph_layers"), x, top + 168, room, c(MUTED), true);
+        for (var entry : layerButtons.entrySet()) {
+            var button = entry.getValue();
+            p.rect(button.getX() + 2, top + 198, button.getWidth() - 4, 1,
+                    c(button.active ? DagText.mediaColor(entry.getKey()) : LINE));
         }
-        var filter = mediaLink(MediaKind.FLUID).filter();
-        p.textLine(MediaUi.text("filter_status", filter == null ? MediaUi.text("filter_any") : filter.rule()),
-                x, top + 213, heldFilter.getX() - x - 6, c(MUTED), false);
-        if (note != null && ticks < noteUntil) p.textLine(note, x, top + 229, room, c(ACCENT), false);
+        if (note != null && ticks < noteUntil) p.textLine(note, x, top + 204, room, c(ACCENT), false);
         if (overview.isOpen()) {
             super.render(g, -1, -1, delta);
             overview.draw(g, p, theme, lineCounter.getX(), top + 43, width, height, mouseX, mouseY,
@@ -337,23 +285,6 @@ abstract class LiveLineScreen extends Screen {
         }
         return blocker != null && mouseX >= x && mouseX < right() && mouseY >= top + 111 && mouseY < top + 124
                 ? blocker : null;
-    }
-
-    private Component drawMediaRow(UiPainter p, MediaRow row, int mouseX, int mouseY) {
-        var link = mediaLink(row.kind());
-        int x = left + MARGIN, y = top + row.y(), room = row.source().getX() - x - 4;
-        int accent = c(MediaUi.color(row.kind()));
-        boolean editFailed = mediaNotice != null && mediaNotice.kind() == row.kind() && ticks < mediaNoticeUntil;
-        p.frame(x, y, room, 20, 4, c(link.fault() || editFailed ? ALERT : LINE), c(SURFACE));
-        var rate = MediaUi.rate(link);
-        int rateWidth = Math.min(room / 2, p.width(rate, false));
-        p.textLine(MediaUi.title(row.kind()), x + 5, y + 1, room - rateWidth - 10, accent, true);
-        p.textLine(rate, x + room - rateWidth - 4, y + 1, rateWidth, link.flowing() ? accent : c(MUTED), false);
-        var status = editFailed ? t("feedback." + mediaNotice.feedbackKey())
-                : MediaUi.status(link);
-        p.textLine(status, x + 5, y + 10, room - 10, c(link.fault() || editFailed ? ALERT : TEXT), false);
-        if (mouseX < x || mouseX >= x + room || mouseY < y || mouseY >= y + 20) return null;
-        return status.copy().append("\n").append(AutoUiClient.mediaBindHint(row.kind()));
     }
 
     private int c(UiTheme.Color color) { return theme.get(color); }

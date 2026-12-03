@@ -3,9 +3,7 @@ package dev.autoui.logistics;
 import dev.autoui.AutoUi;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.NodeView;
-import dev.autoui.logistics.media.MediaKind;
-import dev.autoui.logistics.media.MediaLinkService;
-import dev.autoui.logistics.media.MediaSnapshot;
+import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.profiling.LineTimingSnapshot;
 import dev.autoui.logistics.telemetry.LineTelemetry.RateSnapshot;
 import io.netty.handler.codec.DecoderException;
@@ -17,20 +15,17 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
-import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
-import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class LiveLineNetwork {
-    private static final String PROTOCOL = "18";
+    private static final String PROTOCOL = "19";
     static final int MAX_LINE_ID_LENGTH = 24;
     private static final Pattern LINE_ID = Pattern.compile("line-[1-9][0-9]{0,18}");
 
@@ -48,43 +43,6 @@ public final class LiveLineNetwork {
     public enum BlockingReason {
         NONE, UNAUTHORIZED, CONTROLLER_REQUIRED, EMPTY_GRAPH, INVALID_GRAPH, NO_ENABLED_EDGE,
         UNLOADED, MISSING, INACCESSIBLE, EDGE_FAULT
-    }
-    public enum MediaAction { BIND_SOURCE, BIND_TARGET, CLEAR, START, STOP, SET_HELD_FILTER, CLEAR_FILTER }
-
-    public record MediaRequest(MediaKind kind, MediaAction action, String expectedLine) implements CustomPacketPayload {
-        public static final Type<MediaRequest> ID = new Type<>(channel("line_media"));
-        static final StreamCodec<FriendlyByteBuf, MediaRequest> CODEC = StreamCodec.of(
-                (buf, request) -> {
-                    if (!request.valid()) throw new IllegalArgumentException("Invalid media request");
-                    buf.writeEnum(request.kind()).writeEnum(request.action()).writeUtf(request.expectedLine(), MAX_LINE_ID_LENGTH);
-                }, buf -> {
-                    var request = new MediaRequest(MediaSnapshot.readEnum(buf, MediaKind.values()),
-                            MediaSnapshot.readEnum(buf, MediaAction.values()), buf.readUtf(MAX_LINE_ID_LENGTH));
-                    if (!request.valid()) throw new DecoderException("Invalid media request");
-                    return request;
-                });
-
-        public boolean valid() {
-            return kind != null && action != null && validLineId(expectedLine)
-                    && (kind == MediaKind.FLUID || action != MediaAction.SET_HELD_FILTER && action != MediaAction.CLEAR_FILTER);
-        }
-
-        @Override public Type<MediaRequest> type() { return ID; }
-    }
-
-    public record MediaReply(MediaKind kind, MediaLinkService.Edit edit) implements CustomPacketPayload {
-        private static final Type<MediaReply> ID = new Type<>(channel("line_media_reply"));
-        static final StreamCodec<FriendlyByteBuf, MediaReply> CODEC = StreamCodec.of(
-                (buf, reply) -> buf.writeEnum(reply.kind()).writeEnum(reply.edit()),
-                buf -> new MediaReply(MediaSnapshot.readEnum(buf, MediaKind.values()),
-                        MediaSnapshot.readEnum(buf, MediaLinkService.Edit.values())));
-
-        public String feedbackKey() {
-            var key = edit.name().toLowerCase(Locale.ROOT);
-            return edit == MediaLinkService.Edit.CONTROLLER_RANGE || edit == MediaLinkService.Edit.CONTROLLER_REQUIRED ? key : "media." + key;
-        }
-
-        @Override public Type<MediaReply> type() { return ID; }
     }
 
     public record LineSelection(String id, String name, int index, int count, boolean canDelete) {
@@ -193,10 +151,11 @@ public final class LiveLineNetwork {
 
     public record Snapshot(LineSelection selection, boolean running, boolean runnable, BlockingReason blockingReason,
                            int blockedNode, int blockedEdge, List<NodeView> nodes, List<EdgeView> edges, int pending,
-                           RateSnapshot rates, List<LineOverview> overview, MediaSnapshot media, BlockPos controllerPos,
+                           RateSnapshot rates, List<LineOverview> overview, ExecutionProfile profile, BlockPos controllerPos,
                            boolean controllerAvailable, boolean autoResume, boolean resumePending) implements CustomPacketPayload {
         public static final Type<Snapshot> ID = new Type<>(channel("line_snapshot"));
-        static final StreamCodec<FriendlyByteBuf, Snapshot> CODEC = StreamCodec.of(Snapshot::encode, Snapshot::decode);
+        static final StreamCodec<FriendlyByteBuf, Snapshot> CODEC = StreamCodec.of(Snapshot::encode,
+                buf -> DagNetwork.decodeBounded(buf, DagNetwork.MAX_GRAPH_PACKET_BYTES, "line snapshot", Snapshot::decode));
 
         public Snapshot {
             nodes = List.copyOf(nodes);
@@ -206,7 +165,7 @@ public final class LiveLineNetwork {
 
         static Snapshot empty(BlockingReason reason, BlockPos controllerPos) {
             return new Snapshot(null, false, false, reason, -1, -1, List.of(), List.of(), 0, RateSnapshot.EMPTY,
-                    List.of(), MediaSnapshot.EMPTY, controllerPos, false, false, false);
+                    List.of(), ExecutionProfile.DEFAULT, controllerPos, false, false, false);
         }
 
         public String lineId() { return selection == null ? null : selection.id(); }
@@ -226,7 +185,8 @@ public final class LiveLineNetwork {
             }
             buf.writeBoolean(snap.running).writeBoolean(snap.runnable).writeEnum(snap.blockingReason)
                     .writeVarInt(snap.blockedNode).writeVarInt(snap.blockedEdge);
-            DagNetwork.writeTopology(buf, snap.nodes, snap.edges);
+            DagNetwork.PROFILE_CODEC.encode(buf, snap.profile);
+            DagNetwork.writeTopology(buf, snap.nodes, snap.edges, snap.profile);
             buf.writeVarInt(snap.pending).writeDouble(snap.rates.feedPerMin()).writeDouble(snap.rates.outputPerMin())
                     .writeVarInt(snap.rates.idleTicks()).writeVarInt(snap.overview.size());
             for (var line : snap.overview) {
@@ -234,7 +194,6 @@ public final class LiveLineNetwork {
                         .writeBoolean(line.running()).writeBoolean(line.hasFault()).writeDouble(line.outputPerMin());
                 TIMING_CODEC.encode(buf, line.timing());
             }
-            snap.media.write(buf);
             buf.writeNullable(snap.controllerPos, (buffer, pos) -> buffer.writeBlockPos(pos));
             buf.writeBoolean(snap.controllerAvailable).writeBoolean(snap.autoResume).writeBoolean(snap.resumePending);
         }
@@ -247,7 +206,8 @@ public final class LiveLineNetwork {
             var reasons = BlockingReason.values();
             var reason = reasons[DagNetwork.readRange(buf, 0, reasons.length - 1, "line blocking reason")];
             int node = buf.readVarInt(), edge = buf.readVarInt();
-            var topology = DagNetwork.readTopology(buf);
+            var profile = DagNetwork.PROFILE_CODEC.decode(buf);
+            var topology = DagNetwork.readTopology(buf, profile);
             int pending = buf.readVarInt();
             var rates = new RateSnapshot(buf.readDouble(), buf.readDouble(), buf.readVarInt());
             int count = DagNetwork.readRange(buf, 0, LiveLineData.MAX_LINES, "line overview count");
@@ -257,21 +217,16 @@ public final class LiveLineNetwork {
                         buf.readBoolean(), buf.readBoolean(), buf.readDouble(), TIMING_CODEC.decode(buf)));
             }
             var snap = new Snapshot(selection, running, runnable, reason, node, edge, topology.nodes(), topology.edges(),
-                    pending, rates, lines, MediaSnapshot.read(buf), buf.readNullable(buffer -> buffer.readBlockPos()),
+                    pending, rates, lines, profile, buf.readNullable(buffer -> buffer.readBlockPos()),
                     buf.readBoolean(), buf.readBoolean(), buf.readBoolean());
-            try {
-                snap.validate();
-            } catch (IllegalArgumentException invalid) {
-                throw new DecoderException("Invalid line snapshot", invalid);
-            }
+            snap.validate();
             return snap;
         }
 
         private void validate() {
-            if (blockingReason == null || runnable != (blockingReason == BlockingReason.NONE)
+            DagNetwork.validateLocation(nodes, edges, blockedNode, blockedEdge);
+            if (profile == null || blockingReason == null || runnable != (blockingReason == BlockingReason.NONE)
                     || runnable && (blockedNode != -1 || blockedEdge != -1)
-                    || blockedNode != -1 && nodes.stream().noneMatch(node -> node.id() == blockedNode)
-                    || blockedEdge != -1 && edges.stream().noneMatch(edge -> edge.id() == blockedEdge)
                     || pending < 0 || !validRate(rates.feedPerMin()) || !validRate(rates.outputPerMin()) || rates.idleTicks() < -1
                     || controllerAvailable && controllerPos == null || resumePending && (!autoResume || running)) {
                 throw new IllegalArgumentException("Invalid line snapshot state");
@@ -314,21 +269,13 @@ public final class LiveLineNetwork {
     }
 
     private static Snapshot lastSnapshot;
-    private static MediaReply lastMediaReply;
     private static boolean openConsoleRequested;
 
     public static Snapshot snapshot() { return lastSnapshot; }
 
     public static void clearSnapshot() {
         lastSnapshot = null;
-        lastMediaReply = null;
         openConsoleRequested = false;
-    }
-
-    public static MediaReply takeMediaReply() {
-        var reply = lastMediaReply;
-        lastMediaReply = null;
-        return reply;
     }
 
     public static boolean takeOpenConsoleRequest() {
@@ -355,15 +302,5 @@ public final class LiveLineNetwork {
         registrar.playToServer(SelectLineRequest.ID, SelectLineRequest.CODEC, (req, ctx) -> {
             if (ctx.player() instanceof ServerPlayer player) LiveLineService.handleSelect(player, req.lineId());
         });
-        registrar.playToServer(MediaRequest.ID, MediaRequest.CODEC, (req, ctx) -> {
-            if (ctx.player() instanceof ServerPlayer player && LiveLineService.acceptRequest(player, false)) {
-                var reply = new MediaReply(req.kind(), MediaLinkService.apply(player, req));
-                var owned = LiveLineData.get(player.serverLevel()).editLines(player.getUUID());
-                LiveLineService.sendSnapshot(player, owned);
-                LiveLineService.feedback(player, reply.feedbackKey());
-                if (NetworkRegistry.hasChannel(player.connection, MediaReply.ID.id())) PacketDistributor.sendToPlayer(player, reply);
-            }
-        });
-        registrar.playToClient(MediaReply.ID, MediaReply.CODEC, (reply, ctx) -> lastMediaReply = reply);
     }
 }

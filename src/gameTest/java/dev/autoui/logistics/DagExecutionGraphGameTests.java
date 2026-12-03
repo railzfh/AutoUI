@@ -6,7 +6,6 @@ import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.DagNetwork.Request;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
-import dev.autoui.logistics.LiveLineNetwork.MediaAction;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.telemetry.LineTelemetry.RateSnapshot;
 import net.minecraft.core.BlockPos;
@@ -43,8 +42,7 @@ import java.util.List;
 import java.util.Map;
 
 import static dev.autoui.logistics.DagNetwork.Op.*;
-import static dev.autoui.logistics.media.MediaKind.ENERGY;
-import static dev.autoui.logistics.media.MediaKind.FLUID;
+import static dev.autoui.logistics.dag.MediaType.ITEM;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 @GameTestHolder(AutoUi.ID)
@@ -74,11 +72,12 @@ public final class DagExecutionGraphGameTests {
 
             fixture.add(fixture.base.source, Direction.NORTH);
             fixture.add(furnacePos, Direction.UP);
+            fixture.add(furnacePos, Direction.DOWN);
             fixture.add(fixture.base.target, Direction.NORTH);
             fixture.add(last, Direction.NORTH);
             fixture.edit(ADD_EDGE, 2, 3); // Edge IDs are deliberately not in topological order.
-            fixture.edit(ADD_EDGE, 1, 2);
-            fixture.edit(ADD_EDGE, 0, 1);
+            fixture.connect(1, 2, Direction.DOWN, Direction.NORTH);
+            fixture.connect(0, 1, Direction.NORTH, Direction.UP);
             helper.assertFalse(fixture.line.autoResume || fixture.line.desiredRunning, "graph edits never opt in or start");
             fixture.edit(TOGGLE_LINE, 0, 0);
             fixture.turn();
@@ -165,7 +164,7 @@ public final class DagExecutionGraphGameTests {
             helper.assertValueEqual(fixture.line.timingSnapshot().samples(), 3L, "missing relay still costs one timed line turn");
             helper.assertTrue(fixture.view().running(), "a missing relay does not stop the whole line");
             helper.assertValueEqual(fixture.reload().find(fixture.base.owner.getUUID()).dag.graph, fixture.line.dag.graph,
-                    "v2 retains both relay bindings and the edge filter");
+                    "v3 retains both relay bindings and the edge filter");
             helper.succeed();
         }
     }
@@ -175,11 +174,11 @@ public final class DagExecutionGraphGameTests {
         try (var fixture = new Fixture(helper)) {
             fixture.add(fixture.base.source, Direction.NORTH);
             fixture.add(fixture.base.target, Direction.NORTH);
-            for (int i = 0; i < 5; i++) fixture.add(fixture.put(fixture.base.anchor.above(i + 2), Blocks.BARREL), Direction.NORTH);
-            for (int i = 0; i < 5; i++) fixture.edit(ADD_EDGE, i, i + 1);
+            for (int i = 0; i < 7; i++) fixture.add(fixture.put(fixture.base.anchor.above(i + 2), Blocks.BARREL), Direction.NORTH);
+            for (int i = 0; i < 7; i++) fixture.edit(ADD_EDGE, i, i + 1);
             var initial = fixture.edit(TOGGLE_LINE, 0, 0);
-            helper.assertValueEqual(fixture.apply(ADD_EDGE, 5, 0).diagnostic(), "cycle", "cycle rejected atomically");
-            helper.assertValueEqual(fixture.apply(ADD_EDGE, 5, 6).diagnostic(), "limit", "seventh level rejected");
+            helper.assertValueEqual(fixture.apply(ADD_EDGE, 7, 0).diagnostic(), "cycle", "cycle rejected atomically");
+            helper.assertValueEqual(fixture.apply(ADD_EDGE, 7, 8).diagnostic(), "limit", "ninth level rejected");
             helper.assertValueEqual(fixture.apply(ADD_EDGE, 0, 1).diagnostic(), "invalid", "duplicate link rejected");
             helper.assertValueEqual(LiveLineService.applyGraph(fixture.base.owner, new Request("line-999", REMOVE_NODE, 0, 0))
                     .diagnostic(), "stale", "write must address the selected line");
@@ -357,9 +356,14 @@ public final class DagExecutionGraphGameTests {
             fixture.add(device, Direction.NORTH);
             fixture.add(device, Direction.SOUTH);
             fixture.add(fixture.base.target, Direction.NORTH);
-            helper.assertValueEqual(fixture.view().nodes().size(), 3, "re-aim updates instead of duplicating the device");
+            var nodes = fixture.view().nodes();
+            helper.assertValueEqual(nodes.size(), 3, "re-aim updates instead of duplicating the device");
+            var binding = nodes.stream().filter(node -> node.id() == 1).findFirst().orElseThrow();
+            helper.assertValueEqual(binding.input(), Direction.NORTH, "original default input is preserved");
+            helper.assertValueEqual(binding.output(), Direction.SOUTH, "new item port updates the default output");
+            helper.assertValueEqual(binding.ports().size(), 2, "both explicit faces remain bound");
             fixture.edit(ADD_EDGE, 0, 1);
-            fixture.edit(ADD_EDGE, 1, 2);
+            fixture.connect(1, 2, Direction.SOUTH, Direction.NORTH);
             fixture.edit(TOGGLE_LINE, 0, 0);
             fixture.turn();
             helper.assertTrue(input.getStackInSlot(0).is(Items.IRON_INGOT), "inbound edge actually uses the north port");
@@ -388,7 +392,7 @@ public final class DagExecutionGraphGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void corruptV2GraphStaysNonNullAndQuarantinesRecoverableTransit(GameTestHelper helper) {
+    public static void corruptV3GraphStaysNonNullAndQuarantinesRecoverableTransit(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             fixture.base.configure();
             fixture.base.enableResume(fixture.line);
@@ -397,7 +401,7 @@ public final class DagExecutionGraphGameTests {
             fixture.line.dag.edge(0).pending = new ItemStack(Items.IRON_INGOT, 3);
             var registries = fixture.base.level.registryAccess();
             var saved = fixture.base.data.save(new CompoundTag(), registries);
-            lineTag(saved, fixture).putString("item_dag", "malformed explicit graph");
+            lineTag(saved, fixture).putString("dag", "malformed explicit graph");
             var data = LiveLineData.load(saved, registries);
             var storage = fixture.base.level.getDataStorage();
             storage.set(LiveLineData.FILE_ID, data);
@@ -410,7 +414,7 @@ public final class DagExecutionGraphGameTests {
                 helper.assertValueEqual(snap.blockingReason(), BlockingReason.INVALID_GRAPH, "snapshot identifies the quarantined graph");
                 helper.assertValueEqual(snap.pending(), 3, "parseable stock is still recoverable");
                 helper.assertValueEqual(fixture.apply(TOGGLE_LINE, 0, 0).diagnostic(), "invalid", "corrupt graph cannot start");
-                helper.assertValueEqual(lineTag(data.save(new CompoundTag(), registries), fixture).getString("item_dag"),
+                helper.assertValueEqual(lineTag(data.save(new CompoundTag(), registries), fixture).getString("dag"),
                         "malformed explicit graph", "preserve marker and invalid data on subsequent saves");
             } finally {
                 storage.set(LiveLineData.FILE_ID, fixture.base.data);
@@ -462,8 +466,7 @@ public final class DagExecutionGraphGameTests {
             fixture.base.data.setDirty(false);
             LiveLineService.replaceGraph(fixture.base.data, fixture.line, DagLineState.empty());
             var snap = LiveLineService.snapshot(fixture.base.owner, fixture.base.owned);
-            helper.assertFalse(snap.running() || fixture.line.desiredRunning || fixture.line.media.hasRunning()
-                    || fixture.line.media.hasResumeIntent(), "replacement clears runtime and saved intent");
+            helper.assertFalse(snap.running() || fixture.line.desiredRunning, "replacement clears runtime and saved intent");
             helper.assertValueEqual(snap.blockingReason(), BlockingReason.EMPTY_GRAPH, "empty graph is visible and not runnable");
             helper.assertValueEqual(snap.rates(), RateSnapshot.EMPTY, "replacement clears item stats");
             helper.assertValueEqual(snap.timing().samples(), 0L, "replacement releases the profiler");
@@ -517,22 +520,16 @@ public final class DagExecutionGraphGameTests {
     @GameTest(template = "line_test")
     public static void unifiedGraphKeepsSeparateConservativeEnergyAndFluidBudgets(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
-            for (var kind : List.of(ENERGY, FLUID)) {
-                fixture.aim(fixture.base.source, Direction.NORTH);
-                fixture.base.media(fixture.line, kind, MediaAction.BIND_SOURCE);
-                fixture.aim(fixture.base.target, Direction.NORTH);
-                fixture.base.media(fixture.line, kind, MediaAction.BIND_TARGET);
-                fixture.base.media(fixture.line, kind, MediaAction.START);
-            }
-            fixture.add(fixture.base.source, Direction.NORTH);
-            fixture.add(fixture.base.target, Direction.NORTH);
-            fixture.edit(ADD_EDGE, 0, 1);
+            fixture.base.configure();
+            helper.assertValueEqual(fixture.view().nodes().size(), 2, "a chest is one node across all three media");
+            helper.assertTrue(fixture.view().nodes().stream().allMatch(node -> node.ports().size() == 3),
+                    "three media on each chest's north face remain separate ports");
             fixture.edit(TOGGLE_LINE, 0, 0);
             fixture.turn();
             fixture.base.assertStock(24, 4096);
             helper.assertValueEqual(fixture.base.to.fluid().getFluidAmount(), 1000, "fluid uses existing budget");
             helper.assertValueEqual(fixture.base.from.fluid().getFluidAmount(), 3000, "fluid source lost only delivered amount");
-            helper.assertValueEqual(fixture.line.timingSnapshot().samples(), 3L, "one item plus independent FE and fluid turns");
+            helper.assertValueEqual(fixture.line.timingSnapshot().samples(), 1L, "the mixed graph has one sampled turn");
             helper.succeed();
         }
     }
@@ -588,8 +585,13 @@ public final class DagExecutionGraphGameTests {
                     Direction.NORTH, Direction.SOUTH);
         }
 
-        Reply apply(Op op, int a, int b) { return LiveLineService.applyGraph(base.owner, new Request(line.id, op, a, b)); }
+        Reply apply(Op op, int a, int b) { return FactoryControllerGameTests.edit(base.owner, line, op, a, b); }
         Reply view() { return apply(READ, 0, 0); }
+
+        void connect(int from, int to, Direction output, Direction input) {
+            base.helper.assertValueEqual(FactoryControllerGameTests.connect(base.owner, line, from, to, ITEM, output, input)
+                    .diagnostic(), "ok", "connect explicit item faces");
+        }
 
         Reply edit(Op op, int a, int b) {
             var reply = apply(op, a, b);

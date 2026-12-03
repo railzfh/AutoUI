@@ -3,22 +3,17 @@ package dev.autoui.logistics;
 import com.mojang.authlib.GameProfile;
 import dev.autoui.AutoUi;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.MissingReason;
-import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Port;
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Need;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint;
-import dev.autoui.canvas.blueprint.WorkflowBlueprint.MediaPort;
-import dev.autoui.canvas.blueprint.WorkflowBlueprint.MediaSpec;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.NodeSpec;
 import dev.autoui.logistics.BlueprintScanNetwork.ConfirmRequest;
 import dev.autoui.logistics.BlueprintScanNetwork.Reply;
 import dev.autoui.logistics.BlueprintScanNetwork.ScanRequest;
 import dev.autoui.logistics.BlueprintScanNetwork.Status;
-import dev.autoui.logistics.LiveLineNetwork.MediaAction;
-import dev.autoui.logistics.LiveLineNetwork.MediaRequest;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
-import dev.autoui.logistics.media.MediaKind;
-import dev.autoui.logistics.media.MediaLinkService;
-import dev.autoui.logistics.media.MediaLinkSpec.FluidFilter;
+import dev.autoui.logistics.dag.ExecutionProfile;
+import dev.autoui.logistics.dag.MediaType;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -45,7 +40,6 @@ import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.level.storage.loot.BuiltInLootTables;
 import net.minecraft.world.phys.BlockHitResult;
-import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -59,12 +53,14 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import net.neoforged.neoforge.items.ItemStackHandler;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
+import static dev.autoui.logistics.dag.MediaType.*;
+import static net.minecraft.core.Direction.*;
 import static net.minecraft.world.level.material.Fluids.WATER;
 
 @EventBusSubscriber(modid = AutoUi.ID)
@@ -72,9 +68,10 @@ import static net.minecraft.world.level.material.Fluids.WATER;
 @PrefixGameTestTemplate(false)
 public final class BlueprintScanGameTests {
     private record ItemPort(Direction face, ItemStackHandler handler) {}
+    private record EnergyPort(Direction face, EnergyStorage handler) {}
     private static final Map<BlockPos, ItemPort> ITEMS = new HashMap<>();
-    private static final Map<BlockPos, EnergyStorage> ENERGY = new HashMap<>();
-    private static final Map<BlockPos, FluidTank> FLUID = new HashMap<>();
+    private static final Map<BlockPos, EnergyPort> ENERGY_PORTS = new HashMap<>();
+    private static final Map<BlockPos, Map<Direction, FluidTank>> FLUID_PORTS = new HashMap<>();
 
     @SubscribeEvent
     public static void capabilities(RegisterCapabilitiesEvent event) {
@@ -82,14 +79,14 @@ public final class BlueprintScanGameTests {
             var port = ITEMS.get(pos);
             return port != null && side == port.face() ? port.handler() : null;
         }, Blocks.BEACON, Blocks.ENCHANTING_TABLE);
-        event.registerBlock(Capabilities.EnergyStorage.BLOCK,
-                (level, pos, state, entity, side) -> side == null || side == Direction.NORTH ? ENERGY.get(pos) : null,
-                Blocks.DROPPER, Blocks.DISPENSER);
-        event.registerBlock(Capabilities.FluidHandler.BLOCK,
-                (level, pos, state, entity, side) -> side == null || side == Direction.NORTH ? FLUID.get(pos) : null,
-                Blocks.HOPPER, Blocks.TRAPPED_CHEST);
-        event.registerBlock(Capabilities.EnergyStorage.BLOCK,
-                (level, pos, state, entity, side) -> side == null ? ENERGY.get(pos) : null, Blocks.BEACON);
+        event.registerBlock(Capabilities.EnergyStorage.BLOCK, (level, pos, state, entity, side) -> {
+            var port = ENERGY_PORTS.get(pos);
+            return port != null && side == port.face() ? port.handler() : null;
+        }, Blocks.DROPPER, Blocks.DISPENSER, Blocks.BEACON);
+        event.registerBlock(Capabilities.FluidHandler.BLOCK, (level, pos, state, entity, side) -> {
+            var ports = FLUID_PORTS.get(pos);
+            return ports == null ? null : ports.get(side);
+        }, Blocks.HOPPER, Blocks.TRAPPED_CHEST, Blocks.BEACON);
     }
 
     @GameTest(template = "line_test")
@@ -138,10 +135,10 @@ public final class BlueprintScanGameTests {
             lootChest.setLootTable(BuiltInLootTables.SIMPLE_DUNGEON, 1);
             fixture.owner.denied = fixture.put(fixture.anchor.north(), Blocks.BARREL);
             var unsided = fixture.put(fixture.anchor.south(), Blocks.BEACON);
-            ENERGY.put(unsided, new EnergyStorage(8000, 8000, 8000, 4000));
+            ENERGY_PORTS.put(unsided, new EnergyPort(null, new EnergyStorage(8000, 8000, 8000, 4000)));
 
-            var preview = fixture.scan(new WorkflowBlueprint(2, "Protected", List.of(node(0, Blocks.CHEST)), List.of(),
-                    List.of(new MediaSpec(MediaKind.ENERGY, media(16, Blocks.BEACON), null, 4096, null))));
+            var preview = fixture.scan(new WorkflowBlueprint(3, "Protected",
+                    List.of(node(0, Blocks.CHEST), node(16, Blocks.BEACON, port(16, ENERGY, NORTH))), List.of()));
             helper.assertValueEqual(preview.status(), Status.INCOMPLETE, "no forbidden endpoint may become a proposal");
             helper.assertValueEqual(preview.slots().getFirst().missing(), MissingReason.NO_COMPATIBLE_DEVICE,
                     "locked, protected and lootable containers cannot be assigned");
@@ -183,19 +180,55 @@ public final class BlueprintScanGameTests {
     public static void blueprintServerRejectsLegacyAndWorldBoundJsonBeforeAnyWrite(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var original = fixture.bindRunningPair();
-            var legacy = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+            fixture.line.autoResume = true;
+            var tag = fixture.data.save(new CompoundTag(), fixture.level.registryAccess());
+            var v1 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
                     {"schemaVersion":1,"nodes":[{"id":"a","kind":"SOURCE","x":0,"y":0}],"edges":[]}
                     """);
-            var forged = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
-                    {"schemaVersion":2,"nodes":[{"id":0,"worldPos":[0,90,0]}],"edges":[]}
+            var v2 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+                    {"schemaVersion":2,"nodes":[],"edges":[],"media":[]}
                     """);
-            var result = BlueprintScanService.scan(fixture.owner, legacy);
-            helper.assertValueEqual(result.status(), Status.LEGACY_VERSION, "legacy format has a distinct rejection");
-            helper.assertTrue(result.token() == null, "legacy has no confirmation token");
+            var forged = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+                    {"schemaVersion":3,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
+                    """);
+            for (var legacy : List.of(v1, v2)) {
+                var connection = fixture.otherConnection();
+                var result = BlueprintScanService.scan(connection, legacy);
+                helper.assertValueEqual(result.status(), Status.LEGACY_VERSION, "legacy format has a distinct rejection");
+                helper.assertTrue(result.token() == null && result.slots().isEmpty(), "legacy has no confirmation plan");
+                helper.assertValueEqual(BlueprintScanService.confirm(connection,
+                                new ConfirmRequest(UUID.randomUUID(), fixture.line.id, UUID.randomUUID())).status(),
+                        Status.STALE_PREVIEW, "legacy scan cannot be confirmed");
+            }
             helper.assertValueEqual(BlueprintScanService.scan(fixture.otherConnection(), forged).status(),
                     Status.INVALID_REQUIREMENTS, "server parses the portable graph itself");
-            helper.assertTrue(fixture.line.dag == original && fixture.line.running, "rejected input leaves the old line untouched");
+            helper.assertTrue(fixture.line.dag == original && fixture.line.running && fixture.line.desiredRunning,
+                    "rejected input leaves the old line untouched");
+            helper.assertValueEqual(fixture.data.save(new CompoundTag(), fixture.level.registryAccess()), tag,
+                    "legacy and forged blueprints change no persistent data");
             helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void blueprintDoesNotIssueAPreviewForMediaProhibitedByTheLineProfile(GameTestHelper helper) {
+        var data = LiveLineData.get(helper.getLevel());
+        var storage = helper.getLevel().getDataStorage();
+        var profile = new ExecutionProfile(8, 8, 4, Set.of(ITEM), false, false, 2, 4, 0, 0, 20, 64, 128);
+        storage.set(LiveLineData.FILE_ID, new LiveLineData(profile));
+        try (var fixture = new Fixture(helper)) {
+            var old = fixture.bindRunningPair();
+            var energy = fixture.put(fixture.anchor.north(2), Blocks.BEACON);
+            ENERGY_PORTS.put(energy, new EnergyPort(NORTH, new EnergyStorage(8000)));
+            var blueprint = new WorkflowBlueprint(3, "FE device",
+                    List.of(node(16, Blocks.BEACON, port(16, ENERGY, NORTH))), List.of());
+            var preview = fixture.scan(blueprint);
+            helper.assertValueEqual(preview.status(), Status.INVALID_REQUIREMENTS, "line policy rejects unsupported media");
+            helper.assertTrue(preview.token() == null && fixture.line.dag == old && fixture.line.desiredRunning,
+                    "no confirmation or state change when the line rejects the graph");
+            helper.succeed();
+        } finally {
+            storage.set(LiveLineData.FILE_ID, data);
         }
     }
 
@@ -203,12 +236,13 @@ public final class BlueprintScanGameTests {
     public static void registeredBlueprintPacketCarriesTheMaximumGraph(GameTestHelper helper) {
         var nodes = new ArrayList<NodeSpec>();
         var edges = new ArrayList<Edge>();
-        var filters = Collections.nCopies(DagGraph.MAX_ALLOW, "test:" + "a".repeat(123));
+        var filters = java.util.stream.IntStream.range(0, DagGraph.MAX_ALLOW)
+                .mapToObj(i -> "test:" + "a".repeat(121) + "%02d".formatted(i)).toList();
         for (int i = 0; i < DagGraph.MAX_NODES; i++) nodes.add(node(i, Blocks.BARREL));
         for (int i = 0; i < DagGraph.MAX_EDGES; i++) {
-            edges.add(new Edge(i, i / 8, 8 + i % 8, filters, true, DagGraph.NO_RELAY));
+            edges.add(new Edge(i, i % 8, 8 + i / 8, filters, true, DagGraph.NO_RELAY, ITEM, NORTH.ordinal(), NORTH.ordinal()));
         }
-        var blueprint = new WorkflowBlueprint(2, "Largest graph", nodes, edges, List.of());
+        var blueprint = new WorkflowBlueprint(3, "Largest graph", nodes, edges);
         var request = ScanRequest.forBlueprint(UUID.randomUUID(), "line-1", blueprint);
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
@@ -244,33 +278,30 @@ public final class BlueprintScanGameTests {
     public static void blueprintConfirmRechecksDevicePermissionsAndEveryMediaPort(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var old = fixture.bindRunningPair();
-            var from = fixture.put(fixture.anchor.north(2), Blocks.DROPPER);
-            var to = fixture.put(fixture.anchor.north(4), Blocks.DISPENSER);
-            ENERGY.put(from, new EnergyStorage(8000, 0, 8000, 4000));
-            ENERGY.put(to, new EnergyStorage(8000, 8000, 0));
-            fixture.startMedia(MediaKind.ENERGY, from, to);
-            var oldMedia = fixture.line.media.snapshot(0);
             var source = fixture.put(fixture.anchor.south(2), Blocks.HOPPER);
             var target = fixture.put(fixture.anchor.south(4), Blocks.TRAPPED_CHEST);
-            FLUID.put(source, new FluidTank(1000));
-            FLUID.put(target, new FluidTank(1000));
-            var blueprint = new WorkflowBlueprint(2, "Replacement", List.of(node(0, Blocks.HOPPER)), List.of(),
-                    List.of(new MediaSpec(MediaKind.FLUID, new MediaPort(0, null, Direction.NORTH),
-                            media(16, Blocks.TRAPPED_CHEST), 1000, null)));
+            for (var pos : List.of(source, target)) {
+                fluid(pos, NORTH, new FluidTank(1000));
+                fluid(pos, WEST, new FluidTank(1000));
+            }
+            var blueprint = new WorkflowBlueprint(3, "Replacement",
+                    List.of(node(0, Blocks.HOPPER, port(0, FLUID, NORTH), port(0, FLUID, WEST)),
+                            node(1, Blocks.TRAPPED_CHEST, port(1, FLUID, NORTH), port(1, FLUID, WEST))),
+                    List.of(edge(0, 0, 1, FLUID, NORTH, NORTH), edge(1, 0, 1, FLUID, WEST, WEST)));
 
             var preview = fixture.scan(blueprint);
-            helper.assertValueEqual(preview.status(), Status.READY, "both ports are initially available");
+            helper.assertValueEqual(preview.status(), Status.READY, "both typed faces are initially available");
             fixture.owner.denied = source;
             helper.assertValueEqual(fixture.confirm(preview), Status.DEVICE_CHANGED, "protection changed on a graph node");
             var other = fixture.otherConnection();
             var second = fixture.scan(other, blueprint);
-            helper.assertValueEqual(second.status(), Status.READY, "both ports are visible in the other connection");
-            FLUID.remove(target);
+            helper.assertValueEqual(second.status(), Status.READY, "all ports are visible in the other connection");
+            FLUID_PORTS.get(target).remove(WEST);
             fixture.level.invalidateCapabilities(target);
             helper.assertValueEqual(BlueprintScanService.confirm(other, new ConfirmRequest(UUID.randomUUID(), fixture.line.id,
-                    second.token())).status(), Status.DEVICE_CHANGED, "same fluid block lost its chosen sided handler");
-            helper.assertTrue(fixture.line.dag == old && fixture.line.running, "neither failure updated graph or run intent");
-            helper.assertValueEqual(fixture.line.media.snapshot(0), oldMedia, "old FE remains configured and running");
+                    second.token())).status(), Status.DEVICE_CHANGED, "one lost fluid face is enough even though another still exists");
+            helper.assertTrue(fixture.line.dag == old && fixture.line.running && fixture.line.desiredRunning,
+                    "neither failure updated graph or run intent");
             helper.succeed();
         }
     }
@@ -302,8 +333,6 @@ public final class BlueprintScanGameTests {
     public static void blueprintConfirmDoesNotOverwriteAStartedLineWithNewlyHeldItems(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var old = fixture.bindRunningPair();
-            fixture.startEnergyPair();
-            var oldMedia = fixture.line.media.snapshot(0);
             var preview = fixture.scan(itemBlueprint(node(0, Blocks.BARREL)));
             helper.assertValueEqual(preview.status(), Status.READY, "clear transfer buffers permit a preview");
             old.edge(0).pending = new ItemStack(Items.IRON_INGOT, 5);
@@ -311,22 +340,22 @@ public final class BlueprintScanGameTests {
                     "confirmation rechecks items that became held after scanning");
             helper.assertTrue(fixture.line.dag == old && fixture.line.running && fixture.line.desiredRunning,
                     "old topology and run intent retained");
-            helper.assertValueEqual(fixture.line.media.snapshot(0), oldMedia, "refused graph replacement left media unchanged");
             helper.assertValueEqual(old.edge(0).pending.getCount(), 5, "held items retained for recovery");
             helper.succeed();
         }
     }
 
     @GameTest(template = "line_test")
-    public static void blueprintConfirmRejectsInPlaceMediaEditsAfterPreview(GameTestHelper helper) {
+    public static void blueprintConfirmRejectsGraphEditsAfterPreview(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var old = fixture.bindRunningPair();
             var preview = fixture.scan(itemBlueprint(node(0, Blocks.BARREL)));
             helper.assertValueEqual(preview.status(), Status.READY, "preview tracks the original line");
-            fixture.startEnergyPair();
-            helper.assertValueEqual(fixture.confirm(preview), Status.STALE_PREVIEW, "media added after scan will not be overwritten");
-            helper.assertTrue(fixture.line.dag == old && fixture.line.running && fixture.line.media.hasRunning(),
-                    "the other edit and all existing run states survive");
+            var change = new Edge(0, 0, 1, List.of("minecraft:iron_ore"), false, DagGraph.NO_RELAY, ITEM, 2, 2);
+            var edited = new DagLineState(new DagGraph(old.graph.nodes(), List.of(change), old.graph.ports()), old.devices);
+            LiveLineService.replaceGraph(fixture.data, fixture.line, edited);
+            helper.assertValueEqual(fixture.confirm(preview), Status.STALE_PREVIEW, "the graph edit after scan is not overwritten");
+            helper.assertTrue(fixture.line.dag == edited, "the new edge configuration survives");
             helper.succeed();
         }
     }
@@ -335,16 +364,13 @@ public final class BlueprintScanGameTests {
     public static void blueprintConfirmInstallsAnEmptyDagAndClearsOmittedBindings(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             fixture.bindRunningPair();
-            fixture.startEnergyPair();
 
             var preview = fixture.scan(itemBlueprint());
             helper.assertValueEqual(preview.status(), Status.READY, "an empty DAG can be previewed");
             helper.assertTrue(preview.slots().isEmpty(), "an empty DAG needs no device placements");
             helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "explicit confirmation installs the empty graph");
-            helper.assertTrue(fixture.line.dag.graph.nodes().isEmpty() && fixture.line.dag.devices.isEmpty() && !fixture.line.running,
-                    "the line has an empty graph and is paused");
-            helper.assertFalse(fixture.line.media.snapshot(0).energy().configured() || fixture.line.media.hasResumeIntent(),
-                    "the omitted media port bindings and their run intents are cleared");
+            helper.assertTrue(fixture.line.dag.graph.nodes().isEmpty() && fixture.line.dag.devices.isEmpty()
+                    && !fixture.line.running && !fixture.line.desiredRunning, "the line has an empty graph and no run intent");
             helper.succeed();
         }
     }
@@ -362,7 +388,8 @@ public final class BlueprintScanGameTests {
             }));
             var devices = Map.of(0, new DagLineState.Device(source, id(Blocks.BEACON), Direction.SOUTH, Direction.NORTH),
                     1, new DagLineState.Device(target, id(Blocks.ENCHANTING_TABLE), Direction.EAST, Direction.UP));
-            var graph = new DagGraph(List.of(0, 1), List.of(new Edge(0, 0, 1, List.of(), true, DagGraph.NO_RELAY)));
+            var graph = new DagGraph(List.of(0, 1), List.of(edge(0, 0, 1, ITEM, NORTH, EAST)),
+                    List.of(port(0, ITEM, NORTH), port(1, ITEM, EAST)));
             LiveLineService.replaceGraph(fixture.data, fixture.line, new DagLineState(graph, devices));
             fixture.line.autoResume = true;
             var scope = ControllerAccess.graph(fixture.owner, fixture.anchor);
@@ -372,14 +399,17 @@ public final class BlueprintScanGameTests {
             var exported = WorkflowBlueprint.fromSnapshot("One-way", LiveLineService.snapshot(fixture.owner, fixture.owned));
             var preview = fixture.scan(exported);
             helper.assertValueEqual(preview.status(), Status.READY, "unused sides without capabilities do not block matching");
-            helper.assertValueEqual(preview.slots().getFirst().placement().faces(), Map.of(Port.ITEM_OUTPUT, Direction.NORTH),
+            helper.assertValueEqual(preview.slots().getFirst().placement().ports(), List.of(new Need(ITEM, NORTH, false, true)),
                     "the source matches just its output");
-            helper.assertValueEqual(preview.slots().getLast().placement().faces(), Map.of(Port.ITEM_INPUT, Direction.EAST),
+            helper.assertValueEqual(preview.slots().getLast().placement().ports(), List.of(new Need(ITEM, EAST, true, false)),
                     "the target matches just its input");
             helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "confirm accepts the same physical devices");
             var installed = fixture.line.dag;
-            helper.assertValueEqual(installed.devices, devices, "world bindings and both unused configured faces survive");
-            helper.assertValueEqual(installed.graph, graph, "the exported edge survives");
+            helper.assertValueEqual(installed.devices.get(0).pos(), source, "source binding survives");
+            helper.assertValueEqual(installed.devices.get(1).pos(), target, "target binding survives");
+            helper.assertValueEqual(installed.graph.ports(), graph.ports(), "the exported ports survive");
+            helper.assertValueEqual(installed.graph.edges(), List.of(new Edge(0, 0, 1, List.of(), false, DagGraph.NO_RELAY,
+                    ITEM, NORTH.ordinal(), EAST.ordinal())), "the exported route survives with a disabled edge");
             helper.assertTrue(fixture.line.autoResume && !fixture.line.running && !fixture.line.desiredRunning,
                     "confirm pauses and clears item intent without clearing automatic resume settings");
 
@@ -397,19 +427,18 @@ public final class BlueprintScanGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void importedFurnaceUsesOnlyTheFaceRequiredByItsEdge(GameTestHelper helper) {
+    public static void importedFurnaceDoesNotSubstituteACompatibleFaceForAnExplicitFace(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             fixture.put(fixture.anchor.north(2), Blocks.FURNACE);
             fixture.put(fixture.anchor.south(2), Blocks.BLAST_FURNACE);
-            var blueprint = new WorkflowBlueprint(2, "One-way furnaces",
-                    List.of(new NodeSpec(0, id(Blocks.FURNACE), Direction.WEST, Direction.DOWN),
-                            new NodeSpec(1, id(Blocks.BLAST_FURNACE), Direction.UP, Direction.EAST)),
-                    List.of(new Edge(0, 0, 1, List.of(), true, DagGraph.NO_RELAY)), List.of());
+            var blueprint = new WorkflowBlueprint(3, "Wrong furnace side",
+                    List.of(node(0, Blocks.FURNACE, port(0, ITEM, WEST)),
+                            node(1, Blocks.BLAST_FURNACE, port(1, ITEM, UP))),
+                    List.of(edge(0, 0, 1, ITEM, WEST, UP)));
             var preview = fixture.scan(blueprint);
-            helper.assertValueEqual(preview.status(), Status.READY, "active furnace sides are compatible");
-            helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "confirmed bindings installed");
-            var state = LiveLineService.snapshot(fixture.owner, fixture.owned);
-            helper.assertTrue(!state.running() && state.runnable(), "unused sides must not block actual furnace ports");
+            helper.assertValueEqual(preview.status(), Status.INCOMPLETE, "a fuel slot cannot substitute for a result slot");
+            helper.assertValueEqual(preview.slots().getFirst().missing(), MissingReason.NO_COMPATIBLE_DEVICE,
+                    "the declared west result face is not available");
             helper.succeed();
         }
     }
@@ -419,15 +448,16 @@ public final class BlueprintScanGameTests {
         try (var fixture = new Fixture(helper)) {
             var source = fixture.put(fixture.anchor.north(2), Blocks.FURNACE);
             var target = fixture.put(fixture.anchor.south(2), Blocks.BLAST_FURNACE);
-            var blueprint = new WorkflowBlueprint(2, "Furnace ports",
-                    List.of(node(0, Blocks.FURNACE), node(1, Blocks.BLAST_FURNACE)),
-                    List.of(new Edge(0, 0, 1, List.of(), true, DagGraph.NO_RELAY)), List.of());
+            var blueprint = new WorkflowBlueprint(3, "Furnace ports",
+                    List.of(node(0, Blocks.FURNACE, port(0, ITEM, DOWN)),
+                            node(1, Blocks.BLAST_FURNACE, port(1, ITEM, UP))),
+                    List.of(edge(0, 0, 1, ITEM, DOWN, UP)));
 
             var preview = fixture.scan(blueprint);
             helper.assertValueEqual(preview.status(), Status.READY, "both used furnace ports can be found by default");
-            helper.assertValueEqual(preview.slots().getFirst().placement().faces(), Map.of(Port.ITEM_OUTPUT, Direction.DOWN),
+            helper.assertValueEqual(preview.slots().getFirst().placement().ports(), List.of(new Need(ITEM, DOWN, false, true)),
                     "the source matches only its isolated result slot");
-            helper.assertValueEqual(preview.slots().getLast().placement().faces(), Map.of(Port.ITEM_INPUT, Direction.UP),
+            helper.assertValueEqual(preview.slots().getLast().placement().ports(), List.of(new Need(ITEM, UP, true, false)),
                     "the target matches only its isolated recipe input slot");
             helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "confirm rechecks the used furnace faces");
             helper.assertValueEqual(fixture.line.dag.devices, Map.of(
@@ -435,76 +465,81 @@ public final class BlueprintScanGameTests {
                     1, new DagLineState.Device(target, id(Blocks.BLAST_FURNACE), Direction.UP, Direction.DOWN)),
                     "unspecified unused sides keep canonical furnace defaults");
             var state = LiveLineService.snapshot(fixture.owner, fixture.owned);
-            helper.assertTrue(!state.running() && state.runnable(), "both isolated furnace ports are usable after paused import");
+            helper.assertFalse(state.running() || state.runnable(), "confirmed furnace edges stay disabled");
             helper.succeed();
         }
     }
 
     @GameTest(template = "line_test")
-    public static void blueprintConfirmInstallsBranchedRelayGraphAndAllChannelsStayPausedAfterReload(GameTestHelper helper) {
+    public static void blueprintConfirmsAllPortsOnOneBlockAndKeepsEveryTypePausedAfterReload(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var old = fixture.bindRunningPair();
-            var input = fixture.put(fixture.anchor.west(2), Blocks.HOPPER);
-            var furnace = fixture.put(fixture.anchor.east(2), Blocks.FURNACE);
-            var output = fixture.put(fixture.anchor.east(4), Blocks.BARREL);
-            var relay = fixture.put(fixture.anchor.above(2), StockRelay.BLOCK.get());
-            var fromFe = fixture.put(fixture.anchor.north(2), Blocks.DROPPER);
-            var toFe = fixture.put(fixture.anchor.north(4), Blocks.DISPENSER);
-            var toFluid = fixture.put(fixture.anchor.south(4), Blocks.TRAPPED_CHEST);
-            ENERGY.put(fromFe, new EnergyStorage(10_000, 0, 10_000, 8000));
-            ENERGY.put(toFe, new EnergyStorage(10_000, 10_000, 0));
-            var filled = new FluidTank(4000);
-            filled.setFluid(new FluidStack(WATER, 4000));
-            FLUID.put(input, filled);
-            FLUID.put(toFluid, new FluidTank(4000));
-            var oldFe = fixture.put(fixture.anchor.above(7), Blocks.DROPPER);
-            var oldFluid = fixture.put(fixture.anchor.above(6), Blocks.HOPPER);
-            ENERGY.put(oldFe, new EnergyStorage(10_000, 0, 10_000, 8000));
-            FLUID.put(oldFluid, filled);
-            fixture.startMedia(MediaKind.ENERGY, oldFe, toFe);
-            fixture.startMedia(MediaKind.FLUID, oldFluid, toFluid);
             fixture.line.autoResume = true;
-            var edges = List.of(new Edge(1, 0, 2, List.of("minecraft:iron_ore"), false, 5),
-                    new Edge(3, 0, 3, List.of(), true, DagGraph.NO_RELAY),
-                    new Edge(5, 2, 3, List.of(), true, DagGraph.NO_RELAY));
-            var blueprint = new WorkflowBlueprint(2, "Branch",
-                    List.of(node(0, Blocks.HOPPER), new NodeSpec(2, id(Blocks.FURNACE), Direction.UP, Direction.DOWN),
-                            node(3, Blocks.BARREL), node(5, StockRelay.BLOCK.get())), edges,
-                    List.of(new MediaSpec(MediaKind.ENERGY, media(16, Blocks.DROPPER), media(17, Blocks.DISPENSER), 1976, null),
-                            new MediaSpec(MediaKind.FLUID, new MediaPort(0, null, Direction.NORTH),
-                                    media(18, Blocks.TRAPPED_CHEST), 385, new FluidFilter("minecraft:water"))));
+            var machine = fixture.put(fixture.anchor.west(4), Blocks.BEACON);
+            var decoy = fixture.put(fixture.anchor.west(2), Blocks.BEACON);
+            var itemTarget = fixture.put(fixture.anchor.east(4), Blocks.BARREL);
+            var fluidTarget = fixture.put(fixture.anchor.south(4), Blocks.TRAPPED_CHEST);
+            var energyTarget = fixture.put(fixture.anchor.north(4), Blocks.DISPENSER);
+            var relay = fixture.put(fixture.anchor.above(2), StockRelay.BLOCK.get());
+            var itemSource = new ItemStackHandler(1);
+            itemSource.setStackInSlot(0, new ItemStack(Items.IRON_ORE, 16));
+            ITEMS.put(machine, new ItemPort(NORTH, itemSource));
+            ITEMS.put(decoy, new ItemPort(NORTH, new ItemStackHandler(1)));
+            var fluidWest = fluid(machine, WEST, new FluidTank(4000));
+            var fluidUp = fluid(machine, UP, new FluidTank(4000));
+            fluidWest.setFluid(new FluidStack(WATER, 4000));
+            fluidUp.setFluid(new FluidStack(WATER, 1500));
+            fluid(decoy, WEST, new FluidTank(4000));
+            var westTarget = fluid(fluidTarget, WEST, new FluidTank(4000));
+            var northTarget = fluid(fluidTarget, NORTH, new FluidTank(4000));
+            ENERGY_PORTS.put(machine, new EnergyPort(EAST, new EnergyStorage(10_000, 0, 10_000, 8000)));
+            ENERGY_PORTS.put(decoy, new EnergyPort(EAST, new EnergyStorage(10_000, 0, 10_000, 8000)));
+            var receiver = new EnergyStorage(10_000, 10_000, 0);
+            ENERGY_PORTS.put(energyTarget, new EnergyPort(NORTH, receiver));
+            var blueprint = new WorkflowBlueprint(3, "Branched machine", List.of(
+                    node(0, Blocks.BEACON, port(0, ITEM, NORTH), port(0, FLUID, WEST),
+                            port(0, FLUID, UP), port(0, ENERGY, EAST)),
+                    node(1, Blocks.BARREL, port(1, ITEM, SOUTH)),
+                    node(2, Blocks.TRAPPED_CHEST, port(2, FLUID, WEST), port(2, FLUID, NORTH)),
+                    node(3, Blocks.DISPENSER, port(3, ENERGY, NORTH)),
+                    new NodeSpec(5, WorkflowBlueprint.RELAY_BLOCK, List.of())),
+                    List.of(new Edge(1, 0, 1, List.of("minecraft:iron_ore"), true, 5, ITEM, 2, 3),
+                            new Edge(3, 0, 2, List.of("minecraft:water"), true, DagGraph.NO_RELAY, FLUID, 4, 4),
+                            edge(4, 0, 2, FLUID, UP, NORTH), edge(5, 0, 3, ENERGY, EAST, NORTH)));
 
+            var savedBeforePreview = fixture.data.save(new CompoundTag(), fixture.level.registryAccess());
             var preview = fixture.scan(blueprint);
-            helper.assertValueEqual(preview.status(), Status.READY, "branch with independent item, relay, FE and fluid faces can bind");
-            helper.assertValueEqual(preview.slots().size(), 7, "item node and fluid source share one physical device");
-            helper.assertTrue(fixture.line.running && fixture.line.media.hasRunning() && fixture.line.dag == old,
-                    "read-only preview did not alter active transport");
+            helper.assertValueEqual(preview.status(), Status.READY, "all typed faces can bind");
+            helper.assertValueEqual(preview.slots().size(), 5, "one proposed position per graph node");
+            helper.assertValueEqual(preview.slots().getFirst().placement().pos(), machine,
+                    "the nearer identical block cannot supply the second fluid face");
+            helper.assertValueEqual(preview.slots().getFirst().placement().ports(), List.of(
+                    new Need(ITEM, NORTH, false, true), new Need(FLUID, WEST, false, true),
+                    new Need(FLUID, UP, false, true), new Need(ENERGY, EAST, false, true)), "all four faces are previewed");
+            helper.assertTrue(fixture.line.running && fixture.line.desiredRunning && fixture.line.dag == old,
+                    "read-only preview did not alter the active graph or its run intent");
+            helper.assertValueEqual(fixture.data.save(new CompoundTag(), fixture.level.registryAccess()),
+                    savedBeforePreview, "preview changes no persistent data");
             helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "explicit confirm binds the plan");
-            helper.assertValueEqual(fixture.line.dag.graph, blueprint.graph(), "edge IDs, filters, enabled flags and relay survive import");
-            helper.assertValueEqual(fixture.line.dag.devices.get(0).pos(), input, "new physical input is installed");
-            helper.assertValueEqual(fixture.line.dag.devices.get(2).pos(), furnace, "furnace faces coexist with other devices");
-            helper.assertValueEqual(fixture.line.dag.devices.get(3).pos(), output, "new item output is installed");
-            helper.assertValueEqual(fixture.line.dag.devices.get(5).pos(), relay, "relay is installed as an edge gate");
-            var media = fixture.line.media.snapshot(0);
-            helper.assertValueEqual(pos(media.energy().source().endpoint()), fromFe, "new FE source is installed");
-            helper.assertValueEqual(pos(media.fluid().source().endpoint()), input, "new fluid source shares the hopper");
-            helper.assertValueEqual(media.energy().budget(), 1976, "FE budget is imported");
-            helper.assertValueEqual(media.fluid().budget(), 385, "fluid budget is imported");
-            helper.assertValueEqual(media.fluid().filter(), new FluidFilter("minecraft:water"), "fluid filter is imported");
-            helper.assertTrue(fixture.line.autoResume && !fixture.line.running && !fixture.line.desiredRunning
-                    && !fixture.line.media.hasRunning() && !fixture.line.media.hasResumeIntent(),
-                    "all run states and intents are cleared while keeping the opt-in setting");
+            var graph = fixture.line.dag.graph;
+            helper.assertValueEqual(graph.ports(), blueprint.graph().ports(), "all declared ports are installed");
+            helper.assertValueEqual(graph.edges(), List.of(
+                    new Edge(1, 0, 1, List.of("minecraft:iron_ore"), false, 5, ITEM, 2, 3),
+                    new Edge(3, 0, 2, List.of("minecraft:water"), false, DagGraph.NO_RELAY, FLUID, 4, 4),
+                    new Edge(4, 0, 2, List.of(), false, DagGraph.NO_RELAY, FLUID, 1, 2),
+                    new Edge(5, 0, 3, List.of(), false, DagGraph.NO_RELAY, ENERGY, 5, 2)),
+                    "stable IDs, media, faces, filters and relay survive, but every edge is disabled");
+            helper.assertValueEqual(fixture.line.dag.devices.get(0).pos(), machine, "all source ports share the new binding");
+            helper.assertValueEqual(fixture.line.dag.devices.get(5).pos(), relay, "the relay is a regular distinct binding");
+            helper.assertTrue(fixture.line.autoResume && !fixture.line.running && !fixture.line.desiredRunning,
+                    "confirmation clears run intent without clearing the opt-in setting");
             var exported = WorkflowBlueprint.fromSnapshot("Round trip", LiveLineService.snapshot(fixture.owner, fixture.owned));
-            var decoded = WorkflowBlueprint.decode(exported.toCompactJson());
-            helper.assertTrue(decoded.isSuccess(), "the actual line can be exported back to portable v2 JSON");
-            helper.assertValueEqual(decoded.blueprint().graph(), blueprint.graph(), "re-export keeps original routing semantics");
-            var exportedEnergy = decoded.blueprint().media().getFirst();
-            var exportedFluid = decoded.blueprint().media().getLast();
-            helper.assertValueEqual(exportedEnergy.source().block(), id(Blocks.DROPPER), "re-export keeps the FE device hint");
-            helper.assertValueEqual(exportedEnergy.target().side(), Direction.NORTH, "re-export keeps the FE face");
-            helper.assertValueEqual(exportedFluid.source().device(), 0, "re-export keeps the shared fluid and item device");
-            helper.assertValueEqual(exportedFluid.filter(), new FluidFilter("minecraft:water"), "re-export keeps the fluid rule");
-            ((Container) fixture.level.getBlockEntity(input)).setItem(0, new ItemStack(Items.IRON_INGOT, 16));
+            var json = exported.toCompactJson();
+            helper.assertFalse(json.contains(fixture.owner.getUUID().toString()) || json.contains("\"pos\""),
+                    "export omits the owner and coordinates");
+            var decoded = WorkflowBlueprint.decode(json);
+            helper.assertTrue(decoded.isSuccess(), "the actual line exports portable v3 JSON");
+            helper.assertValueEqual(decoded.blueprint().graph(), graph, "re-export keeps the paused routes and ports");
 
             var registries = fixture.level.registryAccess();
             var reloaded = LiveLineData.load(fixture.data.save(new CompoundTag(), registries), registries);
@@ -514,11 +549,13 @@ public final class BlueprintScanGameTests {
                 FactoryScheduler.runInterval(fixture.level.getServer(), List.of());
                 FactoryScheduler.runInterval(fixture.level.getServer(), List.of(fixture.owner));
                 var line = reloaded.find(fixture.owner.getUUID());
-                helper.assertValueEqual(line.dag.graph, blueprint.graph(), "graph survived reload");
-                helper.assertFalse(line.running || line.media.hasRunning(), "no offline or online auto-resume after reload");
-                helper.assertValueEqual(((Container) fixture.level.getBlockEntity(input)).getItem(0).getCount(), 16, "no items transferred");
-                helper.assertValueEqual(ENERGY.get(toFe).getEnergyStored(), 0, "no FE transferred");
-                helper.assertValueEqual(FLUID.get(toFluid).getFluidAmount(), 0, "no fluid transferred");
+                helper.assertValueEqual(line.dag.graph, graph, "paused graph survived reload");
+                helper.assertFalse(line.running || line.desiredRunning, "no offline or online auto-resume after reload");
+                helper.assertTrue(((Container) fixture.level.getBlockEntity(itemTarget)).isEmpty(), "no items were delivered");
+                helper.assertValueEqual(itemSource.getStackInSlot(0).getCount(), 16, "no items were extracted");
+                helper.assertValueEqual(receiver.getEnergyStored(), 0, "no FE was delivered");
+                helper.assertValueEqual(westTarget.getFluidAmount(), 0, "no fluid was delivered to the first face");
+                helper.assertValueEqual(northTarget.getFluidAmount(), 0, "no fluid was delivered to the second face");
             } finally {
                 storage.set(LiveLineData.FILE_ID, fixture.data);
             }
@@ -527,22 +564,32 @@ public final class BlueprintScanGameTests {
     }
 
     private static WorkflowBlueprint itemBlueprint(NodeSpec... nodes) {
-        return new WorkflowBlueprint(2, "Items", List.of(nodes), List.of(), List.of());
+        return new WorkflowBlueprint(3, "Items", List.of(nodes), List.of());
     }
 
     private static ResourceLocation id(Block block) { return BuiltInRegistries.BLOCK.getKey(block); }
 
-    private static NodeSpec node(int id, Block block) { return new NodeSpec(id, id(block), null, null); }
+    private static NodeSpec node(int id, Block block) { return node(id, block, port(id, ITEM, NORTH)); }
 
-    private static MediaPort media(int id, Block block) { return new MediaPort(id, id(block), Direction.NORTH); }
+    private static NodeSpec node(int id, Block block, DagGraph.Port... ports) {
+        return new NodeSpec(id, id(block), List.of(ports));
+    }
 
-    private static BlockPos pos(dev.autoui.logistics.media.MediaLinkSpec.Endpoint endpoint) {
-        return new BlockPos(endpoint.x(), endpoint.y(), endpoint.z());
+    private static DagGraph.Port port(int node, MediaType type, Direction side) {
+        return new DagGraph.Port(node, type, side.ordinal());
+    }
+
+    private static Edge edge(int id, int from, int to, MediaType type, Direction fromFace, Direction toFace) {
+        return new Edge(id, from, to, List.of(), true, DagGraph.NO_RELAY, type, fromFace.ordinal(), toFace.ordinal());
+    }
+
+    private static FluidTank fluid(BlockPos pos, Direction side, FluidTank tank) {
+        FLUID_PORTS.computeIfAbsent(pos, ignored -> new HashMap<>()).put(side, tank);
+        return tank;
     }
 
     private static final class Owner extends ServerPlayer {
         private BlockPos denied;
-        private BlockHitResult aimed;
 
         Owner(ServerLevel level) { this(level, new GameProfile(UUID.randomUUID(), "blueprint-fixture")); }
 
@@ -552,7 +599,6 @@ public final class BlueprintScanGameTests {
 
         @Override protected int getPermissionLevel() { return 0; }
         @Override public void displayClientMessage(Component message, boolean overlay) {}
-        @Override public HitResult pick(double distance, float partialTick, boolean fluids) { return aimed; }
         @Override public boolean mayInteract(Level level, BlockPos pos) {
             return !pos.equals(denied) && super.mayInteract(level, pos);
         }
@@ -596,7 +642,8 @@ public final class BlueprintScanGameTests {
         DagLineState bindRunningPair() {
             var source = put(anchor.above(10), Blocks.CHEST);
             var target = put(anchor.above(12), Blocks.BARREL);
-            var graph = new DagLineState(new DagGraph(List.of(0, 1), List.of(new Edge(0, 0, 1, List.of(), true, -1))),
+            var graph = new DagLineState(new DagGraph(List.of(0, 1), List.of(edge(0, 0, 1, ITEM, NORTH, NORTH)),
+                    List.of(port(0, ITEM, NORTH), port(1, ITEM, NORTH))),
                     Map.of(0, device(source, Blocks.CHEST), 1, device(target, Blocks.BARREL)));
             LiveLineService.replaceGraph(data, line, graph);
             line.running = line.desiredRunning = true;
@@ -619,32 +666,11 @@ public final class BlueprintScanGameTests {
             return BlueprintScanService.confirm(owner, new ConfirmRequest(UUID.randomUUID(), line.id, preview.token())).status();
         }
 
-        void startEnergyPair() {
-            var from = put(anchor.north(2), Blocks.DROPPER);
-            var to = put(anchor.north(4), Blocks.DISPENSER);
-            ENERGY.put(from, new EnergyStorage(8000, 0, 8000, 4000));
-            ENERGY.put(to, new EnergyStorage(8000, 8000, 0));
-            startMedia(MediaKind.ENERGY, from, to);
-        }
-
-        void startMedia(MediaKind kind, BlockPos from, BlockPos to) {
-            owner.aimed = new BlockHitResult(Vec3.atCenterOf(from), Direction.NORTH, from, false);
-            media(kind, MediaAction.BIND_SOURCE);
-            owner.aimed = new BlockHitResult(Vec3.atCenterOf(to), Direction.NORTH, to, false);
-            media(kind, MediaAction.BIND_TARGET);
-            media(kind, MediaAction.START);
-        }
-
-        private void media(MediaKind kind, MediaAction action) {
-            helper.assertValueEqual(MediaLinkService.apply(owner, new MediaRequest(kind, action, line.id)),
-                    MediaLinkService.Edit.UPDATED, "old media " + action);
-        }
-
         @Override public void close() {
             for (var pos : placed.reversed()) {
                 ITEMS.remove(pos);
-                ENERGY.remove(pos);
-                FLUID.remove(pos);
+                ENERGY_PORTS.remove(pos);
+                FLUID_PORTS.remove(pos);
                 level.removeBlock(pos, false);
             }
         }

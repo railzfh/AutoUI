@@ -4,12 +4,9 @@ import com.mojang.authlib.GameProfile;
 import dev.autoui.AutoUi;
 import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
-import dev.autoui.logistics.LiveLineNetwork.MediaAction;
-import dev.autoui.logistics.LiveLineNetwork.MediaRequest;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
+import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.media.MediaCapabilityAdapter;
-import dev.autoui.logistics.media.MediaKind;
-import dev.autoui.logistics.media.MediaLinkService;
 import dev.autoui.logistics.model.Availability;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
@@ -52,8 +49,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-import static dev.autoui.logistics.media.MediaKind.ENERGY;
-import static dev.autoui.logistics.media.MediaKind.FLUID;
+import static dev.autoui.logistics.dag.MediaType.ENERGY;
+import static dev.autoui.logistics.dag.MediaType.FLUID;
+import static dev.autoui.logistics.dag.MediaType.ITEM;
 import static net.minecraft.world.level.material.Fluids.WATER;
 
 @EventBusSubscriber(modid = AutoUi.ID)
@@ -179,9 +177,8 @@ public final class FactoryControllerGameTests {
 
             fixture.level.removeBlock(fixture.anchor, false);
             helper.assertTrue(fixture.owned.controllerPos == null, "anchor pointer cleared synchronously");
-            helper.assertFalse(first.running || first.media.hasRunning() || second.running || second.media.hasRunning(),
-                    "item and media stopped on every line, including the nonselected one");
-            helper.assertFalse(first.desiredRunning || first.media.hasResumeIntent(), "removal cancels recorded intent");
+            helper.assertFalse(first.running || second.running, "every graph stopped, including the nonselected one");
+            helper.assertFalse(first.desiredRunning, "removal cancels recorded intent");
             helper.assertValueEqual(first.dag.graph, graph, "controller removal does not rewrite topology");
             place(fixture.level, fixture.anchor, controller(helper), fixture.owner);
             click(fixture.owner, fixture.anchor);
@@ -192,20 +189,19 @@ public final class FactoryControllerGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void onlyOptedInRunningPartsSurviveLeavingAndReload(GameTestHelper helper) {
+    public static void onlyOptedInGraphAndEnabledEdgesSurviveLeavingAndReload(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var running = fixture.configure();
             fixture.enableResume(running);
+            helper.assertValueEqual(edit(fixture.owner, running, DagNetwork.Op.TOGGLE_EDGE, 2, -1).diagnostic(),
+                    "ok", "disable only the fluid edge before starting");
             fixture.start(running);
-            fixture.media(running, FLUID, MediaAction.STOP);
 
             fixture.owned.create();
             var paused = fixture.configure();
             fixture.enableResume(paused);
             fixture.start(paused);
             LiveLineService.stop(fixture.data, paused);
-            fixture.media(paused, ENERGY, MediaAction.STOP);
-            fixture.media(paused, FLUID, MediaAction.STOP);
 
             fixture.owned.create();
             var ordinary = fixture.configure();
@@ -216,8 +212,8 @@ public final class FactoryControllerGameTests {
             var server = fixture.level.getServer();
             var traveler = new Owner(server.getLevel(Level.NETHER), fixture.owner.getGameProfile());
             NeoForge.EVENT_BUS.post(new PlayerEvent.PlayerChangedDimensionEvent(traveler, fixture.level.dimension(), Level.NETHER));
-            helper.assertTrue(running.running && running.media.hasRunning(), "opted-in parts keep running in the original dimension");
-            helper.assertFalse(ordinary.running || ordinary.media.hasRunning(), "unopted parts stop on dimension change");
+            helper.assertTrue(running.running, "opted-in graph keeps running in the original dimension");
+            helper.assertFalse(ordinary.running, "unopted graph stops on dimension change");
             FactoryScheduler.runInterval(server, List.of(traveler));
             fixture.assertStock(24, 4096);
 
@@ -240,10 +236,10 @@ public final class FactoryControllerGameTests {
                 FactoryScheduler.runInterval(server, List.of());
                 fixture.assertStock(16, 8192);
                 helper.assertTrue(restored.byId(running.id).autoResume && restored.byId(running.id).running, "valid offline line resumes");
-                helper.assertFalse(restored.byId(paused.id).running || restored.byId(paused.id).media.hasRunning(),
+                helper.assertFalse(restored.byId(paused.id).running || restored.byId(paused.id).desiredRunning,
                         "manual pause survives reload even with auto-resume on");
-                helper.assertFalse(restored.byId(ordinary.id).autoResume || restored.byId(ordinary.id).running
-                        || restored.byId(ordinary.id).media.hasRunning(), "non-opt-in line reloads paused");
+                helper.assertFalse(restored.byId(ordinary.id).autoResume || restored.byId(ordinary.id).running,
+                        "non-opt-in line reloads paused");
                 helper.assertValueEqual(fixture.to.fluid().getFluidAmount(), 0, "manually paused fluid stays paused independently");
             } finally {
                 storage.set(LiveLineData.FILE_ID, fixture.data);
@@ -270,8 +266,8 @@ public final class FactoryControllerGameTests {
             FactoryScheduler.runInterval(server, List.of());
             fixture.assertStock(32, 0);
             helper.assertValueEqual(line.dag.transit.get(0).state, "denied", "no offline key bypass for items");
-            helper.assertValueEqual(line.media.snapshot(0).energy().target().availability(), Availability.INACCESSIBLE,
-                    "no offline key bypass for media");
+            helper.assertValueEqual(line.dag.transit.get(1).state, "denied", "no offline key bypass for energy");
+            helper.assertValueEqual(line.dag.transit.get(2).state, "denied", "no offline key bypass for fluid");
             target.loadWithComponents(unlocked, registries);
             target.setLootTable(BuiltInLootTables.SIMPLE_DUNGEON, 1);
             FactoryScheduler.runInterval(server, List.of());
@@ -294,7 +290,7 @@ public final class FactoryControllerGameTests {
 
             fixture.level.removeBlockEntity(fixture.anchor);
             fixture.level.removeBlock(fixture.anchor, false);
-            helper.assertTrue(fixture.owned.controllerPos == null && !line.desiredRunning && !line.media.hasResumeIntent(),
+            helper.assertTrue(fixture.owned.controllerPos == null && !line.desiredRunning,
                     "removal must cancel the position's saved intent even if the block entity is already gone");
             FactoryScheduler.runInterval(server, List.of());
             fixture.assertStock(32, 0);
@@ -303,7 +299,7 @@ public final class FactoryControllerGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void controllerFieldsAndCommandsRoundTripWithV18(GameTestHelper helper) {
+    public static void controllerFieldsAndCommandsRoundTripWithV19(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var line = fixture.configure();
             helper.assertValueEqual(LiveLineService.toggleAutoResume(fixture.owner, fixture.data, "line-99"),
@@ -358,12 +354,26 @@ public final class FactoryControllerGameTests {
     }
 
     static String add(Owner owner, LiveLineData.Line line, BlockPos pos, Direction side) {
+        return add(owner, line, pos, side, ITEM);
+    }
+
+    static String add(Owner owner, LiveLineData.Line line, BlockPos pos, Direction side, MediaType type) {
         owner.aimed = new BlockHitResult(Vec3.atCenterOf(pos), side, pos, false);
-        return edit(owner, line, DagNetwork.Op.ADD_NODE, -1, -1).diagnostic();
+        return LiveLineService.applyGraph(owner, new DagNetwork.Request(line.id, DagNetwork.Op.ADD_NODE, -1, -1,
+                type, -1, -1)).diagnostic();
     }
 
     static DagNetwork.Reply edit(Owner owner, LiveLineData.Line line, DagNetwork.Op op, int a, int b) {
+        if (op == DagNetwork.Op.ADD_EDGE) {
+            return connect(owner, line, a, b, ITEM, Direction.NORTH, Direction.NORTH);
+        }
         return LiveLineService.applyGraph(owner, new DagNetwork.Request(line.id, op, a, b));
+    }
+
+    static DagNetwork.Reply connect(ServerPlayer player, LiveLineData.Line line, int a, int b,
+                                    MediaType type, Direction from, Direction to) {
+        return LiveLineService.applyGraph(player, new DagNetwork.Request(line.id, DagNetwork.Op.ADD_EDGE, a, b,
+                type, from.ordinal(), to.ordinal()));
     }
 
     static boolean startItems(Owner owner, LiveLineData data, LiveLineData.Line line) {
@@ -428,13 +438,16 @@ public final class FactoryControllerGameTests {
         LiveLineData.Line configure() {
             var line = owned.active();
             bindItems(line, source, target);
-            for (var kind : List.of(ENERGY, FLUID)) {
-                owner.aimed = new BlockHitResult(Vec3.atCenterOf(source), Direction.NORTH, source, false);
-                media(line, kind, MediaAction.BIND_SOURCE);
-                owner.aimed = new BlockHitResult(Vec3.atCenterOf(target), Direction.NORTH, target, false);
-                media(line, kind, MediaAction.BIND_TARGET);
-            }
+            bindMedia(line, ENERGY);
+            bindMedia(line, FLUID);
             return line;
+        }
+
+        void bindMedia(LiveLineData.Line line, MediaType type) {
+            helper.assertValueEqual(add(owner, line, source, Direction.NORTH, type), "ok", "fixture media source");
+            helper.assertValueEqual(add(owner, line, target, Direction.NORTH, type), "ok", "fixture media target");
+            helper.assertValueEqual(connect(owner, line, 0, 1, type, Direction.NORTH, Direction.NORTH).diagnostic(),
+                    "ok", "fixture media edge");
         }
 
         void bindItems(LiveLineData.Line line, BlockPos input, BlockPos output) {
@@ -450,13 +463,6 @@ public final class FactoryControllerGameTests {
 
         void start(LiveLineData.Line line) {
             helper.assertTrue(startItems(owner, data, line), "configured fixture starts");
-            media(line, ENERGY, MediaAction.START);
-            media(line, FLUID, MediaAction.START);
-        }
-
-        void media(LiveLineData.Line line, MediaKind kind, MediaAction action) {
-            helper.assertValueEqual(MediaLinkService.apply(owner, new MediaRequest(kind, action, line.id)),
-                    MediaLinkService.Edit.UPDATED, "fixture media " + action);
         }
 
         void assertStock(int sourceCount, int energyReceived) {

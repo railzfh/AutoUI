@@ -7,9 +7,8 @@ import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.LiveLineNetwork.LineOverview;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
-import dev.autoui.logistics.media.MediaKind;
-import dev.autoui.logistics.media.MediaLinkService;
-import dev.autoui.logistics.media.MediaSnapshot;
+import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.profiling.LineTimingSnapshot;
 import dev.autoui.logistics.telemetry.LineTelemetry.RateSnapshot;
 import io.netty.buffer.Unpooled;
@@ -22,7 +21,10 @@ import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Set;
+import java.util.stream.IntStream;
 
+import static dev.autoui.logistics.dag.MediaType.FLUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -30,35 +32,37 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LiveLineProtocolTest {
     @Test
-    void v18ReplacesEveryLiveLineChannelSoOldPeersCannotPartlyNegotiateIt() {
+    void v19ReplacesEveryLiveLineChannelSoOldPeersCannotPartlyNegotiateIt() {
         var channels = List.of(LiveLineNetwork.Request.ID, LiveLineNetwork.Snapshot.ID, LiveLineNetwork.OpenConsolePayload.ID,
-                LiveLineNetwork.RenameLineRequest.ID,
-                LiveLineNetwork.SelectLineRequest.ID, LiveLineNetwork.MediaRequest.ID,
-                new LiveLineNetwork.MediaReply(MediaKind.ENERGY, MediaLinkService.Edit.UPDATED).type());
-        assertEquals(List.of("autoui:line_request_v18", "autoui:line_snapshot_v18", "autoui:open_console_v18",
-                        "autoui:rename_line_v18", "autoui:select_line_v18", "autoui:line_media_v18", "autoui:line_media_reply_v18"),
+                LiveLineNetwork.RenameLineRequest.ID, LiveLineNetwork.SelectLineRequest.ID);
+        assertEquals(List.of("autoui:line_request_v19", "autoui:line_snapshot_v19", "autoui:open_console_v19",
+                        "autoui:rename_line_v19", "autoui:select_line_v19"),
                 channels.stream().map(CustomPacketPayload.Type::id).map(Object::toString).toList());
     }
 
     @Test
     void aRunningButBlockedLineRoundTripsItsBindingsAndDiagnostics() {
         var source = new NodeView(3, "Supply", new BlockPos(5, 80, 9), ResourceLocation.withDefaultNamespace("chest"),
-                Direction.UP, Direction.DOWN);
+                Direction.UP, Direction.DOWN, List.of(new DagGraph.Port(3, FLUID, 2)));
         var target = new NodeView(7, "Output", new BlockPos(6, 80, 9), ResourceLocation.withDefaultNamespace("barrel"),
-                Direction.WEST, Direction.EAST);
-        var edge = new EdgeView(10, 3, 7, List.of("minecraft:iron_ingot"), true, -1, "held", 3);
+                Direction.WEST, Direction.EAST, List.of(new DagGraph.Port(7, FLUID, 5)));
+        var edge = new EdgeView(10, 3, 7, List.of("minecraft:water#" + "c".repeat(64)), true, -1, "held", 3, FLUID, 2, 5);
         var timing = new LineTimingSnapshot(3, 45, 45, 45, 60, 0.125);
+        var profile = new ExecutionProfile(2, 1, 2, Set.of(FLUID), false, false, 4, 0, 100, 0, 60, 32, 64);
         var snap = new Snapshot(new LineSelection("line-2", "Foundry", 1, 2, false), true, false,
                 BlockingReason.INACCESSIBLE, 7, 10, List.of(source, target), List.of(edge), 2,
                 new RateSnapshot(0, 16, 2),
                 List.of(new LineOverview("line-1", "Idle", false, false, 0, LineTimingSnapshot.EMPTY),
                         new LineOverview("line-2", "Foundry", true, true, 16, timing)),
-                MediaSnapshot.EMPTY, new BlockPos(5, 79, 0), true, true, false);
+                profile, new BlockPos(5, 79, 0), true, true, false);
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             Snapshot.CODEC.encode(buf, snap);
             var decoded = Snapshot.CODEC.decode(buf);
             assertEquals(snap, decoded);
+            assertEquals(profile, decoded.profile());
+            assertEquals(7, decoded.blockedNode());
+            assertEquals(10, decoded.blockedEdge());
             assertEquals(timing, decoded.timing());
             assertTrue(decoded.canStop());
             assertFalse(decoded.resumePending());
@@ -79,11 +83,11 @@ class LiveLineProtocolTest {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             Snapshot.CODEC.encode(buf, pending);
-            Snapshot.CODEC.encode(buf, paused);
             var decoded = Snapshot.CODEC.decode(buf);
             assertEquals(pending, decoded);
             assertTrue(decoded.canStop());
             assertFalse(decoded.runnable());
+            Snapshot.CODEC.encode(buf, paused);
             var stopped = Snapshot.CODEC.decode(buf);
             assertEquals(paused, stopped);
             assertFalse(stopped.canStop());
@@ -94,7 +98,7 @@ class LiveLineProtocolTest {
     }
 
     @Test
-    void v18RejectsPendingResumeForRunningOrUnoptedLinesAndWithoutSelection() {
+    void rejectsPendingResumeForRunningOrUnoptedLinesAndWithoutSelection() {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             assertThrows(IllegalArgumentException.class,
@@ -117,11 +121,11 @@ class LiveLineProtocolTest {
         return new Snapshot(new LineSelection("line-1", "Foundry", 0, 1, false), running, false,
                 BlockingReason.MISSING, -1, -1, List.of(), List.of(), 0, RateSnapshot.EMPTY,
                 List.of(new LineOverview("line-1", "Foundry", running, false, 0, LineTimingSnapshot.EMPTY)),
-                MediaSnapshot.EMPTY, new BlockPos(5, 79, 0), true, autoResume, resumePending);
+                ExecutionProfile.DEFAULT, new BlockPos(5, 79, 0), true, autoResume, resumePending);
     }
 
     @Test
-    void v18RejectsUnknownBlockingReasonsAndWritesWithoutALineId() {
+    void rejectsUnknownBlockingReasonsAndWritesWithoutALineId() {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             buf.writeBoolean(false).writeBoolean(false).writeBoolean(false);
@@ -134,6 +138,54 @@ class LiveLineProtocolTest {
             var sync = new LiveLineNetwork.Request(Action.SYNC, null);
             LiveLineNetwork.Request.CODEC.encode(buf, sync);
             assertEquals(sync, LiveLineNetwork.Request.CODEC.decode(buf));
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    void maximumSnapshotWithFullOverviewFitsTheClientboundBudget() {
+        var timing = new LineTimingSnapshot(Long.MAX_VALUE, Long.MAX_VALUE, 0, Long.MAX_VALUE, Long.MAX_VALUE, 0);
+        var overview = IntStream.range(0, 8)
+                .mapToObj(i -> new LineOverview("line-" + (Long.MAX_VALUE - i), "\u0800".repeat(32), true, true, 0, timing))
+                .toList();
+        var first = overview.getFirst();
+        var max = new Snapshot(new LineSelection(first.id(), first.name(), 0, 8, true), true, false,
+                BlockingReason.MISSING, -1, -1, DagNetworkTest.maximumNodes(), DagNetworkTest.maximumEdges(),
+                Integer.MAX_VALUE, RateSnapshot.EMPTY, overview, DagNetworkTest.widestProfileInterval(),
+                BlockPos.ZERO, true, true, false);
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            Snapshot.CODEC.encode(buf, max);
+            assertEquals(188_312, buf.readableBytes());
+            assertEquals(max, Snapshot.CODEC.decode(buf));
+            assertEquals(0, buf.readableBytes());
+            buf.writeZero(192 * 1024 + 1);
+            assertThrows(DecoderException.class, () -> Snapshot.CODEC.decode(buf));
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    void rejectsForgedProfileBitsAndExpandedCapsBeforeReadingTheTopology() {
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            // Unselected and blocked, with no location, followed by the execution profile.
+            buf.writeBoolean(false).writeBoolean(false).writeBoolean(false);
+            buf.writeEnum(BlockingReason.CONTROLLER_REQUIRED).writeVarInt(-1).writeVarInt(-1);
+            int profile = buf.writerIndex();
+            DagNetwork.PROFILE_CODEC.encode(buf, ExecutionProfile.DEFAULT);
+            for (int[] forged : List.of(new int[] {0, 33}, new int[] {3, 8}, new int[] {4, 1}, new int[] {5, 1},
+                    new int[] {6, 9})) {
+                buf.readerIndex(0);
+                int index = profile + forged[0];
+                byte original = buf.getByte(index);
+                buf.setByte(index, forged[1]);
+                var failure = assertThrows(DecoderException.class, () -> Snapshot.CODEC.decode(buf));
+                assertTrue(failure.getMessage().contains("execution profile"));
+                buf.setByte(index, original);
+            }
         } finally {
             buf.release();
         }

@@ -3,13 +3,9 @@ package dev.autoui.canvas.blueprint;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.DecodeResult;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.ErrorCode;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.InvalidBlueprint;
-import dev.autoui.canvas.blueprint.WorkflowBlueprint.MediaPort;
-import dev.autoui.canvas.blueprint.WorkflowBlueprint.MediaSpec;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.NodeSpec;
 import dev.autoui.logistics.dag.DagGraph;
-import dev.autoui.logistics.media.MediaKind;
-import dev.autoui.logistics.media.MediaLinkSpec.FluidFilter;
-import net.minecraft.core.Direction;
+import dev.autoui.logistics.dag.MediaType;
 import net.minecraft.resources.ResourceLocation;
 
 import java.math.BigDecimal;
@@ -21,11 +17,10 @@ import java.util.Map;
 import java.util.Set;
 
 final class WorkflowBlueprintJson {
-    private static final Set<String> ROOT = Set.of("schemaVersion", "name", "nodes", "edges", "media");
-    private static final Set<String> NODE = Set.of("id", "block", "input", "output");
-    private static final Set<String> EDGE = Set.of("id", "from", "to", "allow", "enabled", "relay");
-    private static final Set<String> MEDIA = Set.of("kind", "source", "target", "budget", "filter");
-    private static final Set<String> PORT = Set.of("device", "block", "side");
+    private static final Set<String> ROOT = Set.of("schemaVersion", "name", "nodes", "edges");
+    private static final Set<String> NODE = Set.of("id", "block", "ports");
+    private static final Set<String> EDGE = Set.of("id", "from", "to", "allow", "enabled", "relay", "type", "fromFace", "toFace");
+    private static final Set<String> PORT = Set.of("type", "face");
     private static final Set<String> SENSITIVE = Set.of(
             "pos", "position", "blockpos", "worldpos", "worldx", "worldy", "worldz", "x", "y", "z",
             "dimension", "dim", "world", "chunk", "chunkpos", "uuid", "owner", "owneruuid", "player", "playeruuid",
@@ -37,8 +32,9 @@ final class WorkflowBlueprintJson {
         try {
             var root = object(value, "$", ErrorCode.INVALID_JSON);
             int version = integer(root.get("schemaVersion"), "$.schemaVersion", ErrorCode.UNSUPPORTED_VERSION);
-            if (version == 1) {
-                return DecodeResult.failure(ErrorCode.LEGACY_VERSION, "$.schemaVersion", "Blueprint version 1 is not supported");
+            if (version > 0 && version < WorkflowBlueprint.SCHEMA_VERSION) {
+                return DecodeResult.failure(ErrorCode.LEGACY_VERSION, "$.schemaVersion",
+                        "Blueprint version " + version + " is not supported");
             }
             if (version != WorkflowBlueprint.SCHEMA_VERSION) {
                 return DecodeResult.failure(ErrorCode.UNSUPPORTED_VERSION, "$.schemaVersion",
@@ -48,15 +44,11 @@ final class WorkflowBlueprintJson {
             String name = root.containsKey("name") ? text(root.get("name"), "$.name", ErrorCode.INVALID_NAME) : "";
             var nodes = array(root.get("nodes"), "$.nodes", WorkflowBlueprint.MAX_NODES, ErrorCode.TOO_MANY_NODES);
             var edges = array(root.get("edges"), "$.edges", WorkflowBlueprint.MAX_EDGES, ErrorCode.TOO_MANY_EDGES);
-            var media = root.containsKey("media")
-                    ? array(root.get("media"), "$.media", WorkflowBlueprint.MAX_MEDIA_LINKS, ErrorCode.INVALID_MEDIA) : List.of();
             var nodeSpecs = new ArrayList<NodeSpec>(nodes.size());
             var edgeSpecs = new ArrayList<DagGraph.Edge>(edges.size());
-            var mediaSpecs = new ArrayList<MediaSpec>(media.size());
             for (int i = 0; i < nodes.size(); i++) nodeSpecs.add(node(nodes.get(i), "$.nodes[" + i + "]"));
             for (int i = 0; i < edges.size(); i++) edgeSpecs.add(edge(edges.get(i), "$.edges[" + i + "]"));
-            for (int i = 0; i < media.size(); i++) mediaSpecs.add(media(media.get(i), "$.media[" + i + "]"));
-            return DecodeResult.success(new WorkflowBlueprint(version, name, nodeSpecs, edgeSpecs, mediaSpecs));
+            return DecodeResult.success(new WorkflowBlueprint(version, name, nodeSpecs, edgeSpecs));
         } catch (InvalidBlueprint error) {
             return DecodeResult.failure(error.code, error.path, error.getMessage());
         }
@@ -66,59 +58,47 @@ final class WorkflowBlueprintJson {
         var code = ErrorCode.INVALID_NODE;
         var fields = object(value, path, code);
         fields(fields, NODE, path);
-        return new NodeSpec(integer(fields.get("id"), path + ".id", code), block(fields.get("block"), path + ".block", code),
-                side(fields.get("input"), path + ".input", code), side(fields.get("output"), path + ".output", code));
+        int node = integer(fields.get("id"), path + ".id", code);
+        if (node < 0 || node >= WorkflowBlueprint.MAX_NODES) {
+            throw new InvalidBlueprint(code, path + ".id", "Node ID out of range");
+        }
+        var ports = array(fields.get("ports"), path + ".ports", DagGraph.MAX_PORTS_PER_NODE, code);
+        var nativePorts = new ArrayList<DagGraph.Port>(ports.size());
+        for (int i = 0; i < ports.size(); i++) nativePorts.add(port(node, ports.get(i), path + ".ports[" + i + "]"));
+        return new NodeSpec(node, block(fields.get("block"), path + ".block", code), nativePorts);
     }
 
     private static DagGraph.Edge edge(Object value, String path) {
         var code = ErrorCode.INVALID_EDGE;
         var fields = object(value, path, code);
         fields(fields, EDGE, path);
+        var type = type(fields.get("type"), path + ".type", code);
         var allow = new ArrayList<String>();
-        for (var item : array(fields.get("allow"), path + ".allow", DagGraph.MAX_ALLOW, code)) {
-            var id = text(item, path + ".allow", code);
-            if (WorkflowBlueprint.canonicalId(id, DagGraph.MAX_ITEM_ID_LENGTH) == null) {
-                throw new InvalidBlueprint(code, path + ".allow", "Expected an exact item ID");
-            }
-            allow.add(id);
+        for (var rule : array(fields.get("allow"), path + ".allow", DagGraph.MAX_ALLOW, code)) {
+            allow.add(text(rule, path + ".allow", code));
         }
         if (!(fields.get("enabled") instanceof Boolean enabled)) {
             throw new InvalidBlueprint(code, path + ".enabled", "Expected boolean");
         }
         int relay = fields.containsKey("relay") ? integer(fields.get("relay"), path + ".relay", code) : DagGraph.NO_RELAY;
-        return new DagGraph.Edge(integer(fields.get("id"), path + ".id", code), integer(fields.get("from"), path + ".from", code),
-                integer(fields.get("to"), path + ".to", code), allow, enabled, relay);
-    }
-
-    private static MediaSpec media(Object value, String path) {
-        var code = ErrorCode.INVALID_MEDIA;
-        var fields = object(value, path, code);
-        fields(fields, MEDIA, path);
-        var kind = switch (text(fields.get("kind"), path + ".kind", code)) {
-            case "energy" -> MediaKind.ENERGY;
-            case "fluid" -> MediaKind.FLUID;
-            default -> throw new InvalidBlueprint(code, path + ".kind", "Unknown media kind");
-        };
-        FluidFilter filter = null;
-        if (fields.containsKey("filter")) {
-            String rule = text(fields.get("filter"), path + ".filter", code);
-            try {
-                filter = new FluidFilter(rule);
-            } catch (IllegalArgumentException error) {
-                throw new InvalidBlueprint(code, path + ".filter", error.getMessage());
-            }
+        int id = integer(fields.get("id"), path + ".id", code);
+        int from = integer(fields.get("from"), path + ".from", code);
+        int to = integer(fields.get("to"), path + ".to", code);
+        int fromFace = face(fields.get("fromFace"), path + ".fromFace", code);
+        int toFace = face(fields.get("toFace"), path + ".toFace", code);
+        try {
+            return new DagGraph.Edge(id, from, to, allow, enabled, relay, type, fromFace, toFace);
+        } catch (IllegalArgumentException error) {
+            throw new InvalidBlueprint(code, path + ".allow", error.getMessage());
         }
-        return new MediaSpec(kind, port(fields.get("source"), path + ".source"), port(fields.get("target"), path + ".target"),
-                integer(fields.get("budget"), path + ".budget", code), filter);
     }
 
-    private static MediaPort port(Object value, String path) {
-        if (value == null) return null;
-        var code = ErrorCode.INVALID_MEDIA;
+    private static DagGraph.Port port(int node, Object value, String path) {
+        var code = ErrorCode.INVALID_NODE;
         var fields = object(value, path, code);
         fields(fields, PORT, path);
-        return new MediaPort(integer(fields.get("device"), path + ".device", code),
-                block(fields.get("block"), path + ".block", code), side(fields.get("side"), path + ".side", code));
+        return new DagGraph.Port(node, type(fields.get("type"), path + ".type", code),
+                face(fields.get("face"), path + ".face", code));
     }
 
     private static ResourceLocation block(Object value, String path, ErrorCode code) {
@@ -128,13 +108,19 @@ final class WorkflowBlueprintJson {
         return id;
     }
 
-    private static Direction side(Object value, String path, ErrorCode code) {
-        if (value == null) return null;
-        String name = text(value, path, code);
-        for (var side : Direction.values()) {
-            if (side.getName().equals(name)) return side;
-        }
-        throw new InvalidBlueprint(code, path, "Expected a block face");
+    private static MediaType type(Object value, String path, ErrorCode code) {
+        return switch (text(value, path, code)) {
+            case "item" -> MediaType.ITEM;
+            case "fluid" -> MediaType.FLUID;
+            case "energy" -> MediaType.ENERGY;
+            default -> throw new InvalidBlueprint(code, path, "Unknown port type");
+        };
+    }
+
+    private static int face(Object value, String path, ErrorCode code) {
+        int face = integer(value, path, code);
+        if (!DagGraph.explicitFace(face)) throw new InvalidBlueprint(code, path, "Expected an explicit block face");
+        return face;
     }
 
     private static String text(Object value, String path, ErrorCode code) {
@@ -184,9 +170,13 @@ final class WorkflowBlueprintJson {
         root.put("nodes", blueprint.nodes().stream().map(node -> {
             var fields = new LinkedHashMap<String, Object>();
             fields.put("id", node.id());
-            putBlock(fields, node.block());
-            putSide(fields, "input", node.input());
-            putSide(fields, "output", node.output());
+            if (node.block() != null) fields.put("block", node.block().toString());
+            fields.put("ports", node.ports().stream().map(port -> {
+                var encoded = new LinkedHashMap<String, Object>();
+                encoded.put("type", port.type().name().toLowerCase(Locale.ROOT));
+                encoded.put("face", port.face());
+                return encoded;
+            }).toList());
             return fields;
         }).toList());
         root.put("edges", blueprint.edges().stream().map(edge -> {
@@ -194,36 +184,14 @@ final class WorkflowBlueprintJson {
             fields.put("id", edge.id());
             fields.put("from", edge.from());
             fields.put("to", edge.to());
+            fields.put("type", edge.type().name().toLowerCase(Locale.ROOT));
+            fields.put("fromFace", edge.fromFace());
+            fields.put("toFace", edge.toFace());
             fields.put("allow", edge.allow());
             fields.put("enabled", edge.enabled());
             if (edge.relay() != DagGraph.NO_RELAY) fields.put("relay", edge.relay());
             return fields;
         }).toList());
-        root.put("media", blueprint.media().stream().map(link -> {
-            var fields = new LinkedHashMap<String, Object>();
-            fields.put("kind", link.kind().name().toLowerCase(Locale.ROOT));
-            if (link.source() != null) fields.put("source", writePort(link.source()));
-            if (link.target() != null) fields.put("target", writePort(link.target()));
-            fields.put("budget", link.budget());
-            if (link.filter() != null) fields.put("filter", link.filter().rule());
-            return fields;
-        }).toList());
         return root;
-    }
-
-    private static Map<String, Object> writePort(MediaPort port) {
-        var fields = new LinkedHashMap<String, Object>();
-        fields.put("device", port.device());
-        putBlock(fields, port.block());
-        putSide(fields, "side", port.side());
-        return fields;
-    }
-
-    private static void putBlock(Map<String, Object> fields, ResourceLocation block) {
-        if (block != null) fields.put("block", block.toString());
-    }
-
-    private static void putSide(Map<String, Object> fields, String key, Direction side) {
-        if (side != null) fields.put(key, side.getName());
     }
 }

@@ -3,7 +3,7 @@ package dev.autoui.logistics;
 import com.mojang.logging.LogUtils;
 import dev.autoui.logistics.LiveLineNetwork.LineOverview;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection;
-import dev.autoui.logistics.media.MediaLineSection;
+import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.profiling.LineTimingSnapshot;
 import dev.autoui.logistics.telemetry.LineTelemetry;
 import net.minecraft.core.BlockPos;
@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
@@ -26,10 +27,14 @@ import java.util.function.Predicate;
 public final class LiveLineData extends SavedData {
     static final String FILE_ID = "autoui_item_lines";
     static final int MAX_LINES = 8;
-    private static final int VERSION = 2;
+    private static final int VERSION = 3;
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Factory<LiveLineData> FACTORY = new Factory<>(LiveLineData::new, LiveLineData::load);
     private final Map<UUID, PlayerLines> players = new HashMap<>();
+    final ExecutionProfile profile;
+
+    public LiveLineData() { this(ExecutionProfile.DEFAULT); }
+    LiveLineData(ExecutionProfile profile) { this.profile = Objects.requireNonNull(profile); }
 
     public static LiveLineData get(ServerLevel level) {
         return level.getDataStorage().computeIfAbsent(FACTORY, FILE_ID);
@@ -40,7 +45,7 @@ public final class LiveLineData extends SavedData {
     PlayerLines editLines(UUID player) {
         return players.computeIfAbsent(player, id -> {
             setDirty();
-            return new PlayerLines();
+            return new PlayerLines(profile);
         });
     }
 
@@ -59,20 +64,18 @@ public final class LiveLineData extends SavedData {
                 .map(Map.Entry::getKey).toList();
     }
 
-    public MediaLineSection activeMedia(UUID owner, String expectedLine) {
-        var line = find(owner);
-        return line != null && line.id.equals(expectedLine) ? line.media : null;
-    }
-
     static final class PlayerLines {
+        private final ExecutionProfile profile;
         private final ArrayList<Line> lines = new ArrayList<>();
         BlockPos controllerPos;
         private int activeIndex;
         private long nextId = 1;
         private int cursor;
-        int mediaCursor;
 
-        PlayerLines() { create(); }
+        PlayerLines(ExecutionProfile profile) {
+            this.profile = profile;
+            create();
+        }
 
         int size() { return lines.size(); }
         Line active() { return lines.get(activeIndex); }
@@ -85,7 +88,7 @@ public final class LiveLineData extends SavedData {
         LineSelection selection() {
             var line = active();
             return new LineSelection(line.id, line.name, activeIndex, size(),
-                    size() > 1 && !line.running && !line.media.hasRunning() && !line.hasPendingItems());
+                    size() > 1 && !line.running && !line.hasPendingItems());
         }
 
         void selectRelative(int offset) { activeIndex = Math.floorMod(activeIndex + offset, size()); }
@@ -101,13 +104,13 @@ public final class LiveLineData extends SavedData {
         }
 
         List<LineOverview> overview(long tick) {
-            return lines.stream().map(line -> new LineOverview(line.id, line.name, line.running || line.media.hasRunning(),
+            return lines.stream().map(line -> new LineOverview(line.id, line.name, line.running,
                     line.hasFault(), line.telemetry.snapshot(tick).outputPerMin(), line.timingSnapshot())).toList();
         }
 
         boolean create() {
             if (size() >= MAX_LINES || nextId == Long.MAX_VALUE) return false;
-            lines.add(new Line(nextId++, ""));
+            lines.add(new Line(nextId++, "", profile));
             activeIndex = size() - 1;
             return true;
         }
@@ -119,7 +122,7 @@ public final class LiveLineData extends SavedData {
             activeIndex = Math.min(activeIndex, size() - 1);
         }
 
-        Line nextItem(Set<Line> scheduled, Predicate<Line> eligible) {
+        Line nextLine(Set<Line> scheduled, Predicate<Line> eligible) {
             for (int i = 0; i < size(); i++) {
                 var line = lines.get(cursor);
                 cursor = (cursor + 1) % size();
@@ -133,15 +136,19 @@ public final class LiveLineData extends SavedData {
 
     static final class Line {
         final String id;
+        final ExecutionProfile profile;
         String name;
         DagLineState dag = DagLineState.empty();
         final LineTelemetry telemetry = new LineTelemetry();
-        final MediaLineSection media = new MediaLineSection(this::releaseTiming);
         LineTimingRegistry.Binding timing;
+        long nextTurn;
         boolean running, autoResume, desiredRunning;
 
-        Line(long number, String name) {
+        Line(long number, String name) { this(number, name, ExecutionProfile.DEFAULT); }
+
+        Line(long number, String name, ExecutionProfile profile) {
             this.id = "line-" + number;
+            this.profile = profile;
             var clean = LineSelection.cleanName(name);
             this.name = clean.isEmpty() ? "Line " + number : clean;
         }
@@ -158,7 +165,7 @@ public final class LiveLineData extends SavedData {
         }
 
         private boolean hasFault() {
-            return media.hasFault() || hasPendingItems() || dag.hasFault();
+            return hasPendingItems() || dag.hasFault();
         }
     }
 
@@ -173,7 +180,7 @@ public final class LiveLineData extends SavedData {
         for (var element : tag.getList("players", Tag.TAG_COMPOUND)) {
             var playerTag = (CompoundTag) element;
             if (!playerTag.hasUUID("owner")) continue;
-            var owned = new PlayerLines();
+            var owned = new PlayerLines(data.profile);
             if (playerTag.contains("controller_pos", Tag.TAG_LONG)) {
                 owned.controllerPos = BlockPos.of(playerTag.getLong("controller_pos"));
             }
@@ -194,11 +201,11 @@ public final class LiveLineData extends SavedData {
                         while (owned.byId("line-" + owned.nextId) != null) owned.nextId++;
                         id = owned.nextId++;
                     }
-                    var line = new Line(id, lineTag.getString("name"));
+                    var line = new Line(id, lineTag.getString("name"), data.profile);
                     line.dag = DagLineStore.read(lineTag, registries);
                     line.autoResume = lineTag.getBoolean("auto_resume");
-                    line.desiredRunning = line.autoResume && line.dag.valid() && lineTag.getBoolean("desired_running");
-                    line.media.read(lineTag.getCompound("media"), line.autoResume);
+                    line.desiredRunning = line.autoResume && line.dag.valid() && line.dag.lossEdge() < 0
+                            && lineTag.getBoolean("desired_running");
                     owned.lines.add(line);
                 }
                 owned.activeIndex = Math.clamp(playerTag.getInt("active_index"), 0, owned.size() - 1);
@@ -245,8 +252,6 @@ public final class LiveLineData extends SavedData {
             tag.putBoolean("auto_resume", true);
             if (line.desiredRunning) tag.putBoolean("desired_running", true);
         }
-        var media = line.media.write(line.autoResume);
-        if (!media.isEmpty()) tag.put("media", media);
         DagLineStore.write(tag, line.dag, registries);
         return tag;
     }

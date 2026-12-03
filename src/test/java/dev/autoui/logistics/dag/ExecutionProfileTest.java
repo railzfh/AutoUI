@@ -1,0 +1,84 @@
+package dev.autoui.logistics.dag;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Set;
+
+import static dev.autoui.logistics.dag.MediaType.ENERGY;
+import static dev.autoui.logistics.dag.MediaType.FLUID;
+import static dev.autoui.logistics.dag.MediaType.ITEM;
+import static org.junit.jupiter.api.Assertions.*;
+
+class ExecutionProfileTest {
+    @Test
+    void defaultProfileAdmitsAllThreeMediaAtTheWaveTwelveLimits() {
+        var expected = new ExecutionProfile(32, 48, 8, Set.of(ITEM, FLUID, ENERGY), false, false,
+                8, 8, 1000, 4096, 20, 64, 128);
+        assertEquals(expected, ExecutionProfile.DEFAULT);
+    }
+
+    @Test
+    void snapshotsAllowedMediaAndPreservesStableIdsUnderSmallerBudgets() {
+        var allowed = EnumSet.of(ITEM);
+        var profile = profile(2, 1, 2, allowed);
+        allowed.add(FLUID);
+        assertEquals(Set.of(ITEM), profile.allowedMedia());
+        assertThrows(UnsupportedOperationException.class, () -> profile.allowedMedia().clear());
+
+        var edge = itemEdge(47, 31, 30);
+        var graph = new DagGraph(List.of(30, 31), List.of(edge), List.of(), profile);
+        assertEquals(List.of(31, 30), graph.order());
+        assertEquals(1, graph.orderedEdges().size());
+    }
+
+    @Test
+    void rejectsEachGraphBudgetIndependentlyIncludingUnusedPorts() {
+        var nodes = List.of(29, 30, 31);
+        var chain = List.of(itemEdge(46, 31, 29), itemEdge(47, 29, 30));
+        assertThrows(IllegalArgumentException.class,
+                () -> new DagGraph(nodes, chain, List.of(), profile(2, 2, 3, Set.of(ITEM))));
+        assertThrows(IllegalArgumentException.class,
+                () -> new DagGraph(nodes, chain, List.of(), profile(3, 1, 3, Set.of(ITEM))));
+        assertThrows(IllegalArgumentException.class,
+                () -> new DagGraph(nodes, chain, List.of(), profile(3, 2, 2, Set.of(ITEM))));
+        assertThrows(IllegalArgumentException.class,
+                () -> new DagGraph(nodes, chain, List.of(), profile(3, 2, 3, Set.of(FLUID))));
+        var graph = new DagGraph(nodes, List.of(), List.of(new DagGraph.Port(31, FLUID, 2)));
+        assertThrows(IllegalArgumentException.class, () -> graph.validate(profile(3, 2, 3, Set.of(ITEM))));
+    }
+
+    @Test
+    void aRestrictedProfileCannotExceedAnyHardLimitOrEnableReservedFeatures() {
+        var media = Set.of(ITEM);
+        assertAll(
+                () -> assertThrows(IllegalArgumentException.class, () -> profile(33, 48, 8, media)),
+                () -> assertThrows(IllegalArgumentException.class, () -> profile(32, 49, 8, media)),
+                () -> assertThrows(IllegalArgumentException.class, () -> profile(32, 48, 9, media)),
+                () -> assertThrows(IllegalArgumentException.class, () -> runtime(true, false, 8, 8, 1000, 4096, 20, 64, 128)),
+                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, true, 8, 8, 1000, 4096, 20, 64, 128)),
+                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 9, 8, 1000, 4096, 20, 64, 128)),
+                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 9, 1000, 4096, 20, 64, 128)),
+                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 1001, 4096, 20, 64, 128)),
+                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 1000, 4097, 20, 64, 128)),
+                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 1000, 4096, 19, 64, 128)),
+                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 1000, 4096, 20, 65, 128)),
+                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 1000, 4096, 20, 64, 129)),
+                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, -1, 8, 1000, 4096, 20, 64, 128)));
+    }
+
+    private static DagGraph.Edge itemEdge(int id, int from, int to) {
+        return new DagGraph.Edge(id, from, to, List.of(), true, -1);
+    }
+
+    private static ExecutionProfile profile(int nodes, int edges, int depth, Set<MediaType> media) {
+        return new ExecutionProfile(nodes, edges, depth, media, false, false, 2, 2, 100, 128, 40, 16, 32);
+    }
+
+    private static ExecutionProfile runtime(boolean feedback, boolean handoff, int attempts, int items, int fluid,
+                                            int energy, int interval, int controller, int direct) {
+        return new ExecutionProfile(32, 48, 8, Set.of(ITEM), feedback, handoff, attempts, items, fluid, energy,
+                interval, controller, direct);
+    }
+}

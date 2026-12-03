@@ -53,22 +53,34 @@ class FluidTransferTest {
     void filterSkipsUnmatchedTanksWithoutDrainingThem() {
         var from = new Tanks(2, 100).put(0, LAVA).put(1, WATER);
         var to = new Tanks(1, 100);
-        var filter = new MediaLinkSpec.FluidFilter("minecraft:water");
-
         assertEquals(new FluidTransfer.Result(MOVED, 100, 0, 0, 0),
-                step(from, to, 100, fluid -> filter.matches(fluid.id()), 0));
+                step(from, to, 100, fluid -> fluid.id().equals("minecraft:water"), 0));
         assertEquals(LAVA, from.contents.getFirst());
         assertEquals(WATER, to.contents.getFirst());
+    }
+
+    @Test
+    void unmatchedFluidIsNotEvenOfferedToTheSourceDrain() {
+        Tanks from = new Tanks(2, 100) {
+            @Override public Fluid drain(Fluid request, boolean simulate) {
+                if (request.sameFluid(LAVA)) throw new AssertionError("Another edge owns this fluid");
+                return super.drain(request, simulate);
+            }
+        };
+        from.put(0, LAVA).put(1, WATER);
+        var to = new Tanks(1, 100);
+
+        assertEquals(new FluidTransfer.Result(MOVED, 100, 0, 0, 0),
+                step(from, to, 100, fluid -> fluid.sameFluid(WATER), 0));
+        assertEquals(LAVA, from.contents.getFirst());
     }
 
     @Test
     void excludedFluidIsRejectedAndStaysInTheSource() {
         var from = new Tanks(1, 100).put(0, WATER);
         var to = new Tanks(1, 100);
-        var filter = new MediaLinkSpec.FluidFilter("@mekanism");
-
         assertEquals(new FluidTransfer.Result(REJECTED, 0, 0, 0, 0),
-                step(from, to, 100, fluid -> filter.matches(fluid.id()), 0));
+                step(from, to, 100, fluid -> fluid.id().equals("example:brine"), 0));
         assertEquals(WATER, from.contents.getFirst());
         assertEquals(EMPTY_STACK, to.contents.getFirst());
     }
@@ -124,11 +136,12 @@ class FluidTransferTest {
 
     @Test
     void blockedCandidateTakesPrecedenceOverAFilteredCandidate() {
-        var from = new Tanks(2, 100).put(0, LAVA).put(1, WATER);
-        var to = new Tanks(1, 100).put(0, WATER);
-
-        assertEquals(new FluidTransfer.Result(BLOCKED, 0, 0, 0, 0),
-                step(from, to, 100, fluid -> fluid.id().equals("minecraft:water"), 0));
+        for (int cursor : new int[]{0, 1}) {
+            var from = new Tanks(2, 100).put(0, LAVA).put(1, WATER);
+            var to = new Tanks(1, 100).put(0, WATER);
+            assertEquals(new FluidTransfer.Result(BLOCKED, 0, 0, 0, cursor),
+                    step(from, to, 100, fluid -> fluid.id().equals("minecraft:water"), cursor));
+        }
     }
 
     @Test
@@ -143,6 +156,19 @@ class FluidTransferTest {
                 step(from, to, 100, null, first.nextSourceTank()));
         assertEquals(66, from.reads);
         assertEquals(WATER, to.contents.getFirst());
+    }
+
+    @Test
+    void aProductiveFirstTankCannotStarveTheNextVariant() {
+        var from = new Tanks(2, 100).put(0, WATER).put(1, LAVA);
+        var to = new Tanks(2, 100);
+        var first = transfer(from, to, 25);
+
+        assertEquals(new FluidTransfer.Result(MOVED, 25, 0, 0, 1), first);
+        assertEquals(new FluidTransfer.Result(MOVED, 25, 0, 0, 0),
+                step(from, to, 25, null, first.nextSourceTank()));
+        assertEquals(List.of(WATER.withAmount(25), LAVA.withAmount(25)), to.contents);
+        assertEquals(List.of(WATER.withAmount(75), LAVA.withAmount(75)), from.contents);
     }
 
     @Test
@@ -177,6 +203,38 @@ class FluidTransferTest {
         assertEquals(new FluidTransfer.Result(MOVED, 30, 20, 50, 0), transfer(from, to, 100));
         assertEquals(WATER.withAmount(20), from.contents.getFirst());
         assertEquals(WATER.withAmount(30), to.contents.getFirst());
+    }
+
+    @Test
+    void ambiguousActualFillIsReportedAsLossAndNeverRefunded() {
+        var from = new Tanks(1, 100).put(0, SALT_WATER);
+        Tanks to = new Tanks(1, 100) {
+            @Override public int fill(Fluid stack, boolean simulate) {
+                if (simulate) return super.fill(stack, true);
+                super.fill(stack.withAmount(30), false);
+                throw new IllegalStateException("Target changed before reporting acceptance");
+            }
+        };
+
+        assertEquals(new FluidTransfer.Result(UNAVAILABLE, 0, 0, 100, 0), transfer(from, to, 100));
+        assertEquals(EMPTY_STACK, from.contents.getFirst());
+        assertEquals(SALT_WATER.withAmount(30), to.contents.getFirst());
+    }
+
+    @Test
+    void impossibleCommitCountDoesNotTriggerARefund() {
+        var from = new Tanks(1, 100).put(0, SALT_WATER);
+        Tanks to = new Tanks(1, 100) {
+            @Override public int fill(Fluid stack, boolean simulate) {
+                if (simulate) return super.fill(stack, true);
+                super.fill(stack.withAmount(30), false);
+                return -1;
+            }
+        };
+
+        assertEquals(new FluidTransfer.Result(UNAVAILABLE, 0, 0, 100, 0), transfer(from, to, 100));
+        assertEquals(EMPTY_STACK, from.contents.getFirst());
+        assertEquals(SALT_WATER.withAmount(30), to.contents.getFirst());
     }
 
     @Test

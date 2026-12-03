@@ -4,8 +4,6 @@ import dev.autoui.AutoUi;
 import dev.autoui.logistics.FactoryControllerGameTests.Fixture;
 import dev.autoui.logistics.FactoryControllerGameTests.Owner;
 import dev.autoui.logistics.LiveLineNetwork.Action;
-import dev.autoui.logistics.LiveLineNetwork.MediaAction;
-import dev.autoui.logistics.media.MediaLinkService;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
@@ -21,8 +19,8 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
 import java.util.List;
 
-import static dev.autoui.logistics.media.MediaKind.ENERGY;
-import static dev.autoui.logistics.media.MediaKind.FLUID;
+import static dev.autoui.logistics.dag.MediaType.ENERGY;
+import static dev.autoui.logistics.dag.MediaType.FLUID;
 
 @GameTestHolder(AutoUi.ID)
 @PrefixGameTestTemplate(false)
@@ -30,7 +28,8 @@ public final class LineProfilerGameTests {
     @GameTest(template = "line_test")
     public static void offlineItemTurnProfilesOnlyTheDispatchedLineAndDropsTimingOnUnbindAndDelete(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
-            var line = fixture.configure();
+            var line = fixture.owned.active();
+            fixture.bindItems(line, fixture.source, fixture.target);
             fixture.enableResume(line);
             helper.assertTrue(FactoryControllerGameTests.startItems(fixture.owner, fixture.data, line), "start the item graph only");
             fixture.owned.create();
@@ -56,7 +55,7 @@ public final class LineProfilerGameTests {
                 var decoded = LiveLineNetwork.Snapshot.CODEC.decode(buf);
                 helper.assertValueEqual(decoded.timing().samples(), 0L, "selected timing preserved as unmeasured");
                 helper.assertValueEqual(decoded.overview().getFirst().timing(), sampled, "background timing carried on its own row");
-                helper.assertValueEqual(buf.readableBytes(), 0, "v18 payload consumed exactly");
+                helper.assertValueEqual(buf.readableBytes(), 0, "v19 payload consumed exactly");
             } finally {
                 buf.release();
             }
@@ -91,32 +90,37 @@ public final class LineProfilerGameTests {
     @GameTest(template = "line_test")
     public static void offlineEnergyAndFluidAreSampledAndUnbindingEitherDropsTheOldWindow(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
-            var line = fixture.configure();
+            var line = fixture.owned.active();
+            fixture.bindMedia(line, ENERGY);
             fixture.enableResume(line);
             var server = fixture.level.getServer();
-            fixture.media(line, ENERGY, MediaAction.START);
+            fixture.start(line);
             FactoryScheduler.runInterval(server, List.of());
             fixture.assertStock(32, 4096);
             helper.assertValueEqual(line.timingSnapshot().samples(), 1L, "actual FE-only turn is sampled");
 
-            fixture.media(line, FLUID, MediaAction.START);
+            fixture.bindMedia(line, FLUID);
+            fixture.start(line);
             fixture.owned.create();
             FactoryScheduler.runInterval(server, List.of());
             fixture.assertStock(32, 8192);
             helper.assertValueEqual(fixture.to.fluid().getFluidAmount(), 1000, "the nonselected fluid link actually transferred");
-            helper.assertValueEqual(line.timingSnapshot().samples(), 3L, "FE and fluid each add one sample to the same line");
+            helper.assertValueEqual(line.timingSnapshot().samples(), 1L, "FE and fluid share one sample after graph edit");
             helper.assertValueEqual(fixture.owned.active().timingSnapshot().samples(), 0L, "the selected line is untouched");
 
             LiveLineService.selectLine(fixture.data, fixture.owned, line.id);
-            fixture.media(line, ENERGY, MediaAction.CLEAR);
+            helper.assertValueEqual(FactoryControllerGameTests.edit(fixture.owner, line, DagNetwork.Op.REMOVE_EDGE, 0, -1).diagnostic(),
+                    "ok", "remove the energy edge");
             helper.assertValueEqual(line.timingSnapshot().samples(), 0L, "unbinding FE invalidates the old combined window");
+            fixture.start(line);
             FactoryScheduler.runInterval(server, List.of());
             fixture.assertStock(32, 8192);
             helper.assertValueEqual(fixture.to.fluid().getFluidAmount(), 2000, "fluid continues without FE");
             helper.assertValueEqual(line.timingSnapshot().samples(), 1L, "fluid alone creates a fresh sample");
 
-            fixture.media(line, FLUID, MediaAction.CLEAR);
-            MediaLinkService.inspectPaused(ControllerAccess.player(fixture.level, fixture.owner), line.media);
+            helper.assertValueEqual(FactoryControllerGameTests.edit(fixture.owner, line, DagNetwork.Op.REMOVE_EDGE, 1, -1).diagnostic(),
+                    "ok", "remove the fluid edge");
+            LiveLineService.snapshot(fixture.owner, fixture.owned);
             FactoryScheduler.runInterval(server, List.of());
             helper.assertValueEqual(line.timingSnapshot().samples(), 0L, "neither observation nor cleared ports creates a sample");
             helper.succeed();
@@ -126,7 +130,8 @@ public final class LineProfilerGameTests {
     @GameTest(template = "line_test")
     public static void worldUnloadDiscardsOnlyItsSamplesAndServerStopDiscardsTheRest(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
-            var original = fixture.configure();
+            var original = fixture.owned.active();
+            fixture.bindItems(original, fixture.source, fixture.target);
             fixture.enableResume(original);
             helper.assertTrue(FactoryControllerGameTests.startItems(fixture.owner, fixture.data, original), "start overworld item graph");
             var server = fixture.level.getServer();

@@ -46,7 +46,7 @@ final class DemoCanvasScreen extends Screen {
     private int dragButton = -1;
     private Component note;
     private long noteUntil;
-    private final CanvasInspector inspector = new CanvasInspector(this);
+    private final DemoCanvasInspector inspector = new DemoCanvasInspector(this);
 
     DemoCanvasScreen() { super(tr("title")); }
 
@@ -283,7 +283,7 @@ final class DemoCanvasScreen extends Screen {
         p.text(counts, right - 47 - p.width(counts, false) / 2, bottom() - 25, c(MUTED), false);
     }
 
-    private CanvasInspector.Panel inspectorPanel() { return new CanvasInspector.Panel(right, w, bottom()); }
+    private DemoCanvasInspector.Panel inspectorPanel() { return new DemoCanvasInspector.Panel(right, w, bottom()); }
 
     private void drawFooter(UiPainter p) {
         p.rect(0, bottom(), w, FOOTER, c(BACKGROUND));

@@ -6,14 +6,17 @@ import dev.autoui.logistics.adapter.UniversalDeviceAdapter.ProbeResult;
 import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.capabilities.BlockCapability;
 import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.energy.IEnergyStorage;
 import net.neoforged.neoforge.fluids.FluidStack;
+import net.neoforged.neoforge.fluids.FluidUtil;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler.FluidAction;
 
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /** Bridges live, sided NeoForge capabilities to the pure transfer engines. */
 public final class MediaCapabilityAdapter {
@@ -27,6 +30,18 @@ public final class MediaCapabilityAdapter {
 
     private MediaCapabilityAdapter() {}
 
+    public static FluidStack heldFluid(ItemStack held) {
+        if (held.isEmpty()) return FluidStack.EMPTY;
+        var handler = FluidUtil.getFluidHandler(held.copyWithCount(1)).orElse(null);
+        if (handler == null) return FluidStack.EMPTY;
+        // Read the raw sample; a container's drain can transform the offered components.
+        for (int tank = 0, limit = Math.min(handler.getTanks(), FluidTransfer.TANKS_PER_STEP); tank < limit; tank++) {
+            var sample = handler.getFluidInTank(tank);
+            if (sample != null && !sample.isEmpty()) return sample.copy();
+        }
+        return FluidStack.EMPTY;
+    }
+
     public static ProbeResult<IEnergyStorage> probeEnergy(ProbeScope scope, BlockPos pos, Direction side) {
         return probe(scope, pos, side, Capabilities.EnergyStorage.BLOCK);
     }
@@ -37,7 +52,7 @@ public final class MediaCapabilityAdapter {
 
     private static <T> ProbeResult<T> probe(ProbeScope scope, BlockPos pos, Direction side,
                                             BlockCapability<T, Direction> capability) {
-        var access = UniversalDeviceAdapter.containerAccess(scope, pos);
+        var access = UniversalDeviceAdapter.containerAccessQuietly(scope, pos);
         if (access != Availability.AVAILABLE) {
             return new ProbeResult<>(access == Availability.UNBOUND ? Availability.MISSING : access, null);
         }
@@ -65,17 +80,12 @@ public final class MediaCapabilityAdapter {
                 (amount, simulate) -> from.canReceive() ? from.receiveEnergy(amount, simulate) : 0);
     }
 
-    public static FluidTransfer.Result transferFluid(IFluidHandler from, IFluidHandler to, int budgetMb,
-                                                     Predicate<FluidStack> filter) {
-        return transferFluid(from, to, budgetMb, filter, 0);
-    }
-
-    public static FluidTransfer.Result transferFluid(IFluidHandler from, IFluidHandler to, int budgetMb,
-                                                     Predicate<FluidStack> filter, int sourceStart) {
-        if (from == null || to == null || from == to) {
-            return new FluidTransfer.Result(MediaTransferStatus.UNAVAILABLE, 0, 0, 0, sourceStart);
-        }
-        return FluidTransfer.step(new FluidPort(from), new FluidPort(to), FLUID_STACKS, budgetMb, filter, sourceStart);
+    public static FluidTransfer.Result transferFluid(IFluidHandler from, int budgetMb, Predicate<FluidStack> filter,
+                                                     int sourceStart, Supplier<IFluidHandler> destination) {
+        return FluidTransfer.step(new FluidPort(from), FLUID_STACKS, budgetMb, filter, sourceStart, () -> {
+            var to = destination.get();
+            return to == null || to == from ? null : new FluidPort(to);
+        });
     }
 
     private record FluidPort(IFluidHandler handler) implements FluidTransfer.Handler<FluidStack> {

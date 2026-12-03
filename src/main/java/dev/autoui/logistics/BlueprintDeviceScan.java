@@ -2,12 +2,13 @@ package dev.autoui.logistics;
 
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Candidate;
-import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Port;
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Need;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Requirement;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Slot;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
+import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -30,11 +31,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.PriorityQueue;
-import java.util.Set;
 
 /** Bounded discovery of loaded block-entity devices with explicit binding faces. */
 final class BlueprintDeviceScan {
-    private static final int RADIUS = 64, MAX_VISITED_ENTITIES = 4096;
+    private static final int MAX_VISITED_ENTITIES = 4096;
     private static final int MAX_PROBED_ENTITIES = BlueprintWorldMatcher.MAX_CANDIDATES;
 
     record Result(List<Candidate> candidates, Map<BlockPos, Identity> identities, boolean truncated) {}
@@ -43,17 +43,19 @@ final class BlueprintDeviceScan {
 
     private BlueprintDeviceScan() {}
 
-    static Result collect(ServerPlayer player, BlockPos anchor, List<Requirement> requirements) {
+    static Result collect(ServerPlayer player, BlockPos anchor, int radius, List<Requirement> requirements) {
         if (requirements.isEmpty()) return new Result(List.of(), Map.of(), false);
-        var wanted = EnumSet.noneOf(Port.class);
+        var wanted = new EnumMap<MediaType, EnumSet<Direction>>(MediaType.class);
         boolean relayWanted = false;
         for (var requirement : requirements) {
             relayWanted |= requirement.relay();
-            for (var need : requirement.ports()) wanted.add(need.port());
+            for (var need : requirement.ports()) {
+                wanted.computeIfAbsent(need.type(), ignored -> EnumSet.noneOf(Direction.class)).add(need.side());
+            }
         }
         var level = player.serverLevel();
         var scope = ControllerAccess.world(level, player.getUUID(), anchor);
-        var positions = loadedPositions(level, anchor, relayWanted);
+        var positions = loadedPositions(level, anchor, radius, relayWanted);
         var candidates = new ArrayList<Candidate>();
         var identities = new HashMap<BlockPos, Identity>();
         var included = new HashSet<BlockPos>();
@@ -67,15 +69,15 @@ final class BlueprintDeviceScan {
             var pairedEntity = partner == null ? null : level.getBlockEntity(partner);
             if (partner != null && (pairedEntity == null || pairedEntity.isRemoved()
                     || !pos.equals(UniversalDeviceAdapter.connectedChestPartner(level, partner)))) continue;
-            Map<Port, List<Direction>> faces;
+            List<Need> ports;
             if (WorkflowBlueprint.RELAY_BLOCK.equals(block)) {
                 if (!relayWanted || !(entity instanceof StockRelay.Entity)) continue;
-                faces = Map.of();
+                ports = List.of();
             } else {
-                faces = ports(scope, pos, entity, wanted);
-                if (faces.isEmpty()) continue;
+                ports = ports(scope, pos, entity, wanted);
+                if (ports.isEmpty()) continue;
             }
-            candidates.add(new Candidate(pos, block, (long) anchor.distSqr(pos), faces));
+            candidates.add(new Candidate(pos, block, (long) anchor.distSqr(pos), ports));
             identities.put(pos, new Identity(new WeakReference<>(entity), partner, new WeakReference<>(pairedEntity)));
             // Only one half of a double chest enters the matcher as a physical device.
             included.add(pos);
@@ -84,15 +86,15 @@ final class BlueprintDeviceScan {
         return new Result(candidates, identities, positions.truncated());
     }
 
-    private static Positions loadedPositions(ServerLevel level, BlockPos anchor, boolean relayWanted) {
+    private static Positions loadedPositions(ServerLevel level, BlockPos anchor, int radius, boolean relayWanted) {
         var order = Comparator.<BlockPos>comparingDouble(anchor::distSqr).thenComparingInt(BlockPos::getX)
                 .thenComparingInt(BlockPos::getY).thenComparingInt(BlockPos::getZ);
         var nearest = new PriorityQueue<BlockPos>(MAX_PROBED_ENTITIES + 1, order.reversed());
         int visited = 0;
         boolean truncated = false;
         chunks:
-        for (int x = minChunk(anchor.getX()); x <= maxChunk(anchor.getX()); x++) {
-            for (int z = minChunk(anchor.getZ()); z <= maxChunk(anchor.getZ()); z++) {
+        for (int x = minChunk(anchor.getX(), radius); x <= maxChunk(anchor.getX(), radius); x++) {
+            for (int z = minChunk(anchor.getZ(), radius); z <= maxChunk(anchor.getZ(), radius); z++) {
                 var chunk = level.getChunkSource().getChunkNow(x, z);
                 if (chunk == null) continue;
                 for (var entry : chunk.getBlockEntities().entrySet()) {
@@ -103,7 +105,7 @@ final class BlueprintDeviceScan {
                     if (entry.getValue() instanceof FactoryController.Entity
                             || !relayWanted && entry.getValue() instanceof StockRelay.Entity) continue;
                     var pos = entry.getKey();
-                    if (anchor.distSqr(pos) > RADIUS * RADIUS) continue;
+                    if (!ControllerAccess.inRange(anchor, pos, radius)) continue;
                     nearest.add(pos);
                     if (nearest.size() > MAX_PROBED_ENTITIES) {
                         nearest.remove();
@@ -115,8 +117,8 @@ final class BlueprintDeviceScan {
         return new Positions(nearest.stream().sorted(order).toList(), truncated);
     }
 
-    private static int minChunk(int axis) { return SectionPos.blockToSectionCoord(axis - RADIUS); }
-    private static int maxChunk(int axis) { return SectionPos.blockToSectionCoord(axis + RADIUS); }
+    private static int minChunk(int axis, int radius) { return SectionPos.blockToSectionCoord(axis - radius); }
+    private static int maxChunk(int axis, int radius) { return SectionPos.blockToSectionCoord(axis + radius); }
 
     static boolean loaded(ServerLevel level, BlockPos pos) {
         return pos != null && level.getChunkSource().getChunkNow(SectionPos.blockToSectionCoord(pos.getX()),
@@ -132,39 +134,53 @@ final class BlueprintDeviceScan {
         return UniversalDeviceAdapter.containerAccessQuietly(scope, pos) == Availability.AVAILABLE;
     }
 
-    private static Map<Port, List<Direction>> ports(ProbeScope scope, BlockPos pos, BlockEntity entity, Set<Port> wanted) {
-        var level = scope.level();
-        var faces = new EnumMap<Port, List<Direction>>(Port.class);
-        boolean itemIn = wanted.contains(Port.ITEM_INPUT), itemOut = wanted.contains(Port.ITEM_OUTPUT);
-        boolean furnace = entity instanceof AbstractFurnaceBlockEntity;
-        boolean feIn = wanted.contains(Port.ENERGY_INPUT), feOut = wanted.contains(Port.ENERGY_OUTPUT);
-        boolean fluidIn = wanted.contains(Port.FLUID_INPUT), fluidOut = wanted.contains(Port.FLUID_OUTPUT);
-        for (var side : Direction.values()) {
-            if ((itemIn || itemOut) && !furnace && itemAvailable(level, pos, side)) {
-                if (itemIn) addFace(faces, Port.ITEM_INPUT, side);
-                if (itemOut) addFace(faces, Port.ITEM_OUTPUT, side);
-            }
-            if (feIn || feOut) {
-                var handler = level.getCapability(Capabilities.EnergyStorage.BLOCK, pos, side);
-                if (handler != null) {
-                    if (feIn && handler.canReceive()) addFace(faces, Port.ENERGY_INPUT, side);
-                    if (feOut && handler.canExtract()) addFace(faces, Port.ENERGY_OUTPUT, side);
-                }
-            }
-            if ((fluidIn || fluidOut) && fluidAvailable(level, pos, side)) {
-                if (fluidIn) addFace(faces, Port.FLUID_INPUT, side);
-                if (fluidOut) addFace(faces, Port.FLUID_OUTPUT, side);
+    private static List<Need> ports(ProbeScope scope, BlockPos pos, BlockEntity entity,
+                                    Map<MediaType, EnumSet<Direction>> wanted) {
+        var ports = new ArrayList<Need>();
+        for (var entry : wanted.entrySet()) {
+            for (var side : entry.getValue()) {
+                var available = probe(scope, pos, entity, entry.getKey(), side);
+                if (available != null) ports.add(available);
             }
         }
-        if ((itemIn || itemOut) && furnace && UniversalDeviceAdapter.probeMachine(scope, pos, Direction.UP, Direction.DOWN).isAvailable()) {
-            if (itemIn) addFace(faces, Port.ITEM_INPUT, Direction.UP);
-            if (itemOut) addFace(faces, Port.ITEM_OUTPUT, Direction.DOWN);
-        }
-        return faces;
+        return ports;
     }
 
-    private static void addFace(Map<Port, List<Direction>> faces, Port port, Direction side) {
-        faces.computeIfAbsent(port, ignored -> new ArrayList<>()).add(side);
+    private static Need probe(ProbeScope scope, BlockPos pos, BlockEntity entity, MediaType type, Direction side) {
+        try {
+            return inspectFace(scope, pos, entity, type, side);
+        } catch (RuntimeException unavailableFace) {
+            // A third-party device may be loading or reconfiguring. Never bind an unverified port.
+            return null;
+        }
+    }
+
+    private static Need inspectFace(ProbeScope scope, BlockPos pos, BlockEntity entity, MediaType type, Direction side) {
+        boolean input, output;
+        var level = scope.level();
+        switch (type) {
+            case ITEM -> {
+                if (entity instanceof AbstractFurnaceBlockEntity) {
+                    // A fuel slot is not an item input or a result slot for DAG execution.
+                    input = UniversalDeviceAdapter.probeMachine(scope, pos, side, null).isAvailable();
+                    output = UniversalDeviceAdapter.probeMachine(scope, pos, null, side).isAvailable();
+                } else {
+                    var handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, side);
+                    input = output = handler != null && handler.getSlots() > 0;
+                }
+            }
+            case FLUID -> {
+                var handler = level.getCapability(Capabilities.FluidHandler.BLOCK, pos, side);
+                input = output = handler != null && handler.getTanks() > 0;
+            }
+            case ENERGY -> {
+                var handler = level.getCapability(Capabilities.EnergyStorage.BLOCK, pos, side);
+                input = handler != null && handler.canReceive();
+                output = handler != null && handler.canExtract();
+            }
+            default -> throw new IllegalStateException("Unhandled media type " + type);
+        }
+        return input || output ? new Need(type, side, input, output) : null;
     }
 
     static boolean stillMatches(ServerPlayer player, ProbeScope scope, Slot slot, Identity identity) {
@@ -183,35 +199,10 @@ final class BlueprintDeviceScan {
                     || !pos.equals(UniversalDeviceAdapter.connectedChestPartner(level, partner))) return false;
         }
         if (slot.relay()) return entity instanceof StockRelay.Entity;
-        var faces = placement.faces();
-        boolean furnace = entity instanceof AbstractFurnaceBlockEntity;
-        var input = faces.get(Port.ITEM_INPUT);
-        var output = faces.get(Port.ITEM_OUTPUT);
-        // The furnace adapter defaults an unmatched side to its canonical slot face.
-        if (furnace && (input != null || output != null)
-                && !UniversalDeviceAdapter.probeMachine(scope, pos, input, output).isAvailable()) return false;
-        for (var entry : faces.entrySet()) {
-            var side = entry.getValue();
-            var available = switch (entry.getKey()) {
-                case ITEM_INPUT, ITEM_OUTPUT -> furnace || itemAvailable(level, pos, side);
-                case ENERGY_INPUT, ENERGY_OUTPUT -> {
-                    var handler = level.getCapability(Capabilities.EnergyStorage.BLOCK, pos, side);
-                    yield handler != null && (entry.getKey() == Port.ENERGY_INPUT ? handler.canReceive() : handler.canExtract());
-                }
-                case FLUID_INPUT, FLUID_OUTPUT -> fluidAvailable(level, pos, side);
-            };
-            if (!available) return false;
+        for (var need : placement.ports()) {
+            var available = probe(scope, pos, entity, need.type(), need.side());
+            if (available == null || !available.supports(need)) return false;
         }
         return true;
-    }
-
-    private static boolean itemAvailable(ServerLevel level, BlockPos pos, Direction side) {
-        var handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, side);
-        return handler != null && handler.getSlots() > 0;
-    }
-
-    private static boolean fluidAvailable(ServerLevel level, BlockPos pos, Direction side) {
-        var handler = level.getCapability(Capabilities.FluidHandler.BLOCK, pos, side);
-        return handler != null && handler.getTanks() > 0;
     }
 }
