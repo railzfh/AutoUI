@@ -46,8 +46,21 @@ final class GroupMembersScreen extends Screen {
         lastSeen = LiveLineNetwork.memberDetails(kind);
     }
 
-    static Component title(GroupKind kind) { return t(kind == GroupKind.SOURCE ? "title" : "target_title"); }
-    static Component memberLabel(GroupKind kind) { return t(kind == GroupKind.SOURCE ? "member" : "target_member"); }
+    static Component title(GroupKind kind) {
+        return t(switch (kind) {
+            case SOURCE -> "title";
+            case MACHINE -> "machine_title";
+            case TARGET -> "target_title";
+        });
+    }
+
+    static Component memberLabel(GroupKind kind) {
+        return t(switch (kind) {
+            case SOURCE -> "member";
+            case MACHINE -> "machine_member";
+            case TARGET -> "target_member";
+        });
+    }
 
     @Override
     protected void init() {
@@ -165,19 +178,31 @@ final class GroupMembersScreen extends Screen {
         }
         if (!canRemove) confirming = false;
         remove.setMessage(t(confirming ? "confirm_remove" : "remove"));
-        remove.active = canRemove && !details.pending() && requestTick < 0;
+        remove.active = canRemove && currentDetails() && !details.pending() && requestTick < 0;
+    }
+
+    private boolean currentDetails() {
+        var current = LiveLineNetwork.snapshot();
+        return details != null && current != null && current.lineId() != null && current.lineId().equals(details.lineId());
     }
 
     private void locateMember(int row) {
         var member = at(row);
-        var current = LiveLineNetwork.snapshot();
-        if (member == null || current == null || !Objects.equals(details.lineId(), current.lineId())) return;
-        var highlight = member.availability().fault() ? HighlightTarget.Kind.FAULT
-                : kind == GroupKind.SOURCE ? HighlightTarget.Kind.SOURCE : HighlightTarget.Kind.TARGET;
+        if (member == null || !currentDetails()) return;
+        var highlight = member.availability().fault() ? HighlightTarget.Kind.FAULT : switch (kind) {
+            case SOURCE -> HighlightTarget.Kind.SOURCE;
+            case MACHINE -> HighlightTarget.Kind.MACHINE;
+            case TARGET -> HighlightTarget.Kind.TARGET;
+        };
         AutoUiClient.locateBlocks(List.of(new DeviceLocation(member.endpoint().pos(), highlight, memberLabel(kind))));
     }
 
     private void removeSelected() {
+        if (!currentDetails()) {
+            confirming = false;
+            updateRows();
+            return;
+        }
         if (!confirming) {
             confirming = true;
         } else {
@@ -198,17 +223,32 @@ final class GroupMembersScreen extends Screen {
         var counter = Component.literal((page + 1) + " / " + pageCount());
         p.text(counter, left + panelWidth - 68 - p.width(counter, false), top + 35, theme.get(MUTED), false);
         if (details == null || filtered.isEmpty()) {
-            p.text(t(details == null ? "loading" : faultsOnly ? "no_faults" : kind == GroupKind.SOURCE ? "empty" : "target_empty"),
-                    left + 8, rowY(0) + 5, theme.get(MUTED), false);
+            String empty = switch (kind) {
+                case SOURCE -> "empty";
+                case MACHINE -> "machine_empty";
+                case TARGET -> "target_empty";
+            };
+            p.text(t(details == null ? "loading" : faultsOnly ? "no_faults" : empty), left + 8, rowY(0) + 5, theme.get(MUTED), false);
         }
         int statusX = left + coordinateWidth() + 16, statusWidth = panelWidth - LOCATE_WIDTH - 16 - (statusX - left);
+        var snapshot = LiveLineNetwork.snapshot();
+        String primaryLabel = switch (kind) {
+            case SOURCE -> "primary";
+            case MACHINE -> "machine_primary";
+            case TARGET -> "target_primary";
+        };
         for (int i = 0; i < rowCount; i++) {
             var member = at(i);
             if (member == null) break;
             var side = Component.translatable("autoui.live.side." + member.endpoint().side().getName());
+            Component faces = side;
+            if (kind == GroupKind.MACHINE && snapshot != null && Objects.equals(details.lineId(), snapshot.lineId())
+                    && snapshot.binding().inputSide() == member.endpoint().side()) {
+                faces = t("machine_faces", side, Component.translatable("autoui.live.side." + snapshot.binding().outputSide().getName()));
+            }
             var state = t("state." + member.availability().name().toLowerCase(Locale.ROOT));
             p.textLine(state, statusX, rowY(i) + 1, statusWidth, theme.get(member.availability().fault() ? ALERT : TEXT), true);
-            p.textLine(member.primary() ? t(kind == GroupKind.SOURCE ? "primary" : "target_primary", side) : side,
+            p.textLine(member.primary() ? t(primaryLabel, faces) : faces,
                     statusX, rowY(i) + 11, statusWidth, theme.get(MUTED), false);
         }
         var message = requestTick >= 0 ? t("loading") : feedback != null ? feedback

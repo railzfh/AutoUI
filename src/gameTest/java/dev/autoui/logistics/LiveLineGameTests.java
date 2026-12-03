@@ -9,6 +9,8 @@ import dev.autoui.logistics.LiveLineNetwork.ControlEdit;
 import dev.autoui.logistics.LiveLineNetwork.ControlSource;
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
 import dev.autoui.logistics.LiveLineNetwork.GroupKind;
+import dev.autoui.logistics.LiveLineNetwork.LineOverview;
+import dev.autoui.logistics.LiveLineNetwork.MachineState;
 import dev.autoui.logistics.LiveLineNetwork.MemberEdit;
 import dev.autoui.logistics.LiveLineNetwork.Route;
 import dev.autoui.logistics.LiveLineNetwork.RouteEdit;
@@ -23,6 +25,7 @@ import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.LongTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
@@ -60,6 +63,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.BiPredicate;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 @GameTestHolder("autoui")
@@ -338,6 +342,44 @@ public final class LiveLineGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void processesWithTheSavedArrayAfterItsPrimaryIsRemoved(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        try {
+            var second = MACHINE.south();
+            helper.setBlock(MACHINE, Blocks.FURNACE);
+            helper.setBlock(second, Blocks.FURNACE);
+            chest(helper, SOURCE).setItem(0, new ItemStack(Items.RAW_IRON, 8));
+            var output = chest(helper, TARGET);
+            FurnaceBlockEntity backup = helper.getBlockEntity(second);
+            backup.setItem(2, new ItemStack(Items.IRON_INGOT, 6));
+            var registries = helper.getLevel().registryAccess();
+            var data = new LiveLineData();
+            var line = data.edit(owner.getUUID());
+            line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+            line.setMachine(helper.absolutePos(MACHINE), LiveLineData.FURNACE);
+            line.route = Route.FURNACE;
+            var saved = data.save(new CompoundTag(), registries);
+            var members = new ListTag();
+            members.add(LongTag.valueOf(helper.absolutePos(second).asLong()));
+            savedLine(saved).put("additional_machines", members);
+            var loaded = LiveLineData.load(saved, registries);
+            var restored = loaded.find(owner.getUUID());
+            helper.setBlock(MACHINE, Blocks.AIR);
+            LiveLineService.start(restored);
+            LiveLineService.runCycle(owner, loaded, restored);
+            helper.assertValueEqual(output.getItem(0).getCount(), 4, "saved backup moves one output budget despite a missing primary");
+            helper.assertValueEqual(backup.getItem(0).getCount(), 4, "saved backup receives one feed budget");
+            var group = restored.snapshot(helper.getLevel().getGameTime()).machineGroup();
+            helper.assertValueEqual(group.lastFault(), line.machine, "the primary, not the healthy backup, is marked missing");
+            helper.assertValueEqual(group.fault(), Availability.MISSING, "the failure reason is reported");
+            helper.succeed();
+        } finally {
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void boundMachineTypeIsPersistedAndCannotBeReplacedSilently(GameTestHelper helper) {
         var owner = helper.makeMockServerPlayerInLevel();
         try {
@@ -434,6 +476,73 @@ public final class LiveLineGameTests {
             for (int i = 0; i < 7; i++) LiveLineService.manageLine(owner, data, Action.CREATE_LINE);
             helper.assertValueEqual(data.find(owner.getUUID()).id, "line-9", "deleted identities are not reused");
             helper.assertValueEqual(LiveLineService.manageLine(owner, data, Action.CREATE_LINE), "line_full", "cap is eight");
+            helper.succeed();
+        } finally {
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void reportsOtherLinesAndSelectsByIdWithoutRenamingTheWrongLine(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        try {
+            chest(helper, SOURCE).setItem(0, new ItemStack(Items.IRON_INGOT, 20));
+            chest(helper, TARGET);
+            var level = helper.getLevel();
+            var data = new LiveLineData();
+            var owned = data.editLines(owner.getUUID());
+            var first = owned.active();
+            first.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            first.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+            LiveLineService.start(first);
+            helper.assertTrue(LiveLineService.renameLine(data, owned, first.id, "  Iron\u0000 Works  ") == null,
+                    "rename succeeds while running");
+            helper.assertTrue(first.running, "rename does not stop a line");
+            LiveLineService.runCycle(owner, data, first);
+            LiveLineService.manageLine(owner, data, Action.CREATE_LINE);
+            var second = owned.active();
+            LiveLineService.manageLine(owner, data, Action.CREATE_LINE);
+            var third = owned.active();
+            helper.setBlock(TARGET, Blocks.AIR);
+            LiveLineService.runCycle(owner, data, first);
+            long now = level.getGameTime();
+            var expected = List.of(new LineOverview(first.id, "Iron Works", true, true, 8),
+                    new LineOverview(second.id, "Line 2", false, false, 0),
+                    new LineOverview(third.id, "Line 3", false, false, 0));
+            helper.assertValueEqual(owned.overview(now), expected, "overview includes running, faulted off-screen line and actual delivery");
+            helper.assertValueEqual(LiveLineService.renameLine(data, owned, first.id, "late request"), "line_changed",
+                    "a rename from before switching cannot change either line");
+            helper.assertValueEqual(LiveLineService.renameLine(data, owned, third.id, " \r\n "), "line_name_empty",
+                    "a blank rename keeps the current name");
+            helper.assertValueEqual(LiveLineService.selectLine(data, owned, "line-999"), "line_changed",
+                    "cannot select a missing or foreign line");
+            helper.assertValueEqual(owned.active(), third, "rejected requests keep the active line");
+
+            var snapshot = third.snapshot(now, null, RouteEdit.NONE, ControlEdit.NONE, owned.selection(), owned.overview(now));
+            var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), level.registryAccess());
+            try {
+                LiveLineNetwork.Snapshot.CODEC.encode(buf, snapshot);
+                helper.assertValueEqual(LiveLineNetwork.Snapshot.CODEC.decode(buf).overview(), expected, "v13 overview round trip");
+                helper.assertValueEqual(buf.readableBytes(), 0, "v13 overview fully consumed");
+                var rename = new LiveLineNetwork.RenameLineRequest(third.id, "  Copper\u0000  ");
+                LiveLineNetwork.RenameLineRequest.CODEC.encode(buf, rename);
+                helper.assertValueEqual(LiveLineNetwork.RenameLineRequest.CODEC.decode(buf), rename, "v13 rename request round trip");
+                var select = new LiveLineNetwork.SelectLineRequest(first.id);
+                LiveLineNetwork.SelectLineRequest.CODEC.encode(buf, select);
+                helper.assertValueEqual(LiveLineNetwork.SelectLineRequest.CODEC.decode(buf), select, "v13 select request round trip");
+            } finally {
+                buf.release();
+            }
+            helper.assertTrue(LiveLineService.selectLine(data, owned, first.id) == null, "jump over the middle line by ID");
+            helper.assertValueEqual(owned.active(), first, "selected requested line");
+            helper.assertTrue(first.running, "switch does not stop the line");
+            helper.assertTrue(LiveLineService.renameLine(data, owned, first.id, "A".repeat(40)) == null,
+                    "overlength payload is sanitized on the server");
+            var registry = level.registryAccess();
+            var restored = LiveLineData.load(data.save(new CompoundTag(), registry), registry).find(owner.getUUID());
+            helper.assertValueEqual(restored.id, first.id, "direct selection persists");
+            helper.assertValueEqual(restored.name, "A".repeat(32), "clean name persists without changing the identity");
+            helper.assertFalse(restored.running, "loading keeps lines paused");
             helper.succeed();
         } finally {
             owner.discard();
@@ -752,6 +861,205 @@ public final class LiveLineGameTests {
             DEVICES.remove(machine);
             owner.discard();
         }
+    }
+
+    @GameTest(template = "line_test")
+    public static void mergesMekanismStyleFeedRejectionAcrossTwoMachines(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var first = helper.absolutePos(MACHINE);
+        var second = helper.absolutePos(MACHINE.south());
+        try {
+            var source = chest(helper, SOURCE);
+            chest(helper, TARGET);
+            var firstInlet = simulatedRecipePort(1, (slot, stack) -> stack.is(Items.RAW_GOLD));
+            var secondInlet = simulatedRecipePort(1, (slot, stack) -> stack.is(Items.RAW_IRON));
+            addCopperMachine(helper, MACHINE, firstInlet, new ItemStackHandler(1));
+            addCopperMachine(helper, MACHINE.south(), secondInlet, new ItemStackHandler(1));
+            var data = new LiveLineData();
+            var line = copperMachineLine(helper, data, owner, Direction.UP);
+            helper.assertValueEqual(LiveLineService.toggleMachineMember(owner, data, line, second),
+                    "machine_group_added", "bind the second machine");
+            LiveLineService.start(line);
+
+            source.setItem(0, new ItemStack(Items.COBBLESTONE, 8));
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.feed.result.status(), Status.REJECTED, "both empty proxies return the offered item");
+            helper.assertValueEqual(source.getItem(0).getCount(), 8, "rejection leaves stock at the source");
+
+            secondInlet.setStackInSlot(0, new ItemStack(Items.RAW_IRON, 64));
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.feed.result.status(), Status.BLOCKED, "an occupied port takes precedence over rejection");
+            helper.assertValueEqual(source.getItem(0).getCount(), 8, "blockage leaves stock at the source");
+            helper.assertValueEqual(line.pendingCount(), 0, "neither failure stages any items");
+
+            secondInlet.setStackInSlot(0, ItemStack.EMPTY);
+            source.setItem(0, new ItemStack(Items.RAW_IRON, 8));
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.feed.result.status(), Status.MOVED, "the second machine takes the first machine's rejected input");
+            helper.assertTrue(firstInlet.getStackInSlot(0).isEmpty(), "the rejecting port was not fed");
+            helper.assertValueEqual(secondInlet.getStackInSlot(0).getCount(), 4, "one shared feed budget reaches the receptive machine");
+            helper.succeed();
+        } finally {
+            DEVICES.remove(first);
+            DEVICES.remove(second);
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void keepsAConfirmedBlockAcrossMachineFeedBatches(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var locations = new ArrayList<BlockPos>();
+        try {
+            var source = chest(helper, SOURCE);
+            source.setItem(0, new ItemStack(Items.COBBLESTONE, 8));
+            chest(helper, TARGET);
+            var data = new LiveLineData();
+            var line = copperMachineLine(helper, data, owner, Direction.UP);
+            for (int i = 0; i < 6; i++) {
+                var relative = MACHINE.above(i);
+                locations.add(relative);
+                var inlet = simulatedRecipePort(1, (slot, stack) -> stack.is(Items.RAW_IRON));
+                if (i == 0) inlet.setStackInSlot(0, new ItemStack(Items.RAW_IRON, 64));
+                addCopperMachine(helper, relative, inlet, new ItemStackHandler(1));
+                if (i > 0) helper.assertValueEqual(LiveLineService.toggleMachineMember(owner, data, line, helper.absolutePos(relative)),
+                        "machine_group_added", "bind machine " + (i + 1));
+            }
+            LiveLineService.start(line);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.feed.result.status(), Status.SEARCHING, "a partial machine sweep has not checked the entire array");
+            for (int cycle = 1; cycle < 6 && line.feed.result.status() == Status.SEARCHING; cycle++) {
+                LiveLineService.runCycle(owner, data, line);
+            }
+            helper.assertValueEqual(line.feed.result.status(), Status.BLOCKED, "late rejections cannot erase the earlier full port");
+            helper.assertValueEqual(source.getItem(0).getCount(), 8, "no extraction during the sweep");
+            helper.succeed();
+        } finally {
+            clearCopperMachines(helper, locations);
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void mergesSidedRejectionAcrossOutputSlotWindows(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var first = helper.absolutePos(MACHINE);
+        var second = helper.absolutePos(MACHINE.south());
+        var target = helper.absolutePos(TARGET);
+        try {
+            chest(helper, SOURCE).setItem(0, new ItemStack(Items.RAW_IRON, 8));
+            helper.setBlock(TARGET, Blocks.COPPER_BLOCK);
+            boolean[] recipeEnabled = {false};
+            var output = simulatedRecipePort(65, (slot, stack) -> recipeEnabled[0] && slot == 64);
+            DEVICES.put(target, new DeviceFixture(output, null, null, null));
+            var firstOutlet = new ItemStackHandler(1);
+            firstOutlet.setStackInSlot(0, new ItemStack(Items.COBBLESTONE, 8));
+            addCopperMachine(helper, MACHINE, new ItemStackHandler(1), firstOutlet);
+            var secondOutlet = new ItemStackHandler(1);
+            secondOutlet.setStackInSlot(0, new ItemStack(Items.COBBLESTONE, 8));
+            addCopperMachine(helper, MACHINE.south(), new ItemStackHandler(1), secondOutlet);
+            var data = new LiveLineData();
+            var line = copperMachineLine(helper, data, owner, Direction.WEST);
+            LiveLineService.toggleMachineMember(owner, data, line, second);
+            LiveLineService.cycleTargetDistribution(data, line);
+            LiveLineService.start(line);
+
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.output.result.status(), Status.SEARCHING, "an unvisited slot prevents a final rejection");
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.output.result.status(), Status.REJECTED, "all empty output windows reject both origins");
+            helper.assertValueEqual(line.feed.result.status(), Status.HELD, "rejected finished goods hold feed");
+
+            output.setStackInSlot(0, new ItemStack(Items.RAW_IRON, 64));
+            LiveLineService.runCycle(owner, data, line);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.output.result.status(), Status.BLOCKED, "a full slot in the first window still takes precedence");
+            helper.assertValueEqual(line.feed.result.status(), Status.HELD, "a full output holds feed");
+            helper.assertValueEqual(firstOutlet.getStackInSlot(0).getCount() + secondOutlet.getStackInSlot(0).getCount(), 16,
+                    "rejected and blocked attempts never remove output");
+
+            recipeEnabled[0] = true;
+            LiveLineService.runCycle(owner, data, line);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.output.result.status(), Status.MOVED, "a receptive late slot restores output");
+            helper.assertValueEqual(output.getStackInSlot(64).getCount(), 4, "one shared output budget is delivered");
+            helper.succeed();
+        } finally {
+            DEVICES.remove(first);
+            DEVICES.remove(second);
+            DEVICES.remove(target);
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void holdsFeedWhenLaterMachineBatchesHaveNothingToDeliver(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var locations = new ArrayList<BlockPos>();
+        try {
+            var source = chest(helper, SOURCE);
+            source.setItem(0, new ItemStack(Items.RAW_IRON, 8));
+            var output = chest(helper, TARGET);
+            fill(output);
+            var data = new LiveLineData();
+            var line = copperMachineLine(helper, data, owner, Direction.UP);
+            for (int i = 0; i < 5; i++) {
+                var relative = MACHINE.above(i);
+                locations.add(relative);
+                var outlet = new ItemStackHandler(1);
+                if (i == 0) outlet.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 4));
+                addCopperMachine(helper, relative, new ItemStackHandler(1), outlet);
+                if (i > 0) LiveLineService.toggleMachineMember(owner, data, line, helper.absolutePos(relative));
+            }
+            LiveLineService.start(line);
+            LiveLineService.runCycle(owner, data, line);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.output.result.status(), Status.BLOCKED, "a later dry batch does not clear the full output");
+            helper.assertValueEqual(line.feed.result.status(), Status.HELD, "feed stays held on the dry batch");
+            helper.assertValueEqual(source.getItem(0).getCount(), 8, "no source input is taken while output is blocked");
+
+            output.setItem(0, ItemStack.EMPTY);
+            LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(line.output.result.status(), Status.MOVED, "opening the chest lets the blocked stock out");
+            helper.assertValueEqual(line.feed.result.status(), Status.MOVED, "successful delivery releases feed");
+            helper.succeed();
+        } finally {
+            clearCopperMachines(helper, locations);
+            owner.discard();
+        }
+    }
+
+    private static ItemStackHandler simulatedRecipePort(int slots, BiPredicate<Integer, ItemStack> recipe) {
+        return new ItemStackHandler(slots) {
+            // Deliberately inherit the permissive isItemValid used by sided proxies.
+            @Override
+            public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+                return recipe.test(slot, stack) ? super.insertItem(slot, stack, simulate) : stack;
+            }
+        };
+    }
+
+    private static void addCopperMachine(GameTestHelper helper, BlockPos relative, ItemStackHandler input, ItemStackHandler output) {
+        helper.setBlock(relative, Blocks.COPPER_BLOCK);
+        DEVICES.put(helper.absolutePos(relative), new DeviceFixture(input, output, null, null));
+    }
+
+    private static void clearCopperMachines(GameTestHelper helper, List<BlockPos> locations) {
+        for (var relative : locations) {
+            DEVICES.remove(helper.absolutePos(relative));
+            helper.setBlock(relative, Blocks.AIR);
+        }
+    }
+
+    private static LiveLineData.Line copperMachineLine(GameTestHelper helper, LiveLineData data, ServerPlayer owner, Direction targetFace) {
+        var line = data.edit(owner.getUUID());
+        line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+        line.target = new Endpoint(helper.absolutePos(TARGET), targetFace);
+        line.setMachine(helper.absolutePos(MACHINE), ResourceLocation.withDefaultNamespace("copper_block"));
+        line.machineInputSide = Direction.WEST;
+        line.machineOutputSide = Direction.EAST;
+        line.route = Route.FURNACE;
+        return line;
     }
 
     @GameTest(template = "line_test")
@@ -1304,6 +1612,244 @@ public final class LiveLineGameTests {
     private static void fill(Container container) {
         for (int slot = 0; slot < container.getContainerSize(); slot++) {
             container.setItem(slot, new ItemStack(Items.COBBLESTONE, 64));
+        }
+    }
+
+    @GameTest(template = "line_test", timeoutTicks = 155)
+    public static void roundsFeedAndOutputAcrossTwoActiveBlastFurnaces(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var second = MACHINE.south();
+        var different = MACHINE.south(2);
+        helper.setBlock(MACHINE, Blocks.BLAST_FURNACE);
+        helper.setBlock(second, Blocks.BLAST_FURNACE);
+        helper.setBlock(different, Blocks.FURNACE);
+        BlastFurnaceBlockEntity firstFurnace = helper.getBlockEntity(MACHINE);
+        BlastFurnaceBlockEntity secondFurnace = helper.getBlockEntity(second);
+        firstFurnace.setItem(1, new ItemStack(Items.COAL, 2));
+        secondFurnace.setItem(1, new ItemStack(Items.COAL, 2));
+        var input = chest(helper, SOURCE);
+        input.setItem(0, new ItemStack(Items.RAW_IRON, 8));
+        var output = chest(helper, TARGET);
+        var data = new LiveLineData();
+        var line = data.edit(owner.getUUID());
+        line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+        line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+        var secondary = helper.absolutePos(second);
+        helper.assertValueEqual(LiveLineService.toggleMachineMember(owner, data, line, secondary),
+                "machine_group_needs_machine", "a primary is required");
+        helper.assertValueEqual(LiveLineService.bindEndpoint(owner, data, line, Action.BIND_MACHINE,
+                new Endpoint(helper.absolutePos(MACHINE), Direction.NORTH)), "machine_bound", "bind primary");
+        LiveLineService.start(line);
+        helper.assertValueEqual(LiveLineService.toggleMachineMember(owner, data, line, helper.absolutePos(different)),
+                "machine_group_type", "a smelting furnace cannot join a blast furnace group");
+        helper.assertValueEqual(LiveLineService.toggleMachineMember(owner, data, line, line.target.pos()), "group_overlap",
+                "an output cannot be used as a machine");
+        helper.assertValueEqual(LiveLineService.toggleMachineMember(owner, data, line, secondary.above(129)), "too_far",
+                "bound devices must remain within range");
+        helper.assertValueEqual(LiveLineService.toggleMachineMember(owner, data, line, secondary),
+                "machine_group_added", "add another blast furnace");
+        helper.assertFalse(line.running, "adding a member pauses transport");
+        helper.assertValueEqual(LiveLineService.bindEndpoint(owner, data, line, Action.BIND_MACHINE,
+                new Endpoint(helper.absolutePos(different), Direction.NORTH)), "machine_group_type",
+                "rebinding cannot change the type of existing members");
+        LiveLineService.start(line);
+        LiveLineService.runCycle(owner, data, line);
+        helper.assertValueEqual(firstFurnace.getItem(0).getCount(), 4, "first furnace takes one cycle's budget");
+        helper.assertTrue(secondFurnace.getItem(0).isEmpty(), "first cycle cannot feed eight items");
+        LiveLineService.runCycle(owner, data, line);
+        helper.assertValueEqual(secondFurnace.getItem(0).getCount(), 4, "second furnace takes the next turn");
+        helper.assertTrue(input.isEmpty(), "source delivered eight items in two cycles");
+
+        helper.runAfterDelay(115, () -> {
+            try {
+                helper.assertTrue(firstFurnace.getItem(2).is(Items.IRON_INGOT)
+                        && secondFurnace.getItem(2).is(Items.IRON_INGOT), "both furnaces actually cook in parallel");
+                fill(output);
+                input.setItem(0, new ItemStack(Items.RAW_IRON, 2));
+                LiveLineService.runCycle(owner, data, line);
+                helper.assertValueEqual(line.feed.result.status(), Status.HELD, "output blockage holds the full feed leg");
+                helper.assertValueEqual(input.getItem(0).getCount(), 2, "input stays put under backpressure");
+                output.setItem(0, ItemStack.EMPTY);
+                LiveLineService.runCycle(owner, data, line);
+                LiveLineService.runCycle(owner, data, line);
+                helper.assertValueEqual(output.getItem(0).getCount(), 2, "output visits both furnaces");
+                helper.assertTrue(firstFurnace.getItem(2).isEmpty() && secondFurnace.getItem(2).isEmpty(),
+                        "both result slots are drained");
+
+                helper.setBlock(MACHINE, Blocks.AIR);
+                input.setItem(0, new ItemStack(Items.RAW_IRON, 2));
+                LiveLineService.runCycle(owner, data, line);
+                helper.assertValueEqual(line.feed.result.moved(), 2, "healthy member still takes stock after the primary breaks");
+                helper.assertValueEqual(line.lastMachineFault, line.machine, "fault attributed to missing primary");
+                helper.assertValueEqual(line.machineState, MachineState.LIT, "the active backup keeps the group lit");
+                helper.succeed();
+            } finally {
+                owner.discard();
+            }
+        });
+    }
+
+    @GameTest(template = "line_test")
+    public static void boundsMachineProbesAndProtectsMachineMembership(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var created = new ArrayList<BlockPos>();
+        try {
+            chest(helper, SOURCE);
+            var output = chest(helper, TARGET);
+            var data = new LiveLineData();
+            var line = data.edit(owner.getUUID());
+            line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+            line.setMachine(helper.absolutePos(MACHINE), LiveLineData.FURNACE);
+            line.route = Route.FURNACE;
+            for (int i = 0; i <= 64; i++) {
+                var relative = MACHINE.above(i);
+                created.add(relative);
+                helper.setBlock(relative, Blocks.FURNACE);
+                if (i == 0) continue;
+                helper.assertValueEqual(LiveLineService.toggleMachineMember(owner, data, line, helper.absolutePos(relative)),
+                        i == 64 ? "machine_group_full" : "machine_group_added", "machine " + (i + 1));
+            }
+            helper.assertValueEqual(line.machineCount(), 64, "count includes the primary");
+            var nearLateMachine = new Endpoint(helper.absolutePos(MACHINE.above(64)), Direction.UP);
+            helper.assertValueEqual(LiveLineService.toggleSourceMember(owner, data, line,
+                    new Endpoint(line.machineAt(63), Direction.UP)), "group_overlap",
+                    "an existing machine cannot also be an input");
+            helper.assertValueEqual(LiveLineService.bindEndpoint(owner, data, line, Action.BIND_TARGET,
+                    new Endpoint(line.machineAt(63), Direction.DOWN)), "group_overlap",
+                    "rebinding an output cannot overlap a machine");
+            var distantPos = helper.absolutePos(SOURCE.north(122));
+            helper.assertValueEqual(LiveLineService.toggleSourceMember(owner, data, line, new Endpoint(distantPos, Direction.UP)),
+                    "too_far", "new source must be close to the last machine, not only the primary");
+
+            FurnaceBlockEntity last = helper.getBlockEntity(MACHINE.above(63));
+            last.setItem(2, new ItemStack(Items.IRON_INGOT, 6));
+            LiveLineService.start(line);
+            int cycles = 0;
+            while (++cycles <= 24 && output.isEmpty()) {
+                int before = line.machineAvailability.size();
+                LiveLineService.runCycle(owner, data, line);
+                helper.assertTrue(line.machineAvailability.size() - before <= 4, "at most four machines probed each cycle");
+                if (cycles < 16) helper.assertTrue(output.isEmpty(), "late stock cannot be found by an unbounded scan");
+            }
+            helper.assertValueEqual(output.getItem(0).getCount(), 4, "bounded scanning reaches late stock with the usual budget");
+            helper.assertValueEqual(last.getItem(2).getCount(), 2, "remainder stays in the machine");
+
+            helper.setBlock(MACHINE.above(), Blocks.AIR);
+            helper.setBlock(MACHINE.above(2), Blocks.AIR);
+            LiveLineService.refreshMembers(owner, line, GroupKind.MACHINE);
+            var rows = line.memberDetails(GroupKind.MACHINE);
+            var missing = rows.get(1).endpoint();
+            helper.assertValueEqual(rows.get(1).availability(), Availability.MISSING, "inspector diagnoses missing machine");
+            helper.assertValueEqual(line.lastMachineFault, rows.get(2).endpoint().pos(), "most recent fault is shown");
+            helper.setBlock(MACHINE.above(2), Blocks.FURNACE);
+            for (int i = 0; i < 16; i++) LiveLineService.refreshMembers(owner, line, GroupKind.MACHINE);
+            helper.assertValueEqual(line.lastMachineFault, missing.pos(), "clearing one fault leaves the other visible");
+            helper.assertValueEqual(LiveLineService.removeMember(data, line, rows.getFirst().endpoint(), GroupKind.MACHINE),
+                    MemberEdit.NOT_MEMBER, "the primary is protected");
+            helper.assertValueEqual(LiveLineService.removeMember(data, line, new Endpoint(missing.pos(), Direction.DOWN), GroupKind.MACHINE),
+                    MemberEdit.NOT_MEMBER, "a stale input face cannot remove a member");
+            line.feed.pending = new ItemStack(Items.RAW_IRON, 2);
+            helper.assertValueEqual(LiveLineService.removeMember(data, line, missing, GroupKind.MACHINE),
+                    MemberEdit.PENDING, "pending items guard inspector removal");
+            helper.assertValueEqual(LiveLineService.toggleMachineMember(owner, data, line, missing.pos()), "pending",
+                    "pending items guard shortcut removal");
+            helper.assertValueEqual(LiveLineService.toggleMachineMember(owner, data, line, nearLateMachine.pos()), "pending",
+                    "pending items guard shortcut additions");
+            helper.assertValueEqual(LiveLineService.clearMachine(data, line), "pending", "pending items guard clearing the array");
+            var regs = helper.getLevel().registryAccess();
+            var saved = data.save(new CompoundTag(), regs);
+            var restored = LiveLineData.load(saved, regs).find(owner.getUUID());
+            helper.assertValueEqual(restored.additionalMachines, line.additionalMachines, "saved member locations stay ordered");
+            helper.assertValueEqual(restored.pendingCount(), 2, "reload keeps the pending feed");
+            helper.assertFalse(restored.running, "an array never restarts automatically");
+            var tag = savedLine(saved);
+            var positions = tag.getList("additional_machines", Tag.TAG_LONG);
+            positions.add(LongTag.valueOf(line.machine.asLong()));
+            positions.add(LongTag.valueOf(line.machine.above(129).asLong()));
+            helper.assertValueEqual(LiveLineData.load(saved, regs).find(owner.getUUID()).machineCount(), 64, "saved cap includes primary");
+            tag.remove("additional_machines");
+            helper.assertValueEqual(LiveLineData.load(saved, regs).find(owner.getUUID()).machineCount(), 1,
+                    "old saves without the list keep their primary machine");
+
+            var details = new LiveLineNetwork.MemberDetails(rows, true, MemberEdit.NONE, line.id, GroupKind.MACHINE);
+            var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), regs);
+            try {
+                LiveLineNetwork.MemberDetails.CODEC.encode(buf, details);
+                helper.assertValueEqual(LiveLineNetwork.MemberDetails.CODEC.decode(buf), details, "v13 machine rows round trip");
+                helper.assertValueEqual(buf.readableBytes(), 0, "machine rows fully consumed");
+                var request = new LiveLineNetwork.MemberRequest(missing, line.id, GroupKind.MACHINE);
+                LiveLineNetwork.MemberRequest.CODEC.encode(buf, request);
+                helper.assertValueEqual(LiveLineNetwork.MemberRequest.CODEC.decode(buf), request, "v13 machine removal round trip");
+            } finally {
+                buf.release();
+            }
+            line.feed.pending = ItemStack.EMPTY;
+            helper.assertValueEqual(LiveLineService.removeMember(data, line, missing, GroupKind.MACHINE),
+                    MemberEdit.REMOVED, "a removed block can be unbound");
+            helper.assertFalse(line.running, "removing a member pauses the line");
+            helper.assertValueEqual(line.machineCount(), 63, "remaining machines stay bound");
+            helper.assertValueEqual(LiveLineService.toggleMachineMember(owner, data, line, nearLateMachine.pos()),
+                    "machine_group_added", "capacity can be reused");
+            helper.assertValueEqual(LiveLineService.toggleMachineMember(owner, data, line, nearLateMachine.pos()),
+                    "machine_group_removed", "a repeated shortcut removes an attached machine");
+            helper.assertValueEqual(LiveLineService.clearMachine(data, line), "machine_cleared", "clear the primary and group");
+            helper.assertTrue(line.additionalMachines.isEmpty() && line.machineAvailability.isEmpty(),
+                    "clearing removes membership and diagnostics");
+            helper.assertValueEqual(line.route, Route.DIRECT, "clearing returns the line to the direct route");
+            helper.succeed();
+        } finally {
+            created.forEach(relative -> helper.setBlock(relative, Blocks.AIR));
+            owner.discard();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void rotatesSparseInputsIndependentlyForEachMachine(GameTestHelper helper) {
+        var owner = helper.makeMockServerPlayerInLevel();
+        var first = helper.absolutePos(MACHINE);
+        var second = helper.absolutePos(MACHINE.south());
+        try {
+            helper.setBlock(MACHINE, Blocks.COPPER_BLOCK);
+            helper.setBlock(MACHINE.south(), Blocks.COPPER_BLOCK);
+            var ironOnly = new ItemStackHandler(1) {
+                @Override
+                public boolean isItemValid(int slot, ItemStack stack) { return stack.is(Items.RAW_IRON); }
+            };
+            var goldOnly = new ItemStackHandler(1) {
+                @Override
+                public boolean isItemValid(int slot, ItemStack stack) { return stack.is(Items.RAW_GOLD); }
+            };
+            DEVICES.put(first, new DeviceFixture(ironOnly, new ItemStackHandler(1), null, null));
+            DEVICES.put(second, new DeviceFixture(goldOnly, new ItemStackHandler(1), null, null));
+            chest(helper, TARGET);
+            var data = new LiveLineData();
+            var line = data.edit(owner.getUUID());
+            line.source = new Endpoint(helper.absolutePos(SOURCE), Direction.UP);
+            line.target = new Endpoint(helper.absolutePos(TARGET), Direction.UP);
+            line.setMachine(first, ResourceLocation.withDefaultNamespace("copper_block"));
+            line.machineInputSide = Direction.WEST;
+            line.machineOutputSide = Direction.EAST;
+            line.route = Route.FURNACE;
+            LiveLineService.toggleMachineMember(owner, data, line, second);
+            for (int i = 0; i < 8; i++) {
+                var pos = SOURCE.above(i);
+                var chest = chest(helper, pos);
+                chest.setItem(0, new ItemStack(i == 7 ? Items.RAW_IRON : i == 0 ? Items.RAW_GOLD : Items.STICK, 4));
+                if (i > 0) LiveLineService.toggleSourceMember(owner, data, line, new Endpoint(helper.absolutePos(pos), Direction.UP));
+            }
+            LiveLineService.start(line);
+            for (int i = 0; i < 8; i++) LiveLineService.runCycle(owner, data, line);
+            helper.assertValueEqual(ironOnly.getStackInSlot(0).getCount(), 4, "the late iron source reaches its only valid machine");
+            helper.assertValueEqual(goldOnly.getStackInSlot(0).getCount(), 4, "early gold source reaches its only valid machine");
+            helper.assertValueEqual(((ChestBlockEntity) helper.getBlockEntity(SOURCE.above(3))).getItem(0).getCount(), 4,
+                    "rejected items were not removed");
+            helper.succeed();
+        } finally {
+            for (int i = 1; i < 8; i++) helper.setBlock(SOURCE.above(i), Blocks.AIR);
+            DEVICES.remove(first);
+            DEVICES.remove(second);
+            owner.discard();
         }
     }
 

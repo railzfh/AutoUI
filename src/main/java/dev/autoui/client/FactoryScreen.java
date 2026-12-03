@@ -23,6 +23,7 @@ import dev.autoui.logistics.LiveLineNetwork.ControlEdit;
 import dev.autoui.logistics.LiveLineNetwork.ControlSource;
 import dev.autoui.logistics.LiveLineNetwork.GroupKind;
 import dev.autoui.logistics.LiveLineNetwork.GroupReading;
+import dev.autoui.logistics.LiveLineNetwork.LineOverview;
 import dev.autoui.logistics.LiveLineNetwork.Route;
 import dev.autoui.logistics.LiveLineNetwork.RouteEdit;
 import dev.autoui.logistics.LiveLineNetwork.Action;
@@ -53,6 +54,8 @@ final class FactoryScreen extends Screen {
     private static final int NODE_W = 168, NODE_H = 125, FIRST_PORT = 61, PORT_GAP = 19;
     private static final int LIVE_NODE_H = 152;
     private static final int THEME_W = 128, LOCATE_W = 82;
+    private static final int OVERVIEW_X = 34, OVERVIEW_CAPSULE_W = 43, OVERVIEW_Y = HEADER + 32;
+    private static final int OVERVIEW_W = 284, OVERVIEW_HEADING_H = 23, OVERVIEW_ROW_H = 24;
     private CanvasModel graph;
     private LiveCanvas live;
     private CanvasLayout layout;
@@ -80,6 +83,7 @@ final class FactoryScreen extends Screen {
     private long lastPulseFrame;
     private double feedPhase, outputPhase;
     private boolean spaceHeld;
+    private boolean overviewOpen;
 
     FactoryScreen() {
         this(false, null);
@@ -151,6 +155,7 @@ final class FactoryScreen extends Screen {
         var latest = LiveLineNetwork.snapshot();
         boolean switched = !Objects.equals(latest == null ? null : latest.lineId(), snapshot == null ? null : snapshot.lineId());
         if (switched) {
+            overviewOpen = false;
             saveLayout(previousWidth, previousHeight);
             loadLayout(latest == null ? null : latest.lineId());
             note = null;
@@ -185,6 +190,7 @@ final class FactoryScreen extends Screen {
         cancelGesture();
         lastPulseFrame = 0;
         spaceHeld = false;
+        overviewOpen = false;
     }
 
     private void saveLayout(int width, int height) {
@@ -210,6 +216,7 @@ final class FactoryScreen extends Screen {
     @Override
     public void render(GuiGraphics g, int rawX, int rawY, float partialTick) {
         double mx = rawX / scale, my = rawY / scale;
+        double canvasMouseX = overviewOpen ? -1 : mx, canvasMouseY = overviewOpen ? -1 : my;
         long now = Util.getMillis();
         double frameSeconds = lastPulseFrame == 0 ? 0 : Math.clamp((now - lastPulseFrame) / 1000.0, 0, .05);
         lastPulseFrame = now;
@@ -225,18 +232,19 @@ final class FactoryScreen extends Screen {
                 try {
                     drawGrid(p);
                     for (var edge : graph.edges()) drawEdge(p, edge, frameSeconds);
-                    drawCablePreview(p, mx, my);
-                    for (var node : graph.nodes()) if (node.id() != selected) drawNode(g, p, node, mx, my);
-                    if (graph.node(selected) != null) drawNode(g, p, graph.node(selected), mx, my);
+                    drawCablePreview(p, canvasMouseX, canvasMouseY);
+                    for (var node : graph.nodes()) if (node.id() != selected) drawNode(g, p, node, canvasMouseX, canvasMouseY);
+                    if (graph.node(selected) != null) drawNode(g, p, graph.node(selected), canvasMouseX, canvasMouseY);
                     drawCanvasLegend(p);
                 } finally {
                     g.disableScissor();
                 }
-                drawHeader(g, p, mx, my);
-                drawLibrary(p, mx, my);
-                drawInspector(g, p, mx, my);
+                drawHeader(g, p, canvasMouseX, canvasMouseY);
+                drawLibrary(p, canvasMouseX, canvasMouseY);
+                drawInspector(g, p, canvasMouseX, canvasMouseY);
                 drawFooter(p);
             });
+            if (overviewOpen) g.drawManaged(() -> drawLineOverview(g, p, mx, my));
         } finally {
             g.pose().popPose();
         }
@@ -274,6 +282,9 @@ final class FactoryScreen extends Screen {
             button(p, left + control.x(), HEADER + 6, control.width(), 23, control.label(),
                     c(control.active() ? control.color() : MUTED), mx, my);
         }
+        if (selection != null && lineOverview().stream().anyMatch(line -> line.hasFault() && !selection.id().equals(line.id()))) {
+            p.dot(left + OVERVIEW_X + OVERVIEW_CAPSULE_W - 5, HEADER + 11, 2, c(ALERT));
+        }
     }
 
     private LiveLineNetwork.LineSelection selection() { return snapshot == null ? null : snapshot.selection(); }
@@ -290,13 +301,16 @@ final class FactoryScreen extends Screen {
             boolean multiple = line != null && line.count() > 1;
             controls.addAll(List.of(
                 new ToolbarControl(12, 18, Component.literal("<"), TEXT, multiple, () -> send(Action.PREV_LINE)),
-                new ToolbarControl(34, 43, LiveLineScreen.lineCounter(line), TEXT, line != null, () -> {}),
+                new ToolbarControl(OVERVIEW_X, OVERVIEW_CAPSULE_W, LiveLineScreen.lineCounter(line), overviewOpen ? ACCENT : TEXT,
+                        !lineOverview().isEmpty(), this::openLineOverview),
                 new ToolbarControl(81, 18, Component.literal(">"), TEXT, multiple, () -> send(Action.NEXT_LINE)),
                 new ToolbarControl(103, 18, Component.literal("+"), ACCENT, line != null && line.canCreate(),
                         () -> send(Action.CREATE_LINE)),
                 new ToolbarControl(125, 44, tr("live.line.delete"), ALERT, line != null && line.canDelete(),
                         () -> send(Action.DELETE_LINE)),
-                new ToolbarControl(173, 103, tr("blueprint.export"), TEXT, line != null, this::copyBlueprint)));
+                new ToolbarControl(173, 49, tr("live.rename.button"), TEXT, line != null && AutoUiClient.canRenameLine(),
+                        () -> minecraft.setScreen(new RenameLineScreen(this, theme, line))),
+                new ToolbarControl(226, 50, tr("blueprint.export_short"), TEXT, line != null, this::copyBlueprint)));
         }
         int faults = countFaults();
         controls.add(new ToolbarControl(canvasW() - 240, 88, tr("header.arrange"), TEXT,
@@ -305,6 +319,51 @@ final class FactoryScreen extends Screen {
                 faults > 0 ? ALERT : MUTED, true, this::focusFault));
         controls.add(new ToolbarControl(canvasW() - 66, 54, tr("header.fit"), MUTED, true, this::fit));
         return controls;
+    }
+
+    private List<LineOverview> lineOverview() { return snapshot == null ? List.of() : snapshot.overview(); }
+
+    private void openLineOverview() {
+        cancelGesture();
+        overviewOpen = true;
+    }
+
+    private int overviewRowY(int row) { return OVERVIEW_Y + OVERVIEW_HEADING_H + row * OVERVIEW_ROW_H; }
+
+    private int overviewHeight(int rows) { return OVERVIEW_HEADING_H + rows * OVERVIEW_ROW_H + 5; }
+
+    private boolean overOverviewRow(double x, double y, int row) {
+        return inside(x, y, left + OVERVIEW_X + 4, overviewRowY(row), OVERVIEW_W - 8, OVERVIEW_ROW_H - 2);
+    }
+
+    private void drawLineOverview(GuiGraphics g, UiPainter p, double mx, double my) {
+        int x = left + OVERVIEW_X;
+        var lines = lineOverview();
+        int height = overviewHeight(lines.size());
+        g.pose().pushPose();
+        g.pose().translate(0, 0, 200);
+        try {
+            p.round(x + 3, OVERVIEW_Y + 4, OVERVIEW_W, height, 7, alpha(c(BACKGROUND), 190));
+            p.frame(x, OVERVIEW_Y, OVERVIEW_W, height, 7, c(LINE), c(PANEL));
+            p.textLine(tr("live.overview.title"), x + 12, OVERVIEW_Y + 7, OVERVIEW_W - 24, c(MUTED), true);
+            for (int i = 0; i < lines.size(); i++) {
+                var line = lines.get(i);
+                int y = overviewRowY(i);
+                boolean active = line.id().equals(snapshot.lineId());
+                boolean hover = overOverviewRow(mx, my, i);
+                p.frame(x + 4, y, OVERVIEW_W - 8, OVERVIEW_ROW_H - 2, 4,
+                        c(active ? ACCENT : LINE), c(hover ? HOVER : SURFACE));
+                p.dot(x + 15, y + 10, 3, c(line.running() ? ACCENT : MUTED));
+                var rate = tr("live.overview.rate", String.format(Locale.ROOT, "%.1f", line.outputPerMin()));
+                int rateX = x + OVERVIEW_W - 13 - p.width(rate, false);
+                int alertX = rateX - 13;
+                if (line.hasFault()) p.text(Component.literal("!"), alertX, y + 6, c(ALERT), true);
+                p.textLine(Component.literal(line.name()), x + 26, y + 6, alertX - x - 32, c(TEXT), true);
+                p.text(rate, rateX, y + 6, c(line.running() ? TEXT : MUTED), false);
+            }
+        } finally {
+            g.pose().popPose();
+        }
     }
 
     private void drawLibrary(UiPainter p, double mx, double my) {
@@ -467,9 +526,8 @@ final class FactoryScreen extends Screen {
             p.rect(1, 46, NODE_W - 2, 1, c(LINE));
             p.round(10, 10, 26, 25, 5, alpha(accent, 35));
             icon(p, node.kind(), 15, 15, accent);
-            var title = live != null && node.kind() == Kind.FOUNDRY && LiveLineScreen.enrichment(snapshot)
-                    ? tr("live.enrichment_short") : nodeName(node);
-            p.textLine(title, 44, 10, NODE_W - 64, c(TEXT), true);
+            if (live != null && node.kind() == Kind.FOUNDRY) drawMachineTitle(p, 44, 10, NODE_W - 64);
+            else p.textLine(nodeName(node), 44, 10, NODE_W - 64, c(TEXT), true);
             p.text(tr("group." + group(node.kind())), 44, 27, c(MUTED), false);
             p.dot(NODE_W - 12, 14, 2, state);
             if (zoom >= .46) {
@@ -579,21 +637,27 @@ final class FactoryScreen extends Screen {
             return;
         }
         if (live != null) {
-            p.textLine(nodeName(node), x, HEADER + 43, panelW, c(TEXT), true);
+            var kind = groupKind(node);
+            if (kind == GroupKind.MACHINE) drawMachineTitle(p, x, HEADER + 43, panelW);
+            else p.textLine(nodeName(node), x, HEADER + 43, panelW, c(TEXT), true);
             p.paragraph(liveLocation(node), x, HEADER + 63, panelW, c(MUTED));
             p.rect(x, HEADER + 84, panelW, 1, c(LINE));
             p.text(tr("inspector.diagnostic"), x, HEADER + 99, nodeColor(node), true);
             int end = p.paragraph(liveDiagnostic(node), x, HEADER + 119, panelW, c(TEXT));
+            var group = groupReading(node);
+            if (kind == GroupKind.MACHINE && group != null && group.lastFault() != null) {
+                end = p.paragraph(groupFaultMessage(group), x, end + 5, panelW, c(ALERT));
+            }
             end = drawRates(p, node.kind(), x, end + 6, panelW);
             end = drawTelemetry(p, node, x, end + 6, panelW, false);
-            var group = groupReading(node);
             if (group != null && group.members() > 0) {
-                var kind = groupKind(node);
-                int limit = bottom() - (kind == GroupKind.SOURCE ? 144 : 65);
-                if (group.lastFault() != null && end + 20 < limit) {
-                    var pos = group.lastFault();
-                    var reason = tr("live.device.short." + id(group.fault()));
-                    var message = tr("live.group_fault", pos.getX(), pos.getY(), pos.getZ(), reason);
+                int limit = bottom() - switch (kind) {
+                    case SOURCE -> 144;
+                    case MACHINE -> 94;
+                    case TARGET -> 65;
+                };
+                if (kind != GroupKind.MACHINE && group.lastFault() != null && end + 20 < limit) {
+                    var message = groupFaultMessage(group);
                     if (end + 39 < limit) {
                         end = p.paragraph(message, x, end + 9, panelW, c(ALERT));
                     } else {
@@ -602,8 +666,12 @@ final class FactoryScreen extends Screen {
                     }
                 }
                 if (end + 45 < limit) {
-                    p.paragraph(tr(kind == GroupKind.SOURCE ? "live.group_hint" : "live.target_group_hint",
-                            AutoUiClient.groupKey(kind)), x, end + 8, panelW, c(MUTED));
+                    String hint = switch (kind) {
+                        case SOURCE -> "live.group_hint";
+                        case MACHINE -> "live.machine_group_hint";
+                        case TARGET -> "live.target_group_hint";
+                    };
+                    p.paragraph(tr(hint, AutoUiClient.groupKey(kind)), x, end + 8, panelW, c(MUTED));
                 }
             }
             if (snapshot != null && node.kind() == Kind.SOURCE) {
@@ -691,10 +759,10 @@ final class FactoryScreen extends Screen {
         if (node.kind() == Kind.FOUNDRY) {
             var binding = snapshot.binding();
             boolean editable = snapshot.pending() == 0;
-            controls.add(new InspectorControl(0, bottom() - 64, panelW,
+            controls.add(new InspectorControl(0, bottom() - 91, panelW,
                     tr("live.machine_input_face", tr("live.side." + binding.inputSide().getName())),
                     () -> send(Action.CYCLE_MACHINE_INPUT_SIDE), editable));
-            controls.add(new InspectorControl(0, bottom() - 36, panelW,
+            controls.add(new InspectorControl(0, bottom() - 63, panelW,
                     tr("live.machine_output_face", tr("live.side." + binding.outputSide().getName())),
                     () -> send(Action.CYCLE_MACHINE_OUTPUT_SIDE), editable));
         }
@@ -715,15 +783,15 @@ final class FactoryScreen extends Screen {
         }
         var kind = groupKind(node);
         if (kind != null) {
-            int half = (panelW - 6) / 2;
+            int faultWidth = Math.min(72, panelW / 2), membersWidth = panelW - faultWidth - 6;
             var groupFault = groupFaultLocation(kind);
             boolean members = snapshot.group(kind).members() > 0 && AutoUiClient.hasMemberInspector();
             if (members) {
-                controls.add(new InspectorControl(0, bottom() - 35, groupFault == null ? panelW : half,
+                controls.add(new InspectorControl(0, bottom() - 35, groupFault == null ? panelW : membersWidth,
                         GroupMembersScreen.title(kind), () -> minecraft.setScreen(new GroupMembersScreen(this, theme, kind)), true));
             }
             if (groupFault != null) {
-                controls.add(new InspectorControl(members ? panelW - half : 0, bottom() - 35, members ? half : panelW,
+                controls.add(new InspectorControl(members ? panelW - faultWidth : 0, bottom() - 35, members ? faultWidth : panelW,
                         tr("live.locate_fault"), () -> locate(groupFault), true));
             }
         }
@@ -759,7 +827,8 @@ final class FactoryScreen extends Screen {
     private void button(UiPainter p, int x, int y, int bw, int bh, Component label, int color, double mx, double my) {
         boolean hover = inside(mx, my, x, y, bw, bh);
         p.frame(x, y, bw, bh, 5, hover ? color : c(LINE), hover ? c(HOVER) : c(SURFACE));
-        p.text(label, x + (bw - p.width(label, true)) / 2, y + (bh - 10) / 2, color, true);
+        int leading = Math.max(3, (bw - p.width(label, true)) / 2);
+        p.textLine(label, x + leading, y + (bh - 10) / 2, bw - leading - 3, color, true);
     }
 
     private void icon(UiPainter p, Kind kind, int x, int y, int color) {
@@ -792,6 +861,20 @@ final class FactoryScreen extends Screen {
     @Override
     public boolean mouseClicked(double rawX, double rawY, int button) {
         double x = rawX / scale, y = rawY / scale;
+        if (overviewOpen) {
+            var lines = lineOverview();
+            if (!inside(x, y, left + OVERVIEW_X, OVERVIEW_Y, OVERVIEW_W, overviewHeight(lines.size()))) {
+                overviewOpen = false;
+            } else if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+                for (int i = 0; i < lines.size(); i++) {
+                    if (!overOverviewRow(x, y, i)) continue;
+                    AutoUiClient.selectLine(lines.get(i).id());
+                    overviewOpen = false;
+                    break;
+                }
+            }
+            return true;
+        }
         if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
             if (inside(x, y, w - 40, 15, 25, 24)) { onClose(); return true; }
             if (AutoUiClient.hasServer() && inside(x, y, themeX() - 98, 15, 91, 24)) {
@@ -920,6 +1003,7 @@ final class FactoryScreen extends Screen {
 
     @Override
     public boolean mouseDragged(double x, double y, int button, double dx, double dy) {
+        if (overviewOpen) return true;
         if (button != dragButton) return super.mouseDragged(x, y, button, dx, dy);
         if (cableStart != null && (dx != 0 || dy != 0)) cableDragged = true;
         if (panning) view.pan(dx / scale, dy / scale);
@@ -929,6 +1013,7 @@ final class FactoryScreen extends Screen {
 
     @Override
     public boolean mouseReleased(double rawX, double rawY, int button) {
+        if (overviewOpen) return true;
         if (button != dragButton) return super.mouseReleased(rawX, rawY, button);
         if (dragging != null) moveDraggedNode(rawX, rawY);
         boolean keepCable = false;
@@ -1039,6 +1124,7 @@ final class FactoryScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double rawX, double rawY, double scrollX, double scrollY) {
+        if (overviewOpen) return true;
         double x = rawX / scale, y = rawY / scale;
         if (!onCanvas(x, y)) return super.mouseScrolled(rawX, rawY, scrollX, scrollY);
         view.zoomAt(x - left, y - top(), Math.pow(1.15, scrollY));
@@ -1047,6 +1133,10 @@ final class FactoryScreen extends Screen {
 
     @Override
     public boolean keyPressed(int key, int scanCode, int modifiers) {
+        if (overviewOpen) {
+            if (key == GLFW.GLFW_KEY_ESCAPE) overviewOpen = false;
+            return true;
+        }
         if (AutoUiClient.matchesKey(key, scanCode)) {
             onClose();
             return true;
@@ -1079,7 +1169,7 @@ final class FactoryScreen extends Screen {
             spaceHeld = false;
             return true;
         }
-        return super.keyReleased(key, scanCode, modifiers);
+        return overviewOpen || super.keyReleased(key, scanCode, modifiers);
     }
 
     private void switchTheme() {
@@ -1197,6 +1287,7 @@ final class FactoryScreen extends Screen {
     private static GroupKind groupKind(Node node) {
         return switch (node.kind()) {
             case SOURCE -> GroupKind.SOURCE;
+            case FOUNDRY -> GroupKind.MACHINE;
             case STORAGE -> GroupKind.TARGET;
             default -> null;
         };
@@ -1210,6 +1301,17 @@ final class FactoryScreen extends Screen {
     private DeviceLocation groupFaultLocation(GroupKind kind) {
         if (snapshot == null || snapshot.group(kind).lastFault() == null) return null;
         return new DeviceLocation(snapshot.group(kind).lastFault(), HighlightTarget.Kind.FAULT, GroupMembersScreen.memberLabel(kind));
+    }
+
+    private Component groupFaultMessage(GroupReading group) {
+        var pos = group.lastFault();
+        return tr("live.group_fault", pos.getX(), pos.getY(), pos.getZ(), tr("live.device.short." + id(group.fault())));
+    }
+
+    private void drawMachineTitle(UiPainter p, int x, int y, int width) {
+        var name = LiveLineScreen.enrichment(snapshot) ? tr("live.enrichment_short") : LiveLineScreen.machineName(snapshot);
+        int count = snapshot == null ? 0 : snapshot.machineGroup().members();
+        LiveLineScreen.drawCountedTitle(p, name, count, x, y, width, c(TEXT));
     }
 
     private PortRef portAt(double x, double y) {
@@ -1394,6 +1496,9 @@ final class FactoryScreen extends Screen {
 
     private Component nodeShortStatus(Node node) {
         if (live == null) return tr("state." + id(node.status()));
+        if (node.kind() == Kind.FOUNDRY && snapshot != null && snapshot.machineGroup().members() > 1) {
+            return LiveLineScreen.machineState(snapshot);
+        }
         var availability = availability(node);
         if (availability.fault()) return tr("live.device.short." + id(availability));
         if (snapshot != null) {

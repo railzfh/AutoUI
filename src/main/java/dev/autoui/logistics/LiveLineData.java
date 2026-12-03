@@ -9,6 +9,7 @@ import dev.autoui.logistics.LiveLineNetwork.Devices;
 import dev.autoui.logistics.LiveLineNetwork.GroupKind;
 import dev.autoui.logistics.LiveLineNetwork.GroupMember;
 import dev.autoui.logistics.LiveLineNetwork.GroupReading;
+import dev.autoui.logistics.LiveLineNetwork.LineOverview;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection;
 import dev.autoui.logistics.LiveLineNetwork.MachineBinding;
 import dev.autoui.logistics.LiveLineNetwork.MachineState;
@@ -28,6 +29,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.LongTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
@@ -36,6 +38,7 @@ import net.minecraft.world.level.saveddata.SavedData;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -88,6 +91,21 @@ final class LiveLineData extends SavedData {
 
         void selectRelative(int offset) { activeIndex = Math.floorMod(activeIndex + offset, size()); }
 
+        boolean select(String id) {
+            for (int i = 0; i < size(); i++) {
+                if (lines.get(i).id.equals(id)) {
+                    activeIndex = i;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        List<LineOverview> overview(long tick) {
+            return lines.stream().map(line -> new LineOverview(line.id, line.name, line.running, line.hasFault(),
+                    line.telemetry.snapshot(tick).outputPerMin())).toList();
+        }
+
         boolean create() {
             if (size() >= MAX_LINES || nextId == Long.MAX_VALUE) return false;
             lines.add(new Line(nextId++, ""));
@@ -118,25 +136,37 @@ final class LiveLineData extends SavedData {
         static final int LEGACY_RELAY_LIMIT = 27;
         static final int MAX_SOURCES = 64;
         static final int MAX_TARGETS = 64;
+        static final int MAX_MACHINES = 64;
         final String id;
-        final String name;
+        String name;
         Endpoint source;
         final ArrayList<Endpoint> additionalSources = new ArrayList<>();
         int nextSource;
         int nextSourceCheck;
-        final Map<BlockPos, Availability> sourceAvailability = new HashMap<>();
+        final LinkedHashMap<BlockPos, Availability> sourceAvailability = new LinkedHashMap<>();
         BlockPos lastSourceFault;
         Availability sourceFault = Availability.UNKNOWN;
         Endpoint target;
         final ArrayList<Endpoint> additionalTargets = new ArrayList<>();
         int nextTarget;
         int nextTargetCheck;
-        final Map<BlockPos, Availability> targetAvailability = new HashMap<>();
+        final LinkedHashMap<BlockPos, Availability> targetAvailability = new LinkedHashMap<>();
         BlockPos lastTargetFault;
         Availability targetFault = Availability.UNKNOWN;
         TargetDistribution distribution = TargetDistribution.PRIORITY;
         ResourceLocation sourceBlockId, targetBlockId;
         BlockPos machine;
+        final ArrayList<BlockPos> additionalMachines = new ArrayList<>();
+        int nextMachineFeed;
+        int nextMachineOutput;
+        int nextMachineCheck;
+        final LinkedHashMap<BlockPos, Availability> machineAvailability = new LinkedHashMap<>();
+        BlockPos lastMachineFault;
+        Availability machineFault = Availability.UNKNOWN;
+        private final Map<BlockPos, MachineState> machineActivity = new HashMap<>();
+        private int litMachines;
+        private int idleMachines;
+        final Map<BlockPos, FeedSweep> machineSources = new HashMap<>();
         MachineKind machineKind = MachineKind.UNKNOWN;
         ResourceLocation machineBlockId;
         Direction machineInputSide = Direction.UP;
@@ -157,12 +187,12 @@ final class LiveLineData extends SavedData {
 
         Line(long number, String name) {
             this.id = "line-" + number;
-            var trimmed = name.strip();
-            this.name = trimmed.isEmpty() ? "Line " + number
-                    : trimmed.substring(0, Math.min(trimmed.length(), LineSelection.MAX_NAME_LENGTH));
+            var clean = LineSelection.cleanName(name);
+            this.name = clean.isEmpty() ? "Line " + number : clean;
         }
 
         void setMachine(BlockPos pos, ResourceLocation blockId) {
+            if (pos == null) additionalMachines.clear();
             machine = pos;
             machineBlockId = blockId;
             if (blockId == null) machineKind = MachineKind.UNKNOWN;
@@ -172,6 +202,7 @@ final class LiveLineData extends SavedData {
             else machineKind = MachineKind.GENERIC;
             machineInputSide = Direction.UP;
             machineOutputSide = Direction.DOWN;
+            resetMachineObservations();
         }
 
         void stop() {
@@ -189,18 +220,35 @@ final class LiveLineData extends SavedData {
         Endpoint sourceAt(int index) { return index == 0 ? source : additionalSources.get(index - 1); }
         int targetCount() { return target == null ? 0 : additionalTargets.size() + 1; }
         Endpoint targetAt(int index) { return index == 0 ? target : additionalTargets.get(index - 1); }
+        int machineCount() { return machine == null ? 0 : additionalMachines.size() + 1; }
+        BlockPos machineAt(int index) { return index == 0 ? machine : additionalMachines.get(index - 1); }
 
-        Endpoint primary(GroupKind kind) { return kind == GroupKind.SOURCE ? source : target; }
-        List<Endpoint> additionalMembers(GroupKind kind) { return kind == GroupKind.SOURCE ? additionalSources : additionalTargets; }
-        int memberCount(GroupKind kind) { return kind == GroupKind.SOURCE ? sourceCount() : targetCount(); }
-        Endpoint memberAt(GroupKind kind, int index) { return kind == GroupKind.SOURCE ? sourceAt(index) : targetAt(index); }
+        List<Endpoint> additionalContainers(GroupKind kind) {
+            return switch (kind) {
+                case SOURCE -> additionalSources;
+                case TARGET -> additionalTargets;
+                case MACHINE -> throw new IllegalArgumentException("Machine members share their port faces");
+            };
+        }
 
         List<GroupMember> memberDetails(GroupKind kind) {
-            int count = memberCount(kind);
-            var availability = kind == GroupKind.SOURCE ? sourceAvailability : targetAvailability;
+            int count = switch (kind) {
+                case SOURCE -> sourceCount();
+                case MACHINE -> machineCount();
+                case TARGET -> targetCount();
+            };
+            var availability = switch (kind) {
+                case SOURCE -> sourceAvailability;
+                case MACHINE -> machineAvailability;
+                case TARGET -> targetAvailability;
+            };
             var result = new ArrayList<GroupMember>(count);
             for (int i = 0; i < count; i++) {
-                var endpoint = memberAt(kind, i);
+                var endpoint = switch (kind) {
+                    case SOURCE -> sourceAt(i);
+                    case MACHINE -> new Endpoint(machineAt(i), machineInputSide);
+                    case TARGET -> targetAt(i);
+                };
                 result.add(new GroupMember(endpoint, availability.getOrDefault(endpoint.pos(), Availability.UNKNOWN), i == 0));
             }
             return result;
@@ -221,6 +269,19 @@ final class LiveLineData extends SavedData {
             targetFault = Availability.UNKNOWN;
         }
 
+        void resetMachineCursors() { nextMachineOutput = nextMachineFeed = nextMachineCheck = 0; }
+
+        void resetMachineObservations() {
+            resetMachineCursors();
+            machineAvailability.clear();
+            machineActivity.clear();
+            litMachines = idleMachines = 0;
+            machineState = MachineState.UNKNOWN;
+            lastMachineFault = null;
+            machineFault = Availability.UNKNOWN;
+            devices = new Devices(devices.source(), machine == null ? Availability.UNBOUND : Availability.UNKNOWN, devices.target());
+        }
+
         void resetTransferHistory() {
             resetTransferScans();
             telemetry.reset();
@@ -229,44 +290,86 @@ final class LiveLineData extends SavedData {
         void resetTransferScans() {
             feed.resetScans();
             output.resetScans();
+            machineSources.clear();
         }
 
         void observeSource(BlockPos pos, Availability availability) {
-            sourceAvailability.put(pos, availability);
-            if (availability.fault()) {
-                lastSourceFault = pos;
-                sourceFault = availability;
-            } else if (pos.equals(lastSourceFault)) {
-                lastSourceFault = null;
-                sourceFault = Availability.UNKNOWN;
-            }
+            var fault = observeAvailability(sourceAvailability, pos, availability);
+            lastSourceFault = fault == null ? null : fault.getKey();
+            sourceFault = fault == null ? Availability.UNKNOWN : fault.getValue();
         }
 
         void observeTarget(BlockPos pos, Availability availability) {
-            targetAvailability.put(pos, availability);
-            if (availability.fault()) {
-                lastTargetFault = pos;
-                targetFault = availability;
-            } else if (pos.equals(lastTargetFault)) {
-                lastTargetFault = null;
-                targetFault = Availability.UNKNOWN;
-            }
+            var fault = observeAvailability(targetAvailability, pos, availability);
+            lastTargetFault = fault == null ? null : fault.getKey();
+            targetFault = fault == null ? Availability.UNKNOWN : fault.getValue();
+        }
+
+        void observeMachine(BlockPos pos, Availability availability, MachineState state) {
+            var fault = observeAvailability(machineAvailability, pos, availability);
+            lastMachineFault = fault == null ? null : fault.getKey();
+            machineFault = fault == null ? Availability.UNKNOWN : fault.getValue();
+            var previous = state == MachineState.UNKNOWN ? machineActivity.remove(pos) : machineActivity.put(pos, state);
+            if (previous == MachineState.LIT) litMachines--;
+            if (previous == MachineState.IDLE) idleMachines--;
+            if (state == MachineState.LIT) litMachines++;
+            if (state == MachineState.IDLE) idleMachines++;
+            machineState = litMachines > 0 ? MachineState.LIT : idleMachines > 0 ? MachineState.IDLE : MachineState.UNKNOWN;
+        }
+
+        private static Map.Entry<BlockPos, Availability> observeAvailability(LinkedHashMap<BlockPos, Availability> observed,
+                                                                            BlockPos pos, Availability availability) {
+            // Faults occupy the tail, newest last. A recovery reveals the preceding fault in O(1).
+            if (availability.fault()) observed.putLast(pos, availability);
+            else if (availability == Availability.UNKNOWN) observed.remove(pos);
+            else observed.putFirst(pos, availability);
+            var latest = observed.lastEntry();
+            return latest != null && latest.getValue().fault() ? latest : null;
+        }
+
+        private boolean hasFault() {
+            return devices.source().fault() || devices.target().fault() || devices.machine().fault()
+                    || lastSourceFault != null || lastTargetFault != null || lastMachineFault != null || pendingCount() > 0
+                    || running && (transferFault(feed.result.status()) || transferFault(output.result.status())
+                    || (route == Route.DIRECT ? output.result.status() : feed.result.status()) == Status.EMPTY
+                    && machineState != MachineState.LIT);
+        }
+
+        private static boolean transferFault(Status status) {
+            return status == Status.BLOCKED || status == Status.REJECTED || status == Status.UNAVAILABLE;
         }
 
         Snapshot snapshot(long nowTick) {
-            return snapshot(nowTick, null, RouteEdit.NONE, ControlEdit.NONE, null);
+            return snapshot(nowTick, null, RouteEdit.NONE, ControlEdit.NONE, null, List.of());
         }
 
         Snapshot snapshot(long nowTick, RelayReading relayReading, RouteEdit routeEdit, ControlEdit controlEdit,
                           LineSelection selection) {
+            return snapshot(nowTick, relayReading, routeEdit, controlEdit, selection, List.of());
+        }
+
+        Snapshot snapshot(long nowTick, RelayReading relayReading, RouteEdit routeEdit, ControlEdit controlEdit,
+                          LineSelection selection, List<LineOverview> overview) {
             var inactive = new Result(source == null || target == null ? Status.UNBOUND
                     : route == Route.DISCONNECTED ? Status.DISCONNECTED : Status.PAUSED, 0);
             return new Snapshot(source, target, machine, machineState, running, running ? feed.result : inactive,
                     running ? output.result : inactive, pendingCount(), relayReading, devices, route, routeEdit,
                     new GroupReading(sourceCount(), lastSourceFault, sourceFault),
-                    new GroupReading(targetCount(), lastTargetFault, targetFault), distribution, machineKind, controlEdit,
+                    new GroupReading(targetCount(), lastTargetFault, targetFault),
+                    new GroupReading(machineCount(), lastMachineFault, machineFault), distribution, machineKind, controlEdit,
                     selection, new MachineBinding(machineBlockId, machineInputSide, machineOutputSide),
-                    deviceTelemetry, filter, telemetry.snapshot(nowTick), sourceBlockId, targetBlockId);
+                    deviceTelemetry, filter, telemetry.snapshot(nowTick), sourceBlockId, targetBlockId, overview);
+        }
+    }
+
+    static final class FeedSweep {
+        int nextSource;
+        int examined;
+        Status outcome = Status.UNAVAILABLE;
+
+        void reset() {
+            examined = 0;
+            outcome = Status.UNAVAILABLE;
         }
     }
 
@@ -281,12 +384,15 @@ final class LiveLineData extends SavedData {
         Status targetOutcome = Status.UNAVAILABLE;
         Status currentTargetOutcome = Status.UNAVAILABLE;
         int examinedSources;
+        long checkedMachines;
         int examinedTargets;
         int checkedOrigins;
         boolean currentTargetDry = true;
+        boolean outputBackpressured;
 
         void resetSourceSweep() {
             examinedSources = 0;
+            checkedMachines = 0;
             groupOutcome = Status.UNAVAILABLE;
         }
 
@@ -295,6 +401,7 @@ final class LiveLineData extends SavedData {
             pendingSlotsByTarget.clear();
             resetSourceSweep();
             resetTargetSweep();
+            outputBackpressured = false;
         }
 
         void resetTargetSweep() {
@@ -406,6 +513,13 @@ final class LiveLineData extends SavedData {
                 }
             }
         }
+        if (line.machine != null && line.machineBlockId != null) {
+            var members = tag.getList("additional_machines", Tag.TAG_LONG);
+            for (int i = 0; i < members.size() && line.machineCount() < Line.MAX_MACHINES; i++) {
+                var pos = BlockPos.of(((LongTag) members.get(i)).getAsLong());
+                if (LiveLineService.fitsMachineGroup(line, pos)) line.additionalMachines.add(pos);
+            }
+        }
         if ("ROUND_ROBIN".equals(tag.getString("target_distribution"))) line.distribution = TargetDistribution.ROUND_ROBIN;
         line.route = tag.contains("route") ? switch (tag.getString("route")) {
             case "DIRECT" -> Route.DIRECT;
@@ -471,6 +585,11 @@ final class LiveLineData extends SavedData {
             tag.putString("machine_block_id", line.machineBlockId == null ? "" : line.machineBlockId.toString());
             tag.putString("machine_input_side", line.machineInputSide.getName());
             tag.putString("machine_output_side", line.machineOutputSide.getName());
+            if (!line.additionalMachines.isEmpty()) {
+                var members = new ListTag();
+                line.additionalMachines.forEach(machine -> members.add(LongTag.valueOf(machine.asLong())));
+                tag.put("additional_machines", members);
+            }
         }
         tag.putString("route", line.route.name());
         if (!line.output.pending.isEmpty()) tag.put("pending", line.output.pending.saveOptional(registries));

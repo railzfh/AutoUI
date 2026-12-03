@@ -23,6 +23,7 @@ sourceSets {
 neoForge {
     version = neoforge_version
     addModdingDependenciesTo(sourceSets.gameTest)
+    addModdingDependenciesTo(sourceSets.test)
     runs {
         client {
             client()

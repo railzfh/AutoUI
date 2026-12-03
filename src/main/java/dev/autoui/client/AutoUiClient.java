@@ -13,6 +13,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -62,12 +63,25 @@ public final class AutoUiClient {
     static Component groupKey(GroupKind kind) {
         if (kind == GroupKind.SOURCE) return TOGGLE_SOURCE_MEMBER.getTranslatedKeyMessage();
         return Component.empty().append(Minecraft.getInstance().options.keyShift.getTranslatedKeyMessage())
-                .append(" + ").append(BIND_TARGET.getTranslatedKeyMessage());
+                .append(" + ").append((kind == GroupKind.MACHINE ? BIND_MACHINE : BIND_TARGET).getTranslatedKeyMessage());
     }
 
-    static boolean hasServer() {
+    private static boolean hasChannel(CustomPacketPayload.Type<?> type) {
         var connection = Minecraft.getInstance().getConnection();
-        return connection != null && NetworkRegistry.hasChannel(connection, Request.ID.id());
+        return connection != null && NetworkRegistry.hasChannel(connection, type.id());
+    }
+
+    static boolean hasServer() { return hasChannel(Request.ID); }
+    static boolean canRenameLine() { return hasChannel(LiveLineNetwork.RenameLineRequest.ID); }
+
+    static void renameLine(String lineId, String name) {
+        if (canRenameLine()) PacketDistributor.sendToServer(new LiveLineNetwork.RenameLineRequest(lineId, name));
+    }
+
+    static void selectLine(String lineId) {
+        if (hasChannel(LiveLineNetwork.SelectLineRequest.ID)) {
+            PacketDistributor.sendToServer(new LiveLineNetwork.SelectLineRequest(lineId));
+        }
     }
 
     static void send(Action action) {
@@ -79,10 +93,7 @@ public final class AutoUiClient {
         if (hasServer()) PacketDistributor.sendToServer(new Request(action, action == Action.SYNC ? null : expectedLine));
     }
 
-    static boolean hasMemberInspector() {
-        var connection = Minecraft.getInstance().getConnection();
-        return connection != null && NetworkRegistry.hasChannel(connection, LiveLineNetwork.MemberRequest.ID.id());
-    }
+    static boolean hasMemberInspector() { return hasChannel(LiveLineNetwork.MemberRequest.ID); }
 
     static void requestMembers(LiveLineNetwork.Endpoint removal, String expectedLine, GroupKind kind) {
         if (hasMemberInspector()) PacketDistributor.sendToServer(new LiveLineNetwork.MemberRequest(removal, expectedLine, kind));
@@ -153,7 +164,7 @@ public final class AutoUiClient {
             boolean sneak = client.options.keyShift.isDown();
             if (BIND_SOURCE.consumeClick() && client.screen == null) send(sneak ? Action.TOGGLE_SOURCE_MEMBER : Action.BIND_SOURCE);
             if (BIND_TARGET.consumeClick() && client.screen == null) send(sneak ? Action.TOGGLE_TARGET_MEMBER : Action.BIND_TARGET);
-            if (BIND_MACHINE.consumeClick() && client.screen == null) send(Action.BIND_MACHINE);
+            if (BIND_MACHINE.consumeClick() && client.screen == null) send(sneak ? Action.TOGGLE_MACHINE_MEMBER : Action.BIND_MACHINE);
             if (TOGGLE_SOURCE_MEMBER.consumeClick() && client.screen == null) send(Action.TOGGLE_SOURCE_MEMBER);
             if (OPEN.consumeClick() && client.screen == null) {
                 if (hasServer()) openLive();

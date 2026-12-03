@@ -7,6 +7,7 @@ import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.ControlCompare;
 import dev.autoui.logistics.LiveLineNetwork.ControlSource;
 import dev.autoui.logistics.LiveLineNetwork.Endpoint;
+import dev.autoui.logistics.LiveLineNetwork.GroupKind;
 import dev.autoui.logistics.LiveLineNetwork.MachineKind;
 import net.minecraft.core.registries.BuiltInRegistries;
 import dev.autoui.logistics.LiveLineNetwork.Result;
@@ -119,7 +120,7 @@ final class LiveLineScreen extends Screen {
         recover.active = recover.visible && !state.running();
         clear.visible = state != null && state.machine() != null && !recover.visible;
         clear.active = clear.visible && !state.running();
-        clear.setMessage(t(enrichment(state) ? "clear_enrichment"
+        clear.setMessage(t(state != null && state.machineGroup().members() > 1 ? "clear_machine_group" : enrichment(state) ? "clear_enrichment"
                 : state != null && state.machineKind() != MachineKind.FURNACE ? "clear_device" : "clear_machine"));
         disarm.visible = state != null && state.relay() != null;
         disarm.active = disarm.visible;
@@ -159,7 +160,8 @@ final class LiveLineScreen extends Screen {
             }
         }
         p.text(t("hint", sourceKey, targetKey), left + 12, top + 28 + LINE_ROW, c(MUTED), false);
-        p.text(t("machine_hint", machineKey), left + 12, top + 41 + LINE_ROW, c(MUTED), false);
+        p.textLine(t("machine_hint", machineKey, AutoUiClient.groupKey(GroupKind.MACHINE)),
+                left + 12, top + 41 + LINE_ROW, panelWidth - 24, c(MUTED), false);
         boolean hasMachine = state != null && state.machine() != null;
         int gap = hasMachine ? 18 : 48;
         int cardWidth = hasMachine ? (panelWidth - 24 - 2 * gap) / 3 : (panelWidth - 24 - gap) / 2;
@@ -169,16 +171,18 @@ final class LiveLineScreen extends Screen {
         var inputTitle = state != null && state.group().members() > 1 ? t("input_group", state.group().members()) : t("input");
         var outputTitle = state != null && state.targetGroup().members() > 1 ? t("output_group", state.targetGroup().members()) : t("output");
         drawCard(g, p, first, cardWidth, blockIcon(state == null ? null : state.sourceBlockId(), Items.CHEST),
-                inputTitle, coords(state == null ? null : state.source()), null, sourceState);
+                inputTitle, 1, coords(state == null ? null : state.source()), null, sourceState);
         drawCard(g, p, last, cardWidth, blockIcon(state == null ? null : state.targetBlockId(), Items.CHEST),
-                outputTitle, coords(state == null ? null : state.target()), null, targetState);
+                outputTitle, 1, coords(state == null ? null : state.target()), null, targetState);
         int outputColor = state == null ? c(MUTED) : statusColor(state.status());
         if (hasMachine) {
             int mid = center - cardWidth / 2;
-            var pos = state.machine();
+            var array = state.machineGroup();
+            var pos = array.lastFault() == null ? state.machine() : array.lastFault();
             drawCard(g, p, mid, cardWidth, blockIcon(state.binding().blockId(), Items.FURNACE),
-                    machineName(state), t("machine_position", pos.getX(), pos.getY(), pos.getZ()),
-                    machineState(state), state.devices().machine());
+                    enrichment(state) ? t("enrichment_short") : machineName(state), array.members(),
+                    t("machine_position", pos.getX(), pos.getY(), pos.getZ()), machineState(state),
+                    array.lastFault() == null ? state.devices().machine() : array.fault());
             if (state.route() == Route.FURNACE) {
                 drawWire(p, first + cardWidth + 2, mid - 2, statusColor(state.feed().status()));
                 drawWire(p, mid + cardWidth + 2, last - 2, outputColor);
@@ -247,14 +251,26 @@ final class LiveLineScreen extends Screen {
         return relay.hasReading() ? relay.occupied() + "/" + relay.totalSlots() : "--";
     }
 
-    private void drawCard(GuiGraphics g, UiPainter p, int x, int width, Item icon, Component title,
+    static void drawCountedTitle(UiPainter p, Component title, int count, int x, int y, int width, int color) {
+        if (count <= 1) {
+            p.textLine(title, x, y, width, color, true);
+            return;
+        }
+        var suffix = Component.literal(" (" + count + ")");
+        int titleWidth = width - p.width(suffix, true);
+        if (titleWidth >= 12) p.textLine(title, x, y, titleWidth, color, true);
+        int suffixX = Math.clamp(titleWidth, 0, p.width(title, true));
+        p.textLine(suffix, x + suffixX, y, width - suffixX, color, true);
+    }
+
+    private void drawCard(GuiGraphics g, UiPainter p, int x, int width, Item icon, Component title, int count,
                           Component location, Component extra, Availability availability) {
         int y = top + 57 + LINE_ROW;
         p.frame(x, y, width, 57, 5, availability.fault() ? c(ALERT) : c(LINE), c(SURFACE));
         g.enableScissor(x + 3, y + 2, x + width - 3, y + 55);
         try {
             g.renderItem(icon.getDefaultInstance(), x + 5, y + 6);
-            p.textLine(title, x + 23, y + 9, width - 27, c(TEXT), true);
+            drawCountedTitle(p, title, count, x + 23, y + 9, width - 27, c(TEXT));
             p.text(location, x + 6, y + 28, c(MUTED), false);
             if (availability.fault()) {
                 p.text(t("device.short." + availability.name().toLowerCase(Locale.ROOT)), x + 6, y + 42, c(ALERT), false);
