@@ -1,13 +1,13 @@
 # 文档中心
 
-从[安装、快速开始和构建命令](../README.md#快速开始quick-start)开始。当前 `0.2.0-alpha.2` 的升级说明见[变更记录](../CHANGELOG.md)，路线见 [ADR-022](./DECISIONS.md#adr-022020-单一执行图与破坏性升级策略)；门禁与实机进度见[任务追踪](./TASKS.md)。下表中的 Alpha.16–23 是 `0.1.x` 的历史记录。
+从[安装、快速开始和构建命令](../README.md#快速开始quick-start)开始。当前 `0.2.0-alpha.3` 的升级说明见[变更记录](../CHANGELOG.md)，路线见 [ADR-022](./DECISIONS.md#adr-022020-单一执行图与破坏性升级策略)；门禁与实机进度见[任务追踪](./TASKS.md)。下表中的 Alpha.16–23 是 `0.1.x` 的历史记录。
 
 ## 文档清单
 
 | 路径 | 用途 | 更新触发时机 | 当前状态 |
 | --- | --- | --- | --- |
 | [README.md](../README.md) | 项目简介、快速开始与导航 | 项目定位、使用步骤或导航变化时 | 0.2 开发指南 |
-| [CHANGELOG.md](../CHANGELOG.md) | 版本说明、升级与兼容性 | 准备新版本时 | 0.2.0-alpha.2 |
+| [CHANGELOG.md](../CHANGELOG.md) | 版本说明、升级与兼容性 | 准备新版本时 | 0.2.0-alpha.3 |
 | [AGENTS.md](../AGENTS.md) | AI 协作与工程规范 | 分工、模型约束或工程规范变化时 | 已建立 |
 | [docs/README.md](./README.md) | 文档索引与维护约定 | 文档增删、职责或维护方式变化时 | 已建立 |
 | [docs/PRD.md](./PRD.md) | 产品目标、需求范围与验收标准 | 需求确认或变更时 | 已记录产品目标和建议首版范围 |
@@ -24,7 +24,7 @@
 | [docs/STOCK-RELAY.md](./STOCK-RELAY.md) | 实体库存继电器、接线与失效行为 | 控制规则或支持设备变化时 | 漏斗控制已实测 |
 | [docs/GOVERNANCE.md](./GOVERNANCE.md) | 分支保护、维护者权限和发版流程 | 规则或发布流程变化时 | 已制定维护基线 |
 | [docs/DECISIONS.md](./DECISIONS.md) | 关键决策及其依据 | 关键决策提出、采纳或被替代时 | 已建立 |
-| [docs/TASKS.md](./TASKS.md) | 里程碑与任务状态 | 新增任务、进度变化或验收时 | Wave 12、QA-25 |
+| [docs/TASKS.md](./TASKS.md) | 里程碑与任务状态 | 新增任务、进度变化或验收时 | Wave 13、QA-26 |
 
 ## 维护原则
 

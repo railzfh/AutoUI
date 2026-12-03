@@ -2,6 +2,9 @@
 
 ## 0.2.0：统一图
 
+- [x] Wave 13 通过 [ADR-024](./DECISIONS.md#adr-024零-mixin-与物理像素抗锯齿) 确定渲染边界；[实施计划](./superpowers/plans/2026-12-04-wave13-renderer.md) 划分着色器、曲线与架构守卫。
+- [ ] Wave 13 离线门禁与 QA-26 实机验收。
+
 - [x] Wave 12 设计契约已采纳：[ADR-023](./DECISIONS.md#adr-023多介质端口与执行能力边界)。[集成计划](./superpowers/plans/2026-12-03-wave12-ports.md)列出图、协议、蓝图及画布的交付边界。
 - [x] Wave 12 本地候选 `f9315ad` 通过指定离线 `test --rerun-tasks build runGameTestServer`：JUnit **230/230**（含 `ChineseFontTest`），专用服 GameTest **67/67**，中英文 **323** 个键及参数占位符一致。覆盖同图多流体过滤、FE 分支独立门控、极低预算公平性、损失停线、v3 蓝图确认后重载仍暂停与中控自动恢复。
 - [x] [QA-25 混合图实机](./DAG-EXECUTION-GRAPH.md#qa-25-实机记录)通过：同一候选在真实 Mekanism 设备上完成三类传输、过滤与继电器隔离；四图层、双语及三套主题抽检通过，客户端已清场。
