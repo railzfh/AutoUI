@@ -1,7 +1,9 @@
 package dev.autoui.logistics;
 
 import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -21,10 +23,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -43,7 +47,7 @@ class LiveLineDataTest {
         var original = new LiveLineData();
         assertNotNull(original.editLines(OWNER).active().dag, "new lines must have a graph");
         var tag = original.save(new CompoundTag(), RegistryAccess.EMPTY);
-        assertEquals(3, tag.getInt("version"));
+        assertEquals(4, tag.getInt("version"));
         var reloaded = LiveLineData.load(tag, RegistryAccess.EMPTY);
         var line = reloaded.find(OWNER);
         assertEquals("line-1", line.id);
@@ -54,7 +58,7 @@ class LiveLineDataTest {
 
     @Test
     void unsupportedTablesResetInsteadOfImportingSavedOwnersOrResumeIntent() {
-        for (int version : new int[] {0, 1, 2, 4}) {
+        for (int version : new int[] {0, 1, 2, 3, 5}) {
             var root = new CompoundTag();
             if (version != 0) root.putInt("version", version);
             var player = new CompoundTag();
@@ -127,6 +131,98 @@ class LiveLineDataTest {
         assertFalse(reloaded.running || reloaded.desiredRunning);
         assertEquals(7, reloaded.dag.lossEdge());
         assertEquals(249, reloaded.dag.edge(7).lost);
+    }
+
+    @Test
+    void reloadPreservesThePolicyOfAClosedLoop() {
+        var original = new LiveLineData();
+        var line = original.editLines(OWNER).active();
+        line.dag = feedbackLoop();
+        var saved = original.save(new CompoundTag(), RegistryAccess.EMPTY);
+        var loaded = LiveLineData.load(saved, RegistryAccess.EMPTY).find(OWNER);
+
+        assertEquals(line.dag.graph, loaded.dag.graph);
+        assertEquals(EdgeRole.FEEDBACK, loaded.dag.graph.edges().getLast().role());
+        assertEquals(3, loaded.dag.graph.edges().getLast().priority());
+        assertEquals(new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.PERCENT, 70),
+                loaded.dag.graph.edges().getLast().threshold());
+        assertFalse(loaded.running || loaded.desiredRunning);
+    }
+
+    @Test
+    void malformedV4PolicyCannotRestartALineAndIsQuarantined() {
+        var original = new LiveLineData();
+        var line = original.editLines(OWNER).active();
+        line.dag = feedbackLoop();
+        line.autoResume = line.desiredRunning = true;
+        var saved = original.save(new CompoundTag(), RegistryAccess.EMPTY);
+        var graph = savedLine(saved).getCompound("dag");
+        byte[] logical = graph.getByteArray("logical").clone();
+        logical[logical.length - 7] = 4; // Invalid priority on the return edge.
+        graph.putByteArray("logical", logical);
+
+        var loaded = LiveLineData.load(saved, RegistryAccess.EMPTY);
+        assertFalse(loaded.find(OWNER).dag.valid());
+        assertFalse(loaded.find(OWNER).desiredRunning);
+        var reencoded = savedLine(loaded.save(new CompoundTag(), RegistryAccess.EMPTY)).getCompound("dag");
+        assertArrayEquals(logical, reencoded.getByteArray("logical"));
+    }
+
+    @Test
+    void rejectingAPolicyThatClosesTheForwardGraphLeavesTheLiveLineUntouched() {
+        var data = new LiveLineData();
+        var line = data.editLines(OWNER).active();
+        var before = line.dag = feedbackLoop();
+        line.running = line.desiredRunning = true;
+        var request = new DagNetwork.Request(line.id, DagNetwork.Op.SET_POLICY, 8, -1, MediaType.ENERGY,
+                -1, -1, EdgeRole.OVERFLOW, 2, ThresholdRule.NONE);
+
+        var failure = assertThrows(IllegalArgumentException.class,
+                () -> DagGraphEditing.edit(null, null, before, request, line.profile));
+        assertTrue(failure.getMessage().startsWith("Cycle rejected"));
+        assertTrue(line.running && line.desiredRunning);
+        assertSame(before, line.dag);
+        assertEquals(EdgeRole.FEEDBACK, line.dag.graph.edges().getLast().role());
+    }
+
+    @Test
+    void policyAndFilterEditsDoNotEraseOtherEdgeFields() {
+        var filter = List.of("minecraft:iron_ingot");
+        var graph = new DagGraph(List.of(0, 1, 2),
+                List.of(new DagGraph.Edge(7, 0, 1, filter, false, 2, MediaType.ITEM, 5, 4)),
+                List.of(new DagGraph.Port(0, MediaType.ITEM, 5), new DagGraph.Port(1, MediaType.ITEM, 4)));
+        var chest = ResourceLocation.withDefaultNamespace("chest");
+        var before = new DagLineState(graph, Map.of(
+                0, new DagLineState.Device(BlockPos.ZERO, chest, Direction.EAST, Direction.EAST),
+                1, new DagLineState.Device(BlockPos.ZERO.east(), chest, Direction.WEST, Direction.WEST),
+                2, new DagLineState.Device(BlockPos.ZERO.north(), StockRelay.BLOCK.getId(), Direction.NORTH, Direction.NORTH)));
+        before.edge(7).fault = "rejected";
+        var threshold = new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.ABSOLUTE, 200);
+        var line = new LiveLineData.Line(1, "");
+        line.dag = before;
+        var edit = new DagNetwork.Request(line.id, DagNetwork.Op.SET_POLICY, 7, -1, MediaType.ENERGY,
+                -1, -1, EdgeRole.OVERFLOW, 2, threshold);
+        var candidate = DagGraphEditing.edit(null, null, before, edit, line.profile);
+
+        assertEquals(new DagGraph.Edge(7, 0, 1, filter, false, 2, MediaType.ITEM,
+                5, 4, EdgeRole.OVERFLOW, 2, threshold), candidate.graph.edges().getFirst());
+        assertEquals(before.devices, candidate.devices);
+        assertEquals("rejected", candidate.edge(7).fault);
+        assertEquals(EdgeRole.NORMAL, before.graph.edges().getFirst().role());
+
+        var cleared = DagGraphEditing.edit(null, null, candidate,
+                new DagNetwork.Request(line.id, DagNetwork.Op.CLEAR_FILTER, 7, -1), line.profile);
+        assertEquals(new DagGraph.Edge(7, 0, 1, List.of(), false, 2, MediaType.ITEM,
+                5, 4, EdgeRole.OVERFLOW, 2, threshold), cleared.graph.edges().getFirst());
+    }
+
+    private static DagLineState feedbackLoop() {
+        var state = twoPorts(BlockPos.ZERO, BlockPos.ZERO.east());
+        var returnEdge = new DagGraph.Edge(8, 1, 0, List.of(), true, DagGraph.NO_RELAY, MediaType.ENERGY,
+                Direction.WEST.ordinal(), Direction.EAST.ordinal(), EdgeRole.FEEDBACK, 3,
+                new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.PERCENT, 70));
+        return new DagLineState(new DagGraph(state.graph.nodes(), List.of(state.graph.edges().getFirst(), returnEdge),
+                state.graph.ports()), state.devices);
     }
 
     private static DagLineState twoPorts(BlockPos from, BlockPos to) {

@@ -11,15 +11,19 @@ import java.util.ArrayList;
 
 /**
  * Versioned binary form for logical graphs; world bindings and transit are stored separately.
- * Version 2 stores byte-sized node IDs, a short port count and (node, media, face) triples, then
- * byte-sized edge fields followed by length-prefixed ASCII filters. Only the relay byte is signed.
+ * Version 3 stores byte-sized node IDs, a short port count and (node, media, face) triples, then
+ * edge fields, length-prefixed ASCII filters and a fixed-width policy for each edge.
  */
 public final class DagGraphCodec {
-    private static final int VERSION = 2;
+    private static final int VERSION = 3;
     private static final MediaType[] MEDIA = MediaType.values();
+    private static final EdgeRole[] ROLES = EdgeRole.values();
+    private static final ThresholdRule.Mode[] MODES = ThresholdRule.Mode.values();
+    private static final ThresholdRule.Unit[] UNITS = ThresholdRule.Unit.values();
     private static final int MAX_PORTS = DagGraph.MAX_NODES * DagGraph.MAX_PORTS_PER_NODE;
+    private static final int POLICY_BYTES = 4 + Integer.BYTES;
     private static final int MAX_PAYLOAD_BYTES = 5 + DagGraph.MAX_NODES + 3 * MAX_PORTS
-            + DagGraph.MAX_EDGES * (9 + DagGraph.MAX_ALLOW * (Short.BYTES + DagGraph.MAX_FLUID_RULE_LENGTH));
+            + DagGraph.MAX_EDGES * (9 + POLICY_BYTES + DagGraph.MAX_ALLOW * (Short.BYTES + DagGraph.MAX_FLUID_RULE_LENGTH));
 
     private DagGraphCodec() {}
 
@@ -53,6 +57,11 @@ public final class DagGraphCodec {
                     output.writeShort(filter.length());
                     output.writeBytes(filter);
                 }
+                output.writeByte(edge.role().ordinal());
+                output.writeByte(edge.priority());
+                output.writeByte(edge.threshold().mode().ordinal());
+                output.writeByte(edge.threshold().unit().ordinal());
+                output.writeInt(edge.threshold().value());
             }
         } catch (IOException error) {
             throw new UncheckedIOException(error);
@@ -107,13 +116,22 @@ public final class DagGraphCodec {
             input.readFully(ascii);
             allow.add(new String(ascii, StandardCharsets.US_ASCII));
         }
-        return new DagGraph.Edge(id, from, to, allow, enabled == 1, relay, type, fromFace, toFace);
+        var role = readEnum(input, ROLES, "edge role");
+        int priority = readCount(input, DagGraph.MAX_PRIORITY, "Edge priority");
+        var mode = readEnum(input, MODES, "threshold mode");
+        var unit = readEnum(input, UNITS, "threshold unit");
+        return new DagGraph.Edge(id, from, to, allow, enabled == 1, relay, type, fromFace, toFace,
+                role, priority, new ThresholdRule(mode, unit, input.readInt()));
     }
 
     private static MediaType readMedia(DataInputStream input) throws IOException {
+        return readEnum(input, MEDIA, "media type");
+    }
+
+    private static <E extends Enum<E>> E readEnum(DataInputStream input, E[] values, String field) throws IOException {
         int ordinal = input.readUnsignedByte();
-        if (ordinal >= MEDIA.length) throw new IllegalArgumentException("Invalid media type");
-        return MEDIA[ordinal];
+        if (ordinal >= values.length) throw new IllegalArgumentException("Invalid " + field);
+        return values[ordinal];
     }
 
     private static int readFace(DataInputStream input) throws IOException {

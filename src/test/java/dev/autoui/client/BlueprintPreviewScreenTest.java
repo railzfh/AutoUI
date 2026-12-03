@@ -2,11 +2,16 @@ package dev.autoui.client;
 
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Need;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint;
+import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -28,18 +33,38 @@ class BlueprintPreviewScreenTest {
         var layout = BlueprintPreviewScreen.layout(320, 240);
 
         assertTrue(layout.confirmX() + layout.confirmWidth() < layout.backX());
+        assertTrue(layout.subtitleWidth(true) >= 170);
+    }
+
+    @Test
+    void previewShowsTheExactFeedbackPriorityAndThresholdBeforeBinding() {
+        var edge = new DagGraph.Edge(12, 7, 31, List.of(), false, -1, MediaType.FLUID, 2, 0,
+                EdgeRole.FEEDBACK, 3, new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.PERCENT, 50));
+        var labels = BlueprintPreviewScreen.policyLabels(edge);
+
+        assertEquals("#12: #7 > #31", labels.getFirst().getString());
+        var policy = translation(labels.get(2), "autoui.dag.policy.summary");
+        translation((Component) policy.getArgs()[0], "autoui.dag.policy.role.feedback");
+        assertEquals(3, policy.getArgs()[1]);
+        var threshold = translation(labels.getLast(), "autoui.dag.policy.threshold_summary");
+        translation((Component) threshold.getArgs()[0], "autoui.dag.policy.mode.target_below");
+        assertEquals(50, threshold.getArgs()[1]);
+        translation((Component) threshold.getArgs()[2], "autoui.dag.policy.percent");
     }
 
     @Test
     void rejectsLegacyClipboardWithItsDedicatedLocalizedMessage() {
         var legacy = WorkflowBlueprint.decode("{\"schemaVersion\":1,\"nodes\":[],\"edges\":[]}");
         var sidecar = WorkflowBlueprint.decode("{\"schemaVersion\":2,\"nodes\":[],\"edges\":[]}");
+        var typed = WorkflowBlueprint.decode("{\"schemaVersion\":3,\"nodes\":[],\"edges\":[]}");
         var generic = WorkflowBlueprint.decode("{}");
 
         assertEquals("autoui.blueprint.legacy_version",
                 ((TranslatableContents) BlueprintPreviewScreen.clipboardError(legacy).getContents()).getKey());
         assertEquals("autoui.blueprint.legacy_version",
                 ((TranslatableContents) BlueprintPreviewScreen.clipboardError(sidecar).getContents()).getKey());
+        assertEquals("autoui.blueprint.legacy_version",
+                ((TranslatableContents) BlueprintPreviewScreen.clipboardError(typed).getContents()).getKey());
         assertEquals("autoui.blueprint.scan.invalid_clipboard",
                 ((TranslatableContents) BlueprintPreviewScreen.clipboardError(generic).getContents()).getKey());
     }
@@ -60,5 +85,11 @@ class BlueprintPreviewScreenTest {
         assertEquals("autoui.dag.layer." + type, assertInstanceOf(TranslatableContents.class, media.getContents()).getKey());
         var face = assertInstanceOf(Component.class, content.getArgs()[1]);
         assertEquals("autoui.live.side." + direction, assertInstanceOf(TranslatableContents.class, face.getContents()).getKey());
+    }
+
+    private static TranslatableContents translation(Component component, String key) {
+        var translation = assertInstanceOf(TranslatableContents.class, component.getContents());
+        assertEquals(key, translation.getKey());
+        return translation;
     }
 }

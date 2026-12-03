@@ -16,6 +16,7 @@ import dev.autoui.logistics.LiveLineNetwork.LineSelection;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
+import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.BlockPos;
@@ -231,6 +232,8 @@ public final class LiveLineService {
             if (edge.type() == MediaType.ENERGY && !((IEnergyStorage) to.handler()).canReceive())
                 return blocked(Availability.MISSING, node, edge.id());
             if (from.handler() == to.handler()) return blocked(Availability.INACCESSIBLE, node, edge.id());
+            if (edge.role() == EdgeRole.FEEDBACK && !BufferCapacity.present(edge.type(), to.handler()))
+                return blocked(Availability.MISSING, node, edge.id());
             if (edge.relay() != DagGraph.NO_RELAY) {
                 // A relay may be unpowered when a line starts. Only inaccessible or missing relays block readiness.
                 node = edge.relay();
@@ -406,7 +409,7 @@ public final class LiveLineService {
                     : !line.running || !edge.enabled() ? "paused" : transit == null ? "waiting" : transit.state;
             int moved = line.running && transit != null ? transit.moved : 0;
             return new EdgeView(edge.id(), edge.from(), edge.to(), edge.allow(), edge.enabled(), edge.relay(), state, moved,
-                    edge.type(), edge.fromFace(), edge.toFace());
+                    edge.type(), edge.fromFace(), edge.toFace(), edge.role(), edge.priority(), edge.threshold());
         }).toList();
     }
 

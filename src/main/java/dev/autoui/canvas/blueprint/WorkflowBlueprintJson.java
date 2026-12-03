@@ -5,7 +5,9 @@ import dev.autoui.canvas.blueprint.WorkflowBlueprint.ErrorCode;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.InvalidBlueprint;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.NodeSpec;
 import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.resources.ResourceLocation;
 
 import java.math.BigDecimal;
@@ -19,7 +21,9 @@ import java.util.Set;
 final class WorkflowBlueprintJson {
     private static final Set<String> ROOT = Set.of("schemaVersion", "name", "nodes", "edges");
     private static final Set<String> NODE = Set.of("id", "block", "ports");
-    private static final Set<String> EDGE = Set.of("id", "from", "to", "allow", "enabled", "relay", "type", "fromFace", "toFace");
+    private static final Set<String> EDGE = Set.of("id", "from", "to", "allow", "enabled", "relay", "type", "fromFace", "toFace",
+            "role", "priority", "threshold");
+    private static final Set<String> THRESHOLD = Set.of("mode", "unit", "value");
     private static final Set<String> PORT = Set.of("type", "face");
     private static final Set<String> SENSITIVE = Set.of(
             "pos", "position", "blockpos", "worldpos", "worldx", "worldy", "worldz", "x", "y", "z",
@@ -86,10 +90,30 @@ final class WorkflowBlueprintJson {
         int to = integer(fields.get("to"), path + ".to", code);
         int fromFace = face(fields.get("fromFace"), path + ".fromFace", code);
         int toFace = face(fields.get("toFace"), path + ".toFace", code);
+        var role = enumValue(fields.get("role"), path + ".role", code, EdgeRole.values());
+        int priority = integer(fields.get("priority"), path + ".priority", code);
+        if (priority < 0 || priority > DagGraph.MAX_PRIORITY) {
+            throw new InvalidBlueprint(code, path + ".priority", "Priority out of range");
+        }
+        var threshold = threshold(fields.get("threshold"), path + ".threshold");
         try {
-            return new DagGraph.Edge(id, from, to, allow, enabled, relay, type, fromFace, toFace);
+            return new DagGraph.Edge(id, from, to, allow, enabled, relay, type, fromFace, toFace, role, priority, threshold);
         } catch (IllegalArgumentException error) {
             throw new InvalidBlueprint(code, path + ".allow", error.getMessage());
+        }
+    }
+
+    private static ThresholdRule threshold(Object value, String path) {
+        var code = ErrorCode.INVALID_EDGE;
+        var fields = object(value, path, code);
+        fields(fields, THRESHOLD, path);
+        var mode = enumValue(fields.get("mode"), path + ".mode", code, ThresholdRule.Mode.values());
+        var unit = enumValue(fields.get("unit"), path + ".unit", code, ThresholdRule.Unit.values());
+        int amount = integer(fields.get("value"), path + ".value", code);
+        try {
+            return new ThresholdRule(mode, unit, amount);
+        } catch (IllegalArgumentException error) {
+            throw new InvalidBlueprint(code, path, error.getMessage());
         }
     }
 
@@ -109,12 +133,15 @@ final class WorkflowBlueprintJson {
     }
 
     private static MediaType type(Object value, String path, ErrorCode code) {
-        return switch (text(value, path, code)) {
-            case "item" -> MediaType.ITEM;
-            case "fluid" -> MediaType.FLUID;
-            case "energy" -> MediaType.ENERGY;
-            default -> throw new InvalidBlueprint(code, path, "Unknown port type");
-        };
+        return enumValue(value, path, code, MediaType.values());
+    }
+
+    private static <E extends Enum<E>> E enumValue(Object value, String path, ErrorCode code, E[] constants) {
+        var name = text(value, path, code);
+        for (var constant : constants) {
+            if (constant.name().toLowerCase(Locale.ROOT).equals(name)) return constant;
+        }
+        throw new InvalidBlueprint(code, path, "Unrecognized field value");
     }
 
     private static int face(Object value, String path, ErrorCode code) {
@@ -190,6 +217,13 @@ final class WorkflowBlueprintJson {
             fields.put("allow", edge.allow());
             fields.put("enabled", edge.enabled());
             if (edge.relay() != DagGraph.NO_RELAY) fields.put("relay", edge.relay());
+            fields.put("role", edge.role().name().toLowerCase(Locale.ROOT));
+            fields.put("priority", edge.priority());
+            var threshold = new LinkedHashMap<String, Object>();
+            threshold.put("mode", edge.threshold().mode().name().toLowerCase(Locale.ROOT));
+            threshold.put("unit", edge.threshold().unit().name().toLowerCase(Locale.ROOT));
+            threshold.put("value", edge.threshold().value());
+            fields.put("threshold", threshold);
             return fields;
         }).toList());
         return root;

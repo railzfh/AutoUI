@@ -15,7 +15,7 @@ import java.util.Optional;
 /** Portable native graph with block hints, but without physical bindings or line run state. */
 public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> nodes,
                                 List<DagGraph.Edge> edges) {
-    public static final int SCHEMA_VERSION = 3;
+    public static final int SCHEMA_VERSION = 4;
     public static final int MAX_NODES = DagGraph.MAX_NODES;
     public static final int MAX_EDGES = DagGraph.MAX_EDGES;
     public static final int MAX_JSON_LENGTH = 256 * 1024;
@@ -78,7 +78,8 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
 
     public DagGraph pausedGraph() {
         return graph(nodes, edges.stream().map(edge -> edge.enabled() ? new DagGraph.Edge(edge.id(), edge.from(), edge.to(),
-                edge.allow(), false, edge.relay(), edge.type(), edge.fromFace(), edge.toFace()) : edge).toList());
+                edge.allow(), false, edge.relay(), edge.type(), edge.fromFace(), edge.toFace(),
+                edge.role(), edge.priority(), edge.threshold()) : edge).toList());
     }
 
     private static DagGraph graph(List<NodeSpec> nodes, List<DagGraph.Edge> edges) {
@@ -145,7 +146,8 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
     static WorkflowBlueprint fromViews(String name, List<NodeView> nodeViews, List<EdgeView> edgeViews) {
         var nodes = nodeViews.stream().map(node -> new NodeSpec(node.id(), portableBlock(node.block()), node.ports())).toList();
         var edges = edgeViews.stream().map(edge -> new DagGraph.Edge(edge.id(), edge.from(), edge.to(),
-                edge.allow(), edge.enabled(), edge.relay(), edge.type(), edge.fromFace(), edge.toFace())).toList();
+                edge.allow(), edge.enabled(), edge.relay(), edge.type(), edge.fromFace(), edge.toFace(),
+                edge.role(), edge.priority(), edge.threshold())).toList();
         return new WorkflowBlueprint(SCHEMA_VERSION, exportName(name), nodes, edges);
     }
 

@@ -6,7 +6,9 @@ import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Requirement;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Slot;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.NodeSpec;
 import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
@@ -26,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class BlueprintWorldMatcherTest {
     @Test
     void sameNodeNeedsAllDeclaredPortsEvenIfAnEdgeIsDisabledOrAPortIsUnused() {
-        var blueprint = new WorkflowBlueprint(3, "Mixed", List.of(
+        var blueprint = new WorkflowBlueprint(4, "Mixed", List.of(
                 new NodeSpec(2, id("test:processor"), List.of(port(2, ITEM, DOWN), port(2, FLUID, WEST),
                         port(2, FLUID, EAST), port(2, ENERGY, NORTH))),
                 new NodeSpec(7, null, List.of(port(7, ITEM, UP), port(7, FLUID, UP))),
@@ -55,7 +57,7 @@ class BlueprintWorldMatcherTest {
 
     @Test
     void duplexPortRequiresBothDirectionsOnTheSameFace() {
-        var blueprint = new WorkflowBlueprint(3, "Duplex", List.of(
+        var blueprint = new WorkflowBlueprint(4, "Duplex", List.of(
                 new NodeSpec(0, null, List.of(port(0, ENERGY, NORTH))),
                 new NodeSpec(1, null, List.of(port(1, ENERGY, NORTH))),
                 new NodeSpec(2, null, List.of(port(2, ENERGY, NORTH)))),
@@ -66,6 +68,25 @@ class BlueprintWorldMatcherTest {
         var duplex = candidate(2, "test:cell", new Need(ENERGY, NORTH, true, true));
         var plan = match(List.of(middle), List.of(oneWay, duplex));
         assertEquals(duplex.pos(), plan.slots().getFirst().placement().pos());
+    }
+
+    @Test
+    void aDisabledFeedbackEdgeStillRequiresCapacityOnItsDestinationFace() {
+        var blueprint = new WorkflowBlueprint(4, "Return", List.of(
+                new NodeSpec(0, id("test:exact_hint"), List.of(port(0, FLUID, UP), port(0, FLUID, NORTH))),
+                new NodeSpec(1, null, List.of(port(1, FLUID, WEST)))),
+                List.of(new DagGraph.Edge(7, 1, 0, List.of(), false, DagGraph.NO_RELAY, FLUID,
+                        WEST.ordinal(), UP.ordinal(), EdgeRole.FEEDBACK, 3, ThresholdRule.NONE)));
+        var target = BlueprintWorldMatcher.requirementsFrom(blueprint).getFirst();
+        var exactWithoutBuffer = candidate(1, "test:exact_hint", in(FLUID, UP),
+                new Need(FLUID, NORTH, true, false, true));
+        var buffered = candidate(2, "test:buffer", new Need(FLUID, UP, true, false, true), in(FLUID, NORTH));
+        var incomplete = match(List.of(target), List.of(exactWithoutBuffer));
+        assertEquals(NO_COMPATIBLE_DEVICE, incomplete.slots().getFirst().missing());
+        var slot = match(List.of(target), List.of(exactWithoutBuffer, buffered)).slots().getFirst();
+        assertEquals(buffered.pos(), slot.placement().pos());
+        assertEquals(List.of(new Need(FLUID, UP, true, false, true), new Need(FLUID, NORTH, false, false)),
+                slot.placement().ports());
     }
 
     @Test

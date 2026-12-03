@@ -27,7 +27,7 @@ import java.util.function.Predicate;
 public final class LiveLineData extends SavedData {
     static final String FILE_ID = "autoui_item_lines";
     static final int MAX_LINES = 8;
-    private static final int VERSION = 3;
+    private static final int VERSION = 4;
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Factory<LiveLineData> FACTORY = new Factory<>(LiveLineData::new, LiveLineData::load);
     private final Map<UUID, PlayerLines> players = new HashMap<>();
