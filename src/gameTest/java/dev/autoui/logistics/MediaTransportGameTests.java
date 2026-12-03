@@ -480,7 +480,7 @@ public final class MediaTransportGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void independentGatesDoNotRerouteEnergyOrFilteredFluid(GameTestHelper helper) {
+    public static void independentGatesSharePowerButNeverRerouteFilteredFluid(GameTestHelper helper) {
         var from = tank(4000, Fluids.WATER, 3000);
         var exact = tank(1000, Fluids.WATER, 1000);
         var fallback = new FluidTank(4000);
@@ -500,7 +500,8 @@ public final class MediaTransportGameTests {
             fixture.start();
             fixture.cycle();
             helper.assertValueEqual(fixture.edge(0).state(), "gated", "water gate is evaluated before full target capacity");
-            helper.assertValueEqual(energy.getEnergyStored(), 4096, "powered FE gate is independent");
+            helper.assertValueEqual(energy.getEnergyStored(), 2048, "powered branches share one FE budget");
+            helper.assertValueEqual(energyFallback.getEnergyStored(), 2048, "second device also receives power");
             helper.assertValueEqual(fallback.getFluidAmount(), 0, "gated water keeps ownership against fallback");
             fixture.set(waterPower, Blocks.REDSTONE_BLOCK);
             fixture.set(energyPower, Blocks.AIR);
@@ -508,14 +509,15 @@ public final class MediaTransportGameTests {
             helper.assertValueEqual(fixture.edge(0).state(), "blocked", "opening its gate reveals full tank");
             helper.assertValueEqual(fixture.edge(1).state(), "gated", "unpowered FE state belongs to its own edge");
             helper.assertValueEqual(from.getFluidAmount(), 3000, "even full destination cannot leak to fallback");
-            helper.assertValueEqual(energyFallback.getEnergyStored(), 0, "FE cannot spill past the gated lowest ID");
+            helper.assertValueEqual(energyFallback.getEnergyStored(), 6144, "unpowered relay does not gate its sibling");
+            helper.assertValueEqual(energy.getEnergyStored(), 2048, "unpowered branch received no FE");
             fixture.edit(TOGGLE_EDGE, 0, -1);
             fixture.edit(TOGGLE_EDGE, 1, -1);
             exact.setFluid(FluidStack.EMPTY);
             fixture.start();
             fixture.cycle();
             helper.assertValueEqual(fallback.getFluidAmount(), 0, "disabled exact edge still reserves water");
-            helper.assertValueEqual(energyFallback.getEnergyStored(), 0, "disabled first FE edge still owns that source port");
+            helper.assertValueEqual(energyFallback.getEnergyStored(), 10240, "disabling one FE edge leaves its sibling live");
             helper.assertValueEqual(from.getFluidAmount(), 3000, "disabled branches did not drain");
             helper.succeed();
         }
@@ -583,6 +585,27 @@ public final class MediaTransportGameTests {
                 storage.set(LiveLineData.FILE_ID, fixture.data);
             }
             helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void oneUnitPowerBudgetTakesTurnsAcrossSiblings(GameTestHelper helper) {
+        var limits = new ExecutionProfile(3, 2, 2, Set.of(ENERGY), false, false, 2, 0, 0, 1, 20, 64, 128);
+        var storage = helper.getLevel().getDataStorage();
+        var original = LiveLineData.get(helper.getLevel());
+        storage.set(LiveLineData.FILE_ID, new LiveLineData(limits));
+        var a = new EnergyStorage(10);
+        var b = new EnergyStorage(10);
+        try (var fixture = new Fixture(helper, battery(10), a, null, null)) {
+            fixture.bind(ENERGY);
+            fixture.branch(ENERGY, fixture.target().above(2), 2, b, null);
+            fixture.start();
+            for (int i = 0; i < 4; i++) fixture.cycle();
+            helper.assertValueEqual(a.getEnergyStored(), 2, "first eligible branch gets two turns");
+            helper.assertValueEqual(b.getEnergyStored(), 2, "second branch cannot starve under a one-unit budget");
+            helper.succeed();
+        } finally {
+            storage.set(LiveLineData.FILE_ID, original);
         }
     }
 
