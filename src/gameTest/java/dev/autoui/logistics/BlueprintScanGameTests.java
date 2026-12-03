@@ -4,7 +4,9 @@ import com.mojang.authlib.GameProfile;
 import dev.autoui.AutoUi;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.MissingReason;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Need;
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Slot;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint;
+import dev.autoui.canvas.blueprint.WorkflowBlueprint.MemberSpec;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.NodeSpec;
 import dev.autoui.logistics.BlueprintScanNetwork.ConfirmRequest;
 import dev.autoui.logistics.BlueprintScanNetwork.Reply;
@@ -16,6 +18,7 @@ import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.EdgeRole;
+import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.media.FluidIdentity;
@@ -198,10 +201,13 @@ public final class BlueprintScanGameTests {
             var v3 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
                     {"schemaVersion":3,"name":"Old port graph","nodes":[],"edges":[]}
                     """);
-            var forged = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+            var v4 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
                     {"schemaVersion":4,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
                     """);
-            for (var legacy : List.of(v1, v2, v3)) {
+            var forged = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+                    {"schemaVersion":5,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
+                    """);
+            for (var legacy : List.of(v1, v2, v3, v4)) {
                 var connection = fixture.otherConnection();
                 var result = BlueprintScanService.scan(connection, legacy);
                 helper.assertValueEqual(result.status(), Status.LEGACY_VERSION, "legacy format has a distinct rejection");
@@ -224,7 +230,7 @@ public final class BlueprintScanGameTests {
     public static void blueprintDoesNotIssueAPreviewForMediaProhibitedByTheLineProfile(GameTestHelper helper) {
         var data = LiveLineData.get(helper.getLevel());
         var storage = helper.getLevel().getDataStorage();
-        var profile = new ExecutionProfile(8, 8, 4, Set.of(ITEM), false, false, 2, 4, 0, 0, 20, 64, 128);
+        var profile = new ExecutionProfile(8, 8, 4, Set.of(ITEM), false, false, 2, 4, 0, 0, 20, 64, 128, 1, 0);
         storage.set(LiveLineData.FILE_ID, new LiveLineData(profile));
         try (var fixture = new Fixture(helper)) {
             var old = fixture.bindRunningPair();
@@ -280,6 +286,137 @@ public final class BlueprintScanGameTests {
                     "a same-type replacement is not the previewed device");
             helper.assertTrue(fixture.line.dag == old && fixture.line.running && fixture.line.desiredRunning,
                     "failed confirm preserved the old binding and running state");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void blueprintArrayConfirmRechecksTheFaceOfAnExtraMember(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper)) {
+            var old = fixture.bindRunningPair();
+            var primary = fixture.put(fixture.anchor.west(4), Blocks.BEACON);
+            var member = fixture.put(primary.south(2), Blocks.BEACON);
+            ITEMS.put(primary, new ItemPort(NORTH, new ItemStackHandler(1)));
+            ITEMS.put(member, new ItemPort(NORTH, new ItemStackHandler(1)));
+            var blueprint = itemBlueprint(arrayNode(0, new BlockPos(0, 0, 2)));
+            var preview = fixture.scan(blueprint);
+            helper.assertValueEqual(preview.status(), Status.READY, "both machines expose the shared declared face");
+            helper.assertValueEqual(preview.slots().stream().map(Slot::memberId).toList(), List.of(0, 7), "preview includes the extra member");
+            helper.assertValueEqual(preview.slots().getLast().placement().pos(), member, "member offset is relative to the primary");
+
+            ITEMS.put(member, new ItemPort(SOUTH, new ItemStackHandler(1)));
+            fixture.level.invalidateCapabilities(member);
+            helper.assertValueEqual(fixture.confirm(preview), Status.DEVICE_CHANGED,
+                    "a changed face on the same extra block invalidated the whole plan");
+            helper.assertTrue(fixture.line.dag == old && fixture.line.running && fixture.line.desiredRunning,
+                    "member failure did not replace or stop the previous line");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void blueprintHandoffConfirmRechecksActualBufferCapacity(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper)) {
+            var old = fixture.bindRunningPair();
+            var buffer = fixture.put(fixture.anchor.west(4), Blocks.BEACON);
+            var capacity = new AtomicBoolean(true);
+            ITEMS.put(buffer, new ItemPort(NORTH, new ItemStackHandler(1) {
+                @Override public int getSlotLimit(int slot) { return capacity.get() ? 64 : 0; }
+            }));
+            var blueprint = itemBlueprint(handoffNode(0, Blocks.BEACON));
+            var preview = fixture.scan(blueprint);
+            helper.assertValueEqual(preview.status(), Status.READY, "marked node starts with real inventory capacity");
+            capacity.set(false);
+            helper.assertValueEqual(fixture.confirm(preview), Status.DEVICE_CHANGED,
+                    "the block still exposes a sided inventory but is no longer a buffer");
+            helper.assertTrue(fixture.line.dag == old && fixture.line.running && fixture.line.desiredRunning,
+                    "no write or stop occurred for an ineligible handoff");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void v5BlueprintHandoffAndArrayStayPausedThenResumeThroughTheFactoryScheduler(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper)) {
+            var primary = fixture.put(fixture.anchor.west(4), Blocks.BEACON);
+            var member = fixture.put(primary.south(2), Blocks.BEACON);
+            var shared = fixture.put(fixture.anchor.east(4), Blocks.BARREL);
+            var goldTarget = fixture.put(fixture.anchor.south(4), Blocks.DISPENSER);
+            var ironTarget = fixture.put(fixture.anchor.north(4), Blocks.TRAPPED_CHEST);
+            var gold = new ItemStackHandler(1);
+            var iron = new ItemStackHandler(1);
+            gold.setStackInSlot(0, new ItemStack(Items.GOLD_INGOT, 4));
+            iron.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 8));
+            ITEMS.put(primary, new ItemPort(NORTH, gold));
+            ITEMS.put(member, new ItemPort(NORTH, iron));
+
+            var producer = new WorkflowBlueprint(5, "Producer", List.of(arrayNode(0, new BlockPos(0, 0, 2)),
+                    handoffNode(1, Blocks.BARREL), node(2, Blocks.DISPENSER)), List.of(
+                    new Edge(3, 0, 1, List.of("minecraft:iron_ingot"), true, -1, ITEM, NORTH.ordinal(), NORTH.ordinal()),
+                    new Edge(5, 0, 2, List.of("minecraft:gold_ingot"), true, -1, ITEM, NORTH.ordinal(), NORTH.ordinal())));
+            fixture.line.autoResume = true;
+            var preview = fixture.scan(producer);
+            helper.assertValueEqual(preview.status(), Status.READY, "v5 producer has a physical match for every member");
+            helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "producer confirmed");
+            helper.assertTrue(fixture.line.dag.graph.policy(1).handoff(), "shared buffer marking was applied");
+            helper.assertValueEqual(fixture.line.dag.members.get(0).get(7).pos(), member, "extra physical binding was applied");
+            var exported = WorkflowBlueprint.fromSnapshot("Export", LiveLineService.snapshot(fixture.owner, fixture.owned));
+            helper.assertValueEqual(exported.nodes().getFirst().members(), List.of(new MemberSpec(7, new BlockPos(0, 0, 2))),
+                    "clipboard export preserves the relative offset from the server view");
+
+            helper.assertTrue(fixture.owned.create(), "create a separate consumer canvas");
+            var receiverLine = fixture.owned.active();
+            receiverLine.autoResume = true;
+            var consumer = new WorkflowBlueprint(5, "Consumer", List.of(handoffNode(0, Blocks.BARREL),
+                    node(1, Blocks.TRAPPED_CHEST)), List.of(edge(2, 0, 1, ITEM, NORTH, NORTH)));
+            var second = fixture.otherConnection();
+            var receiverPreview = BlueprintScanService.scan(second, ScanRequest.forBlueprint(UUID.randomUUID(), receiverLine.id, consumer));
+            helper.assertValueEqual(receiverPreview.status(), Status.READY, "the existing shared buffer is offered again");
+            helper.assertValueEqual(BlueprintScanService.confirm(second,
+                    new ConfirmRequest(UUID.randomUUID(), receiverLine.id, receiverPreview.token())).status(), Status.APPLIED, "consumer confirmed");
+            helper.assertValueEqual(receiverLine.dag.devices.get(0).pos(), shared, "both graphs bind the same physical buffer");
+
+            var level = fixture.level;
+            var storage = level.getDataStorage();
+            var registries = level.registryAccess();
+            var reloaded = LiveLineData.load(fixture.data.save(new CompoundTag(), registries), registries);
+            storage.set(LiveLineData.FILE_ID, reloaded);
+            try {
+                var lines = reloaded.findLines(fixture.owner.getUUID());
+                var restoredProducer = lines.byId(fixture.line.id);
+                var restoredConsumer = lines.byId(receiverLine.id);
+                for (var line : List.of(restoredProducer, restoredConsumer)) {
+                    helper.assertTrue(line.autoResume && !line.running && !line.desiredRunning
+                            && line.dag.graph.edges().stream().noneMatch(Edge::enabled), "confirmed v5 bindings survived in a fully paused state");
+                }
+                FactoryScheduler.runInterval(level.getServer(), List.of());
+                helper.assertValueEqual(iron.getStackInSlot(0).getCount(), 8, "paused v5 import does not transfer offline");
+
+                lines.select(restoredProducer.id);
+                LiveLineService.applyGraph(fixture.owner, new Request(restoredProducer.id, Op.TOGGLE_EDGE, 3, -1));
+                helper.assertFalse(restoredProducer.dag.graph.edges().getLast().enabled(), "enabling one edge leaves the other paused");
+                LiveLineService.applyGraph(fixture.owner, new Request(restoredProducer.id, Op.TOGGLE_EDGE, 5, -1));
+                LiveLineService.applyGraph(fixture.owner, new Request(restoredProducer.id, Op.TOGGLE_LINE, -1, -1));
+                lines.select(restoredConsumer.id);
+                LiveLineService.applyGraph(fixture.owner, new Request(restoredConsumer.id, Op.TOGGLE_EDGE, 2, -1));
+                LiveLineService.applyGraph(fixture.owner, new Request(restoredConsumer.id, Op.TOGGLE_LINE, -1, -1));
+                helper.assertTrue(restoredProducer.desiredRunning && restoredConsumer.desiredRunning, "explicit starts set both run intents");
+
+                var withIntent = LiveLineData.load(reloaded.save(new CompoundTag(), registries), registries);
+                storage.set(LiveLineData.FILE_ID, withIntent);
+                for (int i = 0; i < 4; i++) FactoryScheduler.runInterval(level.getServer(), List.of());
+
+                helper.assertTrue(withIntent.find(fixture.owner.getUUID(), restoredProducer.id).running
+                        && withIntent.find(fixture.owner.getUUID(), restoredConsumer.id).running, "both canvases resumed offline");
+                helper.assertTrue(gold.getStackInSlot(0).isEmpty() && iron.getStackInSlot(0).isEmpty(), "both array members supplied their stock");
+                helper.assertTrue(((Container) level.getBlockEntity(shared)).isEmpty(), "the consumer drained the actual handoff buffer");
+                helper.assertValueEqual(((Container) level.getBlockEntity(ironTarget)).countItem(Items.IRON_INGOT), 8,
+                        "only the transferred iron reached the consumer");
+                helper.assertValueEqual(((Container) level.getBlockEntity(goldTarget)).countItem(Items.GOLD_INGOT), 4,
+                        "the second enabled edge still works");
+            } finally {
+                storage.set(LiveLineData.FILE_ID, fixture.data);
+            }
             helper.succeed();
         }
     }
@@ -660,7 +797,7 @@ public final class BlueprintScanGameTests {
             helper.assertFalse(json.contains(fixture.owner.getUUID().toString()) || json.contains("\"pos\""),
                     "export omits the owner and coordinates");
             var decoded = WorkflowBlueprint.decode(json);
-            helper.assertTrue(decoded.isSuccess(), "the actual line exports portable v4 JSON");
+            helper.assertTrue(decoded.isSuccess(), "the actual line exports portable v5 JSON");
             helper.assertValueEqual(decoded.blueprint().graph(), graph, "re-export keeps the paused routes and ports");
 
             var registries = fixture.level.registryAccess();
@@ -692,6 +829,15 @@ public final class BlueprintScanGameTests {
     private static ResourceLocation id(Block block) { return BuiltInRegistries.BLOCK.getKey(block); }
 
     private static NodeSpec node(int id, Block block) { return node(id, block, port(id, ITEM, NORTH)); }
+
+    private static NodeSpec arrayNode(int id, BlockPos offset) {
+        return new NodeSpec(id, id(Blocks.BEACON), List.of(port(id, ITEM, NORTH)), false,
+                ParallelDispatchMode.PRIORITY_FILL, List.of(new MemberSpec(7, offset)));
+    }
+
+    private static NodeSpec handoffNode(int id, Block block) {
+        return new NodeSpec(id, id(block), List.of(port(id, ITEM, NORTH)), true, ParallelDispatchMode.ROUND_ROBIN, List.of());
+    }
 
     private static NodeSpec node(int id, Block block, DagGraph.Port... ports) {
         return new NodeSpec(id, id(block), List.of(ports));

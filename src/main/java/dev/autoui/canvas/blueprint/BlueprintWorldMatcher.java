@@ -1,5 +1,6 @@
 package dev.autoui.canvas.blueprint;
 
+import dev.autoui.canvas.blueprint.WorkflowBlueprint.MemberSpec;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
@@ -54,8 +55,16 @@ public final class BlueprintWorldMatcher {
         }
     }
 
-    public record Requirement(int id, ResourceLocation block, List<Need> ports) {
-        public Requirement { ports = List.copyOf(ports); }
+    public record Requirement(int id, ResourceLocation block, List<Need> ports, List<MemberSpec> members) {
+        public Requirement(int id, ResourceLocation block, List<Need> ports) {
+            this(id, block, ports, List.of());
+        }
+
+        public Requirement {
+            ports = List.copyOf(ports);
+            members = List.copyOf(members);
+        }
+
         public boolean relay() { return WorkflowBlueprint.RELAY_BLOCK.equals(block); }
     }
 
@@ -83,7 +92,11 @@ public final class BlueprintWorldMatcher {
         }
     }
 
-    public record Slot(int id, boolean relay, Placement placement, MissingReason missing) {}
+    public record Slot(int id, int memberId, boolean relay, Placement placement, MissingReason missing) {
+        public Slot(int id, boolean relay, Placement placement, MissingReason missing) {
+            this(id, 0, relay, placement, missing);
+        }
+    }
 
     public record MatchPlan(List<Slot> slots, boolean truncated) {
         public MatchPlan { slots = List.copyOf(slots); }
@@ -103,7 +116,7 @@ public final class BlueprintWorldMatcher {
         return blueprint.nodes().stream().map(node -> new Requirement(node.id(), node.block(), node.ports().stream()
                 .map(port -> new Need(port.type(), DIRECTIONS[port.face()], incoming.contains(port), outgoing.contains(port),
                         buffers.contains(port)))
-                .toList())).toList();
+                .toList(), node.members())).toList();
     }
 
     public static MatchPlan match(List<Requirement> requirements, List<Candidate> candidates) {
@@ -113,16 +126,90 @@ public final class BlueprintWorldMatcher {
         for (int i = 0; i < limit; i++) ordered.add(input.next());
         ordered.sort(ORDER);
 
+        var arrays = new HashMap<Integer, List<Slot>>();
+        var occupied = new HashSet<BlockPos>();
+        var singles = new ArrayList<Requirement>();
+        var byPosition = new HashMap<BlockPos, List<Candidate>>();
+        if (requirements.stream().anyMatch(requirement -> !requirement.members().isEmpty())) {
+            for (var device : ordered) byPosition.computeIfAbsent(device.pos(), ignored -> new ArrayList<>()).add(device);
+        }
+        // An array needs an entire footprint. Reserve these first and never spend one of their blocks on a singleton.
+        for (var requirement : requirements) {
+            if (requirement.members().isEmpty()) singles.add(requirement);
+            else arrays.put(requirement.id(), matchArray(requirement, ordered, byPosition, occupied));
+        }
+
+        var singleSlots = matchSingles(singles, ordered, occupied).iterator();
+        var slots = new ArrayList<Slot>();
+        for (var requirement : requirements) {
+            if (requirement.members().isEmpty()) slots.add(singleSlots.next());
+            else slots.addAll(arrays.get(requirement.id()));
+        }
+        return new MatchPlan(slots, size > limit);
+    }
+
+    private static List<Slot> matchArray(Requirement requirement, List<Candidate> ordered,
+                                         Map<BlockPos, List<Candidate>> byPosition, Set<BlockPos> occupied) {
+        var missing = MissingReason.NO_COMPATIBLE_DEVICE;
+        for (boolean exact : new boolean[]{true, false}) {
+            for (var candidate : ordered) {
+                if (candidate.block().equals(requirement.block()) != exact) continue;
+                var group = formation(requirement, candidate, byPosition);
+                if (group.isEmpty()) continue;
+                if (group.stream().anyMatch(placement -> occupied.contains(placement.pos()))) {
+                    missing = MissingReason.COMPATIBLE_DEVICES_EXHAUSTED;
+                    continue;
+                }
+                var slots = new ArrayList<Slot>(group.size());
+                slots.add(new Slot(requirement.id(), false, group.getFirst(), null));
+                for (int i = 0; i < requirement.members().size(); i++) {
+                    slots.add(new Slot(requirement.id(), requirement.members().get(i).id(), false, group.get(i + 1), null));
+                }
+                for (var placement : group) occupied.add(placement.pos());
+                return slots;
+            }
+        }
+        var slots = new ArrayList<Slot>(1 + requirement.members().size());
+        slots.add(new Slot(requirement.id(), false, null, missing));
+        for (var member : requirement.members()) slots.add(new Slot(requirement.id(), member.id(), false, null, missing));
+        return slots;
+    }
+
+    private static List<Placement> formation(Requirement requirement, Candidate primary, Map<BlockPos, List<Candidate>> byPosition) {
+        var first = placement(requirement, primary);
+        if (first == null) return List.of();
+        var group = new ArrayList<Placement>(1 + requirement.members().size());
+        group.add(first);
+        for (var member : requirement.members()) {
+            var candidates = byPosition.get(primary.pos().offset(member.offset()));
+            if (candidates == null) return List.of();
+            Placement found = null;
+            for (var candidate : candidates) {
+                if (candidate.block().equals(primary.block()) && (found = placement(requirement, candidate)) != null) break;
+            }
+            if (found == null) return List.of();
+            group.add(found);
+        }
+        return group;
+    }
+
+    private static List<Slot> matchSingles(List<Requirement> requirements, List<Candidate> ordered, Set<BlockPos> occupied) {
         var options = new ArrayList<List<Placement>>(requirements.size());
+        var occupiedMatches = new HashSet<Integer>();
         for (var requirement : requirements) {
             var exact = new ArrayList<Placement>();
             var fallback = new ArrayList<Placement>();
+            boolean compatible = false;
             for (var device : ordered) {
                 var match = placement(requirement, device);
-                if (match != null) (device.block().equals(requirement.block()) ? exact : fallback).add(match);
+                if (match == null) continue;
+                compatible = true;
+                if (!occupied.contains(match.pos())) (device.block().equals(requirement.block()) ? exact : fallback).add(match);
             }
             exact.addAll(fallback);
             options.add(exact);
+            // The array already owns these positions, but they still count as compatible for the missing reason.
+            if (compatible && exact.isEmpty()) occupiedMatches.add(requirement.id());
         }
 
         var selected = new Placement[requirements.size()];
@@ -150,11 +237,11 @@ public final class BlueprintWorldMatcher {
         var slots = new ArrayList<Slot>(selected.length);
         for (int i = 0; i < selected.length; i++) {
             var requirement = requirements.get(i);
-            var missing = selected[i] != null ? null : options.get(i).isEmpty()
+            var missing = selected[i] != null ? null : options.get(i).isEmpty() && !occupiedMatches.contains(requirement.id())
                     ? MissingReason.NO_COMPATIBLE_DEVICE : MissingReason.COMPATIBLE_DEVICES_EXHAUSTED;
             slots.add(new Slot(requirement.id(), requirement.relay(), selected[i], missing));
         }
-        return new MatchPlan(slots, size > limit);
+        return slots;
     }
 
     private static Placement placement(Requirement requirement, Candidate device) {

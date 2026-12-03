@@ -3,6 +3,7 @@ package dev.autoui.logistics;
 import dev.autoui.AutoUi;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Port;
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Requirement;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Slot;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint;
 import dev.autoui.logistics.BlueprintDeviceScan.Identity;
@@ -12,6 +13,7 @@ import dev.autoui.logistics.BlueprintScanNetwork.ScanRequest;
 import dev.autoui.logistics.BlueprintScanNetwork.Status;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
+import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeRole;
 import net.minecraft.core.BlockPos;
@@ -46,7 +48,8 @@ public final class BlueprintScanService {
 
     private record Preview(UUID token, int tick, ResourceKey<Level> dimension, BlockPos anchor,
                            WeakReference<FactoryController.Entity> controller, WeakReference<Line> line,
-                           DagLineState oldDag, DagLineState pausedDag, List<Slot> slots, Map<BlockPos, Identity> identities) {}
+                           DagLineState oldDag, DagGraph pausedGraph, List<Requirement> requirements,
+                           List<Slot> slots, Map<BlockPos, Identity> identities) {}
 
     static Reply scan(ServerPlayer player, ScanRequest request) {
         var id = request.requestId();
@@ -87,11 +90,11 @@ public final class BlueprintScanService {
 
         DagLineState pausedDag;
         try {
-            pausedDag = prepare(pausedGraph, plan.slots(), candidates.identities());
+            pausedDag = prepare(pausedGraph, requirements, plan.slots(), candidates.identities());
         } catch (IllegalArgumentException error) {
             return new Reply(id, Status.INVALID_REQUIREMENTS, null, truncated, plan.slots());
         }
-        if (!feedbackBindingsReady(ControllerAccess.world(level, player.getUUID(), anchor), pausedDag)) {
+        if (!bindingsReady(ControllerAccess.world(level, player.getUUID(), anchor), pausedDag)) {
             return new Reply(id, Status.INVALID_REQUIREMENTS, null, truncated, plan.slots());
         }
         var token = UUID.randomUUID();
@@ -102,7 +105,7 @@ public final class BlueprintScanService {
         }
         session.preview = new Preview(token, now, level.dimension(), anchor,
                 new WeakReference<>(FactoryController.loaded(level, anchor)), new WeakReference<>(line),
-                line.dag, pausedDag, plan.slots(), Map.copyOf(identities));
+                line.dag, pausedGraph, requirements, plan.slots(), Map.copyOf(identities));
         return new Reply(id, Status.READY, token, truncated, plan.slots());
     }
 
@@ -139,31 +142,65 @@ public final class BlueprintScanService {
                 return status(id, Status.DEVICE_CHANGED);
             }
         }
-        if (!feedbackBindingsReady(scope, preview.pausedDag())) return status(id, Status.DEVICE_CHANGED);
+        DagLineState candidate;
+        try {
+            candidate = prepare(preview.pausedGraph(), preview.requirements(), preview.slots(), preview.identities());
+        } catch (IllegalArgumentException invalid) {
+            return status(id, Status.DEVICE_CHANGED);
+        }
+        if (!bindingsReady(scope, candidate)) return status(id, Status.DEVICE_CHANGED);
         if (line.dag != preview.oldDag()) return status(id, Status.STALE_PREVIEW);
         if (line.hasPendingItems()) return status(id, Status.PENDING_ITEMS);
 
         // The replacement is built and validated, and replaceGraph clears the line's run intent.
-        LiveLineService.replaceGraph(data, line, preview.pausedDag());
+        LiveLineService.replaceGraph(data, line, candidate);
         return status(id, Status.APPLIED);
     }
 
-    private static DagLineState prepare(DagGraph graph, List<Slot> slots, Map<BlockPos, Identity> identities) {
-        var devices = new HashMap<Integer, DagLineState.Device>();
-        for (var slot : slots) {
-            var placement = slot.placement();
-            boolean furnace = identities.get(placement.pos()).entity().get() instanceof AbstractFurnaceBlockEntity;
-            var roles = placement.faces();
-            var in = roles.getOrDefault(Port.ITEM_INPUT, furnace ? Direction.UP : Direction.NORTH);
-            var out = roles.getOrDefault(Port.ITEM_OUTPUT, furnace ? Direction.DOWN : Direction.NORTH);
-            devices.put(slot.id(), new DagLineState.Device(placement.pos(), placement.block(), in, out));
+    private static DagLineState prepare(DagGraph graph, List<Requirement> requirements, List<Slot> slots,
+                                        Map<BlockPos, Identity> identities) {
+        if (slots.size() != requirements.stream().mapToInt(requirement -> 1 + requirement.members().size()).sum()) {
+            throw new IllegalArgumentException("Incomplete device bindings");
         }
-        return new DagLineState(graph, devices);
+        var devices = new HashMap<Integer, DagLineState.Device>();
+        var members = new HashMap<Integer, Map<Integer, DagLineState.Device>>();
+        int index = 0;
+        for (var requirement : requirements) {
+            var primary = device(requirement, 0, slots.get(index++), identities);
+            devices.put(requirement.id(), primary);
+            for (var member : requirement.members()) {
+                var binding = device(requirement, member.id(), slots.get(index++), identities);
+                if (!binding.block().equals(primary.block()) || !binding.pos().equals(primary.pos().offset(member.offset()))) {
+                    throw new IllegalArgumentException("Member does not match the selected array");
+                }
+                members.computeIfAbsent(requirement.id(), ignored -> new HashMap<>()).put(member.id(), binding);
+            }
+        }
+        return new DagLineState(graph, devices, members);
     }
 
-    private static boolean feedbackBindingsReady(ControllerAccess.ProbeScope scope, DagLineState dag) {
+    private static DagLineState.Device device(Requirement requirement, int member, Slot slot, Map<BlockPos, Identity> identities) {
+        var placement = slot.placement();
+        if (slot.id() != requirement.id() || slot.memberId() != member || slot.relay() != requirement.relay()
+                || placement == null || !DagLineStore.validPosition(placement.pos()) || !placement.ports().equals(requirement.ports())) {
+            throw new IllegalArgumentException("Invalid device placement");
+        }
+        var identity = identities.get(placement.pos());
+        var entity = identity == null ? null : identity.entity().get();
+        if (entity == null || entity.isRemoved()) throw new IllegalArgumentException("Missing previewed device");
+        boolean furnace = entity instanceof AbstractFurnaceBlockEntity;
+        var roles = placement.faces();
+        var in = roles.getOrDefault(Port.ITEM_INPUT, furnace ? Direction.UP : Direction.NORTH);
+        var out = roles.getOrDefault(Port.ITEM_OUTPUT, furnace ? Direction.DOWN : Direction.NORTH);
+        return new DagLineState.Device(placement.pos(), placement.block(), in, out);
+    }
+
+    private static boolean bindingsReady(ControllerAccess.ProbeScope scope, DagLineState dag) {
+        for (int node : dag.graph.nodes()) {
+            if (dag.graph.policy(node).handoff() && DagHandoffBuffer.eligibility(scope, dag, node) != BlockingReason.NONE) return false;
+        }
         for (var edge : dag.graph.edges()) {
-            if (edge.role() == EdgeRole.FEEDBACK && !LiveLineService.checkEdge(scope, dag.devices, edge).runnable()) return false;
+            if (edge.role() == EdgeRole.FEEDBACK && !LiveLineService.checkEdge(scope, dag, edge).runnable()) return false;
         }
         return true;
     }

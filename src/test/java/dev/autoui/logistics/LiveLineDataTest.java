@@ -2,7 +2,10 @@ package dev.autoui.logistics;
 
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeRole;
+import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.NodePolicy;
+import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
@@ -47,7 +50,7 @@ class LiveLineDataTest {
         var original = new LiveLineData();
         assertNotNull(original.editLines(OWNER).active().dag, "new lines must have a graph");
         var tag = original.save(new CompoundTag(), RegistryAccess.EMPTY);
-        assertEquals(4, tag.getInt("version"));
+        assertEquals(5, tag.getInt("version"));
         var reloaded = LiveLineData.load(tag, RegistryAccess.EMPTY);
         var line = reloaded.find(OWNER);
         assertEquals("line-1", line.id);
@@ -58,7 +61,7 @@ class LiveLineDataTest {
 
     @Test
     void unsupportedTablesResetInsteadOfImportingSavedOwnersOrResumeIntent() {
-        for (int version : new int[] {0, 1, 2, 3, 5}) {
+        for (int version : new int[] {0, 1, 2, 3, 4, 6}) {
             var root = new CompoundTag();
             if (version != 0) root.putInt("version", version);
             var player = new CompoundTag();
@@ -150,7 +153,51 @@ class LiveLineDataTest {
     }
 
     @Test
-    void malformedV4PolicyCannotRestartALineAndIsQuarantined() {
+    void reloadPreservesHandoffAndEveryPhysicalMemberWithStableIds() {
+        var original = new LiveLineData();
+        var line = original.editLines(OWNER).active();
+        line.dag = arrayWithHandoff();
+        line.autoResume = line.desiredRunning = true;
+
+        var loaded = LiveLineData.load(original.save(new CompoundTag(), RegistryAccess.EMPTY), RegistryAccess.EMPTY).find(OWNER);
+        assertEquals(new NodePolicy(false, ParallelDispatchMode.PRIORITY_FILL, List.of(9, 3)), loaded.dag.graph.policy(0));
+        assertTrue(loaded.dag.graph.policy(1).handoff());
+        assertEquals(line.dag.devices, loaded.dag.devices);
+        assertEquals(line.dag.members, loaded.dag.members);
+        assertTrue(loaded.autoResume && loaded.desiredRunning && !loaded.running);
+    }
+
+    @Test
+    void malformedArrayBindingsAreQuarantinedAndNeverResume() {
+        var original = new LiveLineData();
+        var line = original.editLines(OWNER).active();
+        line.dag = arrayWithHandoff();
+        line.autoResume = line.desiredRunning = true;
+        var saved = original.save(new CompoundTag(), RegistryAccess.EMPTY);
+        for (String fault : List.of("missing", "duplicateId", "duplicatePos", "outOfWorld", "differentBlock", "invalidFace")) {
+            var tampered = saved.copy();
+            var graph = savedLine(tampered).getCompound("dag");
+            var devices = graph.getList("devices", Tag.TAG_COMPOUND);
+            var primary = devices.getCompound(0);
+            var member = devices.getCompound(1);
+            switch (fault) {
+                case "missing" -> devices.remove(1);
+                case "duplicateId" -> member.putInt("member", 0);
+                case "duplicatePos" -> member.putLong("pos", primary.getLong("pos"));
+                case "outOfWorld" -> member.putLong("pos", new BlockPos(30_000_000, 70, 0).asLong());
+                case "differentBlock" -> member.putString("block", "minecraft:chest");
+                case "invalidFace" -> member.putString("in", "inside");
+                default -> throw new AssertionError(fault);
+            }
+            var data = LiveLineData.load(tampered, RegistryAccess.EMPTY);
+            assertFalse(data.find(OWNER).dag.valid(), fault);
+            assertFalse(data.find(OWNER).desiredRunning, fault);
+            assertEquals(graph, savedLine(data.save(new CompoundTag(), RegistryAccess.EMPTY)).getCompound("dag"), fault);
+        }
+    }
+
+    @Test
+    void malformedV5PolicyCannotRestartALineAndIsQuarantined() {
         var original = new LiveLineData();
         var line = original.editLines(OWNER).active();
         line.dag = feedbackLoop();
@@ -158,7 +205,7 @@ class LiveLineDataTest {
         var saved = original.save(new CompoundTag(), RegistryAccess.EMPTY);
         var graph = savedLine(saved).getCompound("dag");
         byte[] logical = graph.getByteArray("logical").clone();
-        logical[logical.length - 7] = 4; // Invalid priority on the return edge.
+        logical[logical.length - 8] = 4; // Invalid priority on the return edge, before the empty node-policy table.
         graph.putByteArray("logical", logical);
 
         var loaded = LiveLineData.load(saved, RegistryAccess.EMPTY);
@@ -223,6 +270,17 @@ class LiveLineDataTest {
                 new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.PERCENT, 70));
         return new DagLineState(new DagGraph(state.graph.nodes(), List.of(state.graph.edges().getFirst(), returnEdge),
                 state.graph.ports()), state.devices);
+    }
+
+    private static DagLineState arrayWithHandoff() {
+        var state = twoPorts(new BlockPos(0, 70, 0), new BlockPos(4, 70, 0));
+        var graph = new DagGraph(state.graph.nodes(), state.graph.edges(), state.graph.ports(), Map.of(
+                0, new NodePolicy(false, ParallelDispatchMode.PRIORITY_FILL, List.of(9, 3)),
+                1, new NodePolicy(true, ParallelDispatchMode.ROUND_ROBIN, List.of())), ExecutionProfile.DEFAULT);
+        var primary = state.devices.get(0);
+        return new DagLineState(graph, state.devices, Map.of(0, Map.of(
+                9, new DagLineState.Device(primary.pos().north(2), primary.block(), primary.input(), primary.output()),
+                3, new DagLineState.Device(primary.pos().above(), primary.block(), primary.input(), primary.output()))));
     }
 
     private static DagLineState twoPorts(BlockPos from, BlockPos to) {

@@ -2,22 +2,29 @@ package dev.autoui.logistics;
 
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraphCodec;
+import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.core.SectionPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 
 /** Keeps logical graph data, physical bindings and recoverable stacks in separate fields. */
 final class DagLineStore {
     private static final String GRAPH = "dag", TRANSIT = "dag_transit";
+    private static final int MAX_MEMBERS = ExecutionProfile.MAX_PARALLEL_MEMBERS_PER_NODE;
+    // Vanilla reserves a section at each end of packed Y; this check needs no dimension registry.
+    private static final int WORLD_Y_LIMIT = (1 << (BlockPos.PACKED_Y_LENGTH - 1)) - SectionPos.SECTION_SIZE;
 
     private DagLineStore() {}
 
@@ -59,19 +66,40 @@ final class DagLineStore {
         }
         var graph = DagGraphCodec.decode(tag.getByteArray("logical"));
         var devices = new HashMap<Integer, DagLineState.Device>();
-        for (var element : compounds(tag.get("devices"), DagGraph.MAX_NODES)) {
+        var members = new HashMap<Integer, Map<Integer, DagLineState.Device>>();
+        var positions = new HashSet<BlockPos>();
+        int bindingCount = graph.nodes().size();
+        for (int node : graph.nodes()) bindingCount += graph.policy(node).members().size();
+        for (var element : compounds(tag.get("devices"), bindingCount)) {
             var entry = (CompoundTag) element;
             int id = id(entry, DagGraph.MAX_NODES);
-            var block = ResourceLocation.tryParse(entry.getString("block"));
+            int member = entry.getInt("member");
+            if (!entry.contains("member", Tag.TAG_INT) || member < 0 || member >= MAX_MEMBERS
+                    || !graph.nodes().contains(id) || member != 0 && !graph.policy(id).members().contains(member)) {
+                throw new IllegalArgumentException("Invalid device member ID");
+            }
+            String rawBlock = entry.getString("block");
+            var block = ResourceLocation.tryParse(rawBlock);
             var input = Direction.byName(entry.getString("in"));
             var output = Direction.byName(entry.getString("out"));
-            if (!entry.contains("pos", Tag.TAG_LONG) || block == null || block.getPath().isEmpty()
-                    || input == null || output == null || devices.containsKey(id)) {
+            var pos = BlockPos.of(entry.getLong("pos"));
+            if (!entry.contains("pos", Tag.TAG_LONG) || !validPosition(pos) || !positions.add(pos)
+                    || block == null || block.getNamespace().isEmpty() || block.getPath().isEmpty()
+                    || !rawBlock.equals(block.toString()) || input == null || output == null) {
                 throw new IllegalArgumentException("Invalid device binding");
             }
-            devices.put(id, new DagLineState.Device(BlockPos.of(entry.getLong("pos")), block, input, output));
+            var device = new DagLineState.Device(pos, block, input, output);
+            var previous = member == 0 ? devices.putIfAbsent(id, device)
+                    : members.computeIfAbsent(id, ignored -> new HashMap<>()).putIfAbsent(member, device);
+            if (previous != null) throw new IllegalArgumentException("Duplicate device member");
         }
-        return new DagLineState(graph, devices);
+        return new DagLineState(graph, devices, members);
+    }
+
+    static boolean validPosition(BlockPos pos) {
+        int limit = Level.MAX_LEVEL_SIZE;
+        return pos.getX() >= -limit && pos.getX() < limit && pos.getZ() >= -limit && pos.getZ() < limit
+                && pos.getY() >= -WORLD_Y_LIMIT && pos.getY() < WORLD_Y_LIMIT;
     }
 
     private static Map<Integer, DagLineState.Transit> readTransit(Tag raw, HolderLookup.Provider registries) {
@@ -118,14 +146,10 @@ final class DagLineStore {
             graph.putByteArray("logical", DagGraphCodec.encode(state.graph));
             var devices = new ListTag();
             for (int id : state.graph.nodes()) {
-                var device = state.devices.get(id);
-                var entry = new CompoundTag();
-                entry.putInt("id", id);
-                entry.putLong("pos", device.pos().asLong());
-                entry.putString("block", device.block().toString());
-                entry.putString("in", device.input().getName());
-                entry.putString("out", device.output().getName());
-                devices.add(entry);
+                devices.add(writeDevice(id, 0, state.devices.get(id)));
+                for (int member : state.graph.policy(id).members()) {
+                    devices.add(writeDevice(id, member, state.members.get(id).get(member)));
+                }
             }
             graph.put("devices", devices);
             line.put(GRAPH, graph);
@@ -148,5 +172,17 @@ final class DagLineStore {
             buffers.add(entry);
         }
         if (!buffers.isEmpty()) line.put(TRANSIT, buffers);
+    }
+
+    private static CompoundTag writeDevice(int id, int member, DagLineState.Device device) {
+        if (!validPosition(device.pos())) throw new IllegalArgumentException("Device position is outside world bounds");
+        var entry = new CompoundTag();
+        entry.putInt("id", id);
+        entry.putInt("member", member);
+        entry.putLong("pos", device.pos().asLong());
+        entry.putString("block", device.block().toString());
+        entry.putString("in", device.input().getName());
+        entry.putString("out", device.output().getName());
+        return entry;
     }
 }

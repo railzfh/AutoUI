@@ -10,6 +10,7 @@ import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.MediaType;
 import io.netty.handler.codec.DecoderException;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
@@ -24,6 +25,7 @@ import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
 
@@ -34,7 +36,10 @@ public final class BlueprintScanNetwork {
     private static final int UUID_BYTES = 2 * Long.BYTES;
     private static final int MAX_SCAN_BYTES = UUID_BYTES + 1 + MAX_LINE_ID + 3 + 3 * WorkflowBlueprint.MAX_JSON_LENGTH;
     private static final int MAX_CONFIRM_BYTES = 2 * UUID_BYTES + 1 + MAX_LINE_ID;
-    private static final int MAX_PREVIEW_BYTES = 12 * 1024;
+    private static final int MAX_SLOTS = WorkflowBlueprint.MAX_NODES * WorkflowBlueprint.MAX_MEMBERS_PER_NODE;
+    private static final int MAX_SLOT_BYTES = 4 + Long.BYTES + 2 + WorkflowBlueprint.MAX_BLOCK_ID_LENGTH
+            + 1 + 3 * DagGraph.MAX_PORTS_PER_NODE;
+    private static final int MAX_PREVIEW_BYTES = 2 * UUID_BYTES + 8 + MAX_SLOTS * MAX_SLOT_BYTES;
     private static volatile Reply latest;
 
     private BlueprintScanNetwork() {}
@@ -92,7 +97,7 @@ public final class BlueprintScanNetwork {
             if (reply.status() == Status.READY) buf.writeUUID(reply.token());
             buf.writeVarInt(reply.slots().size());
             for (var slot : reply.slots()) {
-                buf.writeVarInt(slot.id()).writeBoolean(slot.relay()).writeBoolean(slot.placement() != null);
+                buf.writeVarInt(slot.id()).writeVarInt(slot.memberId()).writeBoolean(slot.relay()).writeBoolean(slot.placement() != null);
                 if (slot.placement() == null) buf.writeEnum(slot.missing());
                 else writePlacement(buf, slot.placement());
             }
@@ -104,15 +109,16 @@ public final class BlueprintScanNetwork {
             boolean truncated = DagNetwork.readFlag(buf, "blueprint truncated");
             var token = status == Status.READY ? buf.readUUID() : null;
             int count = buf.readVarInt();
-            if (count < 0 || count > WorkflowBlueprint.MAX_NODES) throw new DecoderException("Invalid blueprint binding count");
+            if (count < 0 || count > MAX_SLOTS) throw new DecoderException("Invalid blueprint binding count");
             var slots = new ArrayList<Slot>(count);
             for (int i = 0; i < count; i++) {
                 int device = buf.readVarInt();
+                int member = buf.readVarInt();
                 boolean relay = DagNetwork.readFlag(buf, "blueprint relay");
                 if (!DagNetwork.readFlag(buf, "blueprint placement")) {
-                    slots.add(new Slot(device, relay, null, readEnum(buf, MissingReason.values())));
+                    slots.add(new Slot(device, member, relay, null, readEnum(buf, MissingReason.values())));
                 } else {
-                    slots.add(new Slot(device, relay, readPlacement(buf, relay), null));
+                    slots.add(new Slot(device, member, relay, readPlacement(buf, relay), null));
                 }
             }
             return new Reply(request, status, token, truncated, slots);
@@ -120,15 +126,32 @@ public final class BlueprintScanNetwork {
 
         public Reply {
             slots = List.copyOf(slots);
-            if (requestId == null || status == null || slots.size() > WorkflowBlueprint.MAX_NODES
+            if (requestId == null || status == null || slots.size() > MAX_SLOTS
                     || (token != null) != (status == Status.READY)) throw new IllegalArgumentException("Invalid preview envelope");
-            int ids = 0;
+            var ids = new int[WorkflowBlueprint.MAX_NODES];
+            var primaries = new Slot[ids.length];
+            var positions = new HashSet<BlockPos>();
             for (var slot : slots) {
-                if (slot.id() < 0 || slot.id() >= WorkflowBlueprint.MAX_NODES || (ids & 1 << slot.id()) != 0
+                if (slot.id() < 0 || slot.id() >= ids.length
+                        || slot.memberId() < 0 || slot.memberId() >= WorkflowBlueprint.MAX_MEMBERS_PER_NODE
+                        || (ids[slot.id()] & (1 << slot.memberId())) != 0 || slot.memberId() != 0 && slot.relay()
                         || (slot.placement() == null) != (slot.missing() != null)
                         || slot.placement() == null && status == Status.READY) throw new IllegalArgumentException("Invalid preview slot");
-                ids |= 1 << slot.id();
-                if (slot.placement() != null) validatePlacement(slot.placement(), slot.relay());
+                ids[slot.id()] |= 1 << slot.memberId();
+                if (slot.memberId() == 0) primaries[slot.id()] = slot;
+                if (slot.placement() != null) {
+                    validatePlacement(slot.placement(), slot.relay());
+                    if (!positions.add(slot.placement().pos())) throw new IllegalArgumentException("Duplicate preview position");
+                }
+            }
+            for (var slot : slots) {
+                if (slot.memberId() == 0) continue;
+                var primary = primaries[slot.id()];
+                var placement = slot.placement();
+                if (primary == null || primary.relay() || placement != null && (primary.placement() == null
+                        || !placement.block().equals(primary.placement().block()) || !placement.ports().equals(primary.placement().ports()))) {
+                    throw new IllegalArgumentException("Preview member does not match the primary");
+                }
             }
         }
 
@@ -136,7 +159,8 @@ public final class BlueprintScanNetwork {
     }
 
     private static void validatePlacement(Placement p, boolean relay) {
-        if (!WorkflowBlueprint.validBlockId(p.block()) || relay != WorkflowBlueprint.RELAY_BLOCK.equals(p.block())
+        if (!DagLineStore.validPosition(p.pos()) || !WorkflowBlueprint.validBlockId(p.block())
+                || relay != WorkflowBlueprint.RELAY_BLOCK.equals(p.block())
                 || p.ports().isEmpty() != relay || p.ports().size() > DagGraph.MAX_PORTS_PER_NODE) {
             throw new IllegalArgumentException("Invalid preview placement");
         }

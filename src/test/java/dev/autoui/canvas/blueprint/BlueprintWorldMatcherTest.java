@@ -4,10 +4,12 @@ import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Candidate;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Need;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Requirement;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Slot;
+import dev.autoui.canvas.blueprint.WorkflowBlueprint.MemberSpec;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.NodeSpec;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -28,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class BlueprintWorldMatcherTest {
     @Test
     void sameNodeNeedsAllDeclaredPortsEvenIfAnEdgeIsDisabledOrAPortIsUnused() {
-        var blueprint = new WorkflowBlueprint(4, "Mixed", List.of(
+        var blueprint = new WorkflowBlueprint(5, "Mixed", List.of(
                 new NodeSpec(2, id("test:processor"), List.of(port(2, ITEM, DOWN), port(2, FLUID, WEST),
                         port(2, FLUID, EAST), port(2, ENERGY, NORTH))),
                 new NodeSpec(7, null, List.of(port(7, ITEM, UP), port(7, FLUID, UP))),
@@ -57,7 +59,7 @@ class BlueprintWorldMatcherTest {
 
     @Test
     void duplexPortRequiresBothDirectionsOnTheSameFace() {
-        var blueprint = new WorkflowBlueprint(4, "Duplex", List.of(
+        var blueprint = new WorkflowBlueprint(5, "Duplex", List.of(
                 new NodeSpec(0, null, List.of(port(0, ENERGY, NORTH))),
                 new NodeSpec(1, null, List.of(port(1, ENERGY, NORTH))),
                 new NodeSpec(2, null, List.of(port(2, ENERGY, NORTH)))),
@@ -72,7 +74,7 @@ class BlueprintWorldMatcherTest {
 
     @Test
     void aDisabledFeedbackEdgeStillRequiresCapacityOnItsDestinationFace() {
-        var blueprint = new WorkflowBlueprint(4, "Return", List.of(
+        var blueprint = new WorkflowBlueprint(5, "Return", List.of(
                 new NodeSpec(0, id("test:exact_hint"), List.of(port(0, FLUID, UP), port(0, FLUID, NORTH))),
                 new NodeSpec(1, null, List.of(port(1, FLUID, WEST)))),
                 List.of(new DagGraph.Edge(7, 1, 0, List.of(), false, DagGraph.NO_RELAY, FLUID,
@@ -139,6 +141,44 @@ class BlueprintWorldMatcherTest {
         assertEquals(COMPATIBLE_DEVICES_EXHAUSTED, plan.slots().get(3).missing());
         assertEquals(NO_COMPATIBLE_DEVICE, plan.slots().get(4).missing());
         assertEquals(plan, match(requirements, candidates.reversed()));
+    }
+
+    @Test
+    void arrayMatchesTheFullRelativeFormationWithTheSameBlockAndEveryFace() {
+        var members = List.of(new MemberSpec(9, new BlockPos(2, 0, 0)), new MemberSpec(3, new BlockPos(0, -1, 0)));
+        var blueprint = new WorkflowBlueprint(5, "Parallel", List.of(new NodeSpec(4, id("test:press"),
+                List.of(port(4, ITEM, NORTH), port(4, FLUID, WEST)), false, ParallelDispatchMode.PRIORITY_FILL, members)), List.of());
+        var ports = new Need[]{in(ITEM, NORTH), in(FLUID, WEST)};
+        var near = candidate(1, "test:press", ports);
+        var wrongBlock = candidate(3, "test:other", ports);
+        var wrongFace = new Candidate(new BlockPos(1, -1, 0), near.block(), 2, List.of(in(ITEM, NORTH), in(FLUID, EAST)));
+        var main = candidate(8, "test:press", ports);
+        var right = candidate(10, "test:press", ports);
+        var below = new Candidate(new BlockPos(8, -1, 0), main.block(), 65, List.of(ports));
+        var plan = match(BlueprintWorldMatcher.requirementsFrom(blueprint), List.of(near, wrongBlock, wrongFace, below, right, main));
+
+        assertTrue(plan.isComplete());
+        assertEquals(List.of(0, 9, 3), plan.slots().stream().map(Slot::memberId).toList());
+        assertEquals(List.of(main.pos(), right.pos(), below.pos()), plan.slots().stream().map(s -> s.placement().pos()).toList());
+        for (var bad : List.of(wrongBlock, wrongFace)) {
+            var first = bad == wrongBlock ? bad : candidate(3, "test:press", ports);
+            var second = bad == wrongFace ? bad : new Candidate(wrongFace.pos(), near.block(), 2, List.of(ports));
+            assertFalse(match(BlueprintWorldMatcher.requirementsFrom(blueprint), List.of(near, first, second)).isComplete());
+        }
+    }
+
+    @Test
+    void aPositionReservedForAnArrayMemberCannotBindAnotherNode() {
+        var array = new Requirement(3, id("test:press"), List.of(in(ITEM, NORTH)),
+                List.of(new MemberSpec(7, new BlockPos(2, 0, 0))));
+        var singleton = item(9, "test:press");
+        var base = candidate(1, "test:press", in(ITEM, NORTH));
+        var member = candidate(3, "test:press", in(ITEM, NORTH));
+        var plan = match(List.of(singleton, array), List.of(base, member));
+
+        assertFalse(plan.isComplete());
+        assertEquals(COMPATIBLE_DEVICES_EXHAUSTED, plan.slots().getFirst().missing());
+        assertEquals(List.of(base.pos(), member.pos()), plan.slots().subList(1, 3).stream().map(s -> s.placement().pos()).toList());
     }
 
     @Test
