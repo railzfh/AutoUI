@@ -31,7 +31,7 @@ final class DagLineState {
 
     static final class Transit {
         final TransferSlots.Cursor slots = new TransferSlots.Cursor();
-        final TransferSlots.Cursor delivery = new TransferSlots.Cursor();
+        int deliveryStart;
         ItemStack pending = ItemStack.EMPTY;
         String fault;
         int lost;

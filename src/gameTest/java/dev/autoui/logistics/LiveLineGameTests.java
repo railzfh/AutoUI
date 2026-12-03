@@ -150,9 +150,11 @@ public final class LiveLineGameTests {
                 turn(fixture);
                 helper.assertValueEqual(container(fixture, fixture.target).countItem(Items.IRON_INGOT), 8, "first window spent eight items");
                 helper.assertValueEqual(container(fixture, sources.getLast()).getItem(0).getCount(), 16, "ninth edge did not run early");
+                helper.assertValueEqual(line.timingSnapshot().samples(), 1L, "first window spends one timed line turn");
                 turn(fixture);
                 helper.assertValueEqual(container(fixture, fixture.target).countItem(Items.IRON_INGOT), 16, "second window spent eight");
                 helper.assertValueEqual(container(fixture, sources.getLast()).getItem(0).getCount(), 15, "ninth edge was visited");
+                helper.assertValueEqual(line.timingSnapshot().samples(), 2L, "second window spends one more timed line turn");
                 helper.succeed();
             } finally {
                 sources.forEach(pos -> fixture.level.removeBlock(pos, false));

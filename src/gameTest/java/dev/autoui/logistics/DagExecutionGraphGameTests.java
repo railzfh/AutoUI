@@ -150,16 +150,19 @@ public final class DagExecutionGraphGameTests {
             fixture.turn();
             helper.assertValueEqual(fixture.count(fixture.base.target, Items.IRON_INGOT), 0, "unpowered edge is held");
             helper.assertValueEqual(fixture.count(fallback, Items.GOLD_INGOT), 8, "powered sibling still moves");
+            helper.assertValueEqual(fixture.line.timingSnapshot().samples(), 1L, "gating still costs one timed line turn");
             fixture.base.level.setBlockAndUpdate(power, Blocks.REDSTONE_BLOCK.defaultBlockState());
             fixture.base.level.removeBlock(otherPower, false);
             fixture.turn();
             helper.assertValueEqual(fixture.count(fixture.base.target, Items.IRON_INGOT), 4, "power opens only the bound edge");
             helper.assertValueEqual(fixture.count(fallback, Items.GOLD_INGOT), 8, "the other relay is now unpowered");
+            helper.assertValueEqual(fixture.line.timingSnapshot().samples(), 2L, "one more timed turn after switching relays");
             fixture.base.level.removeBlock(relay, false);
             fixture.base.level.setBlockAndUpdate(otherPower, Blocks.REDSTONE_BLOCK.defaultBlockState());
             fixture.turn();
             helper.assertValueEqual(fixture.count(fixture.base.target, Items.IRON_INGOT), 4, "missing relay fails closed");
             helper.assertValueEqual(fixture.count(fallback, Items.GOLD_INGOT), 16, "sibling keeps transferring");
+            helper.assertValueEqual(fixture.line.timingSnapshot().samples(), 3L, "missing relay still costs one timed line turn");
             helper.assertTrue(fixture.view().running(), "a missing relay does not stop the whole line");
             helper.assertValueEqual(fixture.reload().find(fixture.base.owner.getUUID()).dag.graph, fixture.line.dag.graph,
                     "v2 retains both relay bindings and the edge filter");
@@ -308,6 +311,37 @@ public final class DagExecutionGraphGameTests {
             } finally {
                 storage.set(LiveLineData.FILE_ID, fixture.base.data);
             }
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void failedProbeAfterAPartialMoveStillChargesThatMoveToTheLine(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper)) {
+            var faulty = new ItemStackHandler(2) {
+                @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                    if (slot == 1) throw new IllegalStateException("unavailable source slot");
+                    return super.extractItem(slot, amount, simulate);
+                }
+            };
+            faulty.setStackInSlot(0, new ItemStack(Items.GOLD_INGOT));
+            var source = fixture.port(fixture.base.anchor.above(2), faulty);
+            var target = fixture.put(fixture.base.anchor.above(4), Blocks.BARREL);
+            fixture.add(source, Direction.NORTH);
+            fixture.add(target, Direction.NORTH);
+            fixture.add(fixture.base.source, Direction.NORTH);
+            fixture.add(fixture.base.target, Direction.NORTH);
+            fixture.edit(ADD_EDGE, 0, 1);
+            fixture.edit(ADD_EDGE, 2, 3);
+            fixture.edit(TOGGLE_LINE, 0, 0);
+
+            fixture.turn();
+            var edges = fixture.view().edges();
+            helper.assertValueEqual(edges.getFirst().state(), "unavailable", "later probe failure is isolated to this edge");
+            helper.assertValueEqual(edges.getFirst().moved(), 1, "prior delivery is still reported");
+            helper.assertValueEqual(fixture.count(target, Items.GOLD_INGOT), 1, "prior delivery is conserved");
+            helper.assertValueEqual(fixture.count(fixture.base.target, Items.IRON_INGOT), 7, "sibling gets only the unused budget");
+            helper.assertValueEqual(edges.stream().mapToInt(EdgeView::moved).sum(), 8, "line still spends exactly one item budget");
             helper.succeed();
         }
     }

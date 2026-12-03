@@ -10,8 +10,10 @@ import net.neoforged.neoforge.items.ItemStackHandler;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -108,6 +110,80 @@ class ItemHandlerAcceptanceTest {
         assertTrue(source.getStackInSlot(8).isEmpty());
         assertEquals(8, target.getStackInSlot(1).getCount());
         assertTrue(target.getStackInSlot(1).is(Items.GOLD_INGOT));
+    }
+
+    @Test
+    void ironThroughputDoesNotHideTheNinthTargetSlotFromGold() {
+        var source = new ItemStackHandler(2);
+        source.setStackInSlot(1, new ItemStack(Items.GOLD_INGOT));
+        var target = new ItemStackHandler(9) {
+            @Override public boolean isItemValid(int slot, ItemStack stack) {
+                return stack.is(slot == 8 ? Items.GOLD_INGOT : Items.IRON_INGOT);
+            }
+        };
+        var transit = new DagLineState.Transit();
+        var data = new LiveLineData();
+        for (int turn = 0; turn < 4; turn++) {
+            source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 8));
+            step(data, transit, source, target, 8);
+            assertEquals(8, transit.moved, "the front still fills the turn budget while the target window rotates");
+        }
+        assertTrue(target.getStackInSlot(8).is(Items.GOLD_INGOT), "gold must reach its only compatible slot within four turns");
+        assertTrue(source.getStackInSlot(1).isEmpty());
+        assertEquals(31, IntStream.range(0, 8).map(slot -> target.getStackInSlot(slot).getCount()).sum());
+        assertTrue(transit.pending.isEmpty());
+    }
+
+    @Test
+    void oneItemFromTheLaterSlotLeavesSevenForTheRefilledFrontSlot() {
+        var source = new ItemStackHandler(2);
+        var target = new ItemStackHandler(2);
+        var transit = new DagLineState.Transit();
+        var data = new LiveLineData();
+        for (int turn = 0; turn < 2; turn++) {
+            source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 8));
+            source.setStackInSlot(1, new ItemStack(Items.GOLD_INGOT));
+            step(data, transit, source, target, 8);
+            assertEquals(8, transit.moved, "a one-item success must not end a turn with seven items left");
+        }
+        assertTrue(target.getStackInSlot(0).is(Items.IRON_INGOT));
+        assertEquals(15, target.getStackInSlot(0).getCount());
+        assertTrue(target.getStackInSlot(1).is(Items.GOLD_INGOT));
+        assertEquals(1, target.getStackInSlot(1).getCount());
+        assertEquals(1, source.getStackInSlot(0).getCount());
+        assertTrue(transit.pending.isEmpty());
+    }
+
+    @Test
+    void independentWindowsReachLatePairsWithoutDroppingTheProductiveFront() {
+        var sourceProbes = new HashSet<Integer>();
+        var targetProbes = new HashSet<Integer>();
+        var source = new ItemStackHandler(17) {
+            @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                sourceProbes.add(slot);
+                return super.extractItem(slot, amount, simulate);
+            }
+        };
+        source.setStackInSlot(14, new ItemStack(Items.GOLD_INGOT, 8));
+        var target = new ItemStackHandler(17) {
+            @Override public boolean isItemValid(int slot, ItemStack stack) {
+                targetProbes.add(slot);
+                return slot == 0 && stack.is(Items.IRON_INGOT) || slot == 9 && stack.is(Items.GOLD_INGOT);
+            }
+        };
+        var transit = new DagLineState.Transit();
+        var data = new LiveLineData();
+        for (int turn = 0; turn < 9; turn++) {
+            source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 8));
+            target.setStackInSlot(0, ItemStack.EMPTY);
+            sourceProbes.clear();
+            targetProbes.clear();
+            step(data, transit, source, target, 8);
+            assertTrue(sourceProbes.size() <= 8, "one turn inspected more than eight distinct source slots");
+            assertTrue(targetProbes.size() <= 8, "one turn inspected more than eight distinct target slots");
+            assertEquals(8, transit.moved, "exploration keeps the productive front pair available");
+        }
+        assertEquals(8, target.getStackInSlot(9).getCount(), "late source and target windows must meet despite a productive front");
     }
 
     @Test
