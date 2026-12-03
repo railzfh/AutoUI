@@ -145,9 +145,6 @@ abstract class LiveLineScreen extends Screen {
     private NodeView faultDevice() {
         if (state == null || state.lineId() == null) return null;
         int id = state.blockedNode();
-        if (id < 0 && state.blockedEdge() >= 0) {
-            for (var edge : state.edges()) if (edge.id() == state.blockedEdge()) { id = edge.to(); break; }
-        }
         for (var node : state.nodes()) if (node.id() == id && node.pos() != null) return node;
         return null;
     }
@@ -155,6 +152,7 @@ abstract class LiveLineScreen extends Screen {
     private void locateFault() {
         var node = faultDevice();
         if (node != null) AutoUiClient.locateGraphNode(state.lineId(), node, true);
+        else if (state != null && state.blockedEdge() >= 0) AutoUiClient.openDag(this, selection(), state.blockedEdge());
     }
 
     private void locateMedia(MediaKind kind, boolean source) {
@@ -222,7 +220,7 @@ abstract class LiveLineScreen extends Screen {
         run.setMessage(t(running ? "stop" : "start"));
         run.setTooltip(!running && hasBlocker() ? Tooltip.create(blockingMessage()) : null);
         recover.active = line != null && state.pending() > 0 && !running;
-        locateFault.active = faultDevice() != null;
+        locateFault.active = faultDevice() != null || state != null && state.blockedEdge() >= 0 && AutoUiClient.hasDag();
         boolean mediaAvailable = line != null && AutoUiClient.hasMedia();
         heldFilter.active = mediaAvailable;
         clearFilter.active = mediaAvailable && mediaLink(MediaKind.FLUID).filter() != null;

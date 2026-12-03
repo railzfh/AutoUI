@@ -84,6 +84,7 @@
   "autoui.notice.theme": "Theme applied; the graph is unchanged.",
   "autoui.blueprint.copy": "Copy blueprint",
   "autoui.blueprint.export_short": "Export",
+  "autoui.blueprint.export_unavailable": "Cannot copy this blueprint. Check for changed device or media bindings.",
   "autoui.blueprint.copied": "Blueprint copied to the clipboard.",
   "autoui.blueprint.legacy_version": "AutoUI cannot import 0.1.x (v1) blueprints. Rebuild the line and export it as v2.",
   "autoui.blueprint.invalid": "Invalid blueprint [%s] at %s: %s",

@@ -84,6 +84,7 @@
   "autoui.notice.theme": "已应用皮肤，画布编辑状态保持不变。",
   "autoui.blueprint.copy": "复制蓝图",
   "autoui.blueprint.export_short": "导出",
+  "autoui.blueprint.export_unavailable": "无法复制蓝图，请检查设备或媒体绑定是否已改变。",
   "autoui.blueprint.copied": "蓝图已复制到剪贴板。",
   "autoui.blueprint.legacy_version": "无法导入 0.1.x（v1）蓝图。请重新搭建产线并导出为 v2。",
   "autoui.blueprint.invalid": "无效蓝图 [%s]，位置 %s：%s",

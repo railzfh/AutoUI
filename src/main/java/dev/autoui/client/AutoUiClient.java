@@ -153,8 +153,12 @@ public final class AutoUiClient {
     }
 
     static void openDag(Screen parent, LiveLineNetwork.LineSelection line) {
+        openDag(parent, line, -1);
+    }
+
+    static void openDag(Screen parent, LiveLineNetwork.LineSelection line, int edge) {
         if (line == null || !hasDag()) return;
-        Minecraft.getInstance().setScreen(new DagScreen(parent, line, OPEN, AutoUiClient::aimDag));
+        Minecraft.getInstance().setScreen(new DagScreen(parent, line, OPEN, AutoUiClient::aimDag, edge));
     }
 
     private static void aimDag(DagScreen screen) {

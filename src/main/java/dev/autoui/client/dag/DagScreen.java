@@ -60,13 +60,16 @@ public final class DagScreen extends Screen {
     private int scroll, ticks, nextRead, responseAt, noticeUntil, lastSnapshotTick;
     private boolean awaitingSnapshot;
 
-    public DagScreen(Screen parent, LineSelection line, KeyMapping opener, Consumer<DagScreen> worldAim) {
+    private int requestedEdge;
+
+    public DagScreen(Screen parent, LineSelection line, KeyMapping opener, Consumer<DagScreen> worldAim, int requestedEdge) {
         super(t("title"));
         this.parent = parent;
         this.lineName = Component.literal(line.name());
         this.editor = new DagEditor(line.id());
         this.opener = opener;
         this.worldAim = worldAim;
+        this.requestedEdge = requestedEdge;
     }
 
     @Override public void added() {
@@ -93,7 +96,7 @@ public final class DagScreen extends Screen {
         edits.get(Op.ADD_NODE).setTooltip(Tooltip.create(t("add_node_tooltip")));
         connect = control(top.get(2), t("connect"), () -> pick(Mode.EDGE_TARGET));
         edit(top.get(3), "quick_connect", Op.QUICK_CONNECT);
-        edits.get(Op.QUICK_CONNECT).setTooltip(Tooltip.create(t("quick_tooltip")));
+        refreshQuickTooltip();
         edit(top.get(4), "start", Op.TOGGLE_LINE);
         themeButton = control(top.get(5), themeName(), this::cycleTheme);
         themeButton.setTooltip(Tooltip.create(Component.translatable("autoui.theme.button", themeName())));
@@ -171,7 +174,12 @@ public final class DagScreen extends Screen {
             if (snapshot != null && editor.expectedLine().equals(reply.lineId())) {
                 awaitingSnapshot = false;
                 lastSnapshotTick = ticks;
+                if (requestedEdge >= 0) {
+                    editor.selectEdge(requestedEdge);
+                    requestedEdge = -1;
+                }
             }
+            refreshQuickTooltip();
             if (!sameLayout(old, snapshot)) refreshLayout();
             if (pending != null && pending != Op.READ) {
                 var diagnostic = editor.diagnostic();
@@ -233,6 +241,15 @@ public final class DagScreen extends Screen {
         prevEdge.active = nextEdge.active = snapshot != null && !snapshot.edges().isEmpty();
         locate.visible = node != null;
         locate.active = locate.visible && node.pos() != null && live != null;
+    }
+
+    private void refreshQuickTooltip() {
+        var tip = t("quick_tooltip");
+        if (editor.request(Op.QUICK_CONNECT) != null) {
+            var nodes = editor.snapshot().nodes().stream().sorted(java.util.Comparator.comparingInt(NodeView::id)).toList();
+            for (var node : nodes) tip.append("\n").append(t("node_tooltip", node.id(), nodeName(node)));
+        }
+        edits.get(Op.QUICK_CONNECT).setTooltip(Tooltip.create(tip));
     }
 
     private void locateNode() {
