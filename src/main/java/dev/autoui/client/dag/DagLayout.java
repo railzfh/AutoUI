@@ -49,7 +49,8 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
         }
 
         NodeControls nodeControls() {
-            return new NodeControls(inspectorControl(21).split(1, 1, 1), inspectorRow(38),
+            var tabs = new Rect(inspector.x() + 2, inspector.y() + 21, inspector.width() - 4, 16);
+            return new NodeControls(tabs.split(1, 1, 1), inspectorRow(38),
                     new PagedRows(inspectorControl(38).split(1, 4, 1),
                             List.of(nodeRow(55, 33, 1), nodeRow(89, 33, 1))),
                     new PagedRows(inspectorControl(55).split(1, 4, 1),

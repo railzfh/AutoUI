@@ -128,6 +128,24 @@ class DagNodeFeaturesTest {
     }
 
     @Test
+    void adjacentBadgesRemainIndividuallyClickableInEightColumns() {
+        var nodes = IntStream.range(0, 8).mapToObj(id ->
+                node(id, MediaType.ITEM, true, List.of(PRIMARY, BROKEN), List.of(UPSTREAM))).toList();
+        var edges = IntStream.range(0, 7).mapToObj(i -> new dev.autoui.logistics.DagNetwork.EdgeView(
+                i, i, i + 1, List.of(), true, -1, "paused", 0, MediaType.ITEM, 1, 1)).toList();
+        var layout = DagLayout.create(DagLayout.frame(320, 240), new Reply("line-1", false, nodes, edges, "ok"));
+        assertEquals(8, layout.layers());
+        for (var node : layout.nodes()) for (var badge : node.badges()) {
+            var box = badge.box();
+            for (int x : List.of(box.x(), box.right() - 1)) {
+                var hit = DagGraphView.hit(layout, DagLayer.ITEM, x, box.y() + box.height() / 2, 0);
+                assertEquals(node.id(), hit.node());
+                assertEquals(badge, hit.badge());
+            }
+        }
+    }
+
+    @Test
     void compactInspectorPagesCanReachAllMembersAndPeersWithoutIntersectingActions() {
         for (int width : new int[] {320, 427, 640}) {
             var frame = DagLayout.frame(width, 240);

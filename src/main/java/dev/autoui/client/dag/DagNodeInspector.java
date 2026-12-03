@@ -21,6 +21,7 @@ import static dev.autoui.client.UiTheme.Color.*;
 import static dev.autoui.client.dag.DagText.*;
 
 final class DagNodeInspector {
+    static final int TAB_PADDING = 1;
     private enum Tab { DETAILS, PEERS, ARRAY }
 
     private final DagScreen screen;
@@ -71,10 +72,12 @@ final class DagNodeInspector {
     }
 
     private Control tab(Tab value, String key) {
-        return screen.control(layout.tabs().get(value.ordinal()), t(key), () -> {
+        var button = screen.control(layout.tabs().get(value.ordinal()), t(key), () -> {
             tab = value;
             screen.updateControls();
         }, null);
+        button.padding = TAB_PADDING;
+        return button;
     }
 
     private Control mode(ParallelDispatchMode mode, String label, String tip) {

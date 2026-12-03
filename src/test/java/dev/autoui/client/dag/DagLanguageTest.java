@@ -66,9 +66,11 @@ class DagLanguageTest {
             var catalog = catalog(locale);
             for (int width : new int[] {320, 427, 640}) {
                 var panel = DagLayout.frame(width, 240).nodeControls();
-                assertFits(catalog, locale, latin, metrics, panel.tabs().get(0).width(), "node.tab");
-                assertFits(catalog, locale, latin, metrics, panel.tabs().get(1).width(), "handoff.tab");
-                assertFits(catalog, locale, latin, metrics, panel.tabs().get(2).width(), "array.tab");
+                var labels = List.of("node.tab", "handoff.tab", "array.tab");
+                for (int i = 0; i < labels.size(); i++) {
+                    assertTextFits(locale, latin, metrics, panel.tabs().get(i).width() - 2 * DagNodeInspector.TAB_PADDING,
+                            label(catalog, labels.get(i)));
+                }
                 assertFits(catalog, locale, latin, metrics, panel.dispatch().getFirst().width(), "array.rotate");
                 assertFits(catalog, locale, latin, metrics, panel.dispatch().getLast().width(), "array.priority");
                 assertFits(catalog, locale, latin, metrics, panel.action().width(),

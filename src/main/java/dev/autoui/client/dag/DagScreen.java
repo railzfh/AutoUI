@@ -628,7 +628,7 @@ public final class DagScreen extends Screen {
 
     final class Control extends Button {
         boolean crosshair, selected;
-        private int padding = 3;
+        int padding = 3;
         private DagLayer layerTab;
 
         private Control(Rect box, Component label, Runnable press) {
