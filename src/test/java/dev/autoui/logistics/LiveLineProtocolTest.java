@@ -34,11 +34,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LiveLineProtocolTest {
     @Test
-    void v20ReplacesEveryLiveLineChannelSoOldPeersCannotPartlyNegotiateIt() {
+    void v21ReplacesEveryLiveLineChannelSoOldPeersCannotPartlyNegotiateIt() {
         var channels = List.of(LiveLineNetwork.Request.ID, LiveLineNetwork.Snapshot.ID, LiveLineNetwork.OpenConsolePayload.ID,
                 LiveLineNetwork.RenameLineRequest.ID, LiveLineNetwork.SelectLineRequest.ID);
-        assertEquals(List.of("autoui:line_request_v20", "autoui:line_snapshot_v20", "autoui:open_console_v20",
-                        "autoui:rename_line_v20", "autoui:select_line_v20"),
+        assertEquals(List.of("autoui:line_request_v21", "autoui:line_snapshot_v21", "autoui:open_console_v21",
+                        "autoui:rename_line_v21", "autoui:select_line_v21"),
                 channels.stream().map(CustomPacketPayload.Type::id).map(Object::toString).toList());
     }
 
@@ -172,16 +172,16 @@ class LiveLineProtocolTest {
                 .toList();
         var first = overview.getFirst();
         var max = new Snapshot(new LineSelection(first.id(), first.name(), 0, 8, true), true, false,
-                BlockingReason.MISSING, -1, -1, DagNetworkTest.maximumNodes(), DagNetworkTest.maximumEdges(),
-                Integer.MAX_VALUE, RateSnapshot.EMPTY, overview, DagNetworkTest.widestProfileInterval(),
+                BlockingReason.MISSING, -1, -1, DagNetworkTest.maximumHandoffNodes(), DagNetworkTest.maximumEdges(),
+                Integer.MAX_VALUE, RateSnapshot.EMPTY, overview, DagNetworkTest.widestHandoffProfile(),
                 BlockPos.ZERO, true, true, false);
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             Snapshot.CODEC.encode(buf, max);
-            assertEquals(188_696, buf.readableBytes());
+            assertTrue(buf.readableBytes() > 192 * 1024 && buf.readableBytes() <= 256 * 1024);
             assertEquals(max, Snapshot.CODEC.decode(buf));
             assertEquals(0, buf.readableBytes());
-            buf.writeZero(192 * 1024 + 1);
+            buf.writeZero(256 * 1024 + 1);
             assertThrows(DecoderException.class, () -> Snapshot.CODEC.decode(buf));
         } finally {
             buf.release();
@@ -197,8 +197,9 @@ class LiveLineProtocolTest {
             buf.writeEnum(BlockingReason.CONTROLLER_REQUIRED).writeVarInt(-1).writeVarInt(-1);
             int profile = buf.writerIndex();
             DagNetwork.PROFILE_CODEC.encode(buf, ExecutionProfile.DEFAULT);
-            for (int[] forged : List.of(new int[] {0, 33}, new int[] {3, 8}, new int[] {4, 2}, new int[] {5, 1},
-                    new int[] {6, 9})) {
+            int newLimits = buf.writerIndex() - profile - 2;
+            for (int[] forged : List.of(new int[] {0, 33}, new int[] {3, 8}, new int[] {4, 2}, new int[] {5, 2},
+                    new int[] {6, 9}, new int[] {newLimits, 17}, new int[] {newLimits + 1, 9})) {
                 buf.readerIndex(0);
                 int index = profile + forged[0];
                 byte original = buf.getByte(index);

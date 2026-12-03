@@ -25,7 +25,7 @@ import java.util.regex.Pattern;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class LiveLineNetwork {
-    static final String PROTOCOL = "20";
+    static final String PROTOCOL = "21";
     static final int MAX_LINE_ID_LENGTH = 24;
     private static final int MAX_LINE_ID_BYTES = 2 + MAX_LINE_ID_LENGTH;
     private static final Pattern LINE_ID = Pattern.compile("line-[1-9][0-9]{0,18}");
@@ -231,6 +231,7 @@ public final class LiveLineNetwork {
 
         private void validate() {
             DagNetwork.validateLocation(nodes, edges, blockedNode, blockedEdge);
+            DagNetwork.validatePeerLines(nodes, lineId());
             if (profile == null || blockingReason == null || runnable != (blockingReason == BlockingReason.NONE)
                     || runnable && (blockedNode != -1 || blockedEdge != -1)
                     || pending < 0 || !validRate(rates.feedPerMin()) || !validRate(rates.outputPerMin()) || rates.idleTicks() < -1

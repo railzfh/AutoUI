@@ -3,8 +3,7 @@ package dev.autoui.logistics;
 import dev.autoui.AutoUi;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.DagLineState.Device;
-import dev.autoui.logistics.DagNetwork.EdgeView;
-import dev.autoui.logistics.DagNetwork.NodeView;
+import dev.autoui.logistics.DagNetwork.JumpRequest;
 import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.DagNetwork.Request;
@@ -35,6 +34,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.WeakHashMap;
+
+import static dev.autoui.logistics.DagLineView.reply;
 
 /** The server-thread lifecycle for a line's graph and its run intent. */
 @EventBusSubscriber(modid = AutoUi.ID)
@@ -296,7 +297,7 @@ public final class LiveLineService {
         }
         candidate.graph.validate(line.profile);
         stop(data, line);
-        line.dag = candidate;
+        line.installGraph(candidate);
         line.telemetry.reset();
         line.releaseTiming();
         data.setDirty();
@@ -339,31 +340,40 @@ public final class LiveLineService {
         if (scope == null) return emptyReply("denied");
         if (owner == null || !owner.active().id.equals(request.expectedLine())) return emptyReply("stale");
         var line = owner.active();
-        if (request.op() == Op.READ) return reply(line, line.dag.valid() ? "ok" : "invalid", readiness(scope, line));
+        if (request.op() == Op.READ) return reply(scope, owner, line, line.dag.valid() ? "ok" : "invalid", readiness(scope, line), -1);
         if (request.op() == Op.TOGGLE_LINE) {
             if (line.running || line.desiredRunning) stop(data, line);
             else {
                 var ready = start(scope, data, line);
-                return reply(line, ready.diagnostic(), ready);
+                return reply(scope, owner, line, ready.diagnostic(), ready, -1);
             }
-            return reply(line, "ok");
+            return editReply(scope, owner, line, "ok");
         }
-        if (line.hasPendingItems()) return reply(line, "held");
-        if (!line.dag.valid()) return reply(line, "invalid");
+        if (line.hasPendingItems()) return editReply(scope, owner, line, "held");
+        if (!line.dag.valid()) return editReply(scope, owner, line, "invalid");
         DagLineState candidate;
         try {
             candidate = DagGraphEditing.edit(scope, player, line.dag, request, line.profile);
         } catch (DagGraphEditing.Refused refusal) {
-            return reply(line, refusal.getMessage());
+            return editReply(scope, owner, line, refusal.getMessage());
         } catch (IllegalArgumentException invalid) {
             String reason = invalid.getMessage();
-            return reply(line, reason != null && reason.startsWith("Cycle rejected") ? "cycle"
+            return editReply(scope, owner, line, reason != null && reason.startsWith("Cycle rejected") ? "cycle"
                     : reason != null && reason.contains("exceeds limit") ? "limit" : "invalid");
         } catch (RuntimeException unusableDevice) {
-            return reply(line, "unavailable");
+            return editReply(scope, owner, line, "unavailable");
         }
         if (candidate != line.dag) publishGraph(data, line, candidate);
-        return reply(line, "ok");
+        return editReply(scope, owner, line, "ok");
+    }
+
+    static Reply handleJump(ServerPlayer player, JumpRequest request) {
+        if (!admit(player, GRAPH_WRITES, 2)) return emptyReply("throttled");
+        return applyJump(player, request);
+    }
+
+    static Reply applyJump(ServerPlayer player, JumpRequest request) {
+        return DagHandoffView.jump(player, request);
     }
 
     static void sendSnapshot(ServerPlayer player, PlayerLines owned) {
@@ -378,41 +388,17 @@ public final class LiveLineService {
         var ready = readiness(scope, line);
         long now = level.getGameTime();
         return new Snapshot(owned.selection(), line.running, ready.runnable(), ready.reason(), ready.node(), ready.edge(),
-                nodes(line), edges(line), line.pendingCount(), line.telemetry.snapshot(now), owned.overview(now),
-                line.profile, anchor, ControllerAccess.available(level, player, anchor), line.autoResume,
+                DagLineView.nodes(scope, owned, line), DagLineView.edges(line), line.pendingCount(),
+                line.telemetry.snapshot(now), owned.overview(now), line.profile, anchor,
+                ControllerAccess.available(level, player, anchor), line.autoResume,
                 line.autoResume && line.desiredRunning && !line.running);
     }
 
-    private static Reply emptyReply(String diagnostic) { return new Reply(null, false, List.of(), List.of(), diagnostic); }
-
-    private static Reply reply(Line line, String diagnostic) {
-        return reply(line, diagnostic, Readiness.READY);
+    private static Reply editReply(ProbeScope scope, PlayerLines owner, Line line, String diagnostic) {
+        return DagLineView.reply(scope, owner, line, diagnostic, Readiness.READY, -1);
     }
 
-    private static Reply reply(Line line, String diagnostic, Readiness readiness) {
-        return new Reply(line.id, line.running, nodes(line), edges(line), diagnostic, line.profile, readiness.node(), readiness.edge());
-    }
-
-    private static List<NodeView> nodes(Line line) {
-        return line.dag.graph.nodes().stream().map(id -> {
-            var device = line.dag.devices.get(id);
-            return new NodeView(id, device.block().toString(), device.pos(), device.block(), device.input(), device.output(),
-                    line.dag.ports.getOrDefault(id, List.of()));
-        }).toList();
-    }
-
-    private static List<EdgeView> edges(Line line) {
-        return line.dag.graph.edges().stream().map(edge -> {
-            var transit = line.dag.transit.get(edge.id());
-            String state = transit != null && transit.fault != null ? transit.fault
-                    : line.running && edge.enabled() && transit != null && "threshold_met".equals(transit.state) ? transit.state
-                    : transit != null && !transit.pending.isEmpty() ? "held"
-                    : !line.running || !edge.enabled() ? "paused" : transit == null ? "waiting" : transit.state;
-            int moved = line.running && transit != null ? transit.moved : 0;
-            return new EdgeView(edge.id(), edge.from(), edge.to(), edge.allow(), edge.enabled(), edge.relay(), state, moved,
-                    edge.type(), edge.fromFace(), edge.toFace(), edge.role(), edge.priority(), edge.threshold());
-        }).toList();
-    }
+    static Reply emptyReply(String diagnostic) { return new Reply(null, false, List.of(), List.of(), diagnostic); }
 
     @SubscribeEvent
     public static void onLogout(PlayerEvent.PlayerLoggedOutEvent event) {

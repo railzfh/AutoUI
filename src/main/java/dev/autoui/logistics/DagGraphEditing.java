@@ -10,6 +10,7 @@ import dev.autoui.logistics.dag.DagGraph.Port;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.media.FluidIdentity;
 import dev.autoui.logistics.media.MediaCapabilityAdapter;
 import dev.autoui.logistics.model.Availability;
@@ -33,19 +34,28 @@ final class DagGraphEditing {
         var ports = new ArrayList<>(current.graph.ports());
         var edges = new ArrayList<>(current.graph.edges());
         var devices = new HashMap<>(current.devices);
+        var policies = new HashMap<>(current.graph.policies());
+        var members = new HashMap<>(current.members);
         int a = request.a(), b = request.b(), acknowledge = -1;
         switch (request.op()) {
             case ADD_NODE -> {
                 requireMedia(profile, request.mediaType());
-                if (!addDevice(scope, player, nodes, ports, devices, request.mediaType())) return current;
+                int id = addDevice(scope, player, nodes, ports, devices, members, request.mediaType());
+                if (id < 0) return current;
+                DagNodeEditing.refreshMembers(scope, id, devices, members, ports, edges);
             }
             case REMOVE_NODE -> {
                 if (devices.remove(a) == null) throw new Refused("invalid");
+                policies.remove(a);
+                members.remove(a);
                 nodes.remove(Integer.valueOf(a));
                 ports.removeIf(port -> port.node() == a);
                 edges.removeIf(edge -> edge.from() == a || edge.to() == a);
                 // Removing a relay must not silently ungate its edge.
                 edges.replaceAll(edge -> edge.relay() == a ? withRule(edge, edge.allow(), false, DagGraph.NO_RELAY) : edge);
+            }
+            case TOGGLE_HANDOFF, ADD_MEMBER, REMOVE_MEMBER, SET_DISPATCH -> {
+                if (!DagNodeEditing.edit(scope, player, current, request, profile, policies, members)) return current;
             }
             case ADD_EDGE -> {
                 requireMedia(profile, request.mediaType());
@@ -82,7 +92,15 @@ final class DagGraphEditing {
                 }
             }
         }
-        var next = new DagLineState(new DagGraph(nodes, edges, ports, profile), devices);
+        var next = new DagLineState(new DagGraph(nodes, edges, ports, policies, profile), devices, members);
+        if (request.op() == Op.ADD_EDGE || request.op() == Op.QUICK_CONNECT) {
+            for (var edge : edges) {
+                if (current.graph.edges().contains(edge)) continue;
+                DagNodeEditing.requireEdgeMembers(scope, next, profile, edge);
+                requireHandoffFace(scope, next, edge, true);
+                requireHandoffFace(scope, next, edge, false);
+            }
+        }
         for (var edge : edges) {
             var before = current.transit.get(edge.id());
             if (before == null || before.fault == null || edge.id() == acknowledge) continue;
@@ -91,6 +109,13 @@ final class DagGraphEditing {
             retained.lost = before.lost;
         }
         return next;
+    }
+
+    private static void requireHandoffFace(ProbeScope scope, DagLineState dag, Edge edge, boolean output) {
+        int node = output ? edge.from() : edge.to();
+        if (!dag.graph.policy(node).handoff()) return;
+        var reason = DagHandoffBuffer.edgeFace(scope, dag, dag.devices.get(node), edge, output);
+        if (reason != BlockingReason.NONE) throw new Refused(reason == BlockingReason.INACCESSIBLE ? "denied" : "unavailable");
     }
 
     private static Edge checkedEdge(ProbeScope scope, Map<Integer, Device> devices, List<Port> ports,
@@ -111,12 +136,13 @@ final class DagGraphEditing {
         return edge;
     }
 
-    private static boolean addDevice(ProbeScope scope, ServerPlayer player, List<Integer> nodes, List<Port> ports,
-                                     Map<Integer, Device> devices, MediaType type) {
+    private static int addDevice(ProbeScope scope, ServerPlayer player, List<Integer> nodes, List<Port> ports,
+                                 Map<Integer, Device> devices, Map<Integer, Map<Integer, Device>> members, MediaType type) {
         var hit = DagDeviceAccess.pick(player);
         if (hit == null) throw new Refused("unavailable");
         var pos = hit.getBlockPos();
         requireAvailable(DagDeviceAccess.access(scope, pos, devices));
+        DagNodeEditing.requireNoMemberAt(scope, pos, members);
         var existing = devices.entrySet().stream().filter(entry -> entry.getValue().pos().equals(pos)).findFirst().orElse(null);
         int id = existing == null ? freeId(DagGraph.MAX_NODES, devices::containsKey) : existing.getKey();
         var block = BuiltInRegistries.BLOCK.getKey(scope.level().getBlockState(pos).getBlock());
@@ -134,16 +160,16 @@ final class DagGraphEditing {
                 : previous;
         if (device.relay()) {
             requireAvailable(DagDeviceAccess.relayAvailability(scope, device));
-            if (previous != null) return false;
+            if (previous != null) return -1;
         } else {
             requireAvailable(DagDeviceAccess.port(scope, device, type, face, !furnace || face == Direction.DOWN, devices).status());
             var port = new Port(id, type, face.ordinal());
-            if (ports.contains(port)) return false;
+            if (ports.contains(port)) return -1;
             ports.add(port);
         }
         devices.put(id, device);
         if (previous == null) nodes.add(id);
-        return true;
+        return id;
     }
 
     private static Edge editEdge(ProbeScope scope, ServerPlayer player, Map<Integer, Device> devices, Edge edge, Op op, int value) {
@@ -220,7 +246,7 @@ final class DagGraphEditing {
         if (!profile.allowedMedia().contains(type)) throw new Refused("limit");
     }
 
-    private static void requireAvailable(Availability status) {
+    static void requireAvailable(Availability status) {
         if (status != Availability.AVAILABLE) throw new Refused(DagDeviceAccess.diagnostic(status));
     }
 
