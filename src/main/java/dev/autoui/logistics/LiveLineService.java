@@ -30,6 +30,7 @@ import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -211,13 +212,83 @@ public final class LiveLineService {
         Readiness first = null;
         for (var edge : dag.ordered) {
             if (!edge.enabled() || DagDispatch.budget(line.profile, edge.type()) == 0) continue;
-            var transit = dag.transit.get(edge.id());
-            var result = transit != null && transit.fault != null ? new Readiness(BlockingReason.EDGE_FAULT, -1, edge.id())
-                    : checkEdge(scope, dag.devices, edge);
+            var result = checkEdge(scope, dag, edge);
             if (result.runnable()) return result;
             if (first == null) first = result;
         }
         return first == null ? new Readiness(BlockingReason.NO_ENABLED_EDGE, -1, dag.ordered.getFirst().id()) : first;
+    }
+
+    static Readiness checkEdge(ProbeScope scope, DagLineState dag, Edge edge) {
+        var transit = dag.transit.get(edge.id());
+        if (transit != null && transit.fault != null) return new Readiness(BlockingReason.EDGE_FAULT, -1, edge.id());
+        boolean escrow = transit != null && !transit.pending.isEmpty();
+        boolean array = dag.members.containsKey(edge.from()) || dag.members.containsKey(edge.to());
+        var sources = escrow ? null : readyPorts(scope, dag, edge, true, false);
+        var targets = readyPorts(scope, dag, edge, false, (array || escrow) && edge.role() == EdgeRole.FEEDBACK);
+        if (sources != null && sources.ports().isEmpty()) return blocked(sources.firstFailure(), edge.from(), edge.id());
+        if (targets.ports().isEmpty()) return blocked(targets.firstFailure(), edge.to(), edge.id());
+        if (!escrow && !array) {
+            var from = sources.ports().getFirst();
+            var to = targets.ports().getFirst();
+            if (from.handler() == to.handler()) return blocked(Availability.INACCESSIBLE, edge.to(), edge.id());
+            try {
+                if (edge.role() == EdgeRole.FEEDBACK && !BufferCapacity.feedbackEligible(scope, edge, from, to)) {
+                    return blocked(Availability.MISSING, edge.to(), edge.id());
+                }
+            } catch (RuntimeException unusableCapability) {
+                return blocked(Availability.MISSING, edge.to(), edge.id());
+            }
+        } else if (!escrow && !distinctPorts(sources.ports(), targets.ports())) {
+            return blocked(Availability.INACCESSIBLE, edge.to(), edge.id());
+        }
+        if (edge.relay() != DagGraph.NO_RELAY) {
+            // Power level is a runtime gate, not a condition for starting the line.
+            try {
+                var status = DagDeviceAccess.relayAvailability(scope, dag.devices.get(edge.relay()));
+                dag.observeMember(edge.relay(), 0, status);
+                if (status != Availability.AVAILABLE) return blocked(status, edge.relay(), edge.id());
+            } catch (RuntimeException unusableRelay) {
+                dag.memberFault(edge.relay(), 0, edge.id(), true);
+                return blocked(Availability.MISSING, edge.relay(), edge.id());
+            }
+        }
+        return Readiness.READY;
+    }
+
+    private record ReadyPorts(List<DagDeviceAccess.Port> ports, Availability firstFailure) {}
+
+    private static ReadyPorts readyPorts(ProbeScope scope, DagLineState dag, Edge edge, boolean output, boolean needsBuffer) {
+        int node = output ? edge.from() : edge.to();
+        var ports = new ArrayList<DagDeviceAccess.Port>();
+        Availability first = null;
+        for (int member : dag.memberIds(node)) {
+            var port = DagDeviceAccess.probeMember(scope, dag, edge, output, member);
+            var status = port.status();
+            if (status == Availability.AVAILABLE) {
+                try {
+                    if (edge.type() == MediaType.ENERGY && port.handler() instanceof IEnergyStorage energy
+                            && !(output ? energy.canExtract() : energy.canReceive())
+                            || needsBuffer && !BufferCapacity.present(edge.type(), port.handler())) {
+                        status = Availability.MISSING;
+                        dag.observeMember(node, member, status);
+                    }
+                } catch (RuntimeException unusableCapability) {
+                    status = Availability.MISSING;
+                    dag.memberFault(node, member, edge.id(), true);
+                }
+            }
+            if (status == Availability.AVAILABLE) ports.add(port);
+            else if (first == null) first = status;
+        }
+        return new ReadyPorts(ports, first);
+    }
+
+    private static boolean distinctPorts(List<DagDeviceAccess.Port> sources, List<DagDeviceAccess.Port> targets) {
+        // If the first pair aliases, only one side needs a different handler to make a valid pair.
+        var first = sources.getFirst().handler();
+        if (targets.stream().anyMatch(port -> port.handler() != first)) return true;
+        return sources.stream().anyMatch(port -> port.handler() != first);
     }
 
     static Readiness checkEdge(ProbeScope scope, Map<Integer, Device> devices, Edge edge) {

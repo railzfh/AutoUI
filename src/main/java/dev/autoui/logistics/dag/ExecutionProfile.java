@@ -7,13 +7,26 @@ import java.util.Set;
 public record ExecutionProfile(int maxNodes, int maxEdges, int maxDepth, Set<MediaType> allowedMedia,
                                boolean allowFeedbackEdges, boolean allowCrossCanvasHandoff,
                                int maxEdgeAttempts, int maxItems, int maxFluid, int maxEnergy,
-                               int intervalTicks, int controllerRadius, int directRadius) {
+                               int intervalTicks, int controllerRadius, int directRadius,
+                               int maxParallelMembersPerNode, int maxHandoffPeersPerBuffer) {
     private static final int MAX_EDGE_ATTEMPTS = 8, MAX_ITEMS = 8, MAX_FLUID = 1000, MAX_ENERGY = 4096;
     private static final int MIN_INTERVAL = 20, MAX_CONTROLLER_RADIUS = 64, MAX_DIRECT_RADIUS = 128;
+    public static final int MAX_PARALLEL_MEMBERS_PER_NODE = 16, MAX_HANDOFF_PEERS_PER_BUFFER = 8;
 
     public static final ExecutionProfile DEFAULT = new ExecutionProfile(DagGraph.MAX_NODES, DagGraph.MAX_EDGES,
-            DagGraph.MAX_DEPTH, EnumSet.allOf(MediaType.class), true, false, MAX_EDGE_ATTEMPTS, MAX_ITEMS,
-            MAX_FLUID, MAX_ENERGY, MIN_INTERVAL, MAX_CONTROLLER_RADIUS, MAX_DIRECT_RADIUS);
+            DagGraph.MAX_DEPTH, EnumSet.allOf(MediaType.class), true, true, MAX_EDGE_ATTEMPTS, MAX_ITEMS,
+            MAX_FLUID, MAX_ENERGY, MIN_INTERVAL, MAX_CONTROLLER_RADIUS, MAX_DIRECT_RADIUS,
+            MAX_PARALLEL_MEMBERS_PER_NODE, MAX_HANDOFF_PEERS_PER_BUFFER);
+
+    public ExecutionProfile(int maxNodes, int maxEdges, int maxDepth, Set<MediaType> allowedMedia,
+                            boolean allowFeedbackEdges, boolean allowCrossCanvasHandoff,
+                            int maxEdgeAttempts, int maxItems, int maxFluid, int maxEnergy,
+                            int intervalTicks, int controllerRadius, int directRadius) {
+        this(maxNodes, maxEdges, maxDepth, allowedMedia, allowFeedbackEdges, allowCrossCanvasHandoff,
+                maxEdgeAttempts, maxItems, maxFluid, maxEnergy, intervalTicks, controllerRadius, directRadius,
+                allowCrossCanvasHandoff ? MAX_PARALLEL_MEMBERS_PER_NODE : 1,
+                allowCrossCanvasHandoff ? MAX_HANDOFF_PEERS_PER_BUFFER : 0);
+    }
 
     public ExecutionProfile {
         limit(maxNodes, DagGraph.MAX_NODES, "nodes");
@@ -25,10 +38,9 @@ public record ExecutionProfile(int maxNodes, int maxEdges, int maxDepth, Set<Med
         limit(maxEnergy, MAX_ENERGY, "energy");
         limit(controllerRadius, MAX_CONTROLLER_RADIUS, "controller radius");
         limit(directRadius, MAX_DIRECT_RADIUS, "direct radius");
+        limit(maxParallelMembersPerNode - 1, MAX_PARALLEL_MEMBERS_PER_NODE - 1, "parallel members");
+        limit(maxHandoffPeersPerBuffer, MAX_HANDOFF_PEERS_PER_BUFFER, "handoff peers");
         if (intervalTicks < MIN_INTERVAL) throw new IllegalArgumentException("Execution interval is too short");
-        if (allowCrossCanvasHandoff) {
-            throw new IllegalArgumentException("Execution profile enables a reserved feature");
-        }
         try {
             allowedMedia = Set.copyOf(allowedMedia);
         } catch (NullPointerException invalid) {

@@ -5,7 +5,9 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.IntStream;
 
@@ -15,6 +17,34 @@ import static dev.autoui.logistics.dag.MediaType.ITEM;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DagGraphTest {
+    @Test
+    void nodePoliciesAreImmutableOrderedAndPartOfGraphIdentity() {
+        var members = new ArrayList<>(List.of(15, 1));
+        var policies = new HashMap<>(Map.of(31, new NodePolicy(true, ParallelDispatchMode.PRIORITY_FILL, members)));
+        var graph = new DagGraph(List.of(0, 31), List.of(), List.of(), policies, ExecutionProfile.DEFAULT);
+        members.clear();
+        policies.clear();
+
+        assertEquals(List.of(15, 1), graph.policy(31).members(), "declared priority is preserved");
+        assertEquals(NodePolicy.DEFAULT, graph.policy(0));
+        assertNotEquals(new DagGraph(graph.nodes(), List.of()), graph);
+        assertThrows(UnsupportedOperationException.class, () -> graph.policies().clear());
+        assertThrows(UnsupportedOperationException.class, () -> graph.policy(31).members().clear());
+    }
+
+    @Test
+    void memberIdsCannotCollideWithThePrimaryOrBelongToUnknownNodes() {
+        assertAll(
+                () -> assertThrows(IllegalArgumentException.class,
+                        () -> new NodePolicy(false, ParallelDispatchMode.ROUND_ROBIN, List.of(0))),
+                () -> assertThrows(IllegalArgumentException.class,
+                        () -> new NodePolicy(false, ParallelDispatchMode.ROUND_ROBIN, List.of(16))),
+                () -> assertThrows(IllegalArgumentException.class,
+                        () -> new NodePolicy(false, ParallelDispatchMode.ROUND_ROBIN, List.of(1, 1))),
+                () -> assertThrows(IllegalArgumentException.class,
+                        () -> new DagGraph(List.of(0), List.of(), List.of(), Map.of(1, NodePolicy.DEFAULT), ExecutionProfile.DEFAULT)));
+    }
+
     @Test
     void aPhysicalItemPortCannotOwnAnImplicitAndExplicitRouteTable() {
         var paused = new DagGraph.Edge(0, 0, 1, List.of("minecraft:stone"), false, -1, ITEM, 5, 0);

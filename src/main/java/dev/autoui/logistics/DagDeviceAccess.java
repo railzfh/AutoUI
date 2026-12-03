@@ -25,6 +25,7 @@ import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.items.IItemHandler;
 
 import java.util.Map;
+import java.util.function.Predicate;
 
 final class DagDeviceAccess {
     private static final Direction[] FACES = Direction.values();
@@ -59,28 +60,62 @@ final class DagDeviceAccess {
     }
 
     static Availability access(ProbeScope scope, BlockPos pos, Map<Integer, Device> devices) {
+        return access(scope, pos, partner -> devices.values().stream().anyMatch(device -> partner.equals(device.pos())));
+    }
+
+    static Availability access(ProbeScope scope, BlockPos pos, DagLineState dag) {
+        return access(scope, pos, dag::bound);
+    }
+
+    private static Availability access(ProbeScope scope, BlockPos pos, Predicate<BlockPos> bound) {
         var status = UniversalDeviceAdapter.containerAccessQuietly(scope, pos);
         if (status != Availability.AVAILABLE) return status;
         var partner = UniversalDeviceAdapter.connectedChestPartner(scope.level(), pos);
-        return partner != null && devices.values().stream().anyMatch(device -> partner.equals(device.pos()))
+        return partner != null && bound.test(partner)
                 ? Availability.INACCESSIBLE : Availability.AVAILABLE;
     }
 
     static Direction face(int ordinal) { return FACES[ordinal]; }
 
     static Port port(ProbeScope scope, DagLineState dag, Edge edge, boolean output) {
-        return port(scope, dag.devices, edge, output);
+        return port(scope, dag, edge, output, 0);
+    }
+
+    static Port port(ProbeScope scope, DagLineState dag, Edge edge, boolean output, int member) {
+        int node = output ? edge.from() : edge.to();
+        var device = dag.device(node, member);
+        var side = side(dag.devices.get(node), edge, output);
+        return port(scope, device, edge.type(), side, output, access(scope, device.pos(), dag));
+    }
+
+    static Port probeMember(ProbeScope scope, DagLineState dag, Edge edge, boolean output, int member) {
+        int node = output ? edge.from() : edge.to();
+        try {
+            var port = port(scope, dag, edge, output, member);
+            dag.observeMember(node, member, port.status());
+            return port;
+        } catch (RuntimeException unusableCapability) {
+            dag.observeMember(node, member, Availability.AVAILABLE);
+            dag.memberFault(node, member, edge.id(), true);
+            return new Port(Availability.MISSING, null, null);
+        }
     }
 
     static Port port(ProbeScope scope, Map<Integer, Device> devices, Edge edge, boolean output) {
         var device = devices.get(output ? edge.from() : edge.to());
+        return port(scope, device, edge.type(), side(device, edge, output), output, devices);
+    }
+
+    private static Direction side(Device primary, Edge edge, boolean output) {
         int face = output ? edge.fromFace() : edge.toFace();
-        var side = face < 0 ? (output ? device.output() : device.input()) : face(face);
-        return port(scope, device, edge.type(), side, output, devices);
+        return face < 0 ? (output ? primary.output() : primary.input()) : face(face);
     }
 
     static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output, Map<Integer, Device> devices) {
-        var status = access(scope, device.pos(), devices);
+        return port(scope, device, type, face, output, access(scope, device.pos(), devices));
+    }
+
+    private static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output, Availability status) {
         if (status != Availability.AVAILABLE) return new Port(status, null, null);
         var level = scope.level();
         var pos = device.pos();

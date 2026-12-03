@@ -32,39 +32,57 @@ record TransferSlots(int start, int width, int extra) {
         return attempt < width ? start + attempt : extra;
     }
 
+    static final class TargetCursor {
+        private int slots = -1, start, productive = -1;
+        int deliveryStart;
+
+        private boolean prepare(int count) {
+            if (slots == count) return false;
+            slots = count;
+            start = 0;
+            productive = -1;
+            return true;
+        }
+
+        private boolean advance(boolean retry) {
+            int next = start + scanWidth(slots, start);
+            start = retry && next < slots ? next : 0;
+            return start != 0;
+        }
+    }
+
     static final class Cursor {
-        private int sourceSlots = -1, targetSlots;
-        private int sourceStart, sourceOffset, targetStart;
-        private int productiveSource = -1, productiveTarget = -1;
+        private int sourceSlots = -1;
+        private int sourceStart, sourceOffset;
+        private int productiveSource = -1;
+        private TargetCursor target;
         private boolean retryTargets;
         private Status outcome = Status.EMPTY;
 
         void prepareSource(int sources) {
             if (sources == sourceSlots) return;
-            sourceStart = sourceOffset = targetStart = 0;
-            productiveSource = productiveTarget = -1;
+            sourceStart = sourceOffset = 0;
+            productiveSource = -1;
             retryTargets = false;
             sourceSlots = sources;
             outcome = Status.EMPTY;
         }
 
-        void prepareTarget(int targets) {
-            if (targets == targetSlots) return;
-            targetStart = 0;
-            productiveTarget = -1;
+        void prepareTarget(TargetCursor selected, int targets) {
+            if (!selected.prepare(targets) && target == selected) return;
+            target = selected;
             retryTargets = false;
-            targetSlots = targets;
             outcome = Status.EMPTY;
         }
 
         TransferSlots sources() { return scanning(sourceSlots, sourceStart, productiveSource); }
-        TransferSlots targets() { return scanning(targetSlots, targetStart, productiveTarget); }
+        TransferSlots targets() { return scanning(target.slots, target.start, target.productive); }
         int sourceOffset() { return sourceOffset; }
         int productiveSource() { return productiveSource; }
 
         void remember(int source, int target) {
             productiveSource = source;
-            productiveTarget = target;
+            this.target.productive = target;
         }
 
         Status advance(int inspected, boolean retry, Status status) {
@@ -79,15 +97,10 @@ record TransferSlots(int start, int width, int extra) {
             if (sourceOffset < width) return searching(status);
 
             // Sweep target ranges for unserved offers even if other sources transferred.
-            int nextTarget = targetStart + scanWidth(targetSlots, targetStart);
-            boolean nextWindow = retryTargets && nextTarget < targetSlots;
+            boolean nextWindow = target != null && target.advance(retryTargets);
             sourceOffset = 0;
             retryTargets = false;
-            if (nextWindow) {
-                targetStart = nextTarget;
-                return searching(status);
-            }
-            targetStart = 0;
+            if (nextWindow) return searching(status);
             sourceStart += width;
             if (sourceStart < sourceSlots) return searching(status);
             sourceStart = 0;
