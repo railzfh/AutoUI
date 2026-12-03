@@ -13,6 +13,7 @@ import dev.autoui.logistics.BlueprintScanNetwork.Status;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
 import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.EdgeRole;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceKey;
@@ -90,6 +91,9 @@ public final class BlueprintScanService {
         } catch (IllegalArgumentException error) {
             return new Reply(id, Status.INVALID_REQUIREMENTS, null, truncated, plan.slots());
         }
+        if (!feedbackBindingsReady(ControllerAccess.world(level, player.getUUID(), anchor), pausedDag)) {
+            return new Reply(id, Status.INVALID_REQUIREMENTS, null, truncated, plan.slots());
+        }
         var token = UUID.randomUUID();
         var identities = new HashMap<BlockPos, Identity>();
         for (var slot : plan.slots()) {
@@ -135,6 +139,7 @@ public final class BlueprintScanService {
                 return status(id, Status.DEVICE_CHANGED);
             }
         }
+        if (!feedbackBindingsReady(scope, preview.pausedDag())) return status(id, Status.DEVICE_CHANGED);
         if (line.dag != preview.oldDag()) return status(id, Status.STALE_PREVIEW);
         if (line.hasPendingItems()) return status(id, Status.PENDING_ITEMS);
 
@@ -154,6 +159,13 @@ public final class BlueprintScanService {
             devices.put(slot.id(), new DagLineState.Device(placement.pos(), placement.block(), in, out));
         }
         return new DagLineState(graph, devices);
+    }
+
+    private static boolean feedbackBindingsReady(ControllerAccess.ProbeScope scope, DagLineState dag) {
+        for (var edge : dag.graph.edges()) {
+            if (edge.role() == EdgeRole.FEEDBACK && !LiveLineService.checkEdge(scope, dag.devices, edge).runnable()) return false;
+        }
+        return true;
     }
 
     static boolean expired(int created, int now) { return now - created >= PREVIEW_TTL; }

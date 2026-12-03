@@ -46,11 +46,13 @@ final class BlueprintDeviceScan {
     static Result collect(ServerPlayer player, BlockPos anchor, int radius, List<Requirement> requirements) {
         if (requirements.isEmpty()) return new Result(List.of(), Map.of(), false);
         var wanted = new EnumMap<MediaType, EnumSet<Direction>>(MediaType.class);
+        var buffers = new EnumMap<MediaType, EnumSet<Direction>>(MediaType.class);
         boolean relayWanted = false;
         for (var requirement : requirements) {
             relayWanted |= requirement.relay();
             for (var need : requirement.ports()) {
                 wanted.computeIfAbsent(need.type(), ignored -> EnumSet.noneOf(Direction.class)).add(need.side());
+                if (need.buffer()) buffers.computeIfAbsent(need.type(), ignored -> EnumSet.noneOf(Direction.class)).add(need.side());
             }
         }
         var level = player.serverLevel();
@@ -74,7 +76,7 @@ final class BlueprintDeviceScan {
                 if (!relayWanted || !(entity instanceof StockRelay.Entity)) continue;
                 ports = List.of();
             } else {
-                ports = ports(scope, pos, entity, wanted);
+                ports = ports(scope, pos, entity, wanted, buffers);
                 if (ports.isEmpty()) continue;
             }
             candidates.add(new Candidate(pos, block, (long) anchor.distSqr(pos), ports));
@@ -135,52 +137,59 @@ final class BlueprintDeviceScan {
     }
 
     private static List<Need> ports(ProbeScope scope, BlockPos pos, BlockEntity entity,
-                                    Map<MediaType, EnumSet<Direction>> wanted) {
+                                    Map<MediaType, EnumSet<Direction>> wanted, Map<MediaType, EnumSet<Direction>> buffers) {
         var ports = new ArrayList<Need>();
         for (var entry : wanted.entrySet()) {
+            var required = buffers.get(entry.getKey());
             for (var side : entry.getValue()) {
-                var available = probe(scope, pos, entity, entry.getKey(), side);
+                var available = probe(scope, pos, entity, entry.getKey(), side, required != null && required.contains(side));
                 if (available != null) ports.add(available);
             }
         }
         return ports;
     }
 
-    private static Need probe(ProbeScope scope, BlockPos pos, BlockEntity entity, MediaType type, Direction side) {
+    private static Need probe(ProbeScope scope, BlockPos pos, BlockEntity entity, MediaType type, Direction side, boolean buffer) {
         try {
-            return inspectFace(scope, pos, entity, type, side);
+            return inspectFace(scope, pos, entity, type, side, buffer);
         } catch (RuntimeException unavailableFace) {
             // A third-party device may be loading or reconfiguring. Never bind an unverified port.
             return null;
         }
     }
 
-    private static Need inspectFace(ProbeScope scope, BlockPos pos, BlockEntity entity, MediaType type, Direction side) {
+    private static Need inspectFace(ProbeScope scope, BlockPos pos, BlockEntity entity, MediaType type, Direction side, boolean buffer) {
         boolean input, output;
+        Object receiver;
         var level = scope.level();
         switch (type) {
             case ITEM -> {
                 if (entity instanceof AbstractFurnaceBlockEntity) {
                     // A fuel slot is not an item input or a result slot for DAG execution.
-                    input = UniversalDeviceAdapter.probeMachine(scope, pos, side, null).isAvailable();
+                    var probe = UniversalDeviceAdapter.probeMachine(scope, pos, side, null);
+                    input = probe.isAvailable();
+                    receiver = input ? probe.value().input() : null;
                     output = UniversalDeviceAdapter.probeMachine(scope, pos, null, side).isAvailable();
                 } else {
                     var handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, side);
                     input = output = handler != null && handler.getSlots() > 0;
+                    receiver = handler;
                 }
             }
             case FLUID -> {
                 var handler = level.getCapability(Capabilities.FluidHandler.BLOCK, pos, side);
                 input = output = handler != null && handler.getTanks() > 0;
+                receiver = handler;
             }
             case ENERGY -> {
                 var handler = level.getCapability(Capabilities.EnergyStorage.BLOCK, pos, side);
                 input = handler != null && handler.canReceive();
                 output = handler != null && handler.canExtract();
+                receiver = handler;
             }
             default -> throw new IllegalStateException("Unhandled media type " + type);
         }
-        return input || output ? new Need(type, side, input, output) : null;
+        return input || output ? new Need(type, side, input, output, buffer && input && BufferCapacity.present(type, receiver)) : null;
     }
 
     static boolean stillMatches(ServerPlayer player, ProbeScope scope, Slot slot, Identity identity) {
@@ -200,7 +209,7 @@ final class BlueprintDeviceScan {
         }
         if (slot.relay()) return entity instanceof StockRelay.Entity;
         for (var need : placement.ports()) {
-            var available = probe(scope, pos, entity, need.type(), need.side());
+            var available = probe(scope, pos, entity, need.type(), need.side(), need.buffer());
             if (available == null || !available.supports(need)) return false;
         }
         return true;

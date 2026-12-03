@@ -6,8 +6,10 @@ import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.DagNetwork.Request;
 import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.ThresholdRule;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
@@ -46,16 +48,19 @@ class DagNetworkTest {
     }
 
     @Test
-    void allDagOperationsRoundTripOnDistinctV19Channels() {
-        assertEquals("autoui:dag_request_v19", Request.ID.id().toString());
-        assertEquals("autoui:dag_reply_v19", Reply.ID.id().toString());
+    void allDagOperationsRoundTripOnDistinctV20Channels() {
+        assertEquals("autoui:dag_request_v20", Request.ID.id().toString());
+        assertEquals("autoui:dag_reply_v20", Reply.ID.id().toString());
         for (var op : Op.values()) {
             var request = switch (op) {
                 case ADD_NODE -> new Request("line-42", op, -1, -1, ENERGY, -1, -1);
                 case READ, TOGGLE_LINE, QUICK_CONNECT -> new Request("line-42", op, -1, -1);
                 case REMOVE_NODE -> new Request("line-42", op, 31, -1);
-                case ADD_EDGE -> new Request("line-42", op, 31, 8, FLUID, 5, 0);
+                case ADD_EDGE -> new Request("line-42", op, 31, 8, FLUID, 5, 0, EdgeRole.FEEDBACK, 2,
+                        new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.PERCENT, 50));
                 case BIND_RELAY -> new Request("line-42", op, 47, 31);
+                case SET_POLICY -> new Request("line-42", op, 47, -1, ITEM, -1, -1, EdgeRole.OVERFLOW, 3,
+                        new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.ABSOLUTE, Integer.MAX_VALUE));
                 default -> new Request("line-42", op, 47, -1);
             };
             withBuffer(buf -> {
@@ -64,6 +69,40 @@ class DagNetworkTest {
                 assertEquals(0, buf.readableBytes());
             });
         }
+    }
+
+    @Test
+    void acceptsAnExplicitPolicyEditAndRejectsMalformedPolicies() {
+        withBuffer(buf -> {
+            writePolicyEdit(buf, -1, 1, 3, 1, 1, 50);
+            var request = Request.CODEC.decode(buf);
+            assertEquals(Op.SET_POLICY, request.op());
+            assertEquals(17, request.a());
+            assertEquals(EdgeRole.FEEDBACK, request.role());
+            assertEquals(3, request.priority());
+            assertEquals(new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.PERCENT, 50),
+                    request.threshold());
+        });
+        for (int[] fields : new int[][] {
+                {0, 1, 3, 1, 1, 50}, {-1, 3, 3, 1, 1, 50}, {-1, 1, 4, 1, 1, 50},
+                {-1, 1, 3, 3, 1, 50}, {-1, 1, 3, 1, 2, 50}, {-1, 1, 3, 1, 1, 0},
+                {-1, 1, 3, 1, 1, 100}, {-1, 1, 3, 0, 1, 0}, {-1, 1, 3, 0, 0, 1}
+        }) {
+            withBuffer(buf -> {
+                writePolicyEdit(buf, fields[0], fields[1], fields[2], fields[3], fields[4], fields[5]);
+                assertThrows(DecoderException.class, () -> Request.CODEC.decode(buf));
+            });
+        }
+    }
+
+    @Test
+    void operationsThatDoNotEditPoliciesCannotCarryOne() {
+        withBuffer(buf -> {
+            buf.writeUtf("line-1").writeEnum(Op.ADD_NODE).writeVarInt(-1).writeVarInt(-1)
+                    .writeEnum(ITEM).writeVarInt(-1).writeVarInt(-1);
+            buf.writeByte(0).writeByte(1).writeByte(0).writeByte(0).writeInt(0);
+            assertThrows(DecoderException.class, () -> Request.CODEC.decode(buf));
+        });
     }
 
     @Test
@@ -102,7 +141,8 @@ class DagNetworkTest {
             assertThrows(DecoderException.class, () -> Request.CODEC.decode(buf));
         });
         withBuffer(buf -> {
-            buf.writeUtf("line-1").writeEnum(Op.READ).writeVarInt(-1).writeVarInt(-1);
+            buf.writeUtf("line-1").writeEnum(Op.READ).writeVarInt(-1).writeVarInt(-1)
+                    .writeEnum(ITEM).writeVarInt(-1).writeVarInt(-1);
             assertThrows(DecoderException.class, () -> Request.CODEC.decode(buf));
         });
         withBuffer(buf -> {
@@ -122,11 +162,11 @@ class DagNetworkTest {
     }
 
     @Test
-    void largestServerboundDagRequestFitsIn47Bytes() {
+    void largestServerboundDagRequestFitsIn55Bytes() {
         var request = new Request("line-9223372036854775807", Op.ADD_NODE, -1, -1, FLUID, -1, -1);
         withBuffer(buf -> {
             Request.CODEC.encode(buf, request);
-            assertEquals(47, buf.readableBytes());
+            assertEquals(55, buf.readableBytes());
             assertEquals(request, Request.CODEC.decode(buf));
             buf.clear();
             Request.CODEC.encode(buf, request);
@@ -145,7 +185,7 @@ class DagNetworkTest {
         edges.clear();
         withBuffer(buf -> {
             Reply.CODEC.encode(buf, reply);
-            assertEquals(186_732, buf.readableBytes());
+            assertEquals(187_116, buf.readableBytes());
             var decoded = Reply.CODEC.decode(buf);
             assertEquals(32, decoded.nodes().size());
             assertEquals(18, decoded.nodes().getLast().ports().size());
@@ -170,6 +210,23 @@ class DagNetworkTest {
         reject(new Reply("line-1", true, graph, edges, "held", profile, 7, 46));
         reject(new Reply("line-1", true, graph, edges, "held",
                 new ExecutionProfile(3, 1, 2, Set.of(FLUID), false, false, 2, 3, 0, 0, 40, 32, 64), 7, 47));
+    }
+
+    @Test
+    void replyRoundTripsAFeedbackLoopWithANonFaultThresholdState() {
+        var nodes = List.of(node(0, "buffer"), node(1, "processor"));
+        var back = new EdgeView(1, 1, 0, List.of(), true, -1, "threshold_met", 0, ITEM, 5, 5,
+                EdgeRole.FEEDBACK, 3, new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.PERCENT, 50));
+        var edges = List.of(edge(0, 0, 1, List.of()), back);
+        var reply = new Reply("line-1", true, nodes, edges, "ok");
+        withBuffer(buf -> {
+            Reply.CODEC.encode(buf, reply);
+            var decoded = Reply.CODEC.decode(buf);
+            assertEquals(reply, decoded);
+            assertEquals(back.threshold(), decoded.graph().edges().getLast().threshold());
+        });
+        reject(new Reply("line-1", false, nodes, edges, "ok",
+                new ExecutionProfile(2, 2, 2, Set.of(ITEM), false, false, 2, 3, 0, 0, 40, 32, 64)));
     }
 
     @Test
@@ -274,7 +331,8 @@ class DagNetworkTest {
         var filters = IntStream.range(0, 16)
                 .mapToObj(i -> "m:" + "x".repeat(126) + "#" + "%064x".formatted(i)).toList();
         return IntStream.range(0, 48).mapToObj(id -> new EdgeView(id, id / 8, 24 + id % 8, filters,
-                id % 2 == 0, -1, "x".repeat(32), Integer.MAX_VALUE, FLUID, 0, 5)).toList();
+                id % 2 == 0, -1, "x".repeat(32), Integer.MAX_VALUE, FLUID, 0, 5, EdgeRole.OVERFLOW, 3,
+                new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.ABSOLUTE, Integer.MAX_VALUE))).toList();
     }
 
     static ExecutionProfile widestProfileInterval() {
@@ -306,6 +364,8 @@ class DagNetworkTest {
                         .writeVarInt(edge.fromFace()).writeVarInt(edge.toFace()).writeVarInt(edge.allow().size());
                 for (var item : edge.allow()) buf.writeUtf(item);
                 buf.writeBoolean(edge.enabled()).writeVarInt(edge.relay()).writeUtf(edge.state()).writeVarInt(edge.moved());
+                buf.writeByte(edge.role().ordinal()).writeByte(edge.priority()).writeByte(edge.threshold().mode().ordinal())
+                        .writeByte(edge.threshold().unit().ordinal()).writeInt(edge.threshold().value());
             }
             buf.writeUtf(reply.diagnostic()).writeVarInt(reply.blockedNode()).writeVarInt(reply.blockedEdge());
             assertThrows(DecoderException.class, () -> Reply.CODEC.decode(buf));
@@ -326,6 +386,13 @@ class DagNetworkTest {
     private static void writeRequest(FriendlyByteBuf buf, Request request) {
         buf.writeUtf(request.expectedLine()).writeEnum(request.op()).writeVarInt(request.a()).writeVarInt(request.b())
                 .writeEnum(request.mediaType()).writeVarInt(request.fromFace()).writeVarInt(request.toFace());
+        buf.writeByte(0).writeByte(0).writeByte(0).writeByte(0).writeInt(0);
+    }
+
+    private static void writePolicyEdit(FriendlyByteBuf buf, int b, int role, int priority, int mode, int unit, int value) {
+        buf.writeUtf("line-1").writeVarInt(12).writeVarInt(17).writeVarInt(b)
+                .writeEnum(FLUID).writeVarInt(-1).writeVarInt(-1);
+        buf.writeByte(role).writeByte(priority).writeByte(mode).writeByte(unit).writeInt(value);
     }
 
     private static void writeNodeHeader(FriendlyByteBuf buf, NodeView node) {

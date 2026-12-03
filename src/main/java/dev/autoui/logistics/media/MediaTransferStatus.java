@@ -1,7 +1,7 @@
 package dev.autoui.logistics.media;
 
 public enum MediaTransferStatus {
-    MOVED(4), EMPTY(1), BLOCKED(3), REJECTED(2), UNAVAILABLE(0);
+    MOVED(5), EMPTY(1), BLOCKED(3), REJECTED(2), UNAVAILABLE(0), THRESHOLD_MET(4);
 
     private final int priority;
 

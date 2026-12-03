@@ -48,11 +48,16 @@ final class DagLineState {
     final Map<Integer, List<DagGraph.Port>> ports;
     private final int[] fluidFingerprintFaces = new int[DagGraph.MAX_NODES];
     final int[] turnVisits = new int[MediaType.values().length], turnBudget = new int[turnVisits.length];
+    final int[] feedbackReceipts = new int[turnVisits.length];
+    final int[] bucketCursors = new int[DagGraph.SCHEDULE_BUCKETS];
+    final DagDispatch.WorldStep worldStep = new DagDispatch.WorldStep();
     private final long itemOutputs;
     final Map<Integer, Transit> transit = new HashMap<>();
     final Tag invalidGraph;
     final Tag invalidTransit;
-    int nextEdge;
+    long quietEdges;
+    int nextQuietEdge;
+    boolean retryQuiet;
 
     static DagLineState empty() { return new DagLineState(EMPTY_GRAPH, Map.of()); }
 

@@ -1,10 +1,14 @@
 package dev.autoui.client.dag;
 
+import dev.autoui.canvas.CanvasCable.Bounds;
+import dev.autoui.canvas.Viewport.Point;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.dag.DagGraph.Port;
+import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
@@ -131,6 +135,74 @@ class DagLayoutTest {
     }
 
     @Test
+    void feedbackRoundsAboveAndBelowTheNodeRowsAndItsArrowsAndPathsArePickable() {
+        var frame = DagLayout.frame(427, 240);
+        var layout = DagLayout.create(frame, reply(List.of(node(0), node(1), node(2)), List.of(
+                edge(0, 0, 1), edge(1, 1, 2, EdgeRole.OVERFLOW), edge(2, 0, 2),
+                edge(3, 2, 0, EdgeRole.FEEDBACK), edge(4, 2, 1, EdgeRole.FEEDBACK))));
+        assertEquals(3, layout.layers());
+        var upper = layout.wires().get(3);
+        var lower = layout.wires().get(4);
+        assertTrue(upper.arrow().get(1).y() < layout.wires().get(2).path().get(2).y(), "above the forward bypass");
+        assertTrue(lower.arrow().get(1).y() > layout.nodes().getLast().box().bottom(), "below the device row");
+        assertEquals(EdgeRole.OVERFLOW, layout.wires().get(1).role());
+        assertTrue(layout.wires().get(1).dashed());
+        for (var wire : List.of(upper, lower)) {
+            var tip = wire.arrow().get(1);
+            var wing = wire.arrow().getFirst();
+            assertTrue(tip.x() < wing.x(), "arrow points upstream along the visible return run");
+            assertEquals(wire.id(), layout.edgeAt(tip.x(), tip.y(), 0, DagLayer.ITEM));
+            assertEquals(wire.id(), layout.edgeAt(wing.x(), wing.y(), 0, DagLayer.ITEM));
+            assertEquals(-1, layout.edgeAt(tip.x(), tip.y(), 0, DagLayer.FLUID));
+            assertTrue(wire.path().size() > 6, "corners are rounded");
+            for (var node : layout.nodes()) {
+                var box = node.box();
+                assertTrue(!new Bounds(box.x(), box.y(), box.right(), box.bottom()).intersects(wire.path()),
+                        "the return path stays out of device bodies");
+            }
+        }
+    }
+
+    @Test
+    void sameLayerFeedbackHasAnExposedLaneWhenScrolled() {
+        var frame = DagLayout.frame(427, 240);
+        var nodes = IntStream.range(0, 6).mapToObj(DagLayoutTest::node).toList();
+        var layout = DagLayout.create(frame, reply(nodes,
+                List.of(edge(0, 5, 0, EdgeRole.FEEDBACK), edge(1, 0, 5, EdgeRole.FEEDBACK))));
+        assertEquals(1, layout.layers());
+        Point tip = layout.wires().getLast().arrow().get(1);
+        assertEquals(-1, layout.edgeAt(tip.x(), tip.y(), 0, DagLayer.ITEM));
+        assertEquals(1, layout.edgeAt(tip.x(), tip.y() - layout.maxScroll(), layout.maxScroll(), DagLayer.ITEM));
+    }
+
+    @Test
+    void parallelShortReturnsSelectTheirOwnArrowsInAnEightColumnCanvas() {
+        var nodes = IntStream.range(0, 8).mapToObj(id -> {
+            var n = node(id);
+            return new NodeView(id, n.name(), n.pos(), n.block(), n.input(), n.output(),
+                    IntStream.range(0, 6).mapToObj(face -> new Port(id, MediaType.ITEM, face)).toList());
+        }).toList();
+        var edges = new ArrayList<EdgeView>();
+        for (int i = 0; i < 7; i++) edges.add(edge(i, i, i + 1));
+        for (int face = 0; face < 3; face++) edges.add(new EdgeView(7 + face, 3, 4, List.of(), true, -1,
+                "paused", 0, MediaType.ITEM, 2, face, EdgeRole.FEEDBACK, 0, ThresholdRule.NONE));
+        var layout = DagLayout.create(DagLayout.frame(320, 240), reply(nodes, edges));
+        for (var wire : layout.wires().subList(7, 10)) {
+            Point tip = wire.arrow().get(1);
+            assertEquals(wire.id(), DagGraphView.hit(layout, DagLayer.ITEM, tip.x(), tip.y(), 0).edge());
+        }
+    }
+
+    @Test
+    void feedbackArrowInATightForwardGutterIsNotHiddenByTheInputPort() {
+        var layout = DagLayout.create(DagLayout.frame(427, 240), reply(
+                List.of(node(0), node(1), node(2), node(3)),
+                List.of(edge(0, 0, 2), edge(1, 1, 3), edge(2, 0, 3, EdgeRole.FEEDBACK))));
+        var arrow = layout.wires().getLast().arrow().get(1);
+        assertEquals(2, DagGraphView.hit(layout, DagLayer.ITEM, arrow.x(), arrow.y(), 0).edge());
+    }
+
+    @Test
     void sameLayerNodesAreScrollableAndStillAddressableByStableIds() {
         var nodes = new ArrayList<>(IntStream.range(0, 16).mapToObj(DagLayoutTest::node).toList());
         Collections.reverse(nodes);
@@ -168,6 +240,11 @@ class DagLayoutTest {
 
     private static EdgeView edge(int id, int from, int to) {
         return new EdgeView(id, from, to, List.of(), true, -1, "paused", 0, MediaType.ITEM, 1, 1);
+    }
+
+    private static EdgeView edge(int id, int from, int to, EdgeRole role) {
+        return new EdgeView(id, from, to, List.of(), true, -1, "paused", 0, MediaType.ITEM, 1, 1,
+                role, 0, ThresholdRule.NONE);
     }
 
     private static Reply reply(List<NodeView> nodes, List<EdgeView> edges) {

@@ -1,5 +1,6 @@
 package dev.autoui.logistics;
 
+import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.item.ItemStack;
@@ -13,8 +14,11 @@ import org.junit.jupiter.api.Test;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 import java.util.stream.IntStream;
 
+import static dev.autoui.logistics.dag.ThresholdRule.Mode.*;
+import static dev.autoui.logistics.dag.ThresholdRule.Unit.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ItemHandlerAcceptanceTest {
@@ -212,10 +216,92 @@ class ItemHandlerAcceptanceTest {
         assertEquals("empty", transit.state);
         source.setStackInSlot(0, new ItemStack(Items.COBBLESTONE, 8));
         source.setStackInSlot(1, new ItemStack(Items.RAW_IRON, 16));
-        DagItemExecution.transfer(data, transit, source, target, stack -> true, stack -> stack.is(Items.RAW_IRON), 8);
+        DagItemExecution.transfer(data, transit, source, destination(target, stack -> stack.is(Items.RAW_IRON)),
+                stack -> true, 8, ThresholdRule.NONE);
         assertEquals(8, source.getStackInSlot(0).getCount());
         assertEquals(8, source.getStackInSlot(1).getCount());
         assertEquals(8, target.getStackInSlot(0).getCount());
+    }
+
+    @Test
+    void anUnownedItemNeverOpensItsGatedDestination() {
+        var transit = new DagLineState.Transit();
+        var source = cobblestoneSource();
+        var destination = new DagItemExecution.Destination() {
+            @Override public IItemHandler open() { return fail("A sibling owns the offer"); }
+            @Override public boolean accepts(ItemStack stack) { return fail("No destination should be open"); }
+        };
+        int spent = DagItemExecution.transfer(new LiveLineData(), transit, source, destination, s -> false, 8,
+                new ThresholdRule(TARGET_BELOW, ABSOLUTE, 1));
+        assertEquals(0, spent);
+        assertEquals(8, source.getStackInSlot(0).getCount());
+    }
+
+    @Test
+    void targetThresholdClipsHeldDeliveryWithoutConsumingOrLosingTheRemainder() {
+        var transit = new DagLineState.Transit();
+        transit.pending = new ItemStack(Items.COBBLESTONE, 6);
+        var data = new LiveLineData();
+        var source = cobblestoneSource();
+        var target = new ItemStackHandler(1) {
+            @Override public int getSlotLimit(int slot) { return 9; }
+        };
+        target.setStackInSlot(0, new ItemStack(Items.COBBLESTONE, 3));
+        var rule = new ThresholdRule(TARGET_BELOW, PERCENT, 50);
+
+        assertEquals(1, limitedStep(data, transit, source, target, rule));
+        assertEquals(4, target.getStackInSlot(0).getCount());
+        assertEquals(5, transit.pending.getCount());
+        assertEquals(0, limitedStep(data, transit, source, target, rule));
+        assertEquals("threshold_met", transit.state);
+        assertNull(transit.fault);
+        assertEquals(5, transit.pending.getCount());
+        assertEquals(8, source.getStackInSlot(0).getCount());
+
+        target.setStackInSlot(0, ItemStack.EMPTY);
+        assertEquals(4, limitedStep(data, transit, source, target, rule));
+        assertEquals(4, target.getStackInSlot(0).getCount());
+        assertEquals(1, transit.pending.getCount());
+    }
+
+    @Test
+    void sourceReserveCapsNewExtractionButDoesNotStrandAlreadyExtractedItems() {
+        var transit = new DagLineState.Transit();
+        var data = new LiveLineData();
+        var source = cobblestoneSource();
+        var target = new ItemStackHandler(1);
+        var rule = new ThresholdRule(SOURCE_ABOVE, ABSOLUTE, 6);
+        assertEquals(2, limitedStep(data, transit, source, target, rule));
+        assertEquals(6, source.getStackInSlot(0).getCount());
+        assertEquals(2, target.getStackInSlot(0).getCount());
+
+        transit.pending = new ItemStack(Items.COBBLESTONE, 3);
+        assertEquals(3, limitedStep(data, transit, source, target, rule));
+        assertEquals(5, target.getStackInSlot(0).getCount());
+        assertTrue(transit.pending.isEmpty());
+        assertEquals(0, limitedStep(data, transit, source, target, rule));
+        assertEquals("threshold_met", transit.state);
+        assertEquals(6, source.getStackInSlot(0).getCount());
+    }
+
+    @Test
+    void itemTargetThresholdUsesAllVisibleSlotsWithoutScanningUnboundedHandlers() {
+        var transit = new DagLineState.Transit();
+        var data = new LiveLineData();
+        var source = cobblestoneSource();
+        var target = new ItemStackHandler(9);
+        target.setStackInSlot(8, new ItemStack(Items.OAK_LOG, 7));
+        var rule = new ThresholdRule(TARGET_BELOW, ABSOLUTE, 9);
+        assertEquals(2, limitedStep(data, transit, source, target, rule));
+        assertEquals(2, target.getStackInSlot(0).getCount());
+        assertEquals(6, source.getStackInSlot(0).getCount());
+
+        var unbounded = new ItemStackHandler(1000) {
+            @Override public ItemStack getStackInSlot(int slot) { return fail("Cannot exactly sample this port"); }
+        };
+        assertEquals(0, limitedStep(data, transit, source, unbounded, rule));
+        assertEquals("unavailable", transit.state);
+        assertEquals(6, source.getStackInSlot(0).getCount());
     }
 
     private static DagLineState.Transit transfer(IItemHandler from, IItemHandler to) {
@@ -225,7 +311,19 @@ class ItemHandlerAcceptanceTest {
     }
 
     private static void step(LiveLineData data, DagLineState.Transit transit, IItemHandler from, IItemHandler to, int budget) {
-        DagItemExecution.transfer(data, transit, from, to, stack -> true, stack -> true, budget);
+        DagItemExecution.transfer(data, transit, from, destination(to, stack -> true), stack -> true, budget, ThresholdRule.NONE);
+    }
+
+    private static int limitedStep(LiveLineData data, DagLineState.Transit transit, IItemHandler from, IItemHandler to,
+                                   ThresholdRule rule) {
+        return DagItemExecution.transfer(data, transit, from, destination(to, stack -> true), stack -> true, 8, rule);
+    }
+
+    private static DagItemExecution.Destination destination(IItemHandler handler, Predicate<ItemStack> accept) {
+        return new DagItemExecution.Destination() {
+            @Override public IItemHandler open() { return handler; }
+            @Override public boolean accepts(ItemStack stack) { return accept.test(stack); }
+        };
     }
 
     private static ItemStackHandler cobblestoneSource() {

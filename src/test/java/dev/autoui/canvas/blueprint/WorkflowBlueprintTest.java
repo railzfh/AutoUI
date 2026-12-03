@@ -4,7 +4,9 @@ import dev.autoui.canvas.blueprint.WorkflowBlueprint.ErrorCode;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
@@ -21,8 +23,11 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class WorkflowBlueprintTest {
     private static final String COMPONENT_HASH = "0123456789abcdef".repeat(4);
+    private static final String NORMAL = "\"role\":\"normal\",\"priority\":0,\"threshold\":{\"mode\":\"none\",\"unit\":\"absolute\",\"value\":0}";
+    private static final String RETURN_POLICY = "\"role\":\"feedback\",\"priority\":3,"
+            + "\"threshold\":{\"mode\":\"target_below\",\"unit\":\"percent\",\"value\":50}";
     private static final String BRANCH = """
-            {"schemaVersion":3,"name":"Refinery","nodes":[
+            {"schemaVersion":4,"name":"Refinery","nodes":[
               {"id":0,"block":"test:machine","ports":[{"type":"item","face":2},{"type":"fluid","face":4},
                                                       {"type":"fluid","face":5},{"type":"energy","face":3}]},
               {"id":2,"block":"minecraft:furnace","ports":[{"type":"item","face":1},{"type":"item","face":0},
@@ -32,23 +37,25 @@ class WorkflowBlueprintTest {
               {"id":6,"ports":[{"type":"fluid","face":0}]}],
              "edges":[
               {"id":1,"from":0,"to":2,"type":"item","fromFace":2,"toFace":1,
-               "allow":["minecraft:iron_ore"],"enabled":false,"relay":4},
-              {"id":7,"from":2,"to":3,"type":"item","fromFace":0,"toFace":4,"allow":[],"enabled":true},
+               "allow":["minecraft:iron_ore"],"enabled":false,"relay":4,%1$s},
+              {"id":7,"from":2,"to":3,"type":"item","fromFace":0,"toFace":4,"allow":[],"enabled":true,%1$s},
               {"id":9,"from":0,"to":3,"type":"fluid","fromFace":4,"toFace":5,
-               "allow":["minecraft:water#%s"],"enabled":true},
-              {"id":10,"from":0,"to":6,"type":"fluid","fromFace":5,"toFace":0,"allow":[],"enabled":true},
-              {"id":11,"from":0,"to":2,"type":"energy","fromFace":3,"toFace":2,"allow":[],"enabled":true}]}
-            """.formatted(COMPONENT_HASH);
+               "allow":["minecraft:water#%2$s"],"enabled":true,%1$s},
+              {"id":10,"from":0,"to":6,"type":"fluid","fromFace":5,"toFace":0,"allow":[],"enabled":true,%1$s},
+              {"id":11,"from":0,"to":2,"type":"energy","fromFace":3,"toFace":2,"allow":[],"enabled":true,%1$s}]}
+            """.formatted(NORMAL, COMPONENT_HASH);
 
     @Test
-    void v1AndV2AreExplicitlyRejectedBeforeInterpretingTheirBindings() {
+    void oldSchemasAreRejectedBeforeInterpretingTheirBindings() {
         assertError(ErrorCode.LEGACY_VERSION,
                 "{\"schemaVersion\":1,\"nodes\":[{\"kind\":\"SOURCE\",\"worldPos\":[1,2,3]}],\"edges\":[]}");
         assertError(ErrorCode.LEGACY_VERSION,
                 "{\"schemaVersion\":2,\"nodes\":[{\"id\":0,\"worldPos\":[1,2,3]}],\"edges\":[]}");
-        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("4", "[]", "[]"));
-        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("\"3\"", "[]", "[]"));
-        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("3.000000000000000000001", "[]", "[]"));
+        assertError(ErrorCode.LEGACY_VERSION,
+                "{\"schemaVersion\":3,\"nodes\":[{\"id\":0,\"worldPos\":[1,2,3]}],\"edges\":[]}");
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("5", "[]", "[]"));
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("\"4\"", "[]", "[]"));
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("4.000000000000000000001", "[]", "[]"));
     }
 
     @Test
@@ -73,12 +80,54 @@ class WorkflowBlueprintTest {
     }
 
     @Test
-    void bundledExampleUsesV3AndRejectsTheLegacyExample() throws IOException {
-        var example = decoded(Files.readString(Path.of("examples", "branched-workflow-v3.json")));
+    void bundledExampleUsesV4AndRejectsLegacyExamples() throws IOException {
+        var example = decoded(Files.readString(Path.of("examples", "branched-workflow-v4.json")));
         assertEquals(3, example.graph().depth());
         assertEquals(5, example.edges().getFirst().relay());
         assertEquals(example, decoded(example.toCompactJson()));
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v2.json")));
+        assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v3.json")));
+    }
+
+    @Test
+    void roundTripsAnExplicitReturnLoop() {
+        var pair = array(List.of(node(0), node(1)));
+        var edges = array(List.of(edge(0, 0, 1, "fluid"), edge(1, 1, 0, "fluid").replace(NORMAL, RETURN_POLICY)));
+        var blueprint = decoded(envelope("4", pair, edges));
+        var threshold = new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.PERCENT, 50);
+        assertEquals(blueprint, decoded(blueprint.toCompactJson()));
+        assertTrue(blueprint.graph().edges().stream().allMatch(DagGraph.Edge::enabled));
+        assertTrue(blueprint.pausedGraph().edges().stream().noneMatch(DagGraph.Edge::enabled));
+        assertEquals(new DagGraph.Edge(1, 1, 0, List.of(), false, -1, MediaType.FLUID, 2, 2,
+                EdgeRole.FEEDBACK, 3, threshold), blueprint.pausedGraph().edges().getLast());
+    }
+
+    @Test
+    void policyFieldsAreRequiredAndCannotBeSilentlyCoerced() {
+        var pair = array(List.of(node(0), node(1)));
+        var normal = edge(0, 0, 1, "fluid");
+        for (String invalid : List.of(
+                normal.replace(",\"role\":\"normal\"", ""),
+                normal.replace("\"normal\"", "\"NORMAL\""),
+                normal.replace(",\"priority\":0", ""),
+                normal.replace("\"priority\":0", "\"priority\":4"),
+                normal.replace("\"priority\":0", "\"priority\":-1"),
+                normal.replace("\"priority\":0", "\"priority\":\"2\""),
+                normal.replace("\"priority\":0", "\"priority\":1.1"),
+                normal.replace(",\"threshold\":{\"mode\":\"none\",\"unit\":\"absolute\",\"value\":0}", ""),
+                normal.replace(",\"value\":0", ""),
+                normal.replace("\"value\":0", "\"value\":1"),
+                normal.replace("\"absolute\"", "\"percent\""),
+                normal.replace(NORMAL, RETURN_POLICY.replace("50", "100")),
+                normal.replace(NORMAL, RETURN_POLICY.replace("50", "0")),
+                normal.replace(NORMAL, RETURN_POLICY.replace("\"percent\"", "\"invalid\"")),
+                normal.replace(NORMAL, RETURN_POLICY.replace("\"target_below\"", "\"invalid\"")))) {
+            assertError(ErrorCode.INVALID_EDGE, envelope("4", pair, array(List.of(invalid))));
+        }
+        assertError(ErrorCode.UNKNOWN_FIELD, envelope("4", pair, array(List.of(
+                normal.replace("\"value\":0", "\"value\":0,\"extra\":false")))));
+        assertError(ErrorCode.SENSITIVE_FIELD_FORBIDDEN, envelope("4", pair, array(List.of(
+                normal.replace("\"value\":0", "\"value\":0,\"world_pos\":[]")))));
     }
 
     @Test
@@ -89,12 +138,14 @@ class WorkflowBlueprintTest {
                         List.of(new DagGraph.Port(2, MediaType.ENERGY, 5), new DagGraph.Port(2, MediaType.FLUID, 1))),
                 new NodeView(5, "Chest", source.north(), id("minecraft:chest"), Direction.WEST, Direction.WEST,
                         List.of(new DagGraph.Port(5, MediaType.ENERGY, 4))));
-        var edges = List.of(new EdgeView(9, 2, 5, List.of(), true, -1, "blocked", 185, MediaType.ENERGY, 5, 4));
+        var threshold = new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.ABSOLUTE, 512);
+        var edges = List.of(new EdgeView(9, 2, 5, List.of(), true, -1, "blocked", 185, MediaType.ENERGY, 5, 4,
+                EdgeRole.OVERFLOW, 1, threshold));
         var exported = WorkflowBlueprint.fromViews("Factory", nodes, edges);
         var roundTrip = decoded(exported.toCompactJson());
 
         assertEquals(exported, roundTrip);
-        assertEquals(new DagGraph.Edge(9, 2, 5, List.of(), true, -1, MediaType.ENERGY, 5, 4),
+        assertEquals(new DagGraph.Edge(9, 2, 5, List.of(), true, -1, MediaType.ENERGY, 5, 4, EdgeRole.OVERFLOW, 1, threshold),
                 roundTrip.edges().getFirst());
         assertEquals(id("test:machine"), roundTrip.nodes().getFirst().block());
         assertEquals(nodes.getFirst().ports(), roundTrip.nodes().getFirst().ports(), "unused declared port survives");
@@ -106,8 +157,8 @@ class WorkflowBlueprintTest {
 
     @Test
     void strictJsonRejectsDuplicateFieldsTrailingDataAndUnboundedInput() {
-        assertError(ErrorCode.INVALID_JSON, "{schemaVersion:3,nodes:[],edges:[]}");
-        assertError(ErrorCode.INVALID_JSON, "{\"schemaVersion\":2,\"schemaVersion\":3,\"nodes\":[],\"edges\":[]}");
+        assertError(ErrorCode.INVALID_JSON, "{schemaVersion:4,nodes:[],edges:[]}");
+        assertError(ErrorCode.INVALID_JSON, "{\"schemaVersion\":3,\"schemaVersion\":4,\"nodes\":[],\"edges\":[]}");
         assertError(ErrorCode.INVALID_JSON, BRANCH + " trailing");
         assertError(ErrorCode.INVALID_JSON, "[".repeat(40) + "0" + "]".repeat(40));
         assertError(ErrorCode.INVALID_JSON, envelope("9".repeat(4096), "[]", "[]"));
@@ -128,30 +179,30 @@ class WorkflowBlueprintTest {
 
     @Test
     void emptyGraphsArePortableButGraphSizeAndDepthAreBounded() {
-        assertTrue(decoded(envelope("3", "[]", "[]")).graph().nodes().isEmpty());
-        assertError(ErrorCode.TOO_MANY_NODES, envelope("3", repeated("{}", DagGraph.MAX_NODES + 1), "[]"));
-        assertError(ErrorCode.TOO_MANY_EDGES, envelope("3", "[]", repeated("{}", DagGraph.MAX_EDGES + 1)));
+        assertTrue(decoded(envelope("4", "[]", "[]")).graph().nodes().isEmpty());
+        assertError(ErrorCode.TOO_MANY_NODES, envelope("4", repeated("{}", DagGraph.MAX_NODES + 1), "[]"));
+        assertError(ErrorCode.TOO_MANY_EDGES, envelope("4", "[]", repeated("{}", DagGraph.MAX_EDGES + 1)));
         var nodes = new ArrayList<String>();
         var edges = new ArrayList<String>();
         for (int i = 0; i <= DagGraph.MAX_DEPTH; i++) {
             nodes.add(node(i));
             if (i > 0) edges.add(edge(i - 1, i - 1, i, "item"));
         }
-        assertError(ErrorCode.INVALID_GRAPH, envelope("3", array(nodes), array(edges)));
+        assertError(ErrorCode.INVALID_GRAPH, envelope("4", array(nodes), array(edges)));
     }
 
     @Test
     void rejectsCrossMediaCyclesDanglingReferencesAndWrongRelayUsage() {
         var pair = array(List.of(node(0), node(1)));
-        assertError(ErrorCode.INVALID_GRAPH, envelope("3", pair, array(List.of(edge(0, 0, 1, "item"),
+        assertError(ErrorCode.INVALID_GRAPH, envelope("4", pair, array(List.of(edge(0, 0, 1, "item"),
                 edge(1, 1, 0, "fluid")))));
-        assertError(ErrorCode.INVALID_GRAPH, envelope("3", pair, array(List.of(edge(0, 1, 1, "item")))));
-        assertError(ErrorCode.INVALID_GRAPH, envelope("3", pair, array(List.of(edge(0, 0, 2, "item")))));
-        assertError(ErrorCode.INVALID_GRAPH, envelope("3", pair, array(List.of(edge(0, 0, 1, "item"),
+        assertError(ErrorCode.INVALID_GRAPH, envelope("4", pair, array(List.of(edge(0, 1, 1, "item")))));
+        assertError(ErrorCode.INVALID_GRAPH, envelope("4", pair, array(List.of(edge(0, 0, 2, "item")))));
+        assertError(ErrorCode.INVALID_GRAPH, envelope("4", pair, array(List.of(edge(0, 0, 1, "item"),
                 edge(1, 0, 1, "item")))));
         assertError(ErrorCode.INVALID_GRAPH, BRANCH.replace("\"relay\":4", "\"relay\":3"));
         assertError(ErrorCode.INVALID_GRAPH, BRANCH.replace("\"from\":0", "\"from\":4"));
-        assertError(ErrorCode.INVALID_GRAPH, envelope("3", array(List.of(node(2), node(2))), "[]"));
+        assertError(ErrorCode.INVALID_GRAPH, envelope("4", array(List.of(node(2), node(2))), "[]"));
     }
 
     @Test
@@ -192,8 +243,8 @@ class WorkflowBlueprintTest {
 
     private static String edge(int id, int from, int to, String type) {
         return """
-                {"id":%d,"from":%d,"to":%d,"type":"%s","fromFace":2,"toFace":2,"allow":[],"enabled":true}
-                """.formatted(id, from, to, type);
+                {"id":%d,"from":%d,"to":%d,"type":"%s","fromFace":2,"toFace":2,"allow":[],"enabled":true,%s}
+                """.formatted(id, from, to, type, NORMAL);
     }
 
     private static WorkflowBlueprint decoded(String json) {

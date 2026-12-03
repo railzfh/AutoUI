@@ -25,8 +25,9 @@ import java.util.regex.Pattern;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class LiveLineNetwork {
-    private static final String PROTOCOL = "19";
+    static final String PROTOCOL = "20";
     static final int MAX_LINE_ID_LENGTH = 24;
+    private static final int MAX_LINE_ID_BYTES = 2 + MAX_LINE_ID_LENGTH;
     private static final Pattern LINE_ID = Pattern.compile("line-[1-9][0-9]{0,18}");
 
     private LiveLineNetwork() {}
@@ -108,12 +109,12 @@ public final class LiveLineNetwork {
                     if (!req.valid()) throw new IllegalArgumentException("Invalid line request");
                     buf.writeEnum(req.action());
                     writeLineId(buf, req.lineId());
-                }, buf -> {
-                    var req = new Request(Action.values()[DagNetwork.readRange(buf, 0, Action.values().length - 1, "line action")],
-                            readLineId(buf));
+                }, buf -> DagNetwork.decodeBounded(buf, 1 + MAX_LINE_ID_BYTES, "line request", input -> {
+                    var req = new Request(Action.values()[DagNetwork.readRange(input, 0, Action.values().length - 1, "line action")],
+                            readLineId(input));
                     if (!req.valid()) throw new DecoderException("Invalid line request");
                     return req;
-                });
+                }));
 
         private boolean valid() {
             return action != null && (validLineId(lineId) || action == Action.SYNC && lineId == null);
@@ -127,17 +128,20 @@ public final class LiveLineNetwork {
         public static final Type<RenameLineRequest> ID = new Type<>(channel("rename_line"));
         static final StreamCodec<FriendlyByteBuf, RenameLineRequest> CODEC =
                 StreamCodec.of((buf, req) -> {
-                    writeLineId(buf, req.lineId());
+                    writeTargetLineId(buf, req.lineId());
                     buf.writeUtf(req.name(), MAX_REQUEST_NAME_LENGTH);
-                }, buf -> new RenameLineRequest(readLineId(buf), buf.readUtf(MAX_REQUEST_NAME_LENGTH)));
+                }, buf -> DagNetwork.decodeBounded(buf, MAX_LINE_ID_BYTES + 2 + 3 * MAX_REQUEST_NAME_LENGTH, "rename request",
+                        input -> new RenameLineRequest(readTargetLineId(input), input.readUtf(MAX_REQUEST_NAME_LENGTH))));
 
         @Override public Type<RenameLineRequest> type() { return ID; }
     }
 
     public record SelectLineRequest(String lineId) implements CustomPacketPayload {
         public static final Type<SelectLineRequest> ID = new Type<>(channel("select_line"));
-        static final StreamCodec<FriendlyByteBuf, SelectLineRequest> CODEC =
-                StreamCodec.of((buf, req) -> writeLineId(buf, req.lineId()), buf -> new SelectLineRequest(readLineId(buf)));
+        static final StreamCodec<FriendlyByteBuf, SelectLineRequest> CODEC = StreamCodec.of(
+                (buf, req) -> writeTargetLineId(buf, req.lineId()),
+                buf -> DagNetwork.decodeBounded(buf, MAX_LINE_ID_BYTES, "select request",
+                        input -> new SelectLineRequest(readTargetLineId(input))));
 
         @Override public Type<SelectLineRequest> type() { return ID; }
     }
@@ -201,8 +205,8 @@ public final class LiveLineNetwork {
         private static Snapshot decode(FriendlyByteBuf buf) {
             var id = readLineId(buf);
             var selection = id == null ? null : new LineSelection(id, buf.readUtf(LineSelection.MAX_NAME_LENGTH),
-                    buf.readVarInt(), buf.readVarInt(), buf.readBoolean());
-            boolean running = buf.readBoolean(), runnable = buf.readBoolean();
+                    buf.readVarInt(), buf.readVarInt(), DagNetwork.readFlag(buf, "line deletable"));
+            boolean running = DagNetwork.readFlag(buf, "line running"), runnable = DagNetwork.readFlag(buf, "line runnable");
             var reasons = BlockingReason.values();
             var reason = reasons[DagNetwork.readRange(buf, 0, reasons.length - 1, "line blocking reason")];
             int node = buf.readVarInt(), edge = buf.readVarInt();
@@ -214,11 +218,13 @@ public final class LiveLineNetwork {
             var lines = new ArrayList<LineOverview>(count);
             for (int i = 0; i < count; i++) {
                 lines.add(new LineOverview(buf.readUtf(MAX_LINE_ID_LENGTH), buf.readUtf(LineSelection.MAX_NAME_LENGTH),
-                        buf.readBoolean(), buf.readBoolean(), buf.readDouble(), TIMING_CODEC.decode(buf)));
+                        DagNetwork.readFlag(buf, "overview running"), DagNetwork.readFlag(buf, "overview fault"),
+                        buf.readDouble(), TIMING_CODEC.decode(buf)));
             }
             var snap = new Snapshot(selection, running, runnable, reason, node, edge, topology.nodes(), topology.edges(),
-                    pending, rates, lines, profile, buf.readNullable(buffer -> buffer.readBlockPos()),
-                    buf.readBoolean(), buf.readBoolean(), buf.readBoolean());
+                    pending, rates, lines, profile, DagNetwork.readFlag(buf, "controller presence") ? buf.readBlockPos() : null,
+                    DagNetwork.readFlag(buf, "controller available"), DagNetwork.readFlag(buf, "auto-resume"),
+                    DagNetwork.readFlag(buf, "resume pending"));
             snap.validate();
             return snap;
         }
@@ -262,9 +268,20 @@ public final class LiveLineNetwork {
     }
 
     static String readLineId(FriendlyByteBuf buf) {
-        if (!buf.readBoolean()) return null;
+        if (!DagNetwork.readFlag(buf, "line ID presence")) return null;
         var id = buf.readUtf(MAX_LINE_ID_LENGTH);
         if (!validLineId(id)) throw new DecoderException("Invalid line id");
+        return id;
+    }
+
+    private static void writeTargetLineId(FriendlyByteBuf buf, String id) {
+        if (id == null) throw new IllegalArgumentException("Missing target line id");
+        writeLineId(buf, id);
+    }
+
+    private static String readTargetLineId(FriendlyByteBuf buf) {
+        var id = readLineId(buf);
+        if (id == null) throw new DecoderException("Missing target line id");
         return id;
     }
 

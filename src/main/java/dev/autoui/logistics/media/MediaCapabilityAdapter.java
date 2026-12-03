@@ -1,5 +1,6 @@
 package dev.autoui.logistics.media;
 
+import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.ProbeResult;
@@ -72,8 +73,21 @@ public final class MediaCapabilityAdapter {
     }
 
     public static EnergyTransfer.Result transferEnergy(IEnergyStorage from, IEnergyStorage to, int budget) {
+        return transferEnergy(from, to, budget, ThresholdRule.NONE);
+    }
+
+    public static EnergyTransfer.Result transferEnergy(IEnergyStorage from, IEnergyStorage to, int budget, ThresholdRule rule) {
         if (from == null || to == null || from == to) {
             return new EnergyTransfer.Result(MediaTransferStatus.UNAVAILABLE, 0, 0, 0);
+        }
+        if (budget > 0 && rule.mode() != ThresholdRule.Mode.NONE) {
+            var buffer = rule.mode() == ThresholdRule.Mode.TARGET_BELOW ? to : from;
+            budget = rule.clip(budget, buffer.getEnergyStored(),
+                    rule.unit() == ThresholdRule.Unit.PERCENT ? buffer.getMaxEnergyStored() : 0);
+            if (budget <= 0) {
+                return new EnergyTransfer.Result(budget == 0 ? MediaTransferStatus.THRESHOLD_MET
+                        : MediaTransferStatus.UNAVAILABLE, 0, 0, 0);
+            }
         }
         return EnergyTransfer.step(budget, budget > 0 && from.canExtract(), budget > 0 && to.canReceive(),
                 from::extractEnergy, to::receiveEnergy,
@@ -82,10 +96,15 @@ public final class MediaCapabilityAdapter {
 
     public static FluidTransfer.Result transferFluid(IFluidHandler from, int budgetMb, Predicate<FluidStack> filter,
                                                      int sourceStart, Supplier<IFluidHandler> destination) {
+        return transferFluid(from, budgetMb, filter, sourceStart, destination, ThresholdRule.NONE);
+    }
+
+    public static FluidTransfer.Result transferFluid(IFluidHandler from, int budgetMb, Predicate<FluidStack> filter,
+                                                     int sourceStart, Supplier<IFluidHandler> destination, ThresholdRule rule) {
         return FluidTransfer.step(new FluidPort(from), FLUID_STACKS, budgetMb, filter, sourceStart, () -> {
             var to = destination.get();
             return to == null || to == from ? null : new FluidPort(to);
-        });
+        }, rule);
     }
 
     private record FluidPort(IFluidHandler handler) implements FluidTransfer.Handler<FluidStack> {

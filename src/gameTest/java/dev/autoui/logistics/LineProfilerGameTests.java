@@ -55,7 +55,7 @@ public final class LineProfilerGameTests {
                 var decoded = LiveLineNetwork.Snapshot.CODEC.decode(buf);
                 helper.assertValueEqual(decoded.timing().samples(), 0L, "selected timing preserved as unmeasured");
                 helper.assertValueEqual(decoded.overview().getFirst().timing(), sampled, "background timing carried on its own row");
-                helper.assertValueEqual(buf.readableBytes(), 0, "v19 payload consumed exactly");
+                helper.assertValueEqual(buf.readableBytes(), 0, "v20 payload consumed exactly");
             } finally {
                 buf.release();
             }

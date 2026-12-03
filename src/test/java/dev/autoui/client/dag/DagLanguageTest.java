@@ -21,7 +21,7 @@ class DagLanguageTest {
         for (var locale : List.of("en_us", "zh_cn")) {
             var catalog = catalog(locale);
             for (var status : List.of("ok", "running", "paused", "blocked", "rejected", "cycle", "unavailable",
-                    "limit", "denied", "stale", "invalid", "held", "lost", "hold_fluid", "unknown")) {
+                    "limit", "denied", "stale", "invalid", "held", "lost", "hold_fluid", "threshold_met", "unknown")) {
                 label(catalog, "status." + status);
             }
         }
@@ -36,6 +36,50 @@ class DagLanguageTest {
                     "set_held_tooltip.item", "set_held_tooltip.fluid", "unit.item", "unit.fluid", "unit.energy")) {
                 label(catalog, key);
             }
+        }
+    }
+
+    @Test
+    void policyControlsFitAtScaleThreeInBothLanguages() throws Exception {
+        Font latin;
+        try (var file = asset("font/noto_sans_semibold.ttf")) {
+            latin = Font.createFont(Font.TRUETYPE_FONT, file).deriveFont(10.5f);
+        }
+        var metrics = new FontRenderContext(null, true, true);
+        for (int width : new int[] {320, 427, 640}) {
+            var frame = DagLayout.frame(width, 240);
+            var policy = frame.policyControls();
+            for (var locale : List.of("en_us", "zh_cn")) {
+                var catalog = catalog(locale);
+                assertFits(catalog, locale, latin, metrics, policy.role().getFirst().width(),
+                        "policy.role.normal", "policy.role.feedback", "policy.role.overflow");
+                assertFits(catalog, locale, latin, metrics, policy.mode().getFirst().width(),
+                        "policy.mode.none", "policy.mode.target_below", "policy.mode.source_above");
+                assertFits(catalog, locale, latin, metrics, policy.mode().getLast().width(),
+                        "policy.percent", "unit.item", "unit.fluid", "unit.energy");
+                assertFits(catalog, locale, latin, metrics, policy.apply().width(), "confirm_edge", "policy.apply");
+                assertFits(catalog, locale, latin, metrics, frame.inspector().width() - 58,
+                        "policy.open", "policy.details", "policy.new_link");
+                for (var face : List.of("up", "down", "north", "south", "east", "west")) {
+                    var name = catalog.get("autoui.live.side." + face).getAsString();
+                    assertTextFits(locale, latin, metrics, policy.faces().getFirst().width() - 6, name);
+                    assertTextFits(locale, latin, metrics, policy.faces().getLast().width() - 6, name);
+                }
+                for (var amount : List.of("75%", "1000", "4096")) {
+                    assertTextFits(locale, latin, metrics, policy.presets().getFirst().width() - 4, amount);
+                }
+            }
+            int previous = frame.inspector().y() + 19;
+            for (var row : List.of(policy.faces(), policy.role(), policy.mode(), policy.amount(),
+                    policy.presets(), List.of(policy.apply()))) {
+                var left = row.getFirst();
+                var right = row.getLast();
+                assertTrue(left.y() > previous && left.x() > frame.inspector().x());
+                assertTrue(right.right() < frame.inspector().right());
+                for (int i = 1; i < row.size(); i++) assertTrue(row.get(i).x() > row.get(i - 1).right());
+                previous = left.bottom();
+            }
+            assertTrue(previous < frame.inspector().bottom());
         }
     }
 
@@ -74,11 +118,14 @@ class DagLanguageTest {
     private static void assertFits(JsonObject catalog, String locale, Font font, FontRenderContext metrics,
                                    int control, String... labels) {
         for (var key : labels) {
-            String label = label(catalog, key);
-            double advance = label.codePoints().mapToDouble(cp -> Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN
-                    ? 11 : Math.ceil(font.getStringBounds(Character.toString(cp), metrics).getWidth())).sum();
-            assertTrue(advance <= control - 6, () -> locale + " " + key + ": " + advance + " in " + control);
+            assertTextFits(locale, font, metrics, control - 6, label(catalog, key));
         }
+    }
+
+    private static void assertTextFits(String locale, Font font, FontRenderContext metrics, int control, String label) {
+        double advance = label.codePoints().mapToDouble(cp -> Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN
+                ? 11 : Math.ceil(font.getStringBounds(Character.toString(cp), metrics).getWidth())).sum();
+        assertTrue(advance <= control, () -> locale + " " + label + ": " + advance + " in " + control);
     }
 
     private static String label(JsonObject catalog, String key) {

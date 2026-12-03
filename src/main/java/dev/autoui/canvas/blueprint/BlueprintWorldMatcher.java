@@ -1,6 +1,7 @@
 package dev.autoui.canvas.blueprint;
 
 import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -42,10 +43,14 @@ public final class BlueprintWorldMatcher {
     public enum MissingReason { NO_COMPATIBLE_DEVICE, COMPATIBLE_DEVICES_EXHAUSTED }
 
     /** Roles are derived from edges; a declared but unconnected port only needs either role. */
-    public record Need(MediaType type, Direction side, boolean input, boolean output) {
+    public record Need(MediaType type, Direction side, boolean input, boolean output, boolean buffer) {
+        public Need(MediaType type, Direction side, boolean input, boolean output) {
+            this(type, side, input, output, false);
+        }
+
         public boolean supports(Need required) {
             return type == required.type && side == required.side && (input || output)
-                    && (!required.input || input) && (!required.output || output);
+                    && (!required.input || input) && (!required.output || output) && (!required.buffer || buffer);
         }
     }
 
@@ -88,12 +93,16 @@ public final class BlueprintWorldMatcher {
     public static List<Requirement> requirementsFrom(WorkflowBlueprint blueprint) {
         var incoming = new HashSet<DagGraph.Port>();
         var outgoing = new HashSet<DagGraph.Port>();
+        var buffers = new HashSet<DagGraph.Port>();
         for (var edge : blueprint.edges()) {
-            incoming.add(new DagGraph.Port(edge.to(), edge.type(), edge.toFace()));
+            var port = new DagGraph.Port(edge.to(), edge.type(), edge.toFace());
+            incoming.add(port);
+            if (edge.role() == EdgeRole.FEEDBACK) buffers.add(port);
             outgoing.add(new DagGraph.Port(edge.from(), edge.type(), edge.fromFace()));
         }
         return blueprint.nodes().stream().map(node -> new Requirement(node.id(), node.block(), node.ports().stream()
-                .map(port -> new Need(port.type(), DIRECTIONS[port.face()], incoming.contains(port), outgoing.contains(port)))
+                .map(port -> new Need(port.type(), DIRECTIONS[port.face()], incoming.contains(port), outgoing.contains(port),
+                        buffers.contains(port)))
                 .toList())).toList();
     }
 
@@ -181,9 +190,10 @@ public final class BlueprintWorldMatcher {
     private static long faceMask(Candidate candidate) {
         long mask = 0;
         for (var port : candidate.ports()) {
-            int bit = 2 * (port.type().ordinal() * DagGraph.FACE_COUNT + port.side().ordinal());
+            int bit = 3 * (port.type().ordinal() * DagGraph.FACE_COUNT + port.side().ordinal());
             if (port.input()) mask |= 1L << bit;
             if (port.output()) mask |= 1L << (bit + 1);
+            if (port.buffer()) mask |= 1L << (bit + 2);
         }
         return mask;
     }

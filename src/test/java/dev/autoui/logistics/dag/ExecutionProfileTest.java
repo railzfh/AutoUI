@@ -13,8 +13,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ExecutionProfileTest {
     @Test
-    void defaultProfileAdmitsAllThreeMediaAtTheWaveTwelveLimits() {
-        var expected = new ExecutionProfile(32, 48, 8, Set.of(ITEM, FLUID, ENERGY), false, false,
+    void defaultProfileEnablesFeedbackWithTheExistingMediaLimits() {
+        var expected = new ExecutionProfile(32, 48, 8, Set.of(ITEM, FLUID, ENERGY), true, false,
                 8, 8, 1000, 4096, 20, 64, 128);
         assertEquals(expected, ExecutionProfile.DEFAULT);
     }
@@ -56,7 +56,6 @@ class ExecutionProfileTest {
                 () -> assertThrows(IllegalArgumentException.class, () -> profile(33, 48, 8, media)),
                 () -> assertThrows(IllegalArgumentException.class, () -> profile(32, 49, 8, media)),
                 () -> assertThrows(IllegalArgumentException.class, () -> profile(32, 48, 9, media)),
-                () -> assertThrows(IllegalArgumentException.class, () -> runtime(true, false, 8, 8, 1000, 4096, 20, 64, 128)),
                 () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, true, 8, 8, 1000, 4096, 20, 64, 128)),
                 () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 9, 8, 1000, 4096, 20, 64, 128)),
                 () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 9, 1000, 4096, 20, 64, 128)),

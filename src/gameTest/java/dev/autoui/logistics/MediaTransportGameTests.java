@@ -58,6 +58,10 @@ import java.util.Set;
 import java.util.UUID;
 
 import static dev.autoui.logistics.DagNetwork.Op.*;
+import dev.autoui.logistics.dag.EdgeRole;
+import dev.autoui.logistics.dag.ThresholdRule;
+import static dev.autoui.logistics.dag.ThresholdRule.Mode.*;
+import static dev.autoui.logistics.dag.ThresholdRule.Unit.*;
 import static dev.autoui.logistics.dag.MediaType.*;
 import static net.minecraft.core.Direction.NORTH;
 import static net.minecraft.core.Direction.SOUTH;
@@ -119,7 +123,80 @@ public final class MediaTransportGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void savedV3WorldBindingsAndFiltersReloadPausedWithoutObservations(GameTestHelper helper) {
+    public static void recoveredLiquidWinsBeforeFreshTopUpAndLeavesHalfATankFree(GameTestHelper helper) {
+        var fresh = tank(4000, Fluids.WATER, 3000);
+        var buffer = tank(2000, Fluids.WATER, 430);
+        var recovered = tank(2000, Fluids.WATER, 540);
+        try (var f = new Fixture(helper, null, null, fresh, buffer)) {
+            var returnPos = f.source().above(2);
+            f.port(returnPos, SOUTH, null, recovered, null);
+            f.addPort(f.source(), NORTH, FLUID);
+            f.addPort(f.target(), SOUTH, FLUID);
+            f.addPort(returnPos, SOUTH, FLUID);
+            // Give fresh stock the lower ID and the highest within-role priority.
+            f.policy(FLUID, 0, 1, NORTH, SOUTH, EdgeRole.NORMAL, 3, new ThresholdRule(TARGET_BELOW, PERCENT, 50));
+            f.policy(FLUID, 2, 1, SOUTH, SOUTH, EdgeRole.FEEDBACK, 0, ThresholdRule.NONE);
+            f.start();
+            f.cycle();
+            helper.assertValueEqual(recovered.getFluidAmount(), 0, "return flow spends its budget first");
+            helper.assertValueEqual(fresh.getFluidAmount(), 2970, "only the remaining 30 mB come from fresh stock");
+            helper.assertValueEqual(buffer.getFluidAmount(), 1000, "top-up stops at half capacity");
+            f.cycle();
+            helper.assertValueEqual(f.edge(0).state(), "threshold_met", "threshold is an idle condition");
+            helper.assertTrue(f.line().running && buffer.getFluidAmount() == 1000, "headroom survives another turn");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void excessAboveEightyPercentUsesOverflowAfterNormalDemand(GameTestHelper helper) {
+        var source = tank(4000, Fluids.WATER, 3900);
+        var downstream = tank(2000, Fluids.WATER, 1800);
+        var waste = new FluidTank(4000);
+        try (var f = new Fixture(helper, null, null, source, downstream)) {
+            var wastePos = f.source().above(2);
+            f.port(wastePos, SOUTH, null, waste, null);
+            f.addPort(f.source(), NORTH, FLUID);
+            f.addPort(f.target(), SOUTH, FLUID);
+            f.addPort(wastePos, SOUTH, FLUID);
+            f.policy(FLUID, 0, 2, NORTH, SOUTH, EdgeRole.OVERFLOW, 3, new ThresholdRule(SOURCE_ABOVE, PERCENT, 80));
+            f.policy(FLUID, 0, 1, NORTH, SOUTH, EdgeRole.NORMAL, 0, ThresholdRule.NONE);
+            f.start();
+            f.cycle();
+            helper.assertValueEqual(downstream.getFluidAmount(), 2000, "normal sink receives its 200 mB first");
+            helper.assertValueEqual(waste.getFluidAmount(), 500, "only the remaining excess goes to waste");
+            helper.assertValueEqual(source.getFluidAmount(), 3200, "80% reserve remains");
+            f.cycle();
+            helper.assertValueEqual(f.edge(0).state(), "threshold_met", "overflow is idle at the reserve");
+            helper.assertValueEqual(waste.getFluidAmount(), 500, "no further waste without new byproduct");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void energyThresholdClipsRealCapabilityTransferAtBothEnds(GameTestHelper helper) {
+        var source = new EnergyStorage(10001, 10001, 10001, 8500);
+        var target = new EnergyStorage(20001, 20001, 20001, 9500);
+        try (var f = new Fixture(helper, source, target, null, null)) {
+            f.addPort(f.source(), NORTH, ENERGY);
+            f.addPort(f.target(), SOUTH, ENERGY);
+            f.policy(ENERGY, 0, 1, NORTH, SOUTH, EdgeRole.OVERFLOW, 0, new ThresholdRule(SOURCE_ABOVE, PERCENT, 80));
+            f.start();
+            f.cycle();
+            helper.assertValueEqual(source.getEnergyStored(), 8001, "fractional FE reserve rounds up");
+            var change = new Request(f.line().id, SET_POLICY, 0, -1, ITEM, -1, -1, EdgeRole.NORMAL, 2,
+                    new ThresholdRule(TARGET_BELOW, PERCENT, 50));
+            helper.assertValueEqual(LiveLineService.applyGraph(f.player, change).diagnostic(), "ok", "edit running policy");
+            f.start();
+            f.cycle();
+            helper.assertValueEqual(target.getEnergyStored(), 10000, "fractional FE upper bound rounds down");
+            helper.assertValueEqual(target.getEnergyStored() + source.getEnergyStored(), 18000, "both turns conserve energy");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void savedV4WorldBindingsAndFiltersReloadPausedWithoutObservations(GameTestHelper helper) {
         try (var fixture = new Fixture(helper, battery(5000), new EnergyStorage(10000),
                 tank(4000, Fluids.WATER, 2000), new FluidTank(4000))) {
             fixture.bind(ENERGY);
@@ -130,7 +207,7 @@ public final class MediaTransportGameTests {
 
             var registries = helper.getLevel().registryAccess();
             var tag = fixture.data.save(new CompoundTag(), registries);
-            helper.assertValueEqual(tag.getInt("version"), 3, "saved port graph uses v3");
+            helper.assertValueEqual(tag.getInt("version"), 4, "saved port graph uses v4");
             var loaded = LiveLineData.load(tag, registries).find(fixture.player.getUUID());
             helper.assertValueEqual(loaded.dag.graph, fixture.line().dag.graph, "both ports and the exact filter persisted");
             helper.assertValueEqual(loaded.dag.devices, fixture.line().dag.devices, "world positions, block identity and faces persisted");
@@ -139,14 +216,14 @@ public final class MediaTransportGameTests {
             helper.assertFalse(loaded.running || loaded.desiredRunning, "a non-resuming graph reloads paused");
             helper.assertTrue(loaded.dag.transit.isEmpty(), "transient movement is not reloaded");
             helper.assertValueEqual(loaded.timingSnapshot().samples(), 0L, "profiler history is not persisted");
-            tag.putInt("version", 2);
+            tag.putInt("version", 3);
             helper.assertTrue(LiveLineData.load(tag, registries).find(fixture.player.getUUID()) == null, "reject the old sidecar table");
             helper.succeed();
         }
     }
 
     @GameTest(template = "line_test")
-    public static void typedV19RoundTripRejectsMalformedAndStaleWrites(GameTestHelper helper) {
+    public static void typedV20RoundTripRejectsMalformedAndStaleWrites(GameTestHelper helper) {
         try (var fixture = new Fixture(helper, battery(5000), new EnergyStorage(10000),
                 tank(4000, Fluids.WATER, 2000), new FluidTank(4000))) {
             fixture.bind(ENERGY);
@@ -161,18 +238,20 @@ public final class MediaTransportGameTests {
             try {
                 var snapshot = fixture.snapshot();
                 LiveLineNetwork.Snapshot.CODEC.encode(buf, snapshot);
-                helper.assertValueEqual(LiveLineNetwork.Snapshot.CODEC.decode(buf), snapshot, "v19 snapshot roundtrip");
+                helper.assertValueEqual(LiveLineNetwork.Snapshot.CODEC.decode(buf), snapshot, "v20 snapshot roundtrip");
                 helper.assertValueEqual(buf.readableBytes(), 0, "snapshot consumed exactly");
                 buf.clear();
                 DagNetwork.Reply.CODEC.encode(buf, reply);
                 helper.assertValueEqual(DagNetwork.Reply.CODEC.decode(buf), reply, "reply roundtrip retains medium and ports");
                 buf.clear();
                 Request.CODEC.encode(buf, request);
-                int end = buf.writerIndex() - 1;
                 helper.assertValueEqual(Request.CODEC.decode(buf), request, "typed edge request roundtrip");
                 helper.assertValueEqual(buf.readableBytes(), 0, "request consumed exactly");
                 buf.readerIndex(0);
-                buf.setByte(end, 6);
+                buf.readUtf(); // Skip line ID, operation, source node, target node, media and source face.
+                for (int i = 0; i < 5; i++) buf.readVarInt();
+                buf.setByte(buf.readerIndex(), 6);
+                buf.readerIndex(0);
                 assertInvalidRequest(helper, buf);
                 buf.clear();
                 buf.writeUtf(line.id).writeVarInt(99).writeVarInt(0).writeVarInt(1)
@@ -820,6 +899,12 @@ public final class MediaTransportGameTests {
             addPort(source(), NORTH, type);
             addPort(target(), SOUTH, type);
             helper.assertValueEqual(connect(type, 0, 1, NORTH, SOUTH), "ok", "connect " + type);
+        }
+        void policy(MediaType type, int from, int to, Direction output, Direction input, EdgeRole role, int priority,
+                    ThresholdRule threshold) {
+            var request = new Request(line().id, ADD_EDGE, from, to, type, output.ordinal(), input.ordinal(),
+                    role, priority, threshold);
+            helper.assertValueEqual(LiveLineService.applyGraph(player, request).diagnostic(), "ok", "add " + role);
         }
         void branch(MediaType type, BlockPos pos, int id, IEnergyStorage energy, IFluidHandler fluid) {
             port(pos, SOUTH, energy, fluid, null);

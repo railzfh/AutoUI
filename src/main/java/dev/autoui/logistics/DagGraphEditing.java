@@ -7,6 +7,7 @@ import dev.autoui.logistics.DagNetwork.Request;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.DagGraph.Port;
+import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.media.FluidIdentity;
@@ -48,10 +49,12 @@ final class DagGraphEditing {
             }
             case ADD_EDGE -> {
                 requireMedia(profile, request.mediaType());
+                requireRole(profile, request.role());
                 if (a == b && devices.containsKey(a)) throw new Refused("cycle");
                 int id = freeId(DagGraph.MAX_EDGES, next -> edges.stream().anyMatch(edge -> edge.id() == next));
                 edges.add(checkedEdge(scope, devices, ports, profile, new Edge(id, a, b, List.of(), true, DagGraph.NO_RELAY,
-                        request.mediaType(), request.fromFace(), request.toFace()), false));
+                        request.mediaType(), request.fromFace(), request.toFace(), request.role(), request.priority(),
+                        request.threshold()), false));
             }
             case QUICK_CONNECT -> {
                 requireMedia(profile, MediaType.ITEM);
@@ -71,7 +74,8 @@ final class DagGraphEditing {
                 var edge = edges.stream().filter(value -> value.id() == a).findFirst().orElseThrow(() -> new Refused("invalid"));
                 if (request.op() == Op.REMOVE_EDGE) edges.remove(edge);
                 else {
-                    var after = editEdge(scope, player, devices, edge, request.op(), b);
+                    var after = request.op() == Op.SET_POLICY ? withPolicy(scope, devices, profile, edge, request)
+                            : editEdge(scope, player, devices, edge, request.op(), b);
                     if (after.equals(edge)) return current;
                     if (request.op() == Op.TOGGLE_EDGE && after.enabled()) acknowledge = a;
                     edges.set(edges.indexOf(edge), after);
@@ -101,8 +105,7 @@ final class DagGraphEditing {
         var source = new Port(edge.from(), edge.type(), edge.fromFace());
         var target = new Port(edge.to(), edge.type(), edge.toFace());
         if (!addDefaultPorts && (!ports.contains(source) || !ports.contains(target))) throw new Refused("invalid");
-        var ready = LiveLineService.checkEdge(scope, devices, edge);
-        if (!ready.runnable()) throw new Refused(ready.diagnostic());
+        requireReady(scope, devices, edge);
         if (!ports.contains(source)) ports.add(source);
         if (!ports.contains(target)) ports.add(target);
         return edge;
@@ -186,7 +189,26 @@ final class DagGraphEditing {
     }
 
     private static Edge withRule(Edge edge, List<String> allow, boolean enabled, int relay) {
-        return new Edge(edge.id(), edge.from(), edge.to(), allow, enabled, relay, edge.type(), edge.fromFace(), edge.toFace());
+        return new Edge(edge.id(), edge.from(), edge.to(), allow, enabled, relay, edge.type(), edge.fromFace(), edge.toFace(),
+                edge.role(), edge.priority(), edge.threshold());
+    }
+
+    private static Edge withPolicy(ProbeScope scope, Map<Integer, Device> devices, ExecutionProfile profile, Edge edge,
+                                   Request request) {
+        requireRole(profile, request.role());
+        var after = new Edge(edge.id(), edge.from(), edge.to(), edge.allow(), edge.enabled(), edge.relay(), edge.type(),
+                edge.fromFace(), edge.toFace(), request.role(), request.priority(), request.threshold());
+        if (!after.equals(edge) && after.role() == EdgeRole.FEEDBACK) requireReady(scope, devices, after);
+        return after;
+    }
+
+    private static void requireReady(ProbeScope scope, Map<Integer, Device> devices, Edge edge) {
+        var ready = LiveLineService.checkEdge(scope, devices, edge);
+        if (!ready.runnable()) throw new Refused(ready.diagnostic());
+    }
+
+    private static void requireRole(ExecutionProfile profile, EdgeRole role) {
+        if (role == EdgeRole.FEEDBACK && !profile.allowFeedbackEdges()) throw new Refused("limit");
     }
 
     private static int freeId(int max, IntPredicate used) {

@@ -1,6 +1,7 @@
 package dev.autoui.logistics;
 
 import dev.autoui.logistics.DagLineState.Transit;
+import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.model.Status;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.items.IItemHandler;
@@ -10,11 +11,23 @@ import java.util.function.Predicate;
 final class DagItemExecution {
     private DagItemExecution() {}
 
-    static int transfer(LiveLineData data, Transit transit, IItemHandler source, IItemHandler target,
-                        Predicate<ItemStack> routed, Predicate<ItemStack> accepted, int budget) {
+    interface Destination {
+        IItemHandler open();
+        boolean accepts(ItemStack stack);
+    }
+
+    static int transfer(LiveLineData data, Transit transit, IItemHandler source, Destination destination,
+                        Predicate<ItemStack> routed, int budget, ThresholdRule rule) {
         transit.moved = 0;
         if (budget <= 0) return 0;
         if (!transit.pending.isEmpty()) {
+            var target = destination.open();
+            if (target == null || target == source) return 0;
+            // A source reserve only constrains extraction, not delivery from the existing escrow.
+            if (rule.mode() == ThresholdRule.Mode.TARGET_BELOW) {
+                budget = BufferCapacity.clipItems(target, rule, budget);
+                if (budget <= 0) return waitForThreshold(transit, budget);
+            }
             int slots = target.getSlots();
             int start = transit.deliveryStart < slots ? transit.deliveryStart : 0;
             var outputs = TransferSlots.contiguous(slots, start);
@@ -25,9 +38,10 @@ final class DagItemExecution {
             return delivered.moved() + delivered.unknown();
         }
         var cursor = transit.slots;
-        cursor.prepare(source.getSlots(), target.getSlots());
+        cursor.prepareSource(source.getSlots());
         var inputs = cursor.sources();
-        var outputs = cursor.targets();
+        IItemHandler target = null;
+        TransferSlots outputs = null;
         int offset = cursor.sourceOffset(), inspected = 0, spent = 0;
         int bestMove = 0, bestSource = -1, bestTarget = -1;
         int productive = cursor.productiveSource();
@@ -43,7 +57,20 @@ final class DagItemExecution {
                 int remaining = budget - spent;
                 var offer = source.extractItem(slot, remaining, true);
                 if (offer == null || offer.isEmpty() || offer.getCount() > remaining || !routed.test(offer)) continue;
-                if (!accepted.test(offer)) {
+                if (target == null) {
+                    target = destination.open();
+                    if (target == null || target == source) return 0;
+                    if (rule.mode() != ThresholdRule.Mode.NONE) {
+                        budget = BufferCapacity.clipItems(rule.mode() == ThresholdRule.Mode.TARGET_BELOW ? target : source,
+                                rule, budget);
+                        if (budget <= 0) return waitForThreshold(transit, budget);
+                        remaining = budget;
+                    }
+                    cursor.prepareTarget(target.getSlots());
+                    outputs = cursor.targets();
+                }
+                if (offer.getCount() > remaining) offer = offer.copyWithCount(remaining);
+                if (!destination.accepts(offer)) {
                     if (outcome == Status.EMPTY) outcome = Status.REJECTED;
                     continue;
                 }
@@ -106,6 +133,11 @@ final class DagItemExecution {
             };
         }
         return spent;
+    }
+
+    private static int waitForThreshold(Transit transit, int allowance) {
+        transit.state = allowance == 0 ? "threshold_met" : "unavailable";
+        return 0;
     }
 
     private static Delivery deliver(LiveLineData data, Transit transit, IItemHandler target, TransferSlots outputs, int budget) {

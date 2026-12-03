@@ -1,7 +1,11 @@
 package dev.autoui.logistics.media;
 
+import dev.autoui.logistics.dag.ThresholdRule;
+import net.neoforged.neoforge.energy.EnergyStorage;
 import org.junit.jupiter.api.Test;
 
+import static dev.autoui.logistics.dag.ThresholdRule.Mode.*;
+import static dev.autoui.logistics.dag.ThresholdRule.Unit.*;
 import static dev.autoui.logistics.media.MediaTransferStatus.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -25,6 +29,35 @@ class EnergyTransferTest {
         assertEquals(new EnergyTransfer.Result(MOVED, 10, 0, 0), transfer(source, target, 500));
         assertEquals(890, source.stored);
         assertEquals(100, target.stored);
+    }
+
+    @Test
+    void percentTargetIsResampledAndNeverOverfillsItsFloor() {
+        var source = new EnergyStorage(100, 100, 100, 61);
+        var target = new EnergyStorage(99, 99, 99, 45);
+        var rule = new ThresholdRule(TARGET_BELOW, PERCENT, 50);
+
+        assertEquals(new EnergyTransfer.Result(MOVED, 4, 0, 0), MediaCapabilityAdapter.transferEnergy(source, target, 20, rule));
+        assertEquals(49, target.getEnergyStored());
+        assertEquals(new EnergyTransfer.Result(THRESHOLD_MET, 0, 0, 0),
+                MediaCapabilityAdapter.transferEnergy(source, target, 20, rule));
+        assertEquals(57, source.getEnergyStored());
+        target.extractEnergy(2, false);
+        assertEquals(new EnergyTransfer.Result(MOVED, 2, 0, 0), MediaCapabilityAdapter.transferEnergy(source, target, 20, rule));
+        assertEquals(49, target.getEnergyStored());
+        assertEquals(55, source.getEnergyStored());
+    }
+
+    @Test
+    void anAbsoluteReserveDoesNotReadOrGuessUnknownEnergyCapacity() {
+        var source = new EnergyStorage(100, 100, 100, 60) {
+            @Override public int getMaxEnergyStored() { return fail("Absolute stock is independent of capacity"); }
+        };
+        var target = new EnergyStorage(100);
+        var rule = new ThresholdRule(SOURCE_ABOVE, ABSOLUTE, 57);
+        assertEquals(new EnergyTransfer.Result(MOVED, 3, 0, 0), MediaCapabilityAdapter.transferEnergy(source, target, 20, rule));
+        assertEquals(57, source.getEnergyStored());
+        assertEquals(3, target.getEnergyStored());
     }
 
     @Test

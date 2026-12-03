@@ -19,14 +19,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DagGraphCodecTest {
     @Test
-    void refusesAVersionOneGraphEvenWhenEmpty() {
+    void refusesPriorGraphVersionsEvenWhenEmpty() {
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] { 1, 0, 0 }));
+        assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] { 2, 0, 0, 0, 0 }));
     }
 
     @Test
     void roundTripsTheTypedFormatAndRetainsListOrder() {
-        byte[] encoded = { 2, 3, 5, 31, 8, 0, 2, 8, 1, 4, 31, 1, 5,
-                1, 47, 31, 8, 1, 5, 4, 0, 5, 1, 0, 3, 'a', ':', 'x' };
+        byte[] encoded = { 3, 3, 5, 31, 8, 0, 2, 8, 1, 4, 31, 1, 5,
+                1, 47, 31, 8, 1, 5, 4, 0, 5, 1, 0, 3, 'a', ':', 'x', 0, 0, 0, 0, 0, 0, 0, 0 };
         var graph = new DagGraph(List.of(5, 31, 8),
                 List.of(new DagGraph.Edge(47, 31, 8, List.of("a:x"), false, 5, FLUID, 5, 4)),
                 List.of(new DagGraph.Port(8, FLUID, 4), new DagGraph.Port(31, FLUID, 5)));
@@ -54,54 +55,67 @@ class DagGraphCodecTest {
         var graph = new DagGraph(nodes, edges.reversed(), ports);
 
         byte[] encoded = DagGraphCodec.encode(graph);
-        assertEquals(151_957, encoded.length);
+        assertEquals(152_341, encoded.length);
         assertEquals(graph, DagGraphCodec.decode(encoded));
     }
 
     @Test
     void rejectsUnknownVersionsTruncationAndTrailingDataInsteadOfReturningAnEmptyGraph() {
-        byte[] encoded = { 2, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 1, 0, 0, 1, 0, 2, 3, 1, -1, 0 };
+        byte[] encoded = singleItemEdge();
         for (int length = 0; length < encoded.length; length++) {
             byte[] truncated = Arrays.copyOf(encoded, length);
             assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(truncated));
         }
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(Arrays.copyOf(encoded, encoded.length + 1)));
-        assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] { 3, 0, 0, 0, 0 }));
+        assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] { 4, 0, 0, 0, 0 }));
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(null));
-        assertEquals(new DagGraph(List.of(), List.of()), DagGraphCodec.decode(new byte[] { 2, 0, 0, 0, 0 }));
+        assertEquals(new DagGraph(List.of(), List.of()), DagGraphCodec.decode(new byte[] { 3, 0, 0, 0, 0 }));
+    }
+
+    @Test
+    void rejectsCorruptRolePriorityAndThresholdFields() {
+        for (int[] field : new int[][] {{0, 3}, {1, 4}, {2, 3}, {3, 2}, {3, 1}, {7, 1}}) {
+            byte[] encoded = singleItemEdge();
+            encoded[22 + field[0]] = (byte) field[1];
+            assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(encoded));
+        }
     }
 
     @Test
     void rejectsOversizedCountsBeforeTryingToReadTheirEntries() {
-        assertLimitRejected(new byte[] { 2, 33 });
-        assertLimitRejected(new byte[] { 2, 0, 2, 65 });
-        assertLimitRejected(new byte[] { 2, 0, 0, 0, 49 });
-        assertLimitRejected(new byte[] { 2, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 1, 0, 0, 1, 0, 2, 3, 1, -1, 17 });
-        assertLimitRejected(new byte[] { 2, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 1, 0, 0, 1, 0, 2, 3, 1, -1, 1, 0, (byte) 129 });
-        assertLimitRejected(new byte[151_958]);
+        assertLimitRejected(new byte[] { 3, 33 });
+        assertLimitRejected(new byte[] { 3, 0, 2, 65 });
+        assertLimitRejected(new byte[] { 3, 0, 0, 0, 49 });
+        assertLimitRejected(new byte[] { 3, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 1, 0, 0, 1, 0, 2, 3, 1, -1, 17 });
+        assertLimitRejected(new byte[] { 3, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 1, 0, 0, 1, 0, 2, 3, 1, -1, 1, 0, (byte) 129 });
+        assertLimitRejected(new byte[152_342]);
     }
 
     @Test
     void rejectsMalformedStringsOverlongIdsAndNonBooleanFlagBytes() throws IOException {
-        byte[] allowOne = { 2, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 1, 0, 0, 1, 0, 2, 3, 1, -1, 1, 0, 1, (byte) 0xe0 };
+        byte[] allowOne = { 3, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 1, 0, 0, 1, 0, 2, 3, 1, -1, 1, 0, 1, (byte) 0xe0,
+                0, 0, 0, 0, 0, 0, 0, 0 };
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(allowOne));
         try (var buffer = new ByteArrayOutputStream(); var output = new DataOutputStream(buffer)) {
             output.write(allowOne, 0, 22);
             output.writeUTF("a".repeat(129));
             assertLimitRejected(buffer.toByteArray());
         }
-        byte[] badFlag = { 2, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 1, 0, 0, 1, 0, 2, 3, 2, -1, 0 };
+        byte[] badFlag = singleItemEdge();
+        badFlag[19] = 2;
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(badFlag));
     }
 
     @Test
     void validatesTheDecodedGraphEvenWhenTheBytesAreWellFormed() {
-        byte[] cycle = { 2, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 2,
-                0, 0, 1, 0, 2, 3, 1, -1, 0, 1, 1, 0, 0, 3, 2, 0, -1, 0 };
+        byte[] cycle = { 3, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 2,
+                0, 0, 1, 0, 2, 3, 1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                1, 1, 0, 0, 3, 2, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
         var error = assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(cycle));
         assertTrue(error.getMessage().contains("Cycle"));
 
-        byte[] unknownRelay = { 2, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 1, 0, 0, 1, 0, 2, 3, 1, 2, 0 };
+        byte[] unknownRelay = singleItemEdge();
+        unknownRelay[20] = 2;
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(unknownRelay));
     }
 
@@ -109,14 +123,20 @@ class DagGraphCodecTest {
     void implicitAndUndeclaredPortsCannotEnterThePersistentFormat() {
         var internal = new DagGraph(List.of(0, 1), List.of(new DagGraph.Edge(0, 0, 1, List.of(), true, -1)));
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.encode(internal));
-        byte[] implicit = { 2, 2, 0, 1, 0, 0, 1, 0, 0, 1, 0, -1, -1, 1, -1, 0 };
+        byte[] implicit = { 3, 2, 0, 1, 0, 0, 1, 0, 0, 1, 0, -1, -1, 1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(implicit));
-        byte[] wrongMedia = { 2, 2, 0, 1, 0, 2, 0, 0, 2, 1, 1, 3, 1, 0, 0, 1, 1, 2, 3, 1, -1, 0 };
+        byte[] wrongMedia = singleItemEdge();
+        wrongMedia[16] = 1;
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(wrongMedia));
     }
 
     private static void assertLimitRejected(byte[] encoded) {
         var error = assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(encoded));
         assertTrue(error.getMessage().contains("limit"));
+    }
+
+    private static byte[] singleItemEdge() {
+        return new byte[] { 3, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 1,
+                0, 0, 1, 0, 2, 3, 1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     }
 }

@@ -11,7 +11,9 @@ import dev.autoui.logistics.BlueprintScanNetwork.Reply;
 import dev.autoui.logistics.BlueprintScanNetwork.ScanRequest;
 import dev.autoui.logistics.BlueprintScanNetwork.Status;
 import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.ThresholdRule;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
@@ -36,7 +38,10 @@ class BlueprintScanTest {
 
     @Test
     void packetsRoundTripGraphInAndServerCoordinatesOut() {
-        var blueprint = new WorkflowBlueprint(3, "Test", List.of(
+        assertEquals("autoui:blueprint_scan_v20", ScanRequest.ID.id().toString());
+        assertEquals("autoui:blueprint_confirm_v20", ConfirmRequest.ID.id().toString());
+        assertEquals("autoui:blueprint_preview_v20", Reply.ID.id().toString());
+        var blueprint = new WorkflowBlueprint(4, "Test", List.of(
                 new NodeSpec(1, CHEST, List.of(new DagGraph.Port(1, ITEM, 1)))), List.of());
         var request = ScanRequest.forBlueprint(REQUEST, "line-3", blueprint);
         assertEquals(blueprint, WorkflowBlueprint.decode(request.blueprintJson()).blueprint());
@@ -53,9 +58,16 @@ class BlueprintScanTest {
     }
 
     @Test
+    void scanConfirmationAndPreviewRejectTrailingBytes() {
+        rejectsTrailing(ScanRequest.CODEC, new ScanRequest(REQUEST, "line-3", "{}"));
+        rejectsTrailing(ConfirmRequest.CODEC, new ConfirmRequest(REQUEST, "line-3", TOKEN));
+        rejectsTrailing(Reply.CODEC, new Reply(REQUEST, Status.APPLIED, null, false, List.of()));
+    }
+
+    @Test
     void previewRoundTripKeepsAllFacesIncludingASecondOfTheSameMediaAndEnergyOnlyNode() {
         var ports = List.of(new Need(ITEM, NORTH, false, true), new Need(FLUID, WEST, false, true),
-                new Need(FLUID, UP, false, true), new Need(ENERGY, EAST, true, true), new Need(ITEM, SOUTH, false, false));
+                new Need(FLUID, UP, false, true), new Need(ENERGY, EAST, true, true, true), new Need(ITEM, SOUTH, false, false));
         roundTrip(Reply.CODEC, new Reply(REQUEST, Status.READY, TOKEN, false, List.of(
                 new Slot(0, false, new Placement(new BlockPos(0, 77, 0), CHEST, ports), null),
                 new Slot(1, false, new Placement(new BlockPos(1, 77, 0), CHEST,
@@ -69,14 +81,30 @@ class BlueprintScanTest {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             for (var slot : List.of(
+                    new Slot(0, false, null, MissingReason.NO_COMPATIBLE_DEVICE),
                     new Slot(0, false, new Placement(BlockPos.ZERO, CHEST, List.of(port, port)), null),
                     new Slot(WorkflowBlueprint.MAX_NODES, false, new Placement(BlockPos.ZERO, CHEST, List.of(port)), null),
                     new Slot(0, true, new Placement(BlockPos.ZERO, WorkflowBlueprint.RELAY_BLOCK, List.of(port)), null),
                     new Slot(0, false, new Placement(BlockPos.ZERO, CHEST, List.of()), null))) {
                 buf.clear();
-                Reply.CODEC.encode(buf, new Reply(REQUEST, Status.READY, TOKEN, false, List.of(slot)));
-                assertThrows(DecoderException.class, () -> Reply.CODEC.decode(buf));
+                assertThrows(IllegalArgumentException.class, () ->
+                        Reply.CODEC.encode(buf, new Reply(REQUEST, Status.READY, TOKEN, false, List.of(slot))));
+                assertEquals(0, buf.writerIndex(), "reject inconsistent preview before writing the envelope");
             }
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    void aPreviewCannotClaimBufferCapacityOnAnOutputOnlyFace() {
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            var placement = new Placement(BlockPos.ZERO, CHEST, List.of(new Need(FLUID, UP, false, true)));
+            var reply = new Reply(REQUEST, Status.READY, TOKEN, false, List.of(new Slot(0, false, placement, null)));
+            Reply.CODEC.encode(buf, reply);
+            buf.setByte(buf.writerIndex() - 1, 6);
+            assertThrows(DecoderException.class, () -> Reply.CODEC.decode(buf));
         } finally {
             buf.release();
         }
@@ -108,11 +136,13 @@ class BlueprintScanTest {
         }
         var edges = new ArrayList<DagGraph.Edge>();
         var filters = IntStream.range(0, DagGraph.MAX_ALLOW)
-                .mapToObj(i -> "test:" + "a".repeat(121) + "%02d".formatted(i)).toList();
+                .mapToObj(i -> "test:" + "a".repeat(123) + "#" + "%064x".formatted(i)).toList();
         for (int i = 0; i < DagGraph.MAX_EDGES; i++) {
-            edges.add(new DagGraph.Edge(i, i % 8, 8 + i / 8, filters, true, DagGraph.NO_RELAY, ITEM, 2, 2));
+            edges.add(new DagGraph.Edge(i, i % 8, 8 + i / 8, filters, true, DagGraph.NO_RELAY, FLUID, 2, 2,
+                    EdgeRole.OVERFLOW, 3,
+                    new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.ABSOLUTE, Integer.MAX_VALUE)));
         }
-        var blueprint = new WorkflowBlueprint(3, "Full graph", nodes, edges);
+        var blueprint = new WorkflowBlueprint(4, "Full graph", nodes, edges);
         var request = ScanRequest.forBlueprint(REQUEST, "line-9223372036854775807", blueprint);
         assertTrue(request.blueprintJson().length() > 32_767, "covers the full graph beyond vanilla's unknown-payload cap");
         assertTrue(request.valid());
@@ -133,6 +163,17 @@ class BlueprintScanTest {
             codec.encode(buf, payload);
             assertEquals(payload, codec.decode(buf));
             assertEquals(0, buf.readableBytes());
+        } finally {
+            buf.release();
+        }
+    }
+
+    private static <T> void rejectsTrailing(StreamCodec<FriendlyByteBuf, T> codec, T payload) {
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            codec.encode(buf, payload);
+            buf.writeByte(0);
+            assertThrows(DecoderException.class, () -> codec.decode(buf));
         } finally {
             buf.release();
         }

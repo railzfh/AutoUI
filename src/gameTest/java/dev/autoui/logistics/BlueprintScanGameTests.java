@@ -10,13 +10,19 @@ import dev.autoui.logistics.BlueprintScanNetwork.ConfirmRequest;
 import dev.autoui.logistics.BlueprintScanNetwork.Reply;
 import dev.autoui.logistics.BlueprintScanNetwork.ScanRequest;
 import dev.autoui.logistics.BlueprintScanNetwork.Status;
+import dev.autoui.logistics.DagNetwork.Op;
+import dev.autoui.logistics.DagNetwork.Request;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.ExecutionProfile;
+import dev.autoui.logistics.dag.EdgeRole;
+import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.media.FluidIdentity;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -58,6 +64,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static dev.autoui.logistics.dag.MediaType.*;
 import static net.minecraft.core.Direction.*;
@@ -137,7 +144,7 @@ public final class BlueprintScanGameTests {
             var unsided = fixture.put(fixture.anchor.south(), Blocks.BEACON);
             ENERGY_PORTS.put(unsided, new EnergyPort(null, new EnergyStorage(8000, 8000, 8000, 4000)));
 
-            var preview = fixture.scan(new WorkflowBlueprint(3, "Protected",
+            var preview = fixture.scan(new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Protected",
                     List.of(node(0, Blocks.CHEST), node(16, Blocks.BEACON, port(16, ENERGY, NORTH))), List.of()));
             helper.assertValueEqual(preview.status(), Status.INCOMPLETE, "no forbidden endpoint may become a proposal");
             helper.assertValueEqual(preview.slots().getFirst().missing(), MissingReason.NO_COMPATIBLE_DEVICE,
@@ -188,10 +195,13 @@ public final class BlueprintScanGameTests {
             var v2 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
                     {"schemaVersion":2,"nodes":[],"edges":[],"media":[]}
                     """);
-            var forged = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
-                    {"schemaVersion":3,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
+            var v3 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+                    {"schemaVersion":3,"name":"Old port graph","nodes":[],"edges":[]}
                     """);
-            for (var legacy : List.of(v1, v2)) {
+            var forged = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+                    {"schemaVersion":4,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
+                    """);
+            for (var legacy : List.of(v1, v2, v3)) {
                 var connection = fixture.otherConnection();
                 var result = BlueprintScanService.scan(connection, legacy);
                 helper.assertValueEqual(result.status(), Status.LEGACY_VERSION, "legacy format has a distinct rejection");
@@ -220,7 +230,7 @@ public final class BlueprintScanGameTests {
             var old = fixture.bindRunningPair();
             var energy = fixture.put(fixture.anchor.north(2), Blocks.BEACON);
             ENERGY_PORTS.put(energy, new EnergyPort(NORTH, new EnergyStorage(8000)));
-            var blueprint = new WorkflowBlueprint(3, "FE device",
+            var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "FE device",
                     List.of(node(16, Blocks.BEACON, port(16, ENERGY, NORTH))), List.of());
             var preview = fixture.scan(blueprint);
             helper.assertValueEqual(preview.status(), Status.INVALID_REQUIREMENTS, "line policy rejects unsupported media");
@@ -242,7 +252,7 @@ public final class BlueprintScanGameTests {
         for (int i = 0; i < DagGraph.MAX_EDGES; i++) {
             edges.add(new Edge(i, i % 8, 8 + i / 8, filters, true, DagGraph.NO_RELAY, ITEM, NORTH.ordinal(), NORTH.ordinal()));
         }
-        var blueprint = new WorkflowBlueprint(3, "Largest graph", nodes, edges);
+        var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Largest graph", nodes, edges);
         var request = ScanRequest.forBlueprint(UUID.randomUUID(), "line-1", blueprint);
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
@@ -284,7 +294,7 @@ public final class BlueprintScanGameTests {
                 fluid(pos, NORTH, new FluidTank(1000));
                 fluid(pos, WEST, new FluidTank(1000));
             }
-            var blueprint = new WorkflowBlueprint(3, "Replacement",
+            var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Replacement",
                     List.of(node(0, Blocks.HOPPER, port(0, FLUID, NORTH), port(0, FLUID, WEST)),
                             node(1, Blocks.TRAPPED_CHEST, port(1, FLUID, NORTH), port(1, FLUID, WEST))),
                     List.of(edge(0, 0, 1, FLUID, NORTH, NORTH), edge(1, 0, 1, FLUID, WEST, WEST)));
@@ -427,11 +437,117 @@ public final class BlueprintScanGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void itemFeedbackRejectsAnOutputOnlyFaceDuringEditingAndStart(GameTestHelper helper) {
+        feedbackEditingAndStart(helper, ITEM);
+    }
+
+    @GameTest(template = "line_test")
+    public static void fluidFeedbackRejectsAnOutputOnlyFaceDuringEditingAndStart(GameTestHelper helper) {
+        feedbackEditingAndStart(helper, FLUID);
+    }
+
+    private static void feedbackEditingAndStart(GameTestHelper helper, MediaType type) {
+        try (var fixture = new Fixture(helper)) {
+            var route = feedbackRoute(fixture, type);
+            var forward = edge(0, 1, 0, type, EAST, NORTH);
+            var old = new DagLineState(new DagGraph(List.of(0, 1), List.of(forward), route.ports()),
+                    Map.of(0, Fixture.device(route.source(), Blocks.BEACON), 1, Fixture.device(route.target(), route.targetBlock())));
+            LiveLineService.replaceGraph(fixture.data, fixture.line, old);
+            var scope = ControllerAccess.graph(fixture.owner, fixture.anchor);
+            route.receives().set(false);
+            helper.assertTrue(LiveLineService.start(scope, fixture.data, fixture.line).runnable(),
+                    "the target can still serve as an output for the original edge");
+            var saved = fixture.data.save(new CompoundTag(), fixture.level.registryAccess());
+
+            var add = new Request(fixture.line.id, Op.ADD_EDGE, 0, 1, type, NORTH.ordinal(), EAST.ordinal(),
+                    EdgeRole.FEEDBACK, 0, ThresholdRule.NONE);
+            helper.assertValueEqual(LiveLineService.applyGraph(fixture.owner, add).diagnostic(), "unavailable",
+                    "an output-only face with positive capacity refuses feedback");
+            helper.assertTrue(fixture.line.dag == old && fixture.line.running && fixture.line.desiredRunning,
+                    "refusing feedback keeps the original graph and its run intent");
+            helper.assertValueEqual(fixture.data.save(new CompoundTag(), fixture.level.registryAccess()), saved,
+                    "a refused edit writes no persistent state");
+
+            route.receives().set(true);
+            helper.assertValueEqual(LiveLineService.applyGraph(fixture.owner, add).diagnostic(), "ok",
+                    "a full buffer with compatible stock still accepts a feedback binding");
+            LiveLineService.applyGraph(fixture.owner, new Request(fixture.line.id, Op.TOGGLE_EDGE, 0, -1));
+            helper.assertTrue(LiveLineService.start(scope, fixture.data, fixture.line).runnable(),
+                    "the full buffer also qualifies at start");
+
+            LiveLineService.stop(fixture.data, fixture.line);
+            route.receives().set(false);
+            var start = new Request(fixture.line.id, Op.TOGGLE_LINE, -1, -1);
+            var refusal = LiveLineService.applyGraph(fixture.owner, start);
+            helper.assertValueEqual(refusal.diagnostic(), "unavailable", "start rechecks the saved feedback binding");
+            helper.assertValueEqual(refusal.blockedNode(), 1, "the receiver is the blocked node");
+            helper.assertValueEqual(refusal.blockedEdge(), 1, "the feedback edge is the blocked edge");
+            helper.assertFalse(fixture.line.running || fixture.line.desiredRunning, "a refused start preserves the paused line");
+
+            route.clearSource().run();
+            helper.assertTrue(LiveLineService.applyGraph(fixture.owner, start).running(),
+                    "an empty unfiltered source does not establish permanent rejection");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void blueprintRejectsFeedbackWithAKnownFilterEvenBeforeTheFirstItem(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper)) {
+            var old = fixture.bindRunningPair();
+            var route = feedbackRoute(fixture, ITEM);
+            route.receives().set(false);
+            route.clearSource().run();
+
+            var preview = fixture.scan(route.blueprint(List.of("minecraft:iron_ingot")));
+            helper.assertValueEqual(preview.status(), Status.INVALID_REQUIREMENTS,
+                    "the explicit filter establishes rejection even though the source has no stock yet");
+            helper.assertTrue(preview.token() == null && fixture.line.dag == old && fixture.line.running && fixture.line.desiredRunning,
+                    "an incompatible feedback binding issues no token and leaves the original line running");
+
+            var unfiltered = fixture.scan(fixture.otherConnection(), route.blueprint(List.of()));
+            helper.assertValueEqual(unfiltered.status(), Status.READY, "without a material sample the same face cannot be ruled out");
+            var mixed = fixture.scan(fixture.otherConnection(), route.blueprint(List.of("minecraft:iron_ingot", "autoui:unknown_item")));
+            helper.assertValueEqual(mixed.status(), Status.READY, "a second unresolved item keeps the decision open");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void blueprintConfirmationAtomicallyRejectsAFluidFaceThatBecameOutputOnly(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper)) {
+            var old = fixture.bindRunningPair();
+            var route = feedbackRoute(fixture, FLUID);
+            var sample = new FluidStack(WATER, 250);
+            sample.set(DataComponents.CUSTOM_NAME, Component.literal("Recycled water"));
+            FLUID_PORTS.get(route.source()).get(NORTH).setFluid(sample);
+            var filter = "minecraft:water#" + FluidIdentity.componentHash(sample, fixture.level.registryAccess());
+            var blueprint = route.blueprint(List.of(filter));
+            var preview = fixture.scan(blueprint);
+            helper.assertValueEqual(preview.status(), Status.READY, "present fluid is valid for a temporarily full target");
+            var saved = fixture.data.save(new CompoundTag(), fixture.level.registryAccess());
+
+            route.receives().set(false);
+            helper.assertValueEqual(fixture.confirm(preview), Status.DEVICE_CHANGED,
+                    "the same tank and capacity no longer ever accept the source fluid");
+            helper.assertTrue(fixture.line.dag == old && fixture.line.running && fixture.line.desiredRunning,
+                    "failed confirmation preserves the running graph and intent");
+            helper.assertValueEqual(fixture.data.save(new CompoundTag(), fixture.level.registryAccess()), saved,
+                    "failed confirmation writes no persistent state");
+            route.clearSource().run();
+            var withoutSample = fixture.scan(fixture.otherConnection(), blueprint);
+            helper.assertValueEqual(withoutSample.status(), Status.READY,
+                    "an absent component variant cannot be reconstructed from its fingerprint");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void importedFurnaceDoesNotSubstituteACompatibleFaceForAnExplicitFace(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             fixture.put(fixture.anchor.north(2), Blocks.FURNACE);
             fixture.put(fixture.anchor.south(2), Blocks.BLAST_FURNACE);
-            var blueprint = new WorkflowBlueprint(3, "Wrong furnace side",
+            var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Wrong furnace side",
                     List.of(node(0, Blocks.FURNACE, port(0, ITEM, WEST)),
                             node(1, Blocks.BLAST_FURNACE, port(1, ITEM, UP))),
                     List.of(edge(0, 0, 1, ITEM, WEST, UP)));
@@ -448,7 +564,7 @@ public final class BlueprintScanGameTests {
         try (var fixture = new Fixture(helper)) {
             var source = fixture.put(fixture.anchor.north(2), Blocks.FURNACE);
             var target = fixture.put(fixture.anchor.south(2), Blocks.BLAST_FURNACE);
-            var blueprint = new WorkflowBlueprint(3, "Furnace ports",
+            var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Furnace ports",
                     List.of(node(0, Blocks.FURNACE, port(0, ITEM, DOWN)),
                             node(1, Blocks.BLAST_FURNACE, port(1, ITEM, UP))),
                     List.of(edge(0, 0, 1, ITEM, DOWN, UP)));
@@ -496,16 +612,20 @@ public final class BlueprintScanGameTests {
             ENERGY_PORTS.put(decoy, new EnergyPort(EAST, new EnergyStorage(10_000, 0, 10_000, 8000)));
             var receiver = new EnergyStorage(10_000, 10_000, 0);
             ENERGY_PORTS.put(energyTarget, new EnergyPort(NORTH, receiver));
-            var blueprint = new WorkflowBlueprint(3, "Branched machine", List.of(
+            var reserve = new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.PERCENT, 80);
+            var refill = new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.ABSOLUTE, 16);
+            var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Branched machine", List.of(
                     node(0, Blocks.BEACON, port(0, ITEM, NORTH), port(0, FLUID, WEST),
                             port(0, FLUID, UP), port(0, ENERGY, EAST)),
                     node(1, Blocks.BARREL, port(1, ITEM, SOUTH)),
                     node(2, Blocks.TRAPPED_CHEST, port(2, FLUID, WEST), port(2, FLUID, NORTH)),
                     node(3, Blocks.DISPENSER, port(3, ENERGY, NORTH)),
                     new NodeSpec(5, WorkflowBlueprint.RELAY_BLOCK, List.of())),
-                    List.of(new Edge(1, 0, 1, List.of("minecraft:iron_ore"), true, 5, ITEM, 2, 3),
-                            new Edge(3, 0, 2, List.of("minecraft:water"), true, DagGraph.NO_RELAY, FLUID, 4, 4),
-                            edge(4, 0, 2, FLUID, UP, NORTH), edge(5, 0, 3, ENERGY, EAST, NORTH)));
+                    List.of(new Edge(1, 0, 1, List.of("minecraft:iron_ore"), true, 5, ITEM, 2, 3, EdgeRole.NORMAL, 1, refill),
+                            new Edge(3, 0, 2, List.of("minecraft:water"), true, DagGraph.NO_RELAY, FLUID, 4, 4,
+                                    EdgeRole.OVERFLOW, 2, reserve),
+                            edge(4, 0, 2, FLUID, UP, NORTH), edge(5, 0, 3, ENERGY, EAST, NORTH),
+                            new Edge(6, 2, 0, List.of(), true, -1, FLUID, 4, 4, EdgeRole.FEEDBACK, 3, ThresholdRule.NONE)));
 
             var savedBeforePreview = fixture.data.save(new CompoundTag(), fixture.level.registryAccess());
             var preview = fixture.scan(blueprint);
@@ -514,7 +634,7 @@ public final class BlueprintScanGameTests {
             helper.assertValueEqual(preview.slots().getFirst().placement().pos(), machine,
                     "the nearer identical block cannot supply the second fluid face");
             helper.assertValueEqual(preview.slots().getFirst().placement().ports(), List.of(
-                    new Need(ITEM, NORTH, false, true), new Need(FLUID, WEST, false, true),
+                    new Need(ITEM, NORTH, false, true), new Need(FLUID, WEST, true, true, true),
                     new Need(FLUID, UP, false, true), new Need(ENERGY, EAST, false, true)), "all four faces are previewed");
             helper.assertTrue(fixture.line.running && fixture.line.desiredRunning && fixture.line.dag == old,
                     "read-only preview did not alter the active graph or its run intent");
@@ -524,11 +644,13 @@ public final class BlueprintScanGameTests {
             var graph = fixture.line.dag.graph;
             helper.assertValueEqual(graph.ports(), blueprint.graph().ports(), "all declared ports are installed");
             helper.assertValueEqual(graph.edges(), List.of(
-                    new Edge(1, 0, 1, List.of("minecraft:iron_ore"), false, 5, ITEM, 2, 3),
-                    new Edge(3, 0, 2, List.of("minecraft:water"), false, DagGraph.NO_RELAY, FLUID, 4, 4),
+                    new Edge(1, 0, 1, List.of("minecraft:iron_ore"), false, 5, ITEM, 2, 3, EdgeRole.NORMAL, 1, refill),
+                    new Edge(3, 0, 2, List.of("minecraft:water"), false, DagGraph.NO_RELAY, FLUID, 4, 4,
+                            EdgeRole.OVERFLOW, 2, reserve),
                     new Edge(4, 0, 2, List.of(), false, DagGraph.NO_RELAY, FLUID, 1, 2),
-                    new Edge(5, 0, 3, List.of(), false, DagGraph.NO_RELAY, ENERGY, 5, 2)),
-                    "stable IDs, media, faces, filters and relay survive, but every edge is disabled");
+                    new Edge(5, 0, 3, List.of(), false, DagGraph.NO_RELAY, ENERGY, 5, 2),
+                    new Edge(6, 2, 0, List.of(), false, -1, FLUID, 4, 4, EdgeRole.FEEDBACK, 3, ThresholdRule.NONE)),
+                    "feedback loop, reserve, refill, priorities and gate survive with every edge disabled");
             helper.assertValueEqual(fixture.line.dag.devices.get(0).pos(), machine, "all source ports share the new binding");
             helper.assertValueEqual(fixture.line.dag.devices.get(5).pos(), relay, "the relay is a regular distinct binding");
             helper.assertTrue(fixture.line.autoResume && !fixture.line.running && !fixture.line.desiredRunning,
@@ -538,7 +660,7 @@ public final class BlueprintScanGameTests {
             helper.assertFalse(json.contains(fixture.owner.getUUID().toString()) || json.contains("\"pos\""),
                     "export omits the owner and coordinates");
             var decoded = WorkflowBlueprint.decode(json);
-            helper.assertTrue(decoded.isSuccess(), "the actual line exports portable v3 JSON");
+            helper.assertTrue(decoded.isSuccess(), "the actual line exports portable v4 JSON");
             helper.assertValueEqual(decoded.blueprint().graph(), graph, "re-export keeps the paused routes and ports");
 
             var registries = fixture.level.registryAccess();
@@ -564,7 +686,7 @@ public final class BlueprintScanGameTests {
     }
 
     private static WorkflowBlueprint itemBlueprint(NodeSpec... nodes) {
-        return new WorkflowBlueprint(3, "Items", List.of(nodes), List.of());
+        return new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Items", List.of(nodes), List.of());
     }
 
     private static ResourceLocation id(Block block) { return BuiltInRegistries.BLOCK.getKey(block); }
@@ -586,6 +708,41 @@ public final class BlueprintScanGameTests {
     private static FluidTank fluid(BlockPos pos, Direction side, FluidTank tank) {
         FLUID_PORTS.computeIfAbsent(pos, ignored -> new HashMap<>()).put(side, tank);
         return tank;
+    }
+
+    private record FeedbackRoute(MediaType type, BlockPos source, BlockPos target, Block targetBlock,
+                                 AtomicBoolean receives, Runnable clearSource) {
+        List<DagGraph.Port> ports() { return List.of(port(0, type, NORTH), port(1, type, EAST)); }
+
+        WorkflowBlueprint blueprint(List<String> allow) {
+            return new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Feedback", List.of(
+                    node(0, Blocks.BEACON, ports().getFirst()), node(1, targetBlock, ports().getLast())),
+                    List.of(new Edge(1, 0, 1, allow, true, DagGraph.NO_RELAY, type, NORTH.ordinal(), EAST.ordinal(),
+                            EdgeRole.FEEDBACK, 0, ThresholdRule.NONE)));
+        }
+    }
+
+    private static FeedbackRoute feedbackRoute(Fixture fixture, MediaType type) {
+        var source = fixture.put(fixture.anchor.north(2), Blocks.BEACON);
+        var block = type == ITEM ? Blocks.ENCHANTING_TABLE : Blocks.TRAPPED_CHEST;
+        var target = fixture.put(fixture.anchor.east(2), block);
+        var receives = new AtomicBoolean(true);
+        if (type == ITEM) {
+            var output = new ItemStackHandler(1);
+            output.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 8));
+            var buffer = new ItemStackHandler(1) {
+                @Override public boolean isItemValid(int slot, ItemStack stack) { return receives.get(); }
+            };
+            buffer.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 64));
+            ITEMS.put(source, new ItemPort(NORTH, output));
+            ITEMS.put(target, new ItemPort(EAST, buffer));
+            return new FeedbackRoute(type, source, target, block, receives, () -> output.setStackInSlot(0, ItemStack.EMPTY));
+        }
+        var output = fluid(source, NORTH, new FluidTank(1000));
+        output.setFluid(new FluidStack(WATER, 250));
+        var buffer = fluid(target, EAST, new FluidTank(1000, stack -> receives.get()));
+        buffer.setFluid(new FluidStack(WATER, 1000));
+        return new FeedbackRoute(type, source, target, block, receives, () -> output.setFluid(FluidStack.EMPTY));
     }
 
     private static final class Owner extends ServerPlayer {

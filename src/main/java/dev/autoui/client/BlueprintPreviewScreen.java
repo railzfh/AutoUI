@@ -11,10 +11,14 @@ import dev.autoui.logistics.BlueprintScanNetwork.ScanRequest;
 import dev.autoui.logistics.BlueprintScanNetwork.Status;
 import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection;
+import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.EdgeRole;
+import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
@@ -30,20 +34,21 @@ import static dev.autoui.client.UiTheme.Color.*;
 /** Live canvas review screen. The scan and the binding are always separate actions. */
 final class BlueprintPreviewScreen extends Screen {
     private static final int TOP = 8, FIRST_ROW = TOP + 68, ROW_HEIGHT = 28, BUTTON_HEIGHT = 20;
+    private static final int POLICY_WIDTH = 100;
     private final FactoryScreen parent;
     private final UiTheme theme;
     private final LineSelection line;
     private Layout layout;
     private static WorkflowBlueprint lastExport;
-    private Button scan, confirm, previous, next, useExport;
+    private Button scan, confirm, previous, next, useExport, policies;
     private boolean clipboardInvalid;
-    private boolean opened, confirming;
+    private boolean opened, confirming, showPolicies;
     private int ticks, requestedAt, page;
     private UUID requestId;
     private Reply preview;
     private Component feedback;
     private boolean warning;
-    private String blueprintName;
+    private WorkflowBlueprint blueprint;
 
     private BlueprintPreviewScreen(FactoryScreen parent, UiTheme theme, LineSelection line) {
         super(t("title"));
@@ -79,6 +84,11 @@ final class BlueprintPreviewScreen extends Screen {
         int right = layout.left() + layout.panelWidth();
         previous = button(Component.literal("<"), b -> turnPage(-1), right - 91, TOP + 6, 20);
         next = button(Component.literal(">"), b -> turnPage(1), right - 28, TOP + 6, 20);
+        policies = button(t("show_edges"), b -> {
+            showPolicies = !showPolicies;
+            page = 0;
+            updateActions();
+        }, layout.policyX(), TOP + 26, POLICY_WIDTH, 16);
         scan = button(t("rescan"), b -> scanClipboard(), layout.left() + 8, layout.footerY(), 80);
         useExport = button(t("use_export"), b -> {
             if (clipboardInvalid && lastExport != null && currentLine() && requestId == null) {
@@ -134,7 +144,8 @@ final class BlueprintPreviewScreen extends Screen {
         preview = null;
         confirming = warning = false;
         page = 0;
-        blueprintName = null;
+        blueprint = null;
+        showPolicies = false;
         var decoded = WorkflowBlueprint.decode(minecraft.keyboardHandler.getClipboard());
         if (!decoded.isSuccess()) {
             feedback = clipboardError(decoded);
@@ -154,7 +165,7 @@ final class BlueprintPreviewScreen extends Screen {
             warning = true;
             return;
         }
-        blueprintName = blueprint.name();
+        this.blueprint = blueprint;
         begin(request.requestId(), "scanning");
         PacketDistributor.sendToServer(request);
     }
@@ -178,7 +189,11 @@ final class BlueprintPreviewScreen extends Screen {
 
     private List<Slot> slots() { return preview == null ? List.of() : preview.slots(); }
 
-    private int pageCount() { return Math.max(1, (slots().size() + layout.rows() - 1) / layout.rows()); }
+    private List<DagGraph.Edge> edges() { return blueprint == null ? List.of() : blueprint.edges(); }
+
+    private int rowCount() { return showPolicies ? edges().size() : slots().size(); }
+
+    private int pageCount() { return Math.max(1, (rowCount() + layout.rows() - 1) / layout.rows()); }
 
     private void turnPage(int by) {
         page = Math.clamp(page + by, 0, pageCount() - 1);
@@ -190,6 +205,8 @@ final class BlueprintPreviewScreen extends Screen {
         scan.active = requestId == null && currentLine();
         useExport.visible = useExport.active = clipboardInvalid && lastExport != null && scan.active;
         confirm.active = scan.active && !confirming && preview != null && preview.token() != null;
+        policies.visible = policies.active = !edges().isEmpty();
+        policies.setMessage(t(showPolicies ? "show_devices" : "show_edges"));
         previous.active = page > 0;
         next.active = page + 1 < pageCount();
     }
@@ -203,9 +220,9 @@ final class BlueprintPreviewScreen extends Screen {
         p.textLine(getTitle(), x, TOP + 10, body - 90, theme.get(TEXT), true);
         var counter = Component.literal((page + 1) + " / " + pageCount());
         p.text(counter, left + panelWidth - 49 - p.width(counter, false) / 2, TOP + 12, theme.get(MUTED), false);
-        var subtitle = blueprintName == null ? Component.translatable("autoui.live.line.current", line.name())
-                : t("subtitle", line.name(), blueprintName);
-        p.textLine(subtitle, x, TOP + 29, body, theme.get(TEXT), false);
+        var subtitle = blueprint == null ? Component.translatable("autoui.live.line.current", line.name())
+                : t("subtitle", line.name(), blueprint.name());
+        p.textLine(subtitle, x, TOP + 29, layout.subtitleWidth(policies.visible), theme.get(TEXT), false);
         var message = currentLine() ? feedback : status(Status.STALE_LINE);
         if (message != null) p.textLine(message, x, TOP + 44, body, theme.get(warning || !currentLine() ? ALERT : ACCENT), true);
         if (preview != null && preview.truncated()) p.textLine(t("truncated"), x, TOP + 56, body, theme.get(MUTED), false);
@@ -213,14 +230,41 @@ final class BlueprintPreviewScreen extends Screen {
         List<Component> tooltip = List.of();
         for (int i = 0; i < layout.rows(); i++) {
             int index = page * layout.rows() + i;
-            if (index >= slots().size()) break;
-            var slot = slots().get(index);
+            if (index >= rowCount()) break;
             int y = layout.rowY(i);
-            List<Component> details = drawSlot(p, slot, x, y, body);
+            var details = showPolicies ? drawPolicy(p, edges().get(index), x, y, body)
+                    : drawSlot(p, slots().get(index), x, y, body);
             if (mouseX >= x && mouseX < x + body && mouseY >= y && mouseY < y + 25) tooltip = details;
         }
         super.render(graphics, mouseX, mouseY, delta);
         if (!tooltip.isEmpty()) graphics.renderComponentTooltip(font, tooltip, mouseX, mouseY);
+    }
+
+    private List<Component> drawPolicy(UiPainter p, DagGraph.Edge edge, int x, int y, int width) {
+        var labels = policyLabels(edge);
+        int split = width / 3;
+        p.frame(x, y, width, 25, 4, theme.get(LINE), theme.get(SURFACE));
+        p.textLine(labels.get(0), x + 6, y + 3, split - 12, theme.get(TEXT), true);
+        p.textLine(labels.get(1), x + 6, y + 14, split - 12, theme.get(MUTED), false);
+        p.textLine(labels.get(2), x + split, y + 3, width - split - 6, theme.get(TEXT), true);
+        p.textLine(labels.get(3), x + split, y + 14, width - split - 6, theme.get(MUTED), false);
+        return labels;
+    }
+
+    static List<Component> policyLabels(DagGraph.Edge edge) {
+        var endpoint = Component.literal("#" + edge.id() + ": #" + edge.from() + " > #" + edge.to());
+        var role = Component.translatable("autoui.dag.policy.role." + edge.role().name().toLowerCase(Locale.ROOT));
+        var policy = Component.translatable("autoui.dag.policy.summary", role, edge.priority());
+        var rule = edge.threshold();
+        var mode = Component.translatable("autoui.dag.policy.mode." + rule.mode().name().toLowerCase(Locale.ROOT));
+        var unit = Component.translatable(rule.unit() == ThresholdRule.Unit.PERCENT ? "autoui.dag.policy.percent"
+                : "autoui.dag.unit." + edge.type().name().toLowerCase(Locale.ROOT));
+        var threshold = rule.mode() == ThresholdRule.Mode.NONE ? Component.translatable("autoui.dag.policy.mode_tip.none")
+                : Component.translatable("autoui.dag.policy.threshold_summary", mode, rule.value(), unit);
+        return List.of(endpoint, DagText.media(edge.type()), policy, threshold,
+                portLabel(new Need(edge.type(), Direction.from3DDataValue(edge.fromFace()), false, true)),
+                portLabel(new Need(edge.type(), Direction.from3DDataValue(edge.toFace()), true, false,
+                        edge.role() == EdgeRole.FEEDBACK)));
     }
 
     private List<Component> drawSlot(UiPainter p, Slot slot, int x, int y, int width) {
@@ -248,11 +292,18 @@ final class BlueprintPreviewScreen extends Screen {
 
     static Component portLabel(Need port) {
         var role = port.input() ? port.output() ? "port_both" : "port_input" : port.output() ? "port_output" : "port_unused";
-        return t(role, DagText.media(port.type()), Component.translatable("autoui.live.side." + port.side().getName()));
+        var label = Component.translatable("autoui.blueprint.scan." + role, DagText.media(port.type()),
+                Component.translatable("autoui.live.side." + port.side().getName()));
+        if (port.buffer()) label.append(" · ").append(Component.translatable("autoui.dag.policy.role.feedback"));
+        return label;
     }
 
     private Button button(Component label, Button.OnPress action, int x, int y, int width) {
-        return addRenderableWidget(new Button(x, y, width, BUTTON_HEIGHT, label, action, Supplier::get) {
+        return button(label, action, x, y, width, BUTTON_HEIGHT);
+    }
+
+    private Button button(Component label, Button.OnPress action, int x, int y, int width, int height) {
+        return addRenderableWidget(new Button(x, y, width, height, label, action, Supplier::get) {
             @Override
             protected void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
                 var p = new UiPainter(graphics, font);
@@ -261,7 +312,8 @@ final class BlueprintPreviewScreen extends Screen {
                 int leading = Math.max(4, (getWidth() - p.width(getMessage(), true)) / 2);
                 p.frame(getX(), getY(), getWidth(), getHeight(), 4, theme.get(highlighted ? ACCENT : LINE),
                         theme.get(highlighted ? HOVER : SURFACE));
-                p.textLine(getMessage(), getX() + leading, getY() + 5, getWidth() - leading - 4, theme.get(color), true);
+                p.textLine(getMessage(), getX() + leading, getY() + (getHeight() - 10) / 2,
+                        getWidth() - leading - 4, theme.get(color), true);
             }
         });
     }
@@ -275,6 +327,8 @@ final class BlueprintPreviewScreen extends Screen {
 
     record Layout(int left, int panelWidth, int rows, int footerY) {
         int bodyWidth() { return panelWidth - 16; }
+        int subtitleWidth(boolean hasPolicies) { return hasPolicies ? bodyWidth() - POLICY_WIDTH - 6 : bodyWidth(); }
+        int policyX() { return left + panelWidth - 8 - POLICY_WIDTH; }
         int rowY(int index) { return FIRST_ROW + index * ROW_HEIGHT; }
         int confirmX() { return left + 94; }
         int confirmWidth() { return 104; }

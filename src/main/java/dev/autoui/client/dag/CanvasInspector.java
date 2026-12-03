@@ -17,8 +17,12 @@ import static dev.autoui.client.dag.DagText.*;
 record CanvasInspector(UiPainter p, Font font, UiTheme theme, Rect box, DagEditor editor) {
     Component draw(int mouseX, int mouseY, ClientLevel level, BlockHitResult aim, int blockedNode, int blockedEdge) {
         p.frame(box.x(), box.y(), box.width(), box.height(), 4, theme.get(LINE), theme.get(PANEL));
-        p.textLine(t("inspector"), box.x() + 8, box.y() + 7, box.width() - 58, theme.get(ACCENT), true);
         var edge = editor.edge();
+        if (edge == null) {
+            var title = t(editor.mode() == DagEditor.Mode.EDGE_CONFIRM ? "policy.new_link" : "inspector");
+            p.textLine(title, box.x() + 8, box.y() + 7, box.width() - 58, theme.get(ACCENT), true);
+        }
+        if (editor.policy() != null) return drawPolicy(edge, mouseX, mouseY);
         if (edge != null) return drawEdge(edge, mouseX, mouseY, edge.id() == blockedEdge);
         var node = editor.node();
         if (node != null) return drawNode(node, mouseX, mouseY, node.id() == blockedNode);
@@ -29,6 +33,20 @@ record CanvasInspector(UiPainter p, Font font, UiTheme theme, Rect box, DagEdito
             line(side(aim.getDirection()), 71, MUTED, false);
         }
         return null;
+    }
+
+    private Component drawPolicy(EdgeView edge, int x, int y) {
+        if (edge != null) {
+            line(edgeTitle(edge), 23, mediaColor(edge.type()), true);
+            line(edgeFaces(edge), 38, TEXT, false);
+            return over(x, y, 35, 16) ? edgeFaces(edge) : null;
+        }
+        var source = editor.node();
+        var target = editor.target();
+        line(t("policy.endpoints", source.id(), target.id(), media(editor.activeMedia())), 23,
+                mediaColor(editor.activeMedia()), true);
+        return over(x, y, 21, 12) ? t("node_tooltip", source.id(), nodeName(source))
+                .append("\n").append(t("target_device", target.id(), nodeName(target))) : null;
     }
 
     private Component drawEdge(EdgeView edge, int x, int y, boolean blocked) {
@@ -65,12 +83,6 @@ record CanvasInspector(UiPainter p, Font font, UiTheme theme, Rect box, DagEdito
         var edges = editor.snapshot().edges().stream().filter(edge -> editor.layer().includes(edge.type())).toList();
         line(t("node_links", edges.stream().filter(e -> e.to() == node.id()).count(),
                 edges.stream().filter(e -> e.from() == node.id()).count()), 47, MUTED, false);
-        if (editor.target() != null) {
-            var target = editor.target();
-            line(t("target_device", target.id(), nodeName(target)), 59, NUMBER, true);
-            line(media(editor.activeMedia()), 71, mediaColor(editor.activeMedia()), false);
-            return null;
-        }
         var pos = node.pos();
         if (pos != null) {
             line(Component.translatable("autoui.live.machine_position", pos.getX(), pos.getY(), pos.getZ()), 59, MUTED, false);
