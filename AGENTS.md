@@ -19,6 +19,7 @@
   - 仅向上级提交变更成果、可核验证据与未解决问题，**严禁再向下创建第四层子代理**。
 - **模型约束：**
   - **Codex 优先：** 每轮开发或实机测试前先核验 Codex 配额；未达上限时第二层固定用 Codex `gpt-6.2-astra`（`reasoningEffort: high`），第三层核心开发用 `chatgpt/gpt-6.2-sol`（`reasoningEffort: max`），**禁止使用 DeepSeek**。
+  - **Fast 模式：** 第三层凡使用 `sol` 系列模型，均须在 `delegate_task` 的 `target.options` 中显式设置 `serviceTier: "priority"`；编码、实机、复核和返修均适用。
   - **GPT 限额定时等待与兜底：** 当 Codex/GPT 触发用量上限、余额不足或 `429` 限流时，默认先安全收尾当前进行中的任务与实机进程，再拉起轻量 **Antigravity `gemini-4-hydrogen` (`low`)** 线程创建一次性 T3 `schedule_task`，定时到 5 小时限额窗口结束后自动唤醒主统筹线程续跑 Codex（等待期间零消耗）。仅在需要立即收尾残余任务或用户明确要求不等时，才短期动用 Antigravity 兜底：**所有代码相关任务统一使用 `gemini-4-neon`（`xhigh`）**，仅非代码类实机交互测试/看图清理可使用 `gemini-4-carbon`。
   - 受委派会话按简报指定的模型、推理强度与层级边界直接执行，不得自行更换模型或越层委派。
 
