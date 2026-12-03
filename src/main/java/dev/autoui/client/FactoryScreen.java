@@ -9,7 +9,6 @@ import dev.autoui.canvas.CanvasModel.Kind;
 import dev.autoui.canvas.CanvasModel.Node;
 import dev.autoui.canvas.CanvasModel.Port;
 import dev.autoui.canvas.CanvasModel.PortRef;
-import dev.autoui.canvas.CanvasModel.Status;
 import dev.autoui.canvas.CanvasModel.Type;
 import dev.autoui.canvas.Viewport;
 import dev.autoui.canvas.CanvasLayout;
@@ -29,6 +28,8 @@ import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.canvas.Viewport.Point;
 import dev.autoui.logistics.adapter.DeviceTelemetry;
 import dev.autoui.logistics.media.MediaSnapshot;
+import dev.autoui.logistics.model.Availability;
+import dev.autoui.logistics.model.Status;
 import net.minecraft.Util;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
@@ -392,7 +393,7 @@ final class FactoryScreen extends Screen {
     }
 
     private boolean liveTransferActive() {
-        if (live == null || snapshot == null || snapshot.status() == LiveLineNetwork.Status.UNAUTHORIZED) return false;
+        if (live == null || snapshot == null || snapshot.status() == Status.UNAUTHORIZED) return false;
         if (snapshot.running()) return true;
         return snapshot.source() != null && snapshot.target() != null && snapshot.route() != Route.DISCONNECTED;
     }
@@ -1230,11 +1231,11 @@ final class FactoryScreen extends Screen {
     }
 
     LiveLineNetwork.Result liveResult(Node node) {
-        if (snapshot == null) return new LiveLineNetwork.Result(LiveLineNetwork.Status.WAITING, 0);
+        if (snapshot == null) return new LiveLineNetwork.Result(Status.WAITING, 0);
         return switch (node.kind()) {
             case SOURCE -> snapshot.route() == Route.FURNACE ? snapshot.feed() : snapshot.output();
             case FOUNDRY -> snapshot.route() == Route.FURNACE ? snapshot.feed()
-                    : new LiveLineNetwork.Result(LiveLineNetwork.Status.PAUSED, 0);
+                    : new LiveLineNetwork.Result(Status.PAUSED, 0);
             default -> snapshot.output();
         };
     }
@@ -1245,7 +1246,7 @@ final class FactoryScreen extends Screen {
     }
 
     private boolean faultOnNode(Node node) {
-        if (live == null) return node.status() == Status.BLOCKED;
+        if (live == null) return node.status() == CanvasModel.Status.BLOCKED;
         var link = MediaUi.link(snapshot, node.kind());
         if (link != null) return MediaUi.faultOnNode(link, node.kind());
         if (availability(node).fault()) return true;
@@ -1256,19 +1257,19 @@ final class FactoryScreen extends Screen {
         if (node.kind() == Kind.FOUNDRY && snapshot != null && snapshot.route() != Route.FURNACE) return false;
         var reason = liveResult(node).status();
         if (node.kind() == Kind.SOURCE) {
-            return reason == LiveLineNetwork.Status.REJECTED || reason == LiveLineNetwork.Status.EMPTY
+            return reason == Status.REJECTED || reason == Status.EMPTY
                     && snapshot != null && (snapshot.route() != Route.FURNACE || !snapshot.lit());
         }
-        return reason == LiveLineNetwork.Status.BLOCKED || reason == LiveLineNetwork.Status.REJECTED;
+        return reason == Status.BLOCKED || reason == Status.REJECTED;
     }
 
-    LiveLineNetwork.Availability availability(Node node) {
-        if (snapshot == null) return LiveLineNetwork.Availability.UNKNOWN;
+    Availability availability(Node node) {
+        if (snapshot == null) return Availability.UNKNOWN;
         return switch (node.kind()) {
             case SOURCE -> snapshot.devices().source();
             case FOUNDRY -> snapshot.devices().machine();
             case STORAGE -> snapshot.devices().target();
-            default -> LiveLineNetwork.Availability.UNKNOWN;
+            default -> Availability.UNKNOWN;
         };
     }
 
@@ -1280,7 +1281,7 @@ final class FactoryScreen extends Screen {
         if (snapshot != null && node.kind() == Kind.RULE && snapshot.relay() != null && snapshot.relay().powered()) {
             return c(SIGNAL);
         }
-        return liveResult(node).status() == LiveLineNetwork.Status.MOVED ? c(ACCENT) : c(MUTED);
+        return liveResult(node).status() == Status.MOVED ? c(ACCENT) : c(MUTED);
     }
 
     private Component nodeShortStatus(Node node) {
@@ -1339,7 +1340,7 @@ final class FactoryScreen extends Screen {
             case FLUID -> c(FLUID);
         };
     }
-    private int stateColor(Status status) {
+    private int stateColor(CanvasModel.Status status) {
         return switch (status) {
             case BLOCKED -> c(ALERT);
             case WORKING, READY -> c(ACCENT);

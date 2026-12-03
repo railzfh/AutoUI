@@ -1,11 +1,11 @@
 package dev.autoui.canvas;
 
 import dev.autoui.logistics.LiveLineNetwork.ControlSource;
-import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.Route;
 import dev.autoui.logistics.media.MediaKind;
 import dev.autoui.logistics.media.MediaLinkSpec;
 import dev.autoui.logistics.media.MediaSnapshot;
+import dev.autoui.logistics.model.Availability;
 import org.junit.jupiter.api.Test;
 import java.util.List;
 import static dev.autoui.canvas.CanvasModel.Type.ENERGY;
@@ -13,7 +13,7 @@ import static dev.autoui.canvas.CanvasModel.Type.FLUID;
 import static dev.autoui.canvas.CanvasModel.Type.ITEM;
 import static dev.autoui.canvas.CanvasModel.Type.NUMBER;
 import static dev.autoui.canvas.CanvasModel.Kind.*;
-import static dev.autoui.logistics.LiveLineNetwork.Status.*;
+import static dev.autoui.logistics.model.Status.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LiveCanvasTest {

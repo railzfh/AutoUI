@@ -328,7 +328,7 @@ final class CanvasInspector {
         var result = screen.liveResult(node);
         if (node.kind() == Kind.FOUNDRY && snapshot.route() != Route.FURNACE) return tr("live.furnace_bypassed");
         if (node.kind() == Kind.STORAGE && snapshot.route() == Route.FURNACE
-                && result.status() == dev.autoui.logistics.LiveLineNetwork.Status.EMPTY) return tr("live.no_product");
+                && result.status() == dev.autoui.logistics.model.Status.EMPTY) return tr("live.no_product");
         return tr("live.status." + id(result.status()), result.moved());
     }
 

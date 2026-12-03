@@ -1,6 +1,6 @@
 package dev.autoui.logistics;
 
-import dev.autoui.logistics.LiveLineNetwork.Status;
+import dev.autoui.logistics.model.Status;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.items.IItemHandler;
 

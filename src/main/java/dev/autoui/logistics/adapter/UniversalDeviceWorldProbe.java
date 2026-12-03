@@ -1,7 +1,6 @@
 package dev.autoui.logistics.adapter;
 
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
-import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.MachineState;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.AmountPair;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.CookingRecipeKind;
@@ -9,6 +8,7 @@ import dev.autoui.logistics.adapter.UniversalDeviceAdapter.MachineHandle;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.ProbeResult;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.SingleSlotItemHandler;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.SlotCounts;
+import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;

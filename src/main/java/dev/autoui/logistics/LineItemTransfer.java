@@ -3,7 +3,7 @@ package dev.autoui.logistics;
 import dev.autoui.logistics.LiveLineData.Leg;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineNetwork.Result;
-import dev.autoui.logistics.LiveLineNetwork.Status;
+import dev.autoui.logistics.model.Status;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.items.IItemHandler;

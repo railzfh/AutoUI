@@ -1,8 +1,8 @@
 package dev.autoui.logistics;
 
 import com.mojang.authlib.GameProfile;
-import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
+import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ServerLevel;

@@ -13,6 +13,8 @@ import dev.autoui.logistics.LiveLineNetwork.MediaAction;
 import dev.autoui.logistics.LiveLineNetwork.MediaRequest;
 import dev.autoui.logistics.LiveLineNetwork.Request;
 import dev.autoui.logistics.media.MediaKind;
+import dev.autoui.logistics.model.Endpoint;
+import dev.autoui.logistics.model.Status;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -108,7 +110,7 @@ public final class AutoUiClient {
             send(Action.SYNC);
             Minecraft.getInstance().player.displayClientMessage(MediaUi.text("waiting_for_line"), true);
         } else if (snapshot.lineId() == null) {
-            var message = snapshot.status() == LiveLineNetwork.Status.CONTROLLER_REQUIRED
+            var message = snapshot.status() == Status.CONTROLLER_REQUIRED
                     ? ControllerUi.required() : Component.translatable("autoui.live.status.unauthorized");
             Minecraft.getInstance().player.displayClientMessage(message, true);
         } else {
@@ -137,7 +139,7 @@ public final class AutoUiClient {
 
     static boolean hasMemberInspector() { return hasChannel(LiveLineNetwork.MemberRequest.ID); }
 
-    static void requestMembers(LiveLineNetwork.Endpoint removal, String expectedLine, GroupKind kind) {
+    static void requestMembers(Endpoint removal, String expectedLine, GroupKind kind) {
         if (hasMemberInspector()) PacketDistributor.sendToServer(new LiveLineNetwork.MemberRequest(removal, expectedLine, kind));
     }
 

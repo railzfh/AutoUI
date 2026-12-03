@@ -3,6 +3,7 @@ package dev.autoui.logistics;
 import com.mojang.serialization.MapCodec;
 import dev.autoui.AutoUi;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
+import dev.autoui.logistics.model.Endpoint;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.Registries;
@@ -163,7 +164,7 @@ public final class StockRelay extends BaseEntityBlock {
         private UUID owner;
         private String lineId;
         private LiveLineNetwork.ControlSource monitoredSource;
-        private LiveLineNetwork.Endpoint monitored;
+        private Endpoint monitored;
         private boolean powered;
         private boolean initialized;
         private int occupied = -1;
@@ -189,18 +190,18 @@ public final class StockRelay extends BaseEntityBlock {
             LiveLineService.refreshRelay(serverLevel, owner, line);
         }
 
-        void arm(UUID player, String lineId, LiveLineNetwork.ControlSource source, LiveLineNetwork.Endpoint endpoint) {
+        void arm(UUID player, String lineId, LiveLineNetwork.ControlSource source, Endpoint endpoint) {
             owner = player;
             this.lineId = lineId;
             bind(source, endpoint);
         }
 
-        void bind(LiveLineNetwork.ControlSource source, LiveLineNetwork.Endpoint endpoint) {
+        void bind(LiveLineNetwork.ControlSource source, Endpoint endpoint) {
             monitoredSource = source;
             monitored = endpoint;
         }
 
-        boolean matches(LiveLineNetwork.ControlSource source, LiveLineNetwork.Endpoint endpoint) {
+        boolean matches(LiveLineNetwork.ControlSource source, Endpoint endpoint) {
             return monitoredSource == source && Objects.equals(monitored, endpoint);
         }
 

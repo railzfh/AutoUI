@@ -1,9 +1,9 @@
 package dev.autoui.logistics.media;
 
-import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.media.MediaLinkSpec.Endpoint;
 import dev.autoui.logistics.media.MediaLinkSpec.FluidFilter;
 import dev.autoui.logistics.media.MediaLinkSpec.Side;
+import dev.autoui.logistics.model.Availability;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;

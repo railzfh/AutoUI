@@ -2,8 +2,8 @@ package dev.autoui.canvas;
 
 import dev.autoui.logistics.LiveLineNetwork.ControlSource;
 import dev.autoui.logistics.LiveLineNetwork.Route;
-import dev.autoui.logistics.LiveLineNetwork.Status;
 import dev.autoui.logistics.media.MediaSnapshot;
+import dev.autoui.logistics.model.Status;
 import java.util.EnumMap;
 import java.util.List;
 import dev.autoui.canvas.CanvasModel.Kind;

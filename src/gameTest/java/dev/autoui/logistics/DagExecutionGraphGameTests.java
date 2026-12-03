@@ -8,11 +8,12 @@ import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.DagNetwork.Request;
 import dev.autoui.logistics.LiveLineNetwork.Action;
-import dev.autoui.logistics.LiveLineNetwork.Endpoint;
 import dev.autoui.logistics.LiveLineNetwork.MediaAction;
 import dev.autoui.logistics.LiveLineNetwork.TargetDistribution;
 import dev.autoui.logistics.filter.FilterRule;
 import dev.autoui.logistics.filter.ItemFilter;
+import dev.autoui.logistics.model.Endpoint;
+import dev.autoui.logistics.model.Status;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
@@ -403,10 +404,10 @@ public final class DagExecutionGraphGameTests {
     public static void legacyBindingsRejectExplicitGraphButConfirmedBlueprintReplacesItPaused(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             fixture.add(fixture.base.source, Direction.NORTH);
-            helper.assertValueEqual(fixture.line.snapshot(0).status(), LiveLineNetwork.Status.UNAVAILABLE, "isolated node is not runnable");
+            helper.assertValueEqual(fixture.line.snapshot(0).status(), Status.UNAVAILABLE, "isolated node is not runnable");
             fixture.add(fixture.base.target, Direction.NORTH);
             fixture.edit(ADD_EDGE, 0, 1);
-            helper.assertValueEqual(fixture.line.snapshot(0).status(), LiveLineNetwork.Status.PAUSED, "connected DAG is paused, not disconnected");
+            helper.assertValueEqual(fixture.line.snapshot(0).status(), Status.PAUSED, "connected DAG is paused, not disconnected");
             fixture.base.enableResume(fixture.line);
             fixture.edit(TOGGLE_LINE, 0, 0);
             LiveLineService.bindEndpoint(fixture.base.owner, fixture.base.data, fixture.line, Action.BIND_SOURCE,

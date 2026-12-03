@@ -6,6 +6,9 @@ import dev.autoui.logistics.filter.ItemFilter;
 import dev.autoui.logistics.media.MediaKind;
 import dev.autoui.logistics.media.MediaLinkService;
 import dev.autoui.logistics.media.MediaSnapshot;
+import dev.autoui.logistics.model.Availability;
+import dev.autoui.logistics.model.Endpoint;
+import dev.autoui.logistics.model.Status;
 import dev.autoui.logistics.profiling.LineTimingSnapshot;
 import dev.autoui.logistics.telemetry.LineTelemetry.RateSnapshot;
 import io.netty.handler.codec.DecoderException;
@@ -54,10 +57,6 @@ public final class LiveLineNetwork {
         FILTER_TOGGLE_MODE, FILTER_ADD_HELD_ITEM, FILTER_ADD_HELD_MOD, FILTER_CLEAR,
         TOGGLE_TARGET_MEMBER, CYCLE_TARGET_DISTRIBUTION, TOGGLE_MACHINE_MEMBER, TOGGLE_AUTO_RESUME
     }
-    public enum Status {
-        UNAUTHORIZED, UNBOUND, PAUSED, WAITING, MOVED, EMPTY, BLOCKED, UNAVAILABLE, HELD, REJECTED, DISCONNECTED, SEARCHING,
-        CONTROLLER_REQUIRED
-    }
     public enum MediaAction { BIND_SOURCE, BIND_TARGET, CLEAR, START, STOP, SET_HELD_FILTER, CLEAR_FILTER }
 
     public record MediaRequest(MediaKind kind, MediaAction action, String expectedLine) implements CustomPacketPayload {
@@ -105,12 +104,6 @@ public final class LiveLineNetwork {
     public enum ControlEdit { NONE, APPLIED, DISCONNECTED, UNCHANGED, NOT_READY }
     public enum MachineState { UNKNOWN, IDLE, LIT }
     public enum MachineKind { FURNACE, ENRICHMENT_CHAMBER, UNKNOWN, GENERIC }
-    public enum Availability {
-        UNKNOWN, UNBOUND, AVAILABLE, UNLOADED, MISSING, INACCESSIBLE;
-
-        public boolean fault() { return this == UNLOADED || this == MISSING || this == INACCESSIBLE; }
-    }
-    public record Endpoint(BlockPos pos, Direction side) {}
     public record Devices(Availability source, Availability machine, Availability target) {
         static final Devices UNKNOWN = new Devices(Availability.UNKNOWN, Availability.UNKNOWN, Availability.UNKNOWN);
     }

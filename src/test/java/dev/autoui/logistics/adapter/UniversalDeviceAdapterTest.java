@@ -1,10 +1,10 @@
 package dev.autoui.logistics.adapter;
 
-import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.MachineState;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.CookingRecipeKind;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.ProbeResult;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.SlotIsolation;
+import dev.autoui.logistics.model.Availability;
 import org.junit.jupiter.api.Test;
 
 import java.util.LinkedHashMap;
