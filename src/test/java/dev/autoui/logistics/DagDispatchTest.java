@@ -6,9 +6,13 @@ import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ThresholdRule;
+import dev.autoui.logistics.media.MediaCapabilityAdapter;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.material.Fluids;
+import net.neoforged.neoforge.fluids.FluidStack;
+import net.neoforged.neoforge.fluids.capability.templates.FluidTank;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -37,15 +41,46 @@ class DagDispatchTest {
     }
 
     @Test
-    void lowerPriorityGetsAttemptsWhenEmptyHigherEdgesExceedTheWindow() {
-        var line = line(2, 0, 0, 1, List.of(
+    void lastRestockedFeedbackClaimsTheSharedTankBeforeFreshStockAtDefaultLimits() {
+        var edges = new ArrayList<Edge>();
+        var tanks = new FluidTank[10];
+        for (int node = 0; node < tanks.length; node++) tanks[node] = new FluidTank(1000);
+        for (int id = 0; id < 8; id++) edges.add(edge(id, id, 9, FLUID, 0, 1, FEEDBACK, 0));
+        edges.add(edge(8, 8, 9, FLUID, 0, 2, NORMAL, 3));
+        tanks[8].setFluid(new FluidStack(Fluids.WATER, 1000));
+        var line = line(ExecutionProfile.DEFAULT, edges);
+        var visited = new ArrayList<Integer>();
+        DagDispatch.EdgeStep step = (scope, data, current, edge, observation, budget) -> {
+            visited.add(edge.id());
+            var result = MediaCapabilityAdapter.transferFluid(tanks[edge.from()], budget,
+                    sample -> true, 0, () -> tanks[edge.to()]);
+            observation.moved = result.moved();
+            return result.moved();
+        };
+        DagDispatch.run(null, null, line, step);
+        assertEquals(List.of(0, 1, 2, 3, 4, 5, 6, 7), visited);
+        assertEquals(0, tanks[9].getFluidAmount());
+        visited.clear();
+        tanks[7].setFluid(new FluidStack(Fluids.WATER, 1000));
+
+        DagDispatch.run(null, null, line, step);
+
+        assertEquals(1000, tanks[8].getFluidAmount(), "fresh stock must not fill the shared tank first");
+        assertEquals(0, tanks[7].getFluidAmount());
+        assertEquals(1000, tanks[9].getFluidAmount());
+        assertEquals(List.of(0, 1, 2, 3, 4, 5, 6, 7), visited);
+    }
+
+    @Test
+    void quietHigherPeersAndAnotherMediumAtTheSameTankAllGetTurns() {
+        var line = line(2, 0, 1, 1, List.of(
                 edge(9, 0, 5, ENERGY, 0, 0, FEEDBACK, 3),
                 edge(8, 1, 5, ENERGY, 0, 0, FEEDBACK, 3),
                 edge(7, 2, 5, ENERGY, 0, 0, FEEDBACK, 3),
                 edge(6, 3, 5, ENERGY, 0, 0, FEEDBACK, 3),
-                edge(0, 4, 5, ENERGY, 0, 0, NORMAL, 0)));
+                edge(0, 4, 5, FLUID, 0, 0, NORMAL, 0)));
         var visited = new ArrayList<Integer>();
-        for (int turn = 0; turn < 7 && !visited.contains(0); turn++) {
+        for (int turn = 0; turn < 7; turn++) {
             var thisTurn = new ArrayList<Integer>();
             DagDispatch.run(null, null, line, (scope, data, current, edge, observation, budget) -> {
                 thisTurn.add(edge.id());
@@ -56,7 +91,73 @@ class DagDispatchTest {
             visited.addAll(thisTurn);
         }
         assertTrue(visited.containsAll(List.of(6, 7, 8, 9, 0)));
-        assertEquals(1, line.dag.edge(0).moved);
+    }
+
+    @Test
+    void oneAttemptCanReachAnUnrelatedEdgeButNotFreshStockCompetingWithQuietFeedback() {
+        var line = line(1, 0, 1, 0, List.of(
+                edge(2, 0, 2, FLUID, 0, 1, FEEDBACK, 0),
+                edge(0, 1, 2, FLUID, 0, 2, NORMAL, 0),
+                edge(1, 3, 4, FLUID, 0, 0, NORMAL, 0)));
+        var tried = new ArrayList<Integer>();
+        boolean[] restocked = {false};
+        DagDispatch.EdgeStep step = (scope, data, current, edge, observation, budget) -> {
+            tried.add(edge.id());
+            observation.moved = edge.id() != 2 || restocked[0] ? budget : 0;
+            return observation.moved;
+        };
+
+        DagDispatch.run(null, null, line, step);
+        DagDispatch.run(null, null, line, step);
+        assertEquals(List.of(2, 1), tried);
+        restocked[0] = true;
+        DagDispatch.run(null, null, line, step);
+        assertEquals(List.of(2, 1, 2), tried);
+        assertEquals(1, line.dag.edge(2).moved);
+    }
+
+    @Test
+    void overflowCannotTakeTheOnlyAttemptFromAQuietNormalEdgeOnAnotherSourceFace() {
+        var line = line(1, 0, 0, 1, List.of(
+                edge(2, 0, 1, ENERGY, 1, 0, NORMAL, 0),
+                edge(0, 0, 2, ENERGY, 2, 0, OVERFLOW, 3)));
+        var tried = new ArrayList<Integer>();
+        DagDispatch.EdgeStep step = (scope, data, current, edge, observation, budget) -> {
+            tried.add(edge.id());
+            observation.moved = tried.size() == 1 ? 0 : budget;
+            return observation.moved;
+        };
+
+        DagDispatch.run(null, null, line, step);
+        DagDispatch.run(null, null, line, step);
+        assertEquals(List.of(2, 2), tried);
+        assertEquals(1, line.dag.edge(2).moved);
+    }
+
+    @Test
+    void spareAttemptsCheckDeferredFeedbackBeforeFreshStockCanUseTheRemainingBudget() {
+        var line = line(3, 0, 10, 0, List.of(
+                edge(8, 0, 3, FLUID, 0, 0, FEEDBACK, 3),
+                edge(9, 1, 3, FLUID, 0, 0, FEEDBACK, 3),
+                edge(4, 3, 4, FLUID, 1, 0, NORMAL, 3),
+                edge(0, 2, 3, FLUID, 0, 2, NORMAL, 0)));
+        var tried = new ArrayList<Integer>();
+        boolean[] restocked = {false};
+        DagDispatch.EdgeStep step = (scope, data, current, edge, observation, budget) -> {
+            tried.add(edge.id());
+            observation.moved = edge.id() == 4 || (edge.id() == 8 && restocked[0]) ? 1
+                    : edge.id() == 0 ? budget : 0;
+            return observation.moved;
+        };
+        DagDispatch.run(null, null, line, step);
+        assertEquals(List.of(8, 9, 4), tried);
+        tried.clear();
+        restocked[0] = true;
+
+        DagDispatch.run(null, null, line, step);
+
+        assertEquals(List.of(8, 9, 0), tried);
+        assertEquals(9, line.dag.edge(0).moved);
     }
 
     @Test
@@ -74,9 +175,9 @@ class DagDispatchTest {
     }
 
     @Test
-    void aQuietHighPriorityEdgeIsProbedAgainAfterMakingRoomForTheLowerBucket() {
+    void oneAttemptCannotCheckAQuietHigherPriorityEdgeAndServeItsCompetitor() {
         var line = line(1, 0, 0, 1, List.of(
-                edge(2, 0, 2, ENERGY, 0, 0, NORMAL, 3), edge(0, 1, 2, ENERGY, 0, 0, NORMAL, 0)));
+                edge(2, 0, 2, ENERGY, 0, 1, NORMAL, 3), edge(0, 1, 2, ENERGY, 0, 2, NORMAL, 0)));
         var tried = new ArrayList<Integer>();
         boolean[] restocked = {false};
         DagDispatch.EdgeStep step = (scope, data, current, edge, observation, budget) -> {
@@ -88,7 +189,24 @@ class DagDispatchTest {
         restocked[0] = true;
         DagDispatch.run(null, null, line, step);
         DagDispatch.run(null, null, line, step);
-        assertEquals(List.of(2, 0, 2, 2), tried);
+        assertEquals(List.of(2, 2, 2, 2), tried);
+    }
+
+    @Test
+    void feedbackBarrierProvesAnUntriedCompetitorCannotExtractThisTurn() {
+        var line = line(3, 0, 10, 0, List.of(
+                edge(4, 2, 0, FLUID, 0, 0, FEEDBACK, 0),
+                edge(2, 0, 3, FLUID, 1, 1, NORMAL, 3),
+                edge(0, 1, 3, FLUID, 0, 2, NORMAL, 0)));
+        var tried = new ArrayList<Integer>();
+
+        DagDispatch.run(null, null, line, (scope, data, current, edge, observation, budget) -> {
+            tried.add(edge.id());
+            observation.moved = 1;
+            return 1;
+        });
+
+        assertEquals(List.of(4, 0), tried);
     }
 
     @Test
@@ -133,8 +251,11 @@ class DagDispatchTest {
     }
 
     private static LiveLineData.Line line(int attempts, int items, int fluid, int energy, List<Edge> edges) {
-        var profile = new ExecutionProfile(32, 48, 8, ExecutionProfile.DEFAULT.allowedMedia(), true, false,
-                attempts, items, fluid, energy, 20, 64, 128);
+        return line(new ExecutionProfile(32, 48, 8, ExecutionProfile.DEFAULT.allowedMedia(), true, false,
+                attempts, items, fluid, energy, 20, 64, 128), edges);
+    }
+
+    private static LiveLineData.Line line(ExecutionProfile profile, List<Edge> edges) {
         var nodes = edges.stream().flatMap(edge -> Stream.of(edge.from(), edge.to())).distinct().toList();
         var ports = edges.stream().flatMap(edge -> Stream.of(new DagGraph.Port(edge.from(), edge.type(), edge.fromFace()),
                 new DagGraph.Port(edge.to(), edge.type(), edge.toFace()))).distinct().toList();

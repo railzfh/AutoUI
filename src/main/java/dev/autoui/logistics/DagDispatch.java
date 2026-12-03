@@ -61,69 +61,85 @@ final class DagDispatch {
         }
         if (eligible == 0 || attempts == 0) return;
         long awake = includeQuietProbe(dag, eligible, attempts);
-        long tried = 0, quiet = 0;
-        for (int bucket = 0; bucket < DagGraph.SCHEDULE_BUCKETS && attempts > 0 && line.running; bucket++) {
-            int start = dag.graph.bucketStart(bucket), end = dag.graph.bucketStart(bucket + 1);
-            long candidates = awake & (before(end) ^ before(start));
-            int cursor = Math.max(start, dag.bucketCursors[bucket]);
-            boolean firstWindow = true;
-            while (candidates != 0 && attempts > 0 && line.running) {
-                for (var type : MEDIA) visits[type.ordinal()] = 0;
-                long admitted = 0;
-                int slots = attempts, next = -1;
-                long tailMask = ~before(cursor);
-                for (long rest = candidates; rest != 0; ) {
-                    long tail = rest & tailMask;
-                    long bit = Long.lowestOneBit(tail != 0 ? tail : rest);
-                    rest ^= bit;
-                    int index = Long.numberOfTrailingZeros(bit);
-                    var edge = dag.ordered.get(index);
-                    int media = edge.type().ordinal();
-                    if (remaining[media] == 0 || feedbackBlocked(dag, edge)) continue;
-                    if (slots == 0 || visits[media] >= remaining[media]) {
-                        if (next < 0) next = index;
-                        if (slots == 0) break;
-                        continue;
+        long untried = eligible, quiet = 0;
+        for (int pass = 0; pass < 2 && attempts > 0 && line.running; pass++) {
+            for (int bucket = 0; bucket < DagGraph.SCHEDULE_BUCKETS && attempts > 0 && line.running; bucket++) {
+                int start = dag.graph.bucketStart(bucket), end = dag.graph.bucketStart(bucket + 1);
+                long candidates = awake & (before(end) ^ before(start));
+                int cursor = Math.max(start, dag.bucketCursors[bucket]);
+                boolean firstWindow = true;
+                while (candidates != 0 && attempts > 0 && line.running) {
+                    for (var type : MEDIA) visits[type.ordinal()] = 0;
+                    long admitted = 0;
+                    int slots = attempts, next = -1;
+                    long tailMask = ~before(cursor);
+                    for (long rest = candidates; rest != 0; ) {
+                        long tail = rest & tailMask;
+                        long bit = Long.lowestOneBit(tail != 0 ? tail : rest);
+                        rest ^= bit;
+                        int index = Long.numberOfTrailingZeros(bit);
+                        var edge = dag.ordered.get(index);
+                        int media = edge.type().ordinal();
+                        if (remaining[media] == 0 || feedbackBlocked(dag, edge)
+                                || waitsForCompetitor(dag, index, media, untried)) continue;
+                        if (slots == 0 || visits[media] >= remaining[media]) {
+                            if (next < 0) next = index;
+                            if (slots == 0) break;
+                            continue;
+                        }
+                        admitted |= bit;
+                        visits[media]++;
+                        slots--;
                     }
-                    admitted |= bit;
-                    visits[media]++;
-                    slots--;
-                }
-                if (admitted == 0) break;
-                if (firstWindow && next >= 0) dag.bucketCursors[bucket] = next;
-                firstWindow = false;
-                candidates &= ~admitted;
-                // Execute each admitted window in topological order, regardless of the admission cursor.
-                for (long run = admitted; run != 0 && line.running; run &= run - 1) {
-                    int index = Long.numberOfTrailingZeros(run);
-                    long bit = 1L << index;
-                    var edge = dag.ordered.get(index);
-                    int media = edge.type().ordinal();
-                    int peers = visits[media]--;
-                    if (remaining[media] <= 0 || feedbackBlocked(dag, edge)) continue;
-                    var observation = dag.edge(edge.id());
-                    observation.state = "waiting";
-                    int spent = 0;
-                    try {
-                        spent = transfer.step(scope, data, line, edge, observation, Math.max(1, remaining[media] / peers));
-                    } catch (RuntimeException unusableCapability) {
-                        observation.state = "unavailable";
-                    }
-                    tried |= bit;
-                    attempts--;
-                    remaining[media] = Math.max(0, remaining[media] - spent);
-                    if (spent == 0) quiet |= bit;
-                    else dag.quietEdges &= ~bit;
-                    if (edge.role() == EdgeRole.FEEDBACK && observation.moved > 0) {
-                        dag.feedbackReceipts[media] |= 1 << edge.to();
+                    if (admitted == 0) break;
+                    if (firstWindow && next >= 0) dag.bucketCursors[bucket] = next;
+                    firstWindow = false;
+                    candidates &= ~admitted;
+                    // Execute each admitted window in topological order, regardless of the admission cursor.
+                    for (long run = admitted; run != 0 && line.running; run &= run - 1) {
+                        int index = Long.numberOfTrailingZeros(run);
+                        long bit = 1L << index;
+                        var edge = dag.ordered.get(index);
+                        int media = edge.type().ordinal();
+                        int peers = visits[media]--;
+                        if (remaining[media] <= 0 || feedbackBlocked(dag, edge)) continue;
+                        var observation = dag.edge(edge.id());
+                        observation.state = "waiting";
+                        int spent = 0;
+                        try {
+                            spent = transfer.step(scope, data, line, edge, observation, Math.max(1, remaining[media] / peers));
+                        } catch (RuntimeException unusableCapability) {
+                            observation.state = "unavailable";
+                        }
+                        untried &= ~bit;
+                        attempts--;
+                        remaining[media] = Math.max(0, remaining[media] - spent);
+                        if (spent == 0) quiet |= bit;
+                        else dag.quietEdges &= ~bit;
+                        if (edge.role() == EdgeRole.FEEDBACK && observation.moved > 0) {
+                            dag.feedbackReceipts[media] |= 1 << edge.to();
+                        }
                     }
                 }
             }
+            // If the fair pass left room, spend it checking deferred edges in policy order.
+            if ((untried & ~awake) == 0) break;
+            awake = untried;
         }
-        if (attempts == 0 && quiet != 0) deferQuietEdges(dag, quiet, eligible & ~tried);
+        if (attempts == 0 && quiet != 0) deferQuietEdges(dag, quiet, untried);
     }
 
     private static long before(int index) { return (1L << index) - 1; }
+
+    private static boolean waitsForCompetitor(DagLineState dag, int index, int media, long untried) {
+        // Last turn's quiet result says nothing about stock this turn.
+        long competitors = dag.graph.higherCompetitors(index) & untried;
+        if (dag.feedbackReceipts[media] == 0) return competitors != 0;
+        for (; competitors != 0; competitors &= competitors - 1) {
+            if (!feedbackBlocked(dag, dag.ordered.get(Long.numberOfTrailingZeros(competitors)))) return true;
+        }
+        return false;
+    }
 
     private static boolean feedbackBlocked(DagLineState dag, Edge edge) {
         if ((dag.feedbackReceipts[edge.type().ordinal()] & 1 << edge.from()) == 0) return false;

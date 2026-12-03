@@ -34,6 +34,7 @@ public final class DagGraph {
     private final Topology topology;
     private final List<Edge> orderedEdges;
     private final int[] bucketStarts = new int[SCHEDULE_BUCKETS + 1];
+    private final long[] higherCompetitors;
     private final Routing[] routes = new Routing[MAX_NODES * ROUTES_PER_NODE];
 
     public DagGraph(List<Integer> nodes, List<Edge> edges) {
@@ -62,7 +63,17 @@ public final class DagGraph {
             }
         }
         orderedEdges = List.of(schedule);
-        for (var edge : schedule) {
+        higherCompetitors = new long[schedule.length];
+        long[] fromNode = new long[MediaType.values().length * MAX_NODES], toNode = new long[fromNode.length];
+        for (int i = 0; i < schedule.length; i++) {
+            var edge = schedule[i];
+            int mediaBase = edge.type().ordinal() * MAX_NODES;
+            int from = mediaBase + edge.from(), to = mediaBase + edge.to();
+            // Separate source stock from target headroom, but treat all faces of either as shared.
+            long higherBuckets = (1L << bucketStarts[bucket(edge)]) - 1;
+            higherCompetitors[i] = (fromNode[from] | toNode[to]) & higherBuckets;
+            fromNode[from] |= 1L << i;
+            toNode[to] |= 1L << i;
             if (edge.type() == MediaType.ENERGY) continue; // FE has no material to classify.
             int index = routeIndex(edge.from(), edge.type(), edge.fromFace());
             if (routes[index] == null) routes[index] = new Routing();
@@ -198,6 +209,9 @@ public final class DagGraph {
 
     /** The first schedule index in the given bucket, or the size for the end sentinel. */
     public int bucketStart(int bucket) { return bucketStarts[bucket]; }
+
+    /** Schedule bits for strictly higher buckets competing for the same node and medium. */
+    public long higherCompetitors(int index) { return higherCompetitors[index]; }
 
     private static int bucket(Edge edge) {
         int role = switch (edge.role()) {
