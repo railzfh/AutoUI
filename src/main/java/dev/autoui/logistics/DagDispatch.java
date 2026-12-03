@@ -31,8 +31,6 @@ final class DagDispatch {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final MediaType[] MEDIA = MediaType.values();
     private static final EdgeStep WORLD = DagDispatch::worldStep;
-    // The standalone Wave 17 worktree does not yet have the ExecutionProfile accessor.
-    private static final int MAX_BACKOFF_MULTIPLIER = 8;
 
     private DagDispatch() {}
 
@@ -47,11 +45,11 @@ final class DagDispatch {
     }
 
     static void run(ProbeScope scope, LiveLineData data, Line line, long tick) {
-        run(scope, data, line, tick, MAX_BACKOFF_MULTIPLIER, WORLD);
+        run(scope, data, line, tick, line.profile.maxBackoffMultiplier(), WORLD);
     }
 
     static void run(ProbeScope scope, LiveLineData data, Line line, EdgeStep transfer) {
-        run(scope, data, line, line.dag.backoff.nextTick(line.profile.intervalTicks()), MAX_BACKOFF_MULTIPLIER, transfer);
+        run(scope, data, line, line.dag.backoff.nextTick(line.profile.intervalTicks()), line.profile.maxBackoffMultiplier(), transfer);
     }
 
     private static void run(ProbeScope scope, LiveLineData data, Line line, long tick, int maxBackoff, EdgeStep transfer) {

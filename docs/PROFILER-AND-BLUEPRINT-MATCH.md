@@ -87,6 +87,6 @@ JUnit 155/155，通过三项编译；新增剖析 8 项、匹配 9 项、主题 
 
 ## 服主诊断命令
 
-Wave 17 的命令需要权限等级 2，设计基准见 [ADR-028](./DECISIONS.md#adr-028可选化学品有界探测与空闲退避)。先运行 `/autoui profile` 查看总开销和最耗时的五条产线，再用 `/autoui profile top 10` 对比平均与峰值。对可疑产线运行 `/autoui profile line <lineId>`，区分缺料、拒收、阈值待机和故障，并检查空闲边当前的退避倍数。`/autoui profile reset` 用于开始新的采样区间，不清空设备或暂停产线。
+Wave 17 的命令需要权限等级 2，设计基准见 [ADR-028](./DECISIONS.md#adr-028可选化学品有界探测与空闲退避)。先运行 `/autoui profile` 查看总开销和最耗时的五条产线，再用 `/autoui profile top 10` 对比平均与峰值。产线 ID 属于玩家和维度；有重名时，复制 Top 列表里的完整标识，用双引号包住 `维度/玩家 UUID/lineId`。对可疑产线运行 `/autoui profile line <lineId>`，区分缺料、拒收、阈值待机和故障，并检查空闲边当前的退避倍数。`/autoui profile reset` 用于开始新的采样区间，不清空设备或暂停产线。
 
 单次执行耗时（μs/轮）和摊到每个服务器 tick 的耗时（μs/tick）是不同指标。后者除以 50,000 μs 才是 20 TPS 目标的预算占比；不代表整台服务器的 MSPT。
