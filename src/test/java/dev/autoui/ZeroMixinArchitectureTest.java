@@ -202,7 +202,14 @@ class ZeroMixinArchitectureTest {
 
     private static void initializeFixture(Path project) throws IOException {
         Files.createFile(project.resolve("build.gradle"));
-        Files.createDirectories(project.resolve("src/main"));
+        writeFixture(project, CONTAINER_LOCK_AT_PATH, CONTAINER_LOCK_RULE);
+    }
+
+    @Test
+    void reportsMissingLockRule(@TempDir Path project) throws IOException {
+        initializeFixture(project);
+        Files.delete(project.resolve(CONTAINER_LOCK_AT_PATH));
+        assertTrue(findViolations(project).stream().anyMatch(message -> message.startsWith(CONTAINER_LOCK_AT_PATH)));
     }
 
     private static void writeFixture(Path project, String path, String text) throws IOException {
@@ -213,6 +220,9 @@ class ZeroMixinArchitectureTest {
 
     private static List<String> findViolations(Path project) throws IOException {
         var violations = new ArrayList<String>();
+        if (!Files.isRegularFile(project.resolve(CONTAINER_LOCK_AT_PATH))) {
+            violations.add(CONTAINER_LOCK_AT_PATH + ": missing audited container lock rule");
+        }
         if (declaresGradleTransform(withoutComments(Files.readString(project.resolve("build.gradle"))))) {
             violations.add("build.gradle: bytecode transform dependency, plugin, or registration");
         }

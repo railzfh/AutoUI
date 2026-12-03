@@ -22,6 +22,7 @@ import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
 import net.neoforged.neoforge.client.event.RegisterShadersEvent;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL20;
+import org.lwjgl.system.MemoryStack;
 import org.slf4j.Logger;
 
 import java.io.IOException;
@@ -58,8 +59,8 @@ public final class UiShaders {
         try {
             shader = new ShaderInstance(event.getResourceProvider(), SHAPE_SHADER, DefaultVertexFormat.POSITION);
             if (GlStateManager.glGetProgrami(shader.getId(), GL20.GL_LINK_STATUS) != GL11.GL_TRUE
-                    || !hasShapeUniforms(shader)) {
-                throw new IOException("SDF shader failed to link or is missing an active uniform");
+                    || !hasShapeUniforms(shader) || !linkedUniformsMatch(shader)) {
+                throw new IOException("SDF shader failed to link or has incompatible uniforms");
             }
             var contrastSurfaces = contrastSurfaces();
             event.registerShader(shader, loaded -> publish.accept(new ShapeProgram(loaded, contrastSurfaces)));
@@ -85,6 +86,29 @@ public final class UiShaders {
 
     private static boolean matches(Uniform uniform, int type, int count) {
         return uniform != null && uniform.getType() == type && uniform.getCount() == count;
+    }
+
+    // A pack can override just the GLSL; the descriptor alone does not describe the linked GL program.
+    private static boolean linkedUniformsMatch(ShaderInstance shader) {
+        int program = shader.getId();
+        int count = GlStateManager.glGetProgrami(program, GL20.GL_ACTIVE_UNIFORMS);
+        try (var stack = MemoryStack.stackPush()) {
+            var size = stack.mallocInt(1);
+            var type = stack.mallocInt(1);
+            for (int i = 0; i < count; i++) {
+                String name = GL20.glGetActiveUniform(program, i, size, type);
+                var uniform = shader.getUniform(name);
+                if (uniform == null || size.get(0) != 1) return false;
+                boolean compatible = switch (type.get(0)) {
+                    case GL20.GL_FLOAT_MAT4 -> matches(uniform, Uniform.UT_MAT4, 16);
+                    case GL20.GL_FLOAT_VEC2 -> matches(uniform, Uniform.UT_FLOAT2, 2);
+                    case GL20.GL_FLOAT_VEC4 -> matches(uniform, Uniform.UT_FLOAT4, 4);
+                    default -> false;
+                };
+                if (!compatible) return false;
+            }
+            return true;
+        }
     }
 
     private static Set<Integer> contrastSurfaces() {
