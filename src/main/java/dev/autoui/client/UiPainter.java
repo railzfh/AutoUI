@@ -33,8 +33,17 @@ public final class UiPainter {
     }
 
     public void frame(int x, int y, int width, int height, int radius, int border, int background) {
+        frame(x, y, width, height, radius, border, background, 0, 0, 0);
+    }
+
+    void frame(int x, int y, int width, int height, int radius, int border, int background,
+               int fallbackOffsetX, int fallbackOffsetY, int fallbackShadow) {
         if (width <= 0 || height <= 0) return;
         if (!UiShaders.frame(graphics, x, y, width, height, radius, border, background)) {
+            if ((fallbackShadow >>> 24) != 0) {
+                UiShapes.rasterRound(this::rect, x + fallbackOffsetX, y + fallbackOffsetY,
+                        width, height, radius, fallbackShadow);
+            }
             UiShapes.rasterRound(this::rect, x, y, width, height, radius, border);
             UiShapes.rasterRound(this::rect, x + 1, y + 1, width - 2, height - 2, Math.max(0, radius) - 1, background);
         }

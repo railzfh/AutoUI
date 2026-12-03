@@ -234,8 +234,8 @@ final class DemoCanvasScreen extends Screen {
         g.pose().translate(pos.x(), pos.y(), 0);
         g.pose().scale((float) zoom, (float) zoom, 1);
         try {
-            p.round(1, 4, NODE_W, NODE_H, 8, alpha(c(BACKGROUND), 165));
-            p.frame(0, 0, NODE_W, NODE_H, 8, active ? state : c(LINE), c(PANEL));
+            p.frame(0, 0, NODE_W, NODE_H, 8, active ? state : c(LINE), c(PANEL),
+                    1, 4, alpha(c(BACKGROUND), 165));
             p.round(1, 1, NODE_W - 2, 45, 8, c(SURFACE));
             p.rect(1, 38, NODE_W - 2, 8, c(SURFACE));
             p.rect(1, 46, NODE_W - 2, 1, c(LINE));
