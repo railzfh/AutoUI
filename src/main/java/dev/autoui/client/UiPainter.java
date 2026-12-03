@@ -68,6 +68,10 @@ public final class UiPainter {
     }
 
     public int width(Component value, boolean bold) {
+        return width(font, value, bold);
+    }
+
+    static int width(Font font, Component value, boolean bold) {
         return font.width(value.copy().withStyle(bold ? EMPHASIS : BODY));
     }
 

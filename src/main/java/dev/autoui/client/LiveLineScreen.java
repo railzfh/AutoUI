@@ -205,7 +205,7 @@ abstract class LiveLineScreen extends Screen {
                 }
             }
             var label = t("media_edges", DagText.media(type), total);
-            if (type == MediaType.CHEMICAL && font.width(label) > button.getWidth() - 6) {
+            if (type == MediaType.CHEMICAL && UiPainter.width(font, label, true) > button.getWidth() - 6) {
                 label = t("media_edges", DagText.t("layer.chemical.short"), total);
             }
             button.setMessage(label);

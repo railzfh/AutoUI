@@ -1,5 +1,8 @@
 package dev.autoui;
 
+import com.electronwill.nightconfig.core.UnmodifiableConfig;
+import com.electronwill.nightconfig.toml.TomlParser;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -106,6 +109,8 @@ class ZeroMixinArchitectureTest {
                 Arguments.of("build.gradle", "dependencies { compileOnly group: 'mekanism', name: 'Mekanism', version: '10.7' }"),
                 Arguments.of("src/main/resources/META-INF/neoforge.mods.toml",
                         "[[dependencies.autoui]]\ntype='required'\nmodId=\"mekanism\""),
+                Arguments.of("src/main/resources/META-INF/neoforge.mods.toml",
+                        "[[ 'dependencies' . \"autoui\" ]]\n\"modId\" = 'mekanism'\n\"type\" = 'required'"),
                 Arguments.of("build.gradle", "dependencies { implementation('net.fabricmc:sponge-mixin:1') }"),
                 Arguments.of("build.gradle", "dependencies { implementation group: 'org.ow2.asm', name: 'asm-tree' }"),
                 Arguments.of("build.gradle", "dependencies { implementation name: 'at-parser', version: '13.0.1', "
@@ -206,6 +211,9 @@ class ZeroMixinArchitectureTest {
                 [[mixins]]
                 is not needed.
                 '''
+                [[dependencies.autoui]]
+                "modId" = "mekanism"
+                'type' = 'optional'
                 """);
         writeFixture(project, "src/main/resources/assets/autoui/lang/en_us.json", """
                 { "autoui.compat.mixin_status": "Zero Mixin, ASM or Access Transformer dependencies" }
@@ -305,11 +313,14 @@ class ZeroMixinArchitectureTest {
             // Match loader keys without requiring placeholders in metadata templates to be expanded.
             var metadata = TOML_MULTILINE_LITERAL.matcher(Files.readString(file)).replaceAll(" ");
             if (TRANSFORM_MOD_METADATA.matcher(metadata).find()) return "bytecode transform mod metadata";
-            for (var table : metadata.split("(?m)(?=^\\h*\\[)")) {
-                if (table.stripLeading().startsWith("[[dependencies.")
-                        && Pattern.compile("(?m)^\\h*modId\\h*=\\h*['\"]mekanism['\"]").matcher(table).find()
-                        && !Pattern.compile("(?m)^\\h*type\\h*=\\h*['\"]optional['\"]").matcher(table).find()) {
-                    return "Mekanism must be optional";
+            var parsed = new TomlParser().parse(Files.readString(file).replace("${mod_id}", "autoui"));
+            if (parsed.get("dependencies") instanceof UnmodifiableConfig dependencies) {
+                for (var group : dependencies.entrySet()) {
+                    if (!(group.getValue() instanceof List<?> entries)) continue;
+                    for (var entry : entries) {
+                        if (entry instanceof UnmodifiableConfig dep && "mekanism".equals(dep.get("modId"))
+                                && !"optional".equals(dep.get("type"))) return "Mekanism must be optional";
+                    }
                 }
             }
         }
