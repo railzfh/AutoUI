@@ -145,8 +145,8 @@ public final class BlueprintScanNetwork {
         int mask = buf.readUnsignedByte();
         var ports = Port.values();
         int itemMask = (1 << Port.ITEM_INPUT.ordinal()) | (1 << Port.ITEM_OUTPUT.ordinal());
-        int expectedItemMask = device < WorkflowBlueprint.MAX_NODES && !relay ? itemMask : 0;
-        if (mask >>> ports.length != 0 || (mask & itemMask) != expectedItemMask || (mask == 0) != relay) {
+        boolean itemDevice = device < WorkflowBlueprint.MAX_NODES && !relay;
+        if (mask >>> ports.length != 0 || ((mask & itemMask) != 0) != itemDevice || (mask == 0) != relay) {
             throw new DecoderException("Invalid blueprint preview faces");
         }
         var faces = new EnumMap<Port, Direction>(Port.class);

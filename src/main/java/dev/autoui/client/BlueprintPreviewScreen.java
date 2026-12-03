@@ -240,9 +240,8 @@ final class BlueprintPreviewScreen extends Screen {
         var coords = t("coordinates", pos.getX(), pos.getY(), pos.getZ());
         var faces = placement.faces();
         var sides = new ArrayList<Component>();
-        if (faces.containsKey(Port.ITEM_INPUT)) {
-            sides.add(t("machine_faces", side(faces.get(Port.ITEM_INPUT)), side(faces.get(Port.ITEM_OUTPUT))));
-        }
+        var itemFaceLabel = itemFaceLabel(faces.get(Port.ITEM_INPUT), faces.get(Port.ITEM_OUTPUT));
+        if (itemFaceLabel != null) sides.add(itemFaceLabel);
         for (var port : Port.values()) {
             if (port == Port.ITEM_INPUT || port == Port.ITEM_OUTPUT || !faces.containsKey(port)) continue;
             sides.add(t("media_face", Component.translatable("autoui.kind." + switch (port) {
@@ -258,6 +257,12 @@ final class BlueprintPreviewScreen extends Screen {
         var details = new ArrayList<>(List.of(id, kind, Component.literal(placement.block().toString()), coords));
         details.addAll(sides);
         return details;
+    }
+
+    static Component itemFaceLabel(Direction input, Direction output) {
+        if (input != null && output != null) return t("machine_faces", side(input), side(output));
+        if (input != null) return t("item_input_face", side(input));
+        return output == null ? null : t("item_output_face", side(output));
     }
 
     private Button button(Component label, Button.OnPress action, int x, int y, int width) {

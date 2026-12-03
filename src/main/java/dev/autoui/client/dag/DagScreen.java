@@ -229,8 +229,9 @@ public final class DagScreen extends Screen {
         edits.get(Op.REMOVE_NODE).visible = node != null;
         var run = edits.get(Op.TOGGLE_LINE);
         boolean running = snapshot != null && snapshot.running();
-        run.setMessage(t(running ? "stop" : "start"));
-        run.active &= running || live != null && live.runnable();
+        boolean canStop = live != null ? live.canStop() : running;
+        run.setMessage(t(canStop ? "stop" : "start"));
+        run.active &= canStop || live != null && live.runnable();
         run.setTooltip(!running && live != null && live.blockingReason() != BlockingReason.NONE
                 ? Tooltip.create(AutoUiClient.blockingText(live.blockingReason())) : null);
         edits.get(Op.TOGGLE_EDGE).setMessage(t(edge != null && edge.enabled() ? "pause_edge" : "enable_edge"));
@@ -356,10 +357,12 @@ public final class DagScreen extends Screen {
         if (!"ok".equals(diagnostic)) return checkedStatus(diagnostic);
         var snapshot = editor.snapshot();
         if (awaitingSnapshot || snapshot == null) return "connecting";
+        var live = liveState();
         return switch (editor.mode()) {
             case EDGE_TARGET -> "edge_target";
             case RELAY_TARGET -> "relay_target";
-            case SELECT -> snapshot.running() ? "running" : "paused";
+            case SELECT -> live != null && live.resumePending() ? "resume_pending"
+                    : snapshot.running() ? "running" : "paused";
         };
     }
 

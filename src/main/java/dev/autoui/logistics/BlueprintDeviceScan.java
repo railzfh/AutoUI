@@ -135,14 +135,14 @@ final class BlueprintDeviceScan {
     private static Map<Port, List<Direction>> ports(ProbeScope scope, BlockPos pos, BlockEntity entity, Set<Port> wanted) {
         var level = scope.level();
         var faces = new EnumMap<Port, List<Direction>>(Port.class);
-        boolean items = wanted.contains(Port.ITEM_INPUT);
+        boolean itemIn = wanted.contains(Port.ITEM_INPUT), itemOut = wanted.contains(Port.ITEM_OUTPUT);
         boolean furnace = entity instanceof AbstractFurnaceBlockEntity;
         boolean feIn = wanted.contains(Port.ENERGY_INPUT), feOut = wanted.contains(Port.ENERGY_OUTPUT);
         boolean fluidIn = wanted.contains(Port.FLUID_INPUT), fluidOut = wanted.contains(Port.FLUID_OUTPUT);
         for (var side : Direction.values()) {
-            if (items && !furnace && itemAvailable(level, pos, side)) {
-                addFace(faces, Port.ITEM_INPUT, side);
-                addFace(faces, Port.ITEM_OUTPUT, side);
+            if ((itemIn || itemOut) && !furnace && itemAvailable(level, pos, side)) {
+                if (itemIn) addFace(faces, Port.ITEM_INPUT, side);
+                if (itemOut) addFace(faces, Port.ITEM_OUTPUT, side);
             }
             if (feIn || feOut) {
                 var handler = level.getCapability(Capabilities.EnergyStorage.BLOCK, pos, side);
@@ -156,9 +156,9 @@ final class BlueprintDeviceScan {
                 if (fluidOut) addFace(faces, Port.FLUID_OUTPUT, side);
             }
         }
-        if (items && furnace && UniversalDeviceAdapter.probeMachine(scope, pos, Direction.UP, Direction.DOWN).isAvailable()) {
-            addFace(faces, Port.ITEM_INPUT, Direction.UP);
-            addFace(faces, Port.ITEM_OUTPUT, Direction.DOWN);
+        if ((itemIn || itemOut) && furnace && UniversalDeviceAdapter.probeMachine(scope, pos, Direction.UP, Direction.DOWN).isAvailable()) {
+            if (itemIn) addFace(faces, Port.ITEM_INPUT, Direction.UP);
+            if (itemOut) addFace(faces, Port.ITEM_OUTPUT, Direction.DOWN);
         }
         return faces;
     }
@@ -185,8 +185,11 @@ final class BlueprintDeviceScan {
         if (slot.relay()) return entity instanceof StockRelay.Entity;
         var faces = placement.faces();
         boolean furnace = entity instanceof AbstractFurnaceBlockEntity;
-        if (furnace && faces.containsKey(Port.ITEM_INPUT) && !UniversalDeviceAdapter.probeMachine(scope, pos,
-                faces.get(Port.ITEM_INPUT), faces.get(Port.ITEM_OUTPUT)).isAvailable()) return false;
+        var input = faces.get(Port.ITEM_INPUT);
+        var output = faces.get(Port.ITEM_OUTPUT);
+        // The furnace adapter defaults an unmatched side to its canonical slot face.
+        if (furnace && (input != null || output != null)
+                && !UniversalDeviceAdapter.probeMachine(scope, pos, input, output).isAvailable()) return false;
         for (var entry : faces.entrySet()) {
             var side = entry.getValue();
             var available = switch (entry.getKey()) {

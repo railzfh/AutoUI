@@ -20,6 +20,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
@@ -87,7 +88,7 @@ public final class BlueprintScanService {
 
         Install install;
         try {
-            install = prepare(blueprint, plan.slots());
+            install = prepare(blueprint, plan.slots(), candidates.identities());
         } catch (IllegalArgumentException error) {
             return new Reply(id, Status.INVALID_REQUIREMENTS, null, truncated, plan.slots());
         }
@@ -145,20 +146,21 @@ public final class BlueprintScanService {
         return status(id, Status.APPLIED);
     }
 
-    private static Install prepare(WorkflowBlueprint blueprint, List<Slot> slots) {
+    private static Install prepare(WorkflowBlueprint blueprint, List<Slot> slots, Map<BlockPos, Identity> identities) {
         var placements = new HashMap<Integer, Placement>();
         for (var slot : slots) placements.put(slot.id(), slot.placement());
         var devices = new HashMap<Integer, DagLineState.Device>();
         for (var node : blueprint.nodes()) {
             var placement = placements.get(node.id());
-            var in = node.relay() ? relayFace(node.input()) : placement.faces().get(Port.ITEM_INPUT);
-            var out = node.relay() ? relayFace(node.output()) : placement.faces().get(Port.ITEM_OUTPUT);
+            boolean furnace = identities.get(placement.pos()).entity().get() instanceof AbstractFurnaceBlockEntity;
+            var defaultIn = node.input() != null ? node.input() : furnace ? Direction.UP : Direction.NORTH;
+            var defaultOut = node.output() != null ? node.output() : furnace ? Direction.DOWN : Direction.NORTH;
+            var in = placement.faces().getOrDefault(Port.ITEM_INPUT, defaultIn);
+            var out = placement.faces().getOrDefault(Port.ITEM_OUTPUT, defaultOut);
             devices.put(node.id(), new DagLineState.Device(placement.pos(), placement.block(), in, out));
         }
         return new Install(new DagLineState(blueprint.graph(), devices), BlueprintMediaBindings.prepare(blueprint.media(), placements));
     }
-
-    private static Direction relayFace(Direction side) { return side == null ? Direction.NORTH : side; }
 
     static boolean expired(int created, int now) { return now - created >= PREVIEW_TTL; }
 

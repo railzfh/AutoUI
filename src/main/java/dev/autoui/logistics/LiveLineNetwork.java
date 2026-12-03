@@ -194,7 +194,7 @@ public final class LiveLineNetwork {
     public record Snapshot(LineSelection selection, boolean running, boolean runnable, BlockingReason blockingReason,
                            int blockedNode, int blockedEdge, List<NodeView> nodes, List<EdgeView> edges, int pending,
                            RateSnapshot rates, List<LineOverview> overview, MediaSnapshot media, BlockPos controllerPos,
-                           boolean controllerAvailable, boolean autoResume) implements CustomPacketPayload {
+                           boolean controllerAvailable, boolean autoResume, boolean resumePending) implements CustomPacketPayload {
         public static final Type<Snapshot> ID = new Type<>(channel("line_snapshot"));
         static final StreamCodec<FriendlyByteBuf, Snapshot> CODEC = StreamCodec.of(Snapshot::encode, Snapshot::decode);
 
@@ -206,10 +206,11 @@ public final class LiveLineNetwork {
 
         static Snapshot empty(BlockingReason reason, BlockPos controllerPos) {
             return new Snapshot(null, false, false, reason, -1, -1, List.of(), List.of(), 0, RateSnapshot.EMPTY,
-                    List.of(), MediaSnapshot.EMPTY, controllerPos, false, false);
+                    List.of(), MediaSnapshot.EMPTY, controllerPos, false, false, false);
         }
 
         public String lineId() { return selection == null ? null : selection.id(); }
+        public boolean canStop() { return running || resumePending; }
         public LineTimingSnapshot timing() {
             return selection == null ? LineTimingSnapshot.EMPTY : overview.get(selection.index()).timing();
         }
@@ -235,7 +236,7 @@ public final class LiveLineNetwork {
             }
             snap.media.write(buf);
             buf.writeNullable(snap.controllerPos, (buffer, pos) -> buffer.writeBlockPos(pos));
-            buf.writeBoolean(snap.controllerAvailable).writeBoolean(snap.autoResume);
+            buf.writeBoolean(snap.controllerAvailable).writeBoolean(snap.autoResume).writeBoolean(snap.resumePending);
         }
 
         private static Snapshot decode(FriendlyByteBuf buf) {
@@ -257,7 +258,7 @@ public final class LiveLineNetwork {
             }
             var snap = new Snapshot(selection, running, runnable, reason, node, edge, topology.nodes(), topology.edges(),
                     pending, rates, lines, MediaSnapshot.read(buf), buf.readNullable(buffer -> buffer.readBlockPos()),
-                    buf.readBoolean(), buf.readBoolean());
+                    buf.readBoolean(), buf.readBoolean(), buf.readBoolean());
             try {
                 snap.validate();
             } catch (IllegalArgumentException invalid) {
@@ -272,7 +273,7 @@ public final class LiveLineNetwork {
                     || blockedNode != -1 && nodes.stream().noneMatch(node -> node.id() == blockedNode)
                     || blockedEdge != -1 && edges.stream().noneMatch(edge -> edge.id() == blockedEdge)
                     || pending < 0 || !validRate(rates.feedPerMin()) || !validRate(rates.outputPerMin()) || rates.idleTicks() < -1
-                    || controllerAvailable && controllerPos == null) {
+                    || controllerAvailable && controllerPos == null || resumePending && (!autoResume || running)) {
                 throw new IllegalArgumentException("Invalid line snapshot state");
             }
             if (selection == null) {

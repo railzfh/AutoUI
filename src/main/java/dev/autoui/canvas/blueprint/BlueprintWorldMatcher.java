@@ -75,11 +75,19 @@ public final class BlueprintWorldMatcher {
     public static List<Requirement> requirementsFrom(WorkflowBlueprint blueprint) {
         var ports = new LinkedHashMap<Integer, List<Need>>();
         var blocks = new HashMap<Integer, ResourceLocation>();
+        var incoming = new HashSet<Integer>();
+        var outgoing = new HashSet<Integer>();
+        for (var edge : blueprint.edges()) {
+            incoming.add(edge.to());
+            outgoing.add(edge.from());
+        }
         for (var node : blueprint.nodes()) {
             var needs = new ArrayList<Need>();
             if (!node.relay()) {
-                needs.add(new Need(Port.ITEM_INPUT, node.input()));
-                needs.add(new Need(Port.ITEM_OUTPUT, node.output()));
+                boolean input = incoming.contains(node.id()), output = outgoing.contains(node.id());
+                // Isolated nodes still need both ports; disabled edges retain their port requirements.
+                if (input || !output) needs.add(new Need(Port.ITEM_INPUT, node.input()));
+                if (output || !input) needs.add(new Need(Port.ITEM_OUTPUT, node.output()));
             }
             ports.put(node.id(), needs);
             blocks.put(node.id(), node.block());

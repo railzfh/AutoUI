@@ -513,7 +513,8 @@ public final class LiveLineService {
         }
         return new Snapshot(owned.selection(), line.running, ready.runnable(), ready.reason(), ready.node(), ready.edge(),
                 nodes(line), edges(line), line.pendingCount(), line.telemetry.snapshot(now), owned.overview(now),
-                line.media.snapshot(now), anchor, ControllerAccess.available(level, player, anchor), line.autoResume);
+                line.media.snapshot(now), anchor, ControllerAccess.available(level, player, anchor), line.autoResume,
+                line.autoResume && line.desiredRunning && !line.running);
     }
 
     private static Reply emptyReply(String diagnostic) { return new Reply(null, false, List.of(), List.of(), diagnostic); }

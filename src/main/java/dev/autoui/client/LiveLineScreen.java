@@ -84,7 +84,7 @@ abstract class LiveLineScreen extends Screen {
 
         int runWidth = (end - x - 8) / 3;
         run = button(t("start"), x, 141, runWidth, () -> {
-            if (state != null && (state.running() || state.runnable())) send(state.running() ? Action.STOP : Action.START);
+            if (state != null && (state.canStop() || state.runnable())) send(state.canStop() ? Action.STOP : Action.START);
         });
         recover = button(t("recover"), x + runWidth + 4, 141, runWidth, () -> send(Action.RECOVER));
         locateFault = button(t("locate_fault"), x + 2 * (runWidth + 4), 141, runWidth, this::locateFault);
@@ -216,8 +216,9 @@ abstract class LiveLineScreen extends Screen {
         autoResume.setTooltip(ControllerUi.needsController(state) ? Tooltip.create(ControllerUi.required()) : null);
         locateController.active = state != null && state.controllerPos() != null;
         boolean running = state != null && state.running();
-        run.active = line != null && (running || state.runnable());
-        run.setMessage(t(running ? "stop" : "start"));
+        boolean canStop = state != null && state.canStop();
+        run.active = line != null && (canStop || state.runnable());
+        run.setMessage(t(canStop ? "stop" : "start"));
         run.setTooltip(!running && hasBlocker() ? Tooltip.create(blockingMessage()) : null);
         recover.active = line != null && state.pending() > 0 && !running;
         locateFault.active = faultDevice() != null || state != null && state.blockedEdge() >= 0 && AutoUiClient.hasDag();
@@ -317,7 +318,8 @@ abstract class LiveLineScreen extends Screen {
     private Component drawGraphSummary(UiPainter p, int x, int room, int mouseX, int mouseY) {
         p.rect(x, top + 96, room, 1, c(LINE));
         var status = state == null ? t("status.connecting")
-                : state.running() ? t("status.running") : state.runnable() ? t("status.ready") : t("status.paused");
+                : state.running() ? t("status.running") : state.resumePending() ? t("status.resume_pending")
+                : state.runnable() ? t("status.ready") : t("status.paused");
         p.textLine(status, x, top + 101, room / 2, c(state != null && state.running() ? ACCENT : MUTED), true);
         if (state != null) {
             Component count = state.pending() > 0 ? t("pending", state.pending())

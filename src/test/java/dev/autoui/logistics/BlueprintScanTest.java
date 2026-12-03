@@ -52,6 +52,36 @@ class BlueprintScanTest {
     }
 
     @Test
+    void previewPacketsRoundTripOneWayItemFacesWithSharedMedia() {
+        var chest = ResourceLocation.parse("minecraft:chest");
+        roundTrip(Reply.CODEC, new Reply(REQUEST, Status.READY, TOKEN, false, List.of(
+                new Slot(0, false, new Placement(new BlockPos(0, 77, 0), chest,
+                        Map.of(Port.ITEM_OUTPUT, Direction.NORTH, Port.ENERGY_INPUT, Direction.WEST)), null),
+                new Slot(1, false, new Placement(new BlockPos(1, 77, 0), chest,
+                        Map.of(Port.ITEM_INPUT, Direction.EAST)), null),
+                new Slot(2, true, new Placement(new BlockPos(2, 77, 0), WorkflowBlueprint.RELAY_BLOCK, Map.of()), null))));
+    }
+
+    @Test
+    void previewPacketsRejectItemFacesOnNonItemSlotsAndNoItemFaceOnItemSlots() {
+        var chest = ResourceLocation.parse("minecraft:chest");
+        var itemFace = Map.of(Port.ITEM_INPUT, Direction.NORTH);
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            for (var slot : List.of(
+                    new Slot(0, false, new Placement(BlockPos.ZERO, chest, Map.of(Port.ENERGY_INPUT, Direction.NORTH)), null),
+                    new Slot(WorkflowBlueprint.MAX_NODES, false, new Placement(BlockPos.ZERO, chest, itemFace), null),
+                    new Slot(0, true, new Placement(BlockPos.ZERO, WorkflowBlueprint.RELAY_BLOCK, itemFace), null))) {
+                buf.clear();
+                Reply.CODEC.encode(buf, new Reply(REQUEST, Status.READY, TOKEN, false, List.of(slot)));
+                assertThrows(DecoderException.class, () -> Reply.CODEC.decode(buf));
+            }
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
     void malformedPacketEnvelopeFailsBeforeWorldAccess() {
         assertFalse(new ScanRequest(REQUEST, "line-1\n", "{}").valid());
         assertFalse(new ScanRequest(REQUEST, "line-1", "x".repeat(WorkflowBlueprint.MAX_JSON_LENGTH + 1)).valid());

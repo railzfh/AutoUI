@@ -38,15 +38,15 @@ class BlueprintWorldMatcherTest {
 
         var requirements = BlueprintWorldMatcher.requirementsFrom(blueprint);
         assertEquals(List.of(
-                new Requirement(2, id("test:processor"), List.of(new Need(Port.ITEM_INPUT, Direction.UP),
-                        new Need(Port.ITEM_OUTPUT, Direction.DOWN), new Need(Port.ENERGY_INPUT, Direction.NORTH))),
-                item(7, null),
+                new Requirement(2, id("test:processor"), List.of(new Need(Port.ITEM_OUTPUT, Direction.DOWN),
+                        new Need(Port.ENERGY_INPUT, Direction.NORTH))),
+                need(7, Port.ITEM_INPUT),
                 new Requirement(9, WorkflowBlueprint.RELAY_BLOCK, List.of()),
                 new Requirement(16, id("test:cell"), List.of(new Need(Port.ENERGY_OUTPUT, null)))), requirements);
         var plan = match(requirements, List.of(
                 candidate(1, 0, 0, "test:processor", 1, itemFaces(Direction.NORTH)),
-                candidate(2, 0, 0, "test:processor", 4, Map.of(Port.ITEM_INPUT, List.of(Direction.UP),
-                        Port.ITEM_OUTPUT, List.of(Direction.DOWN), Port.ENERGY_INPUT, List.of(Direction.NORTH))),
+                candidate(2, 0, 0, "test:processor", 4, Map.of(Port.ITEM_OUTPUT, List.of(Direction.DOWN),
+                        Port.ENERGY_INPUT, List.of(Direction.NORTH))),
                 candidate(3, 0, 0, "autoui:stock_relay", 9, Map.of()),
                 candidate(4, 0, 0, "test:cell", 16, Map.of(Port.ENERGY_OUTPUT, List.of(Direction.EAST)))));
 
@@ -55,6 +55,22 @@ class BlueprintWorldMatcherTest {
         assertEquals(Direction.DOWN, plan.slots().getFirst().placement().faces().get(Port.ITEM_OUTPUT));
         assertEquals(Direction.NORTH, plan.slots().getFirst().placement().faces().get(Port.ENERGY_INPUT));
         assertEquals(new BlockPos(3, 0, 0), plan.slots().get(2).placement().pos());
+    }
+
+    @Test
+    void disabledEdgesStillDefineRolesAndIsolatedItemsRequireBothFaces() {
+        var blueprint = new WorkflowBlueprint(2, "Roles", List.of(
+                new NodeSpec(0, null, Direction.WEST, null),
+                new NodeSpec(1, null, null, null),
+                new NodeSpec(2, null, null, Direction.EAST),
+                new NodeSpec(3, null, Direction.NORTH, Direction.SOUTH)),
+                List.of(new DagGraph.Edge(0, 0, 1, List.of(), false, DagGraph.NO_RELAY),
+                        new DagGraph.Edge(1, 1, 2, List.of(), true, DagGraph.NO_RELAY)), List.of());
+
+        assertEquals(List.of(need(0, Port.ITEM_OUTPUT), item(1, null), need(2, Port.ITEM_INPUT),
+                        new Requirement(3, null, List.of(new Need(Port.ITEM_INPUT, Direction.NORTH),
+                                new Need(Port.ITEM_OUTPUT, Direction.SOUTH)))),
+                BlueprintWorldMatcher.requirementsFrom(blueprint));
     }
 
     @Test

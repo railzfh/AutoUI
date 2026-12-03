@@ -3,6 +3,7 @@ package dev.autoui.logistics;
 import com.mojang.authlib.GameProfile;
 import dev.autoui.AutoUi;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.MissingReason;
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Port;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.MediaPort;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.MediaSpec;
@@ -55,6 +56,7 @@ import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.capability.templates.FluidTank;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+import net.neoforged.neoforge.items.ItemStackHandler;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -69,11 +71,17 @@ import static net.minecraft.world.level.material.Fluids.WATER;
 @GameTestHolder(AutoUi.ID)
 @PrefixGameTestTemplate(false)
 public final class BlueprintScanGameTests {
+    private record ItemPort(Direction face, ItemStackHandler handler) {}
+    private static final Map<BlockPos, ItemPort> ITEMS = new HashMap<>();
     private static final Map<BlockPos, EnergyStorage> ENERGY = new HashMap<>();
     private static final Map<BlockPos, FluidTank> FLUID = new HashMap<>();
 
     @SubscribeEvent
     public static void capabilities(RegisterCapabilitiesEvent event) {
+        event.registerBlock(Capabilities.ItemHandler.BLOCK, (level, pos, state, entity, side) -> {
+            var port = ITEMS.get(pos);
+            return port != null && side == port.face() ? port.handler() : null;
+        }, Blocks.BEACON, Blocks.ENCHANTING_TABLE);
         event.registerBlock(Capabilities.EnergyStorage.BLOCK,
                 (level, pos, state, entity, side) -> side == null || side == Direction.NORTH ? ENERGY.get(pos) : null,
                 Blocks.DROPPER, Blocks.DISPENSER);
@@ -342,6 +350,79 @@ public final class BlueprintScanGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void blueprintRoundTripsAnOutputOnlySourceAndInputOnlyTarget(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper)) {
+            var source = fixture.put(fixture.anchor.north(2), Blocks.BEACON);
+            var target = fixture.put(fixture.anchor.east(2), Blocks.ENCHANTING_TABLE);
+            ITEMS.put(source, new ItemPort(Direction.NORTH, new ItemStackHandler(1) {
+                @Override public boolean isItemValid(int slot, ItemStack stack) { return false; }
+            }));
+            ITEMS.put(target, new ItemPort(Direction.EAST, new ItemStackHandler(1) {
+                @Override public ItemStack extractItem(int slot, int amount, boolean simulate) { return ItemStack.EMPTY; }
+            }));
+            var devices = Map.of(0, new DagLineState.Device(source, id(Blocks.BEACON), Direction.SOUTH, Direction.NORTH),
+                    1, new DagLineState.Device(target, id(Blocks.ENCHANTING_TABLE), Direction.EAST, Direction.UP));
+            var graph = new DagGraph(List.of(0, 1), List.of(new Edge(0, 0, 1, List.of(), true, DagGraph.NO_RELAY)));
+            LiveLineService.replaceGraph(fixture.data, fixture.line, new DagLineState(graph, devices));
+            fixture.line.autoResume = true;
+            var scope = ControllerAccess.graph(fixture.owner, fixture.anchor);
+            helper.assertTrue(LiveLineService.start(scope, fixture.data, fixture.line).runnable(),
+                    "the graph starts with only the two active item faces");
+
+            var exported = WorkflowBlueprint.fromSnapshot("One-way", LiveLineService.snapshot(fixture.owner, fixture.owned));
+            var preview = fixture.scan(exported);
+            helper.assertValueEqual(preview.status(), Status.READY, "unused sides without capabilities do not block matching");
+            helper.assertValueEqual(preview.slots().getFirst().placement().faces(), Map.of(Port.ITEM_OUTPUT, Direction.NORTH),
+                    "the source matches just its output");
+            helper.assertValueEqual(preview.slots().getLast().placement().faces(), Map.of(Port.ITEM_INPUT, Direction.EAST),
+                    "the target matches just its input");
+            helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "confirm accepts the same physical devices");
+            var installed = fixture.line.dag;
+            helper.assertValueEqual(installed.devices, devices, "world bindings and both unused configured faces survive");
+            helper.assertValueEqual(installed.graph, graph, "the exported edge survives");
+            helper.assertTrue(fixture.line.autoResume && !fixture.line.running && !fixture.line.desiredRunning,
+                    "confirm pauses and clears item intent without clearing automatic resume settings");
+
+            var session = fixture.otherConnection();
+            var rescanned = fixture.scan(session, exported);
+            helper.assertValueEqual(rescanned.status(), Status.READY, "the paused graph remains matchable");
+            ITEMS.remove(source);
+            fixture.level.invalidateCapabilities(source);
+            var confirm = new ConfirmRequest(UUID.randomUUID(), fixture.line.id, rescanned.token());
+            helper.assertValueEqual(BlueprintScanService.confirm(session, confirm).status(), Status.DEVICE_CHANGED,
+                    "confirm rechecks the output face even when the block entity did not change");
+            helper.assertTrue(fixture.line.dag == installed, "failed recheck keeps the installed graph");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void blueprintDefaultsUnusedFurnaceSidesWithoutMatchingThem(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper)) {
+            var source = fixture.put(fixture.anchor.north(2), Blocks.FURNACE);
+            var target = fixture.put(fixture.anchor.south(2), Blocks.BLAST_FURNACE);
+            var blueprint = new WorkflowBlueprint(2, "Furnace ports",
+                    List.of(node(0, Blocks.FURNACE), node(1, Blocks.BLAST_FURNACE)),
+                    List.of(new Edge(0, 0, 1, List.of(), true, DagGraph.NO_RELAY)), List.of());
+
+            var preview = fixture.scan(blueprint);
+            helper.assertValueEqual(preview.status(), Status.READY, "both used furnace ports can be found by default");
+            helper.assertValueEqual(preview.slots().getFirst().placement().faces(), Map.of(Port.ITEM_OUTPUT, Direction.DOWN),
+                    "the source matches only its isolated result slot");
+            helper.assertValueEqual(preview.slots().getLast().placement().faces(), Map.of(Port.ITEM_INPUT, Direction.UP),
+                    "the target matches only its isolated recipe input slot");
+            helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "confirm rechecks the used furnace faces");
+            helper.assertValueEqual(fixture.line.dag.devices, Map.of(
+                    0, new DagLineState.Device(source, id(Blocks.FURNACE), Direction.UP, Direction.DOWN),
+                    1, new DagLineState.Device(target, id(Blocks.BLAST_FURNACE), Direction.UP, Direction.DOWN)),
+                    "unspecified unused sides keep canonical furnace defaults");
+            var state = LiveLineService.snapshot(fixture.owner, fixture.owned);
+            helper.assertTrue(!state.running() && state.runnable(), "both isolated furnace ports are usable after paused import");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void blueprintConfirmInstallsBranchedRelayGraphAndAllChannelsStayPausedAfterReload(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var old = fixture.bindRunningPair();
@@ -543,6 +624,7 @@ public final class BlueprintScanGameTests {
 
         @Override public void close() {
             for (var pos : placed.reversed()) {
+                ITEMS.remove(pos);
                 ENERGY.remove(pos);
                 FLUID.remove(pos);
                 level.removeBlock(pos, false);
