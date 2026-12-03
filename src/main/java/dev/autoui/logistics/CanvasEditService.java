@@ -53,6 +53,10 @@ final class CanvasEditService {
     /** Feature-specific packets use the same guards, pause behavior and history as native canvas edits. */
     static Result applyExternal(ServerPlayer player, Ticket ticket, Mutation mutation) {
         if (!LiveLineService.admitGraphWrite(player)) return failure(ticket, "throttled");
+        return transactExternal(player, ticket, mutation);
+    }
+
+    static Result transactExternal(ServerPlayer player, Ticket ticket, Mutation mutation) {
         return transact(player, ticket, tx -> tx.reply("ok", commit(tx, -1, mutation), null));
     }
 

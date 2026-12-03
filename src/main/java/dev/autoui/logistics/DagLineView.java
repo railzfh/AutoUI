@@ -79,7 +79,7 @@ final class DagLineView {
                     : !line.running || !edge.enabled() ? "paused" : transit == null ? "waiting" : transit.state;
             int moved = line.running && transit != null ? transit.moved : 0;
             return new EdgeView(edge.id(), edge.from(), edge.to(), edge.allow(), edge.enabled(), edge.relay(), state, moved,
-                    edge.type(), edge.fromFace(), edge.toFace(), edge.role(), edge.priority(), edge.threshold());
+                    edge.type(), edge.fromFace(), edge.toFace(), edge.role(), edge.priority(), edge.threshold(), edge.filter());
         }).toList();
     }
 }

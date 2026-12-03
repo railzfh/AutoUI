@@ -40,7 +40,7 @@ final class DagLineStore {
         }
         DagLineState state;
         try {
-            state = readGraph(graph);
+            state = readGraph(graph, registries);
         } catch (IllegalArgumentException invalid) {
             state = new DagLineState(graph, null);
         }
@@ -60,11 +60,11 @@ final class DagLineStore {
         return state;
     }
 
-    private static DagLineState readGraph(Tag raw) {
+    private static DagLineState readGraph(Tag raw, HolderLookup.Provider registries) {
         if (!(raw instanceof CompoundTag tag) || !tag.contains("logical", Tag.TAG_BYTE_ARRAY)) {
             throw new IllegalArgumentException("Missing logical graph");
         }
-        var graph = DagGraphCodec.decode(tag.getByteArray("logical"));
+        var graph = DagGraphCodec.decode(tag.getByteArray("logical"), registries);
         var devices = new HashMap<Integer, DagLineState.Device>();
         var members = new HashMap<Integer, Map<Integer, DagLineState.Device>>();
         var positions = new HashSet<BlockPos>();

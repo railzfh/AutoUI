@@ -14,7 +14,6 @@ import dev.autoui.logistics.media.FluidIdentity;
 import dev.autoui.logistics.media.MediaCapabilityAdapter;
 import dev.autoui.logistics.media.MediaTransferStatus;
 import dev.autoui.logistics.model.Availability;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.energy.IEnergyStorage;
 import net.neoforged.neoforge.fluids.FluidStack;
@@ -371,7 +370,7 @@ final class DagDispatch {
         }
 
         private boolean routesItem(ItemStack stack) {
-            return dag.graph.routesTo(edge, BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(), null);
+            return dag.graph.routesTo(edge, stack);
         }
 
         private boolean routesFluid(FluidStack sample) {
@@ -383,7 +382,7 @@ final class DagDispatch {
                     // ID-wide filters can still handle variants with transient components.
                 }
             }
-            return dag.graph.routesTo(edge, FluidIdentity.id(sample), hash);
+            return dag.graph.routesTo(edge, sample, hash);
         }
 
         private IFluidHandler fluidTarget() { return (IFluidHandler) destination(); }

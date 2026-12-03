@@ -57,7 +57,8 @@ record CanvasInspector(UiPainter p, Font font, UiTheme theme, Rect box, DagEdito
         line(movement(edge), 47, mediaColor(type), false);
         line(status(edge.state()), 59, blocked ? ALERT : statusColor(edge.state()), true);
         if (type != MediaType.ENERGY) {
-            var filter = edge.allow().isEmpty() ? t("fallback") : edge.allow().size() == 1
+            var filter = !edge.filter().isEmpty() ? DagXray.filterSummary(edge)
+                    : edge.allow().isEmpty() ? t("fallback") : edge.allow().size() == 1
                     ? t("filter", filterResource(type, edge.allow().getFirst(), false)) : t("filter_count", edge.allow().size());
             line(filter, 71, mediaColor(type), false);
         }
@@ -66,6 +67,7 @@ record CanvasInspector(UiPainter p, Font font, UiTheme theme, Rect box, DagEdito
         line(relayLine, 81, relay == null ? MUTED : SIGNAL, false);
         if (over(x, y, 34, 12)) return edgeFaces(edge);
         if (over(x, y, 80, 11)) return relayLine;
+        if (over(x, y, 70, 10) && !edge.filter().isEmpty()) return DagXray.filterSummary(edge);
         if (over(x, y, 70, 10) && !edge.allow().isEmpty()) {
             var rules = t("filter_count", edge.allow().size());
             for (var rule : edge.allow()) {

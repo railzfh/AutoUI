@@ -10,6 +10,8 @@ import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.NodePolicy;
 import dev.autoui.logistics.dag.ParallelDispatchMode;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.RegistryAccess;
 import net.minecraft.resources.ResourceLocation;
 
 import java.util.HashMap;
@@ -113,7 +115,7 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
     public DagGraph pausedGraph() {
         return graph(nodes, edges.stream().map(edge -> edge.enabled() ? new DagGraph.Edge(edge.id(), edge.from(), edge.to(),
                 edge.allow(), false, edge.relay(), edge.type(), edge.fromFace(), edge.toFace(),
-                edge.role(), edge.priority(), edge.threshold()) : edge).toList());
+                edge.role(), edge.priority(), edge.threshold(), edge.filter()) : edge).toList());
     }
 
     private static DagGraph graph(List<NodeSpec> nodes, List<DagGraph.Edge> edges) {
@@ -205,9 +207,7 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
         var nodes = nodeViews.stream().map(node -> new NodeSpec(node.id(), portableBlock(node.block()), node.ports(),
                 node.handoff(), node.mode(), node.members().stream().filter(member -> member.id() != 0)
                         .map(member -> new MemberSpec(member.id(), member.pos().subtract(node.pos()))).toList(), node.layout())).toList();
-        var edges = edgeViews.stream().map(edge -> new DagGraph.Edge(edge.id(), edge.from(), edge.to(),
-                edge.allow(), edge.enabled(), edge.relay(), edge.type(), edge.fromFace(), edge.toFace(),
-                edge.role(), edge.priority(), edge.threshold())).toList();
+        var edges = edgeViews.stream().map(EdgeView::logicalEdge).toList();
         return new WorkflowBlueprint(SCHEMA_VERSION, exportName(name), nodes, edges);
     }
 
@@ -234,19 +234,27 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
     public static DecodeResult fromJson(String json) { return decode(json); }
 
     public static DecodeResult decode(String json) {
+        return decode(json, RegistryAccess.EMPTY);
+    }
+
+    public static DecodeResult decode(String json, HolderLookup.Provider registries) {
         if (json == null || json.isBlank() || json.length() > MAX_JSON_LENGTH) {
             return DecodeResult.failure(ErrorCode.INVALID_JSON, "$", "Empty or oversized blueprint JSON");
         }
         try {
-            return WorkflowBlueprintJson.read(BlueprintJson.parse(json));
+            return WorkflowBlueprintJson.read(BlueprintJson.parse(json), registries);
         } catch (BlueprintJson.JsonSyntaxException error) {
             return DecodeResult.failure(ErrorCode.INVALID_JSON, "$", error.getMessage());
         }
     }
 
     public static DecodeResult fromGsonObject(JsonObject root) {
+        return fromGsonObject(root, RegistryAccess.EMPTY);
+    }
+
+    public static DecodeResult fromGsonObject(JsonObject root, HolderLookup.Provider registries) {
         try {
-            return WorkflowBlueprintJson.read(GsonBlueprintBackend.fromJsonObject(root));
+            return WorkflowBlueprintJson.read(GsonBlueprintBackend.fromJsonObject(root), registries);
         } catch (BlueprintJson.JsonSyntaxException error) {
             return DecodeResult.failure(ErrorCode.INVALID_JSON, "$", error.getMessage());
         }

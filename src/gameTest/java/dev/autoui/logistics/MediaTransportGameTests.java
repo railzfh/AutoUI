@@ -7,12 +7,17 @@ import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.Request;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.dag.ExecutionProfile;
+import dev.autoui.logistics.dag.EdgeFilter;
+import dev.autoui.logistics.dag.EdgeFilter.Selection;
 import dev.autoui.logistics.dag.MediaType;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
@@ -21,8 +26,10 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.TagKey;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.level.Level;
@@ -58,6 +65,10 @@ import java.util.Set;
 import java.util.UUID;
 
 import static dev.autoui.logistics.DagNetwork.Op.*;
+import static dev.autoui.logistics.dag.EdgeFilter.ComponentMode.EXACT_COMPONENTS;
+import static dev.autoui.logistics.dag.EdgeFilter.ComponentMode.IGNORE_COMPONENTS;
+import static dev.autoui.logistics.dag.EdgeFilter.Mode.ALLOWLIST;
+import static dev.autoui.logistics.dag.EdgeFilter.Mode.DENYLIST;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ThresholdRule;
 import static dev.autoui.logistics.dag.ThresholdRule.Mode.*;
@@ -96,6 +107,207 @@ public final class MediaTransportGameTests {
             var data = stack.get(DataComponents.CUSTOM_DATA);
             return data != null && data.contains("salt") ? new SampleTank(stack, data) : null;
         }, Items.PAPER);
+    }
+
+    @GameTest(template = "line_test")
+    public static void advancedItemTagRetainsExactStockThroughGatePauseAndBackpressure(GameTestHelper helper) {
+        var matching = new ItemStack(Items.OAK_PLANKS, 6);
+        matching.set(DataComponents.CUSTOM_DATA, salt("marked"));
+        var source = new ItemStackHandler(3);
+        source.setStackInSlot(0, matching.copy());
+        source.setStackInSlot(1, new ItemStack(Items.BIRCH_PLANKS, 5));
+        source.setStackInSlot(2, new ItemStack(Items.COBBLESTONE, 4));
+        var reserved = new ItemStackHandler(2);
+        reserved.setStackInSlot(0, matching.copyWithCount(64));
+        reserved.setStackInSlot(1, new ItemStack(Items.COBBLESTONE, 64));
+        var fallback = new ItemStackHandler(3);
+        try (var f = new Fixture(helper, null, null, null, null)) {
+            var spare = f.source().above(2);
+            f.port(f.source(), NORTH, null, null, source);
+            f.port(f.target(), SOUTH, null, null, reserved);
+            f.port(spare, SOUTH, null, null, fallback);
+            f.bind(ITEM);
+            f.addPort(spare, SOUTH, ITEM);
+            f.policy(ITEM, 0, 2, NORTH, SOUTH, EdgeRole.OVERFLOW, 0, ThresholdRule.NONE);
+            var power = f.relay(f.source().above(4), 3, 0);
+            f.player.setItemInHand(InteractionHand.MAIN_HAND, matching.copyWithCount(1));
+            var selection = new Selection(ALLOWLIST, EXACT_COMPONENTS, List.of("#minecraft:planks"));
+            applyFilter(f, 0, selection, true);
+
+            f.start();
+            for (int i = 0; i < 3; i++) f.cycle();
+            helper.assertValueEqual(f.edge(0).state(), "gated", "explicit owner is unpowered");
+            helper.assertValueEqual(source.getStackInSlot(0).getCount(), 6, "unpowered owner reserves its exact item");
+            helper.assertValueEqual(count(fallback), 9, "overflow receives only the mismatched variant and material");
+
+            f.set(power, Blocks.REDSTONE_BLOCK);
+            f.cycle();
+            helper.assertValueEqual(source.getStackInSlot(0).getCount(), 6, "a full exact destination cannot release its stock");
+            helper.assertValueEqual(count(fallback), 9, "no exact items leaked under backpressure");
+
+            f.edit(TOGGLE_EDGE, 0, -1);
+            reserved.setStackInSlot(0, ItemStack.EMPTY);
+            reserved.setStackInSlot(1, ItemStack.EMPTY);
+            f.start();
+            f.cycle();
+            helper.assertValueEqual(source.getStackInSlot(0).getCount(), 6, "paused edge still owns matching items");
+            helper.assertTrue(reserved.getStackInSlot(0).isEmpty(), "paused edge cannot extract or deliver");
+
+            f.edit(TOGGLE_EDGE, 0, -1);
+            var samePatch = new ItemStack(Items.BIRCH_PLANKS, 3);
+            samePatch.set(DataComponents.CUSTOM_DATA, salt("marked"));
+            source.setStackInSlot(1, samePatch);
+            f.start();
+            for (int i = 0; i < 3; i++) f.cycle();
+            helper.assertValueEqual(count(source), 0, "re-enabled owner extracts the reserved stock");
+            helper.assertTrue(ItemStack.isSameItemSameComponents(matching, reserved.getStackInSlot(0)), "patch is preserved");
+            helper.assertTrue(ItemStack.isSameItemSameComponents(samePatch, reserved.getStackInSlot(1)), "same patch on a different tag member");
+            helper.assertValueEqual(count(reserved) + count(fallback), 18, "all source items are accounted for");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void advancedExactTagRebindsAgainstDifferentItemDefaults(GameTestHelper helper) {
+        var items = BuiltInRegistries.ITEM;
+        var tag = TagKey.create(Registries.ITEM, ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "advanced_filter_probe"));
+        var previous = new HashMap<TagKey<Item>, List<Holder<Item>>>();
+        items.getTags().forEach(pair -> previous.put(pair.getFirst(), pair.getSecond().stream().toList()));
+        var replacement = new HashMap<>(previous);
+        var registries = helper.getLevel().registryAccess();
+        var paper = new ItemStack(Items.PAPER);
+        var tool = new ItemStack(Items.DIAMOND_PICKAXE);
+        var name = net.minecraft.network.chat.Component.literal("Probe");
+        paper.set(DataComponents.CUSTOM_NAME, name);
+        tool.set(DataComponents.CUSTOM_NAME, name);
+        try {
+            replacement.put(tag, List.of(Items.PAPER.builtInRegistryHolder()));
+            items.bindTags(replacement);
+            var filter = EdgeFilter.create(ITEM, new Selection(ALLOWLIST, EXACT_COMPONENTS, List.of("#" + tag.location())),
+                    paper.getComponentsPatch(), registries);
+            helper.assertTrue(filter.matches(paper) && !filter.matches(tool), "only the initially bound member is selected");
+
+            replacement.put(tag, List.of(Items.DIAMOND_PICKAXE.builtInRegistryHolder()));
+            items.bindTags(replacement);
+            helper.assertTrue(filter.matches(tool), "new member matches the named patch over a different native default");
+            helper.assertFalse(filter.matches(paper), "removed member no longer matches");
+            tool.remove(DataComponents.CUSTOM_NAME);
+            helper.assertFalse(filter.matches(tool), "a default tool still has no matching patch");
+        } finally {
+            previous.putIfAbsent(tag, List.of());
+            items.bindTags(previous);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = "line_test")
+    public static void advancedFluidTagDenylistCanIgnoreOrCompareARealHeldFluidPatch(GameTestHelper helper) {
+        var brine = tank(3000, Fluids.WATER, 200);
+        brine.getFluid().set(DataComponents.CUSTOM_DATA, salt("brine"));
+        var plain = tank(3000, Fluids.WATER, 250);
+        var lava = tank(3000, Fluids.LAVA, 350);
+        var treated = new FluidTank(4000);
+        var reserve = new FluidTank(4000);
+        var discard = new FluidTank(4000);
+        var fallback = new TankBank(discard, reserve);
+        try (var f = new Fixture(helper, null, null, new TankBank(brine, plain, lava), treated)) {
+            f.bind(FLUID);
+            var spare = f.source().above(3);
+            f.port(spare, SOUTH, null, fallback, null);
+            f.addPort(spare, SOUTH, FLUID);
+            f.policy(FLUID, 0, 2, NORTH, SOUTH, EdgeRole.OVERFLOW, 0, ThresholdRule.NONE);
+
+            var exactDeny = new Selection(DENYLIST, EXACT_COMPONENTS, List.of("#minecraft:water"));
+            var sample = new ItemStack(Items.PAPER);
+            sample.set(DataComponents.CUSTOM_DATA, salt("brine"));
+            f.player.setItemInHand(InteractionHand.MAIN_HAND, sample);
+            applyFilter(f, 0, exactDeny, true);
+            helper.assertTrue(f.player.getMainHandItem().get(DataComponents.CUSTOM_DATA).equals(salt("brine")),
+                    "capture never drains the held sample");
+            f.start();
+            f.cycle();
+            helper.assertValueEqual(treated.getFluidAmount(), 250, "plain water was admitted by the exact denylist");
+            helper.assertValueEqual(discard.getFluidAmount(), 200, "excluded brine instead reaches overflow");
+
+            plain.setFluid(new FluidStack(Fluids.WATER, 100));
+            brine.setFluid(discard.getFluid().copyWithAmount(160));
+            applyFilter(f, 0, new Selection(DENYLIST, IGNORE_COMPONENTS, List.of("#minecraft:water")), false);
+            helper.assertFalse(f.line().running || f.line().desiredRunning, "successful edits pause the line");
+            f.start();
+            f.cycle();
+            helper.assertValueEqual(treated.getFluidAmount(), 250, "both water variants are excluded by their real tag");
+            for (int i = 0; i < 3; i++) f.cycle();
+            helper.assertValueEqual(treated.getFluidAmount(), 250, "lava cannot enter the occupied explicit destination");
+            helper.assertValueEqual(lava.getFluidAmount(), 350, "admitted lava is reserved even while its destination refuses it");
+            helper.assertValueEqual(discard.getFluidAmount(), 360, "all marked water goes to overflow");
+            helper.assertValueEqual(reserve.getFluidAmount(), 100, "all plain water goes to a separate overflow tank");
+            helper.assertValueEqual(brine.getFluidAmount() + plain.getFluidAmount() + lava.getFluidAmount()
+                    + treated.getFluidAmount() + discard.getFluidAmount() + reserve.getFluidAmount(), 1060, "mB conservation");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void advancedFilterEditsRejectProtectedEndpointsHeldStockAndStaleTopology(GameTestHelper helper) {
+        try (var f = new Fixture(helper, null, null, null, null)) {
+            f.port(f.source(), NORTH, null, tank(3000, Fluids.WATER, 200), new ItemStackHandler(1));
+            f.port(f.target(), SOUTH, null, new FluidTank(3000), new ItemStackHandler(1));
+            f.bind(FLUID);
+            f.bind(ITEM);
+            f.start();
+            var snapshot = f.apply(READ, -1, -1);
+            var selection = new Selection(ALLOWLIST, IGNORE_COMPONENTS, List.of("#minecraft:water"));
+            var request = filterEdit(snapshot, 0, selection, false);
+            f.player.denied = f.target();
+            helper.assertValueEqual(DagFilterNetwork.apply(f.player, request).view().diagnostic(), "denied", "protected endpoint veto");
+            f.player.denied = null;
+            f.line().dag.edge(1).pending = new ItemStack(Items.PAPER);
+            helper.assertValueEqual(DagFilterNetwork.apply(f.player, request).view().diagnostic(), "held", "pending stock veto");
+            f.line().dag.edge(1).pending = ItemStack.EMPTY;
+            helper.assertTrue(f.line().running && f.edge(0).filter().isEmpty(), "refused edits changed neither state nor rule");
+            var installed = DagFilterNetwork.apply(f.player, request);
+            helper.assertValueEqual(installed.view().diagnostic(), "ok", "known tag is installed");
+            helper.assertTrue(installed.step() != null, "filter edit contributes an undoable step");
+            f.start();
+            helper.assertValueEqual(DagFilterNetwork.apply(f.player, request).view().diagnostic(), "edit_conflict", "old edge is stale");
+            var invalid = new Selection(DENYLIST, IGNORE_COMPONENTS, List.of("#autoui:missing"));
+            var invalidEdit = filterEdit(f.apply(READ, -1, -1), 0, invalid, false);
+            helper.assertValueEqual(DagFilterNetwork.apply(f.player, invalidEdit).view().diagnostic(), "filter_invalid", "unknown tag");
+            helper.assertTrue(f.line().running && f.edge(0).filter().selection().equals(selection), "invalid draft keeps live ownership");
+            var undone = CanvasEditService.apply(f.player, new dev.autoui.logistics.productivity.CanvasEditNetwork.Request(
+                    UUID.randomUUID(), snapshot.lineId(), installed.view().revision(),
+                    new dev.autoui.logistics.productivity.CanvasEditNetwork.Restore(installed.step().before())));
+            helper.assertTrue("ok".equals(undone.view().diagnostic()) && f.edge(0).filter().isEmpty(), "undo removes rule");
+            var redone = CanvasEditService.apply(f.player, new dev.autoui.logistics.productivity.CanvasEditNetwork.Request(
+                    UUID.randomUUID(), snapshot.lineId(), undone.view().revision(),
+                    new dev.autoui.logistics.productivity.CanvasEditNetwork.Restore(installed.step().after())));
+            helper.assertTrue("ok".equals(redone.view().diagnostic()) && f.edge(0).filter().selection().equals(selection),
+                    "redo restores full selector configuration through the server checkpoint");
+            helper.succeed();
+        }
+    }
+
+    private static int count(ItemStackHandler items) {
+        int count = 0;
+        for (int i = 0; i < items.getSlots(); i++) count += items.getStackInSlot(i).getCount();
+        return count;
+    }
+
+    private static CustomData salt(String name) {
+        var data = new CompoundTag();
+        data.putString("salt", name);
+        return CustomData.of(data);
+    }
+
+    private static DagFilterNetwork.Request filterEdit(DagNetwork.Reply snapshot, int edge, Selection selection, boolean capture) {
+        var target = snapshot.edges().stream().filter(value -> value.id() == edge).findFirst().orElseThrow();
+        return new DagFilterNetwork.Request(UUID.randomUUID(), snapshot.lineId(), edge, target.type(),
+                snapshot.revision(), selection, capture);
+    }
+
+    private static void applyFilter(Fixture fixture, int edge, Selection selection, boolean capture) {
+        var request = filterEdit(fixture.apply(READ, -1, -1), edge, selection, capture);
+        fixture.helper.assertValueEqual(DagFilterNetwork.apply(fixture.player, request).view().diagnostic(), "ok", "filter edit");
     }
 
     @GameTest(template = "line_test")

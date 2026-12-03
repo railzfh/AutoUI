@@ -344,7 +344,8 @@ final class DagEditor {
             case REMOVE_EDGE, TOGGLE_EDGE -> selectedEdge >= 0 ? send(op, selectedEdge, -1) : null;
             case SET_POLICY -> updatePolicy();
             case SET_HELD -> selectedEdge >= 0 && edge().type() != MediaType.ENERGY ? send(op, selectedEdge, -1) : null;
-            case CLEAR_FILTER -> selectedEdge >= 0 && !edge().allow().isEmpty() ? send(op, selectedEdge, -1) : null;
+            case CLEAR_FILTER -> selectedEdge >= 0 && (!edge().allow().isEmpty() || !edge().filter().isEmpty())
+                    ? send(op, selectedEdge, -1) : null;
             case CLEAR_RELAY -> selectedEdge >= 0 && edge().relay() >= 0 ? send(op, selectedEdge, -1) : null;
             default -> null;
         };

@@ -3,6 +3,7 @@ package dev.autoui.logistics;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.DagDeviceAccess.Port;
 import dev.autoui.logistics.dag.DagGraph.Edge;
+import dev.autoui.logistics.dag.EdgeFilter;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.media.FluidIdentity;
@@ -41,13 +42,13 @@ final class BufferCapacity {
     static boolean feedbackEligible(ProbeScope scope, Edge edge, Port source, Port target) {
         if (!present(edge.type(), target.handler())) return false;
         return switch (edge.type()) {
-            case ITEM -> acceptsItems(scope, edge.allow(), (IItemHandler) source.handler(), target);
-            case FLUID -> acceptsFluid(scope, edge.allow(), (IFluidHandler) source.handler(), (IFluidHandler) target.handler());
+            case ITEM -> acceptsItems(scope, edge.allow(), edge.filter(), (IItemHandler) source.handler(), target);
+            case FLUID -> acceptsFluid(scope, edge.allow(), edge.filter(), (IFluidHandler) source.handler(), (IFluidHandler) target.handler());
             case ENERGY -> true;
         };
     }
 
-    private static boolean acceptsItems(ProbeScope scope, List<String> allow, IItemHandler source, Port port) {
+    private static boolean acceptsItems(ProbeScope scope, List<String> allow, EdgeFilter filter, IItemHandler source, Port port) {
         var target = (IItemHandler) port.handler();
         int slots = source.getSlots();
         if (slots > ITEM_SLOTS || target.getSlots() > ITEM_SLOTS) return true;
@@ -55,7 +56,7 @@ final class BufferCapacity {
         boolean known = false;
         for (int slot = 0; slot < slots; slot++) {
             var sample = source.extractItem(slot, 1, true);
-            if (sample == null || sample.isEmpty()) continue;
+            if (sample == null || sample.isEmpty() || !filter.isEmpty() && !filter.matches(sample)) continue;
             if (!allow.isEmpty()) {
                 var id = BuiltInRegistries.ITEM.getKey(sample.getItem()).toString();
                 if (!allow.contains(id)) continue;
@@ -75,7 +76,7 @@ final class BufferCapacity {
         return !known;
     }
 
-    private static boolean acceptsFluid(ProbeScope scope, List<String> allow, IFluidHandler source, IFluidHandler target) {
+    private static boolean acceptsFluid(ProbeScope scope, List<String> allow, EdgeFilter filter, IFluidHandler source, IFluidHandler target) {
         int tanks = source.getTanks();
         if (tanks > FluidTransfer.TANKS_PER_STEP || target.getTanks() > FluidTransfer.TANKS_PER_STEP) return true;
         var unobserved = new LinkedHashSet<>(allow);
@@ -86,6 +87,7 @@ final class BufferCapacity {
             if (visible == null || visible.isEmpty()) continue;
             var sample = source.drain(visible.copyWithAmount(1), FluidAction.SIMULATE);
             if (sample == null || sample.isEmpty() || !FluidStack.isSameFluidSameComponents(visible, sample)) continue;
+            if (!filter.isEmpty() && !filter.matches(sample)) continue;
             if (!allow.isEmpty()) {
                 var id = FluidIdentity.id(sample);
                 var rule = exact ? fluidRule(scope, sample, id) : id;

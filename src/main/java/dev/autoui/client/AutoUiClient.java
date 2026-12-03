@@ -8,6 +8,7 @@ import dev.autoui.client.highlight.HighlightTarget;
 import dev.autoui.client.highlight.WorldHighlighter;
 import dev.autoui.logistics.DagNetwork;
 import dev.autoui.logistics.productivity.CanvasEditNetwork;
+import dev.autoui.logistics.DagFilterNetwork;
 import dev.autoui.logistics.DagNetwork.MemberView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.LiveLineNetwork;
@@ -68,6 +69,7 @@ public final class AutoUiClient {
         return hasChannel(DagNetwork.Request.ID) && hasChannel(DagNetwork.Reply.ID)
                 && hasChannel(CanvasEditNetwork.Request.ID) && hasChannel(CanvasEditNetwork.Result.ID);
     }
+    public static boolean canEditFilters() { return hasChannel(DagFilterNetwork.Request.ID) && hasChannel(CanvasEditNetwork.Result.ID); }
     public static boolean canJump() { return hasChannel(DagNetwork.JumpRequest.ID) && hasChannel(DagNetwork.JumpResult.ID); }
     public static Component portKey(MediaType type) { return PORT_CAPTURE.keyName(type); }
 

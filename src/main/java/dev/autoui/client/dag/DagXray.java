@@ -226,13 +226,16 @@ final class DagXray {
         return String.format(Locale.ROOT, "%.2f", type == MediaType.ITEM ? 20 * perTick : perTick);
     }
 
-    private static Component filterSummary(EdgeView edge) {
+    static Component filterSummary(EdgeView edge) {
         if (edge.type() == MediaType.ENERGY) return x("filter.none");
-        var rules = edge.allow();
+        var advanced = edge.filter().selection();
+        var rules = advanced.isEmpty() ? edge.allow() : advanced.selectors();
         if (rules.isEmpty()) return x("filter.fallback");
-        var labels = rules.stream().limit(LIMIT_FILTER_LABELS).map(rule -> filterResource(edge.type(), rule, false)).toList();
-        boolean exact = rules.stream().anyMatch(rule -> rule.indexOf('#') > 0);
-        return formatFilter(x("filter.allowlist"), x(exact ? "filter.exact" : "filter.ignore"), labels, rules.size());
+        var labels = rules.stream().limit(LIMIT_FILTER_LABELS).<Component>map(rule -> rule.startsWith("#")
+                ? Component.literal(rule) : filterResource(edge.type(), rule, false)).toList();
+        boolean exact = advanced.isEmpty() ? rules.stream().anyMatch(rule -> rule.indexOf('#') > 0) : advanced.isExact();
+        return formatFilter(x(advanced.mode() == dev.autoui.logistics.dag.EdgeFilter.Mode.DENYLIST
+                ? "filter.denylist" : "filter.allowlist"), x(exact ? "filter.exact" : "filter.ignore"), labels, rules.size());
     }
 
     static Component formatFilter(Component mode, Component components, List<Component> labels, int total) {

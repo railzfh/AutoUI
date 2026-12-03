@@ -4,6 +4,8 @@ import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection;
 import dev.autoui.logistics.dag.CanvasPosition;
 import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.EdgeFilter;
+import dev.autoui.logistics.dag.EdgeFilterCodec;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
@@ -11,9 +13,13 @@ import dev.autoui.logistics.dag.NodePolicy;
 import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
 import io.netty.handler.codec.DecoderException;
+import io.netty.buffer.ByteBufInputStream;
+import io.netty.buffer.ByteBufOutputStream;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.RegistryAccess;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
@@ -22,6 +28,8 @@ import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -212,8 +220,13 @@ public final class DagNetwork {
 
     public record EdgeView(int id, int from, int to, List<String> allow, boolean enabled, int relay,
                            String state, int moved, MediaType type, int fromFace, int toFace,
-                           EdgeRole role, int priority, ThresholdRule threshold) {
+                           EdgeRole role, int priority, ThresholdRule threshold, EdgeFilter filter) {
         public EdgeView { allow = List.copyOf(allow); }
+
+        public EdgeView(int id, int from, int to, List<String> allow, boolean enabled, int relay, String state, int moved,
+                        MediaType type, int fromFace, int toFace, EdgeRole role, int priority, ThresholdRule threshold) {
+            this(id, from, to, allow, enabled, relay, state, moved, type, fromFace, toFace, role, priority, threshold, EdgeFilter.NONE);
+        }
 
         public EdgeView(int id, int from, int to, List<String> allow, boolean enabled, int relay, String state, int moved,
                         MediaType type, int fromFace, int toFace) {
@@ -222,6 +235,10 @@ public final class DagNetwork {
 
         public EdgeView(int id, int from, int to, List<String> allow, boolean enabled, int relay, String state, int moved) {
             this(id, from, to, allow, enabled, relay, state, moved, MediaType.ITEM, DagGraph.DEFAULT_FACE, DagGraph.DEFAULT_FACE);
+        }
+
+        public DagGraph.Edge logicalEdge() {
+            return new DagGraph.Edge(id, from, to, allow, enabled, relay, type, fromFace, toFace, role, priority, threshold, filter);
         }
     }
 
@@ -370,8 +387,18 @@ public final class DagNetwork {
         buf.writeVarInt(edges.size());
         for (var edge : edges) {
             buf.writeVarInt(edge.id()).writeVarInt(edge.from()).writeVarInt(edge.to()).writeEnum(edge.type())
-                    .writeVarInt(edge.fromFace()).writeVarInt(edge.toFace()).writeVarInt(edge.allow().size());
-            for (var filter : edge.allow()) buf.writeUtf(filter, DagGraph.maxFilterLength(edge.type()));
+                    .writeVarInt(edge.fromFace()).writeVarInt(edge.toFace());
+            if (edge.filter().isEmpty()) {
+                buf.writeVarInt(edge.allow().size());
+                for (var filter : edge.allow()) buf.writeUtf(filter, DagGraph.maxFilterLength(edge.type()));
+            } else {
+                buf.writeVarInt(EdgeFilterCodec.MARKER);
+                try {
+                    EdgeFilterCodec.write(new ByteBufOutputStream(buf), edge.filter());
+                } catch (IOException impossible) {
+                    throw new UncheckedIOException(impossible);
+                }
+            }
             buf.writeBoolean(edge.enabled()).writeVarInt(edge.relay()).writeUtf(edge.state(), MAX_KEY).writeVarInt(edge.moved());
             writePolicy(buf, edge.role(), edge.priority(), edge.threshold());
         }
@@ -421,16 +448,30 @@ public final class DagNetwork {
             int to = readRange(buf, 0, MAX_NODES - 1, "DAG destination id");
             var type = readMedia(buf);
             int fromFace = readFace(buf), toFace = readFace(buf);
-            int count = readRange(buf, 0, type == MediaType.ENERGY ? 0 : DagGraph.MAX_ALLOW, "DAG filter count");
-            var allow = new ArrayList<String>(count);
-            for (int j = 0; j < count; j++) allow.add(buf.readUtf(DagGraph.maxFilterLength(type)));
+            int count = readRange(buf, 0, EdgeFilterCodec.MARKER, "DAG filter count");
+            List<String> allow;
+            var filter = EdgeFilter.NONE;
+            if (count == EdgeFilterCodec.MARKER) {
+                try {
+                    var registries = buf instanceof RegistryFriendlyByteBuf registry ? registry.registryAccess() : RegistryAccess.EMPTY;
+                    filter = EdgeFilterCodec.read(new ByteBufInputStream(buf), type, registries);
+                    allow = List.of();
+                } catch (IOException malformed) {
+                    throw new DecoderException("Invalid DAG edge filter", malformed);
+                }
+            } else {
+                if (count > (type == MediaType.ENERGY ? 0 : DagGraph.MAX_ALLOW)) throw new DecoderException("Invalid DAG filter count");
+                var legacy = new ArrayList<String>(count);
+                for (int j = 0; j < count; j++) legacy.add(buf.readUtf(DagGraph.maxFilterLength(type)));
+                allow = legacy;
+            }
             boolean enabled = readFlag(buf, "DAG edge enabled");
             int relay = readRange(buf, -1, MAX_NODES - 1, "DAG relay id");
             var state = buf.readUtf(MAX_KEY);
             int moved = buf.readVarInt();
             var policy = readPolicy(buf);
             edges.add(new EdgeView(id, from, to, allow, enabled, relay, state, moved, type, fromFace, toFace,
-                    policy.role(), policy.priority(), policy.threshold()));
+                    policy.role(), policy.priority(), policy.threshold(), filter));
         }
         validateTopology(nodes, edges, profile);
         return new Topology(nodes, edges);
@@ -514,8 +555,7 @@ public final class DagNetwork {
             if (!policy.equals(NodePolicy.DEFAULT)) policies.put(node.id(), policy);
         }
         return new LogicalTopology(nodes.stream().map(NodeView::id).toList(),
-                edges.stream().map(e -> new DagGraph.Edge(e.id(), e.from(), e.to(), e.allow(), e.enabled(), e.relay(),
-                        e.type(), e.fromFace(), e.toFace(), e.role(), e.priority(), e.threshold())).toList(),
+                edges.stream().map(EdgeView::logicalEdge).toList(),
                 nodes.stream().flatMap(node -> node.ports().stream()).toList(), policies);
     }
 
@@ -615,6 +655,7 @@ public final class DagNetwork {
     public static void clearJump() { JUMPS.begin(null); }
 
     static void register(PayloadRegistrar registrar) {
+        DagFilterNetwork.register(registrar);
         registrar.playToServer(Request.ID, Request.CODEC, (request, context) -> {
             if (context.player() instanceof ServerPlayer player && NetworkRegistry.hasChannel(player.connection, Reply.ID.id())) {
                 PacketDistributor.sendToPlayer(player, LiveLineService.handleGraph(player, request));

@@ -35,7 +35,9 @@ final class CanvasSearch {
         return List.copyOf(hits);
     }
 
-    private static List<String> selectors(EdgeView edge) { return edge.allow(); }
+    private static List<String> selectors(EdgeView edge) {
+        return edge.filter().isEmpty() ? edge.allow() : edge.filter().selection().selectors();
+    }
 
     static List<Integer> matches(String query, List<NodeView> nodes, Function<NodeView, String> displayName) {
         var term = fold(query);

@@ -45,7 +45,7 @@ final class CanvasGraphEdits {
 
     static Edge withRules(Edge target, Edge source) {
         return new Edge(target.id(), target.from(), target.to(), source.allow(), target.enabled(), target.relay(),
-                target.type(), target.fromFace(), target.toFace(), source.role(), source.priority(), source.threshold());
+                target.type(), target.fromFace(), target.toFace(), source.role(), source.priority(), source.threshold(), source.filter());
     }
 
     static Edge edge(DagLineState dag, int id) {

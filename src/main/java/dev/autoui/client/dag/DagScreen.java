@@ -58,7 +58,7 @@ public final class DagScreen extends Screen {
     private UiTheme theme;
     private DagLayout layout;
     private Control aim, connect, themeButton, recordType, bindRelay, prevEdge, nextEdge, locate;
-    private Control sourceFace, policyToggle;
+    private Control sourceFace, policyToggle, advancedFilter;
     private DagPolicyWidgets policyWidgets;
     private DagCanvasTools canvas;
     private DagNodeInspector nodeInspector;
@@ -161,7 +161,8 @@ public final class DagScreen extends Screen {
         policyToggle = control(new Rect(box.x() + 6, box.y() + 4, box.width() - 58, 15),
                 t("policy.open"), this::togglePolicy, null);
         var filters = frame.inspectorRow(91);
-        edit(filters.getFirst(), "set_held", Op.SET_HELD, null);
+        advancedFilter = control(filters.getFirst(), t("advanced_filter.open"), () ->
+                minecraft.setScreen(new AdvancedFilterScreen(this, theme, editor.snapshot(), editor.edge())), "advanced_filter.tip");
         edit(filters.getLast(), "clear_filter", Op.CLEAR_FILTER, "clear_filter_tooltip");
         var relays = frame.inspectorRow(108);
         bindRelay = control(relays.getFirst(), t("bind_relay"), () -> pick(Mode.RELAY_TARGET), "bind_relay_tooltip");
@@ -175,7 +176,6 @@ public final class DagScreen extends Screen {
         edit(frame.inspectorControl(125), "remove_node", Op.REMOVE_NODE, null);
         policyWidgets = new DagPolicyWidgets(this, editor, frame.policyControls());
         nodeInspector = new DagNodeInspector(this, editor, frame.nodeControls(), nodeInspector);
-        sampleTooltip = null;
     }
 
     private void togglePolicy() {
@@ -455,11 +455,9 @@ public final class DagScreen extends Screen {
         for (var entry : edits.entrySet()) entry.getValue().active = ready && editor.request(entry.getKey()) != null;
         var type = edge == null ? null : edge.type();
         boolean filters = edgeDetails && type != MediaType.ENERGY;
-        edits.get(Op.SET_HELD).visible = edits.get(Op.CLEAR_FILTER).visible = filters;
-        if (filters && sampleTooltip != type) {
-            edits.get(Op.SET_HELD).setTooltip(Tooltip.create(t("set_held_tooltip." + key(type))));
-            sampleTooltip = type;
-        }
+        advancedFilter.visible = filters;
+        advancedFilter.active = filters && ready && AutoUiClient.canEditFilters();
+        edits.get(Op.CLEAR_FILTER).visible = filters && (!edge.allow().isEmpty() || !edge.filter().isEmpty());
         for (var op : List.of(Op.CLEAR_RELAY, Op.TOGGLE_EDGE, Op.REMOVE_EDGE)) edits.get(op).visible = edgeDetails;
         edits.get(Op.REMOVE_NODE).visible = nodeDetails && editor.layer() == DagLayer.ALL;
         var run = edits.get(Op.TOGGLE_LINE);

@@ -17,6 +17,7 @@ import dev.autoui.logistics.DagNetwork.Request;
 import dev.autoui.logistics.dag.CanvasPosition;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
+import dev.autoui.logistics.dag.EdgeFilter;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ParallelDispatchMode;
@@ -1011,6 +1012,56 @@ public final class BlueprintScanGameTests {
                 helper.assertValueEqual(northTarget.getFluidAmount(), 0, "no fluid was delivered to the second face");
             } finally {
                 storage.set(LiveLineData.FILE_ID, fixture.data);
+            }
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void advancedFilterBlueprintConfirmsAndReloadsPaused(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var previous = f.bindRunningPair();
+            f.line.autoResume = true;
+            var source = f.put(f.anchor.west(4), Blocks.BEACON);
+            var target = f.put(f.anchor.east(4), Blocks.TRAPPED_CHEST);
+            var sourceFluid = fluid(source, NORTH, new FluidTank(2000));
+            var targetFluid = fluid(target, SOUTH, new FluidTank(2000));
+            var sample = new FluidStack(WATER, 750);
+            sample.set(DataComponents.DAMAGE, 7);
+            sourceFluid.setFluid(sample);
+            var registries = f.level.registryAccess();
+            var filter = EdgeFilter.create(FLUID, new EdgeFilter.Selection(EdgeFilter.Mode.ALLOWLIST,
+                    EdgeFilter.ComponentMode.EXACT_COMPONENTS, List.of("#minecraft:water")), sample.getComponentsPatch(), registries);
+            var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Filtered", List.of(
+                    node(0, Blocks.BEACON, port(0, FLUID, NORTH)), node(1, Blocks.TRAPPED_CHEST, port(1, FLUID, SOUTH))),
+                    List.of(new Edge(5, 0, 1, List.of(), true, -1, FLUID, NORTH.ordinal(), SOUTH.ordinal(),
+                            EdgeRole.NORMAL, 1, ThresholdRule.NONE, filter)));
+            var preview = f.scan(blueprint);
+            helper.assertValueEqual(preview.status(), Status.READY, "real fluid tag survives blueprint decoding");
+            helper.assertTrue(f.line.dag == previous && f.line.running, "preview is read-only");
+            helper.assertValueEqual(f.confirm(preview), Status.APPLIED, "explicit confirmation");
+            var installed = f.line.dag.graph.edges().getFirst();
+            helper.assertTrue(!installed.enabled() && !f.line.running && !f.line.desiredRunning, "line and edge are paused");
+            helper.assertValueEqual(installed.filter(), filter, "confirmation retains selector and sample");
+            var exported = WorkflowBlueprint.fromSnapshot("Exported exact rule", LiveLineService.snapshot(f.owner, f.owned));
+            helper.assertValueEqual(exported.edges().getFirst(), installed, "snapshot exports the complete paused rule");
+
+            var reloaded = LiveLineData.load(f.data.save(new CompoundTag(), registries), registries);
+            var loaded = reloaded.find(f.owner.getUUID());
+            var edge = loaded.dag.graph.edges().getFirst();
+            helper.assertTrue(!edge.enabled() && !loaded.running && !loaded.desiredRunning, "pause also survives SavedData reload");
+            helper.assertValueEqual(edge.filter(), filter, "actual component patch survives SavedData and registry re-resolution");
+            helper.assertTrue(loaded.dag.graph.routesTo(edge, sample, null), "a paused reloaded rule still reserves the sample");
+            helper.assertFalse(loaded.dag.graph.routesTo(edge, new FluidStack(WATER, 25), null), "unpatched fluid is not reserved");
+            var storage = f.level.getDataStorage();
+            storage.set(LiveLineData.FILE_ID, reloaded);
+            try {
+                FactoryScheduler.runInterval(f.level.getServer(), List.of());
+                FactoryScheduler.runInterval(f.level.getServer(), List.of(f.owner));
+                helper.assertValueEqual(sourceFluid.getFluidAmount(), 750, "reload never extracts from the paused source");
+                helper.assertValueEqual(targetFluid.getFluidAmount(), 0, "reload never feeds the paused target");
+            } finally {
+                storage.set(LiveLineData.FILE_ID, f.data);
             }
             helper.succeed();
         }

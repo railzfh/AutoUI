@@ -7,12 +7,14 @@ import dev.autoui.canvas.blueprint.WorkflowBlueprint.MemberSpec;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.NodeSpec;
 import dev.autoui.logistics.dag.CanvasPosition;
 import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.EdgeFilter;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.NodePolicy;
 import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.HolderLookup;
 import net.minecraft.resources.ResourceLocation;
 
 import java.math.BigDecimal;
@@ -28,7 +30,8 @@ final class WorkflowBlueprintJson {
     private static final Set<String> NODE = Set.of("id", "block", "ports", "handoff", "mode", "members", "layout");
     private static final Set<String> MEMBER = Set.of("id", "offset");
     private static final Set<String> EDGE = Set.of("id", "from", "to", "allow", "enabled", "relay", "type", "fromFace", "toFace",
-            "role", "priority", "threshold");
+            "role", "priority", "threshold", "filter");
+    private static final Set<String> FILTER = Set.of("mode", "components", "selectors", "patch");
     private static final Set<String> THRESHOLD = Set.of("mode", "unit", "value");
     private static final Set<String> PORT = Set.of("type", "face");
     private static final Set<String> SENSITIVE = Set.of(
@@ -38,7 +41,7 @@ final class WorkflowBlueprintJson {
 
     private WorkflowBlueprintJson() {}
 
-    static DecodeResult read(Object value) {
+    static DecodeResult read(Object value, HolderLookup.Provider registries) {
         try {
             var root = object(value, "$", ErrorCode.INVALID_JSON);
             int version = integer(root.get("schemaVersion"), "$.schemaVersion", ErrorCode.UNSUPPORTED_VERSION);
@@ -57,7 +60,7 @@ final class WorkflowBlueprintJson {
             var nodeSpecs = new ArrayList<NodeSpec>(nodes.size());
             var edgeSpecs = new ArrayList<DagGraph.Edge>(edges.size());
             for (int i = 0; i < nodes.size(); i++) nodeSpecs.add(node(nodes.get(i), "$.nodes[" + i + "]"));
-            for (int i = 0; i < edges.size(); i++) edgeSpecs.add(edge(edges.get(i), "$.edges[" + i + "]"));
+            for (int i = 0; i < edges.size(); i++) edgeSpecs.add(edge(edges.get(i), "$.edges[" + i + "]", registries));
             return DecodeResult.success(new WorkflowBlueprint(version, name, nodeSpecs, edgeSpecs));
         } catch (InvalidBlueprint error) {
             return DecodeResult.failure(error.code, error.path, error.getMessage());
@@ -119,7 +122,7 @@ final class WorkflowBlueprintJson {
         }
     }
 
-    private static DagGraph.Edge edge(Object value, String path) {
+    private static DagGraph.Edge edge(Object value, String path, HolderLookup.Provider registries) {
         var code = ErrorCode.INVALID_EDGE;
         var fields = object(value, path, code);
         fields(fields, EDGE, path);
@@ -143,10 +146,30 @@ final class WorkflowBlueprintJson {
             throw new InvalidBlueprint(code, path + ".priority", "Priority out of range");
         }
         var threshold = threshold(fields.get("threshold"), path + ".threshold");
+        var filter = fields.containsKey("filter") ? filter(fields.get("filter"), path + ".filter", type, registries) : EdgeFilter.NONE;
         try {
-            return new DagGraph.Edge(id, from, to, allow, enabled, relay, type, fromFace, toFace, role, priority, threshold);
+            return new DagGraph.Edge(id, from, to, allow, enabled, relay, type, fromFace, toFace, role, priority, threshold, filter);
         } catch (IllegalArgumentException error) {
-            throw new InvalidBlueprint(code, path + ".allow", error.getMessage());
+            throw new InvalidBlueprint(code, path + (filter.isEmpty() ? ".allow" : ".filter"), error.getMessage());
+        }
+    }
+
+    private static EdgeFilter filter(Object value, String path, MediaType type, HolderLookup.Provider registries) {
+        var code = ErrorCode.INVALID_EDGE;
+        var fields = object(value, path, code);
+        fields(fields, FILTER, path);
+        var mode = enumValue(fields.get("mode"), path + ".mode", code, EdgeFilter.Mode.values());
+        var components = enumValue(fields.get("components"), path + ".components", code, EdgeFilter.ComponentMode.values());
+        var selectors = new ArrayList<String>();
+        for (var selector : array(fields.get("selectors"), path + ".selectors", DagGraph.MAX_ALLOW, code)) {
+            selectors.add(text(selector, path + ".selectors", code));
+        }
+        String patch = fields.containsKey("patch") ? text(fields.get("patch"), path + ".patch", code) : "";
+        try {
+            if (selectors.isEmpty()) throw new IllegalArgumentException("Expected at least one filter selector");
+            return EdgeFilter.decode(type, new EdgeFilter.Selection(mode, components, selectors), patch, registries);
+        } catch (IllegalArgumentException error) {
+            throw new InvalidBlueprint(code, path, error.getMessage());
         }
     }
 
@@ -272,6 +295,7 @@ final class WorkflowBlueprintJson {
             fields.put("fromFace", edge.fromFace());
             fields.put("toFace", edge.toFace());
             fields.put("allow", edge.allow());
+            if (!edge.filter().isEmpty()) fields.put("filter", writeFilter(edge.filter()));
             fields.put("enabled", edge.enabled());
             if (edge.relay() != DagGraph.NO_RELAY) fields.put("relay", edge.relay());
             fields.put("role", edge.role().name().toLowerCase(Locale.ROOT));
@@ -284,5 +308,15 @@ final class WorkflowBlueprintJson {
             return fields;
         }).toList());
         return root;
+    }
+
+    private static Map<String, Object> writeFilter(EdgeFilter filter) {
+        var selection = filter.selection();
+        var fields = new LinkedHashMap<String, Object>();
+        fields.put("mode", selection.mode().name().toLowerCase(Locale.ROOT));
+        fields.put("components", selection.components().name().toLowerCase(Locale.ROOT));
+        fields.put("selectors", selection.selectors());
+        if (selection.isExact()) fields.put("patch", filter.encodedComponents());
+        return fields;
     }
 }
