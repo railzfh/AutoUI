@@ -219,7 +219,7 @@
   "autoui.dag.entry": "编辑执行图",
   "autoui.dag.title": "产线执行图",
   "autoui.dag.aim": "世界瞄准",
-  "autoui.dag.aim_tooltip": "世界瞄准（%s 返回）",
+  "autoui.dag.aim_tooltip": "瞄准设备面：%s 录入物品，%s 录入流体，%s 录入能量。按 %s 返回。",
   "autoui.dag.aiming": "世界瞄准",
   "autoui.dag.add_node": "添加",
   "autoui.dag.add_node_tooltip": "按所选介质录入准星指向的端面。",

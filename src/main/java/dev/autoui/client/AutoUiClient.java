@@ -63,6 +63,7 @@ public final class AutoUiClient {
     static boolean hasServer() { return hasChannel(Request.ID); }
     static boolean canRenameLine() { return hasChannel(LiveLineNetwork.RenameLineRequest.ID); }
     public static boolean hasDag() { return hasChannel(DagNetwork.Request.ID) && hasChannel(DagNetwork.Reply.ID); }
+    public static Component portKey(MediaType type) { return PORT_CAPTURE.keyName(type); }
 
     static void renameLine(String lineId, String name) {
         if (canRenameLine()) PacketDistributor.sendToServer(new LiveLineNetwork.RenameLineRequest(lineId, name));

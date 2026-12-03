@@ -116,7 +116,7 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
                 path = List.of(start, new Point(startX, start.y()), new Point(startX, lane),
                         new Point(endX, lane), new Point(endX, end.y()), end);
             }
-            int arrowWidth = Math.clamp(columnWidth - nodeWidth - 3, 2, 5);
+            double arrowWidth = Math.clamp((end.x() - start.x()) / 2.0, 1, 5);
             var arrow = List.of(new Point(end.x() - arrowWidth, end.y() - 2), end,
                     new Point(end.x() - arrowWidth, end.y() + 2));
             wires.add(new Wire(edge.id(), edge.type(), path, arrow));
@@ -145,9 +145,9 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
     private static List<PortGroup> ports(NodeView view, Rect box) {
         var groups = new ArrayList<PortGroup>();
         for (var type : MediaType.values()) {
-            var faces = DagEditor.faces(view, type);
-            if (faces.isEmpty()) continue;
             for (boolean output : new boolean[] {false, true}) {
+                var faces = DagEditor.faces(view, type, output);
+                if (faces.isEmpty()) continue;
                 groups.add(new PortGroup(view.id(), type, output, faces, portCenter(box, type, output)));
             }
         }
@@ -194,6 +194,13 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
                     best = score;
                     found = wire.id();
                 }
+            }
+            var arrow = wire.arrow();
+            double wing = Math.min(distanceSquared(x, y + scroll, arrow.get(0), arrow.get(1)),
+                    distanceSquared(x, y + scroll, arrow.get(1), arrow.get(2)));
+            if (wing < best) {
+                best = wing;
+                found = wire.id();
             }
         }
         return found;

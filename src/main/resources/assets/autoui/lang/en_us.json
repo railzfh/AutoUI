@@ -219,7 +219,7 @@
   "autoui.dag.entry": "Edit graph",
   "autoui.dag.title": "Execution DAG",
   "autoui.dag.aim": "World targeting",
-  "autoui.dag.aim_tooltip": "World targeting; return with %s",
+  "autoui.dag.aim_tooltip": "Aim at a face: %s records items, %s fluids, %s energy. Press %s to return.",
   "autoui.dag.aiming": "World targeting",
   "autoui.dag.add_node": "Add",
   "autoui.dag.add_node_tooltip": "Record the targeted face for the selected medium.",

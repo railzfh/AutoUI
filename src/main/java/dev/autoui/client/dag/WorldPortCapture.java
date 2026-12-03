@@ -19,6 +19,7 @@ import static dev.autoui.client.dag.DagText.status;
 
 /** Records a typed graph port directly from the player's crosshair. */
 public final class WorldPortCapture {
+    private static final MediaType[] TYPES = MediaType.values();
     private final Map<MediaType, KeyMapping> keys = Map.of(
             MediaType.ITEM, binding(MediaType.ITEM, GLFW.GLFW_KEY_I),
             MediaType.FLUID, binding(MediaType.FLUID, GLFW.GLFW_KEY_K),
@@ -36,11 +37,16 @@ public final class WorldPortCapture {
 
     public boolean pending() { return line != null; }
 
+    public Component keyName(MediaType type) { return keys.get(type).getTranslatedKeyMessage(); }
+
     public void tick(Minecraft client, String aimedLine) {
         if (client.screen == null && client.player != null && pending()) receive(client);
-        for (var type : MediaType.values()) {
+        for (var type : TYPES) {
             if (keys.get(type).consumeClick() && client.screen == null && client.player != null
-                    && !pending() && AutoUiClient.hasDag()) capture(client, aimedLine, type);
+                    && AutoUiClient.hasDag()) {
+                if (pending()) hint(client, status("applying"));
+                else capture(client, aimedLine, type);
+            }
         }
     }
 

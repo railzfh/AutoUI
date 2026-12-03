@@ -97,12 +97,12 @@ final class DagEditor {
     private void validateSelection() {
         if (node() == null) selectedNode = -1;
         if (edge() == null) selectedEdge = -1;
-        if (!faces(node(), activeMedia()).contains(sourceFace)) {
+        if (!faces(node(), activeMedia(), true).contains(sourceFace)) {
             if (mode == Mode.EDGE_TARGET || mode == Mode.EDGE_CONFIRM) cancel();
             sourceFace = preferredFace(node(), activeMedia(), true);
         }
         if ((mode == Mode.EDGE_TARGET || mode == Mode.EDGE_CONFIRM) && !canBegin(Mode.EDGE_TARGET)
-                || mode == Mode.EDGE_CONFIRM && (!canTarget(target()) || !faces(target(), activeMedia()).contains(targetFace))
+                || mode == Mode.EDGE_CONFIRM && (!canTarget(target()) || !faces(target(), activeMedia(), false).contains(targetFace))
                 || mode == Mode.RELAY_TARGET && !canBegin(Mode.RELAY_TARGET)) cancel();
     }
 
@@ -186,7 +186,7 @@ final class DagEditor {
     }
 
     boolean canTarget(NodeView node) {
-        return layer.includes(node) && node.id() != selectedNode && !faces(node, activeMedia()).isEmpty();
+        return layer.includes(node) && node.id() != selectedNode && !faces(node, activeMedia(), false).isEmpty();
     }
 
     Request pickPort(DagLayout.PortGroup port) {
@@ -205,7 +205,7 @@ final class DagEditor {
                 targetNode = id;
                 targetFace = preferredFace(picked, activeMedia(), false);
                 mode = Mode.EDGE_CONFIRM;
-                yield faces(picked, activeMedia()).size() == 1 ? confirmEdge() : null;
+                yield faces(picked, activeMedia(), false).size() == 1 ? confirmEdge() : null;
             }
             case RELAY_TARGET -> {
                 if (!isRelay(picked) || !canBegin(mode)) yield null;
@@ -222,7 +222,7 @@ final class DagEditor {
     }
 
     void cycleFace(boolean output, int step) {
-        var choices = faces(output ? node() : target(), activeMedia());
+        var choices = faces(output ? node() : target(), activeMedia(), output);
         if (choices.isEmpty()) return;
         int selected = output ? sourceFace : targetFace;
         int next = choices.get(Math.floorMod(choices.indexOf(selected) + step, choices.size()));
@@ -243,10 +243,23 @@ final class DagEditor {
     }
 
     private static int preferredFace(NodeView node, MediaType type, boolean output) {
-        var faces = faces(node, type);
+        var faces = faces(node, type, output);
         if (faces.isEmpty()) return -1;
         var preferred = type != MediaType.ITEM ? null : output ? node.output() : node.input();
         return preferred != null && faces.contains(preferred.ordinal()) ? preferred.ordinal() : faces.getFirst();
+    }
+
+    static List<Integer> faces(NodeView node, MediaType type, boolean output) {
+        var available = faces(node, type);
+        if (available.isEmpty() || type != MediaType.ITEM || !"minecraft".equals(node.block().getNamespace())) return available;
+        return switch (node.block().getPath()) {
+            // These vanilla devices only admit ingredients from the top and expose results below.
+            case "furnace", "blast_furnace", "smoker" -> {
+                int face = (output ? net.minecraft.core.Direction.DOWN : net.minecraft.core.Direction.UP).ordinal();
+                yield available.contains(face) ? List.of(face) : List.of();
+            }
+            default -> available;
+        };
     }
 
     Request request(Op op) {
@@ -260,7 +273,7 @@ final class DagEditor {
                     && snapshot.nodes().size() == 3 && snapshot.edges().isEmpty()
                     && snapshot.nodes().stream().allMatch(node -> !faces(node, MediaType.ITEM).isEmpty())
                     ? send(op, -1, -1) : null;
-            case REMOVE_NODE -> selectedNode >= 0 ? send(op, selectedNode, -1) : null;
+            case REMOVE_NODE -> selectedNode >= 0 && layer == DagLayer.ALL ? send(op, selectedNode, -1) : null;
             case TOGGLE_LINE -> snapshot.running() || snapshot.edges().stream().anyMatch(EdgeView::enabled)
                     ? send(op, -1, -1) : null;
             case REMOVE_EDGE, TOGGLE_EDGE -> selectedEdge >= 0 ? send(op, selectedEdge, -1) : null;

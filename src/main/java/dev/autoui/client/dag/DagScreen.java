@@ -89,7 +89,9 @@ public final class DagScreen extends Screen {
         scroll = Math.min(scroll, layout.maxScroll());
         edits.clear();
         var top = layout.frame().toolbarControls();
-        aim = control(top.get(0), t("aim"), () -> worldAim.accept(this), "aim_tooltip", opener.getTranslatedKeyMessage());
+        aim = control(top.get(0), t("aim"), () -> worldAim.accept(this), "aim_tooltip",
+                AutoUiClient.portKey(MediaType.ITEM), AutoUiClient.portKey(MediaType.FLUID),
+                AutoUiClient.portKey(MediaType.ENERGY), opener.getTranslatedKeyMessage());
         aim.crosshair = true;
         edit(top.get(1), "add_node", Op.ADD_NODE, "add_node_tooltip");
         connect = control(top.get(2), t("connect"), () -> pick(Mode.EDGE_TARGET), "connect_tooltip");
@@ -262,7 +264,7 @@ public final class DagScreen extends Screen {
             sampleTooltip = type;
         }
         for (var op : List.of(Op.CLEAR_RELAY, Op.TOGGLE_EDGE, Op.REMOVE_EDGE)) edits.get(op).visible = edge != null;
-        edits.get(Op.REMOVE_NODE).visible = node != null && !drafting;
+        edits.get(Op.REMOVE_NODE).visible = node != null && !drafting && editor.layer() == DagLayer.ALL;
         var run = edits.get(Op.TOGGLE_LINE);
         boolean running = editor.snapshot() != null && editor.snapshot().running();
         boolean canStop = live != null ? live.canStop() : running;
@@ -281,7 +283,7 @@ public final class DagScreen extends Screen {
         locate.visible = node != null && !drafting;
         locate.active = locate.visible && node.pos() != null && live != null;
         sourceFace.visible = node != null && editor.sourceFace() >= 0;
-        sourceFace.active = sourceFace.visible && DagEditor.faces(node, editor.activeMedia()).size() > 1;
+        sourceFace.active = sourceFace.visible && DagEditor.faces(node, editor.activeMedia(), true).size() > 1;
         sourceFace.setMessage(t("source_face", side(editor.sourceFace())));
         targetFace.visible = confirmEdge.visible = drafting;
         targetFace.active = drafting;

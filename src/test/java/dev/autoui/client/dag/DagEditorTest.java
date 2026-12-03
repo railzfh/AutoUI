@@ -22,6 +22,19 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DagEditorTest {
+    @Test
+    void filteredLayersCannotRemoveWholeDevicesAndFurnaceTopCannotStartAnOutputLink() {
+        var editor = new DagEditor("line-2");
+        editor.receive(new Reply("line-2", false, List.of(node(0, "minecraft:furnace"), node(1, "minecraft:barrel")),
+                List.of(), "ok"));
+        editor.layer(DagLayer.ITEM);
+        editor.pickNode(0);
+        assertNull(editor.request(Op.REMOVE_NODE));
+        assertFalse(editor.begin(DagEditor.Mode.EDGE_TARGET));
+        editor.layer(DagLayer.ALL);
+        assertEquals(new Request("line-2", Op.REMOVE_NODE, 0, -1), editor.request(Op.REMOVE_NODE));
+    }
+
     private static final List<NodeView> NODES = List.of(
             node(8, "minecraft:chest"), node(1, "minecraft:barrel"), node(3, "minecraft:chest"),
             node(4, "minecraft:chest"), node(9, "autoui:stock_relay"));
