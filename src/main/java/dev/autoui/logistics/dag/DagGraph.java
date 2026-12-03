@@ -1,5 +1,6 @@
 package dev.autoui.logistics.dag;
 
+import dev.autoui.logistics.chemical.ChemicalStack;
 import net.minecraft.core.component.DataComponentPatch;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
@@ -21,7 +22,7 @@ public final class DagGraph {
     public static final int MAX_EDGES = 48;
     public static final int MAX_DEPTH = 8;
     public static final int FACE_COUNT = 6;
-    public static final int MAX_PORTS_PER_NODE = 18;
+    public static final int MAX_PORTS_PER_NODE = 24;
     public static final int MAX_ALLOW = 16;
     public static final int MAX_ITEM_ID_LENGTH = 128;
     public static final int MAX_FLUID_RULE_LENGTH = MAX_ITEM_ID_LENGTH + 1 + 64;
@@ -373,6 +374,19 @@ public final class DagGraph {
         return owns(routing, edge, match);
     }
 
+    public boolean routesTo(Edge edge, ChemicalStack sample) {
+        if (edge.type() != MediaType.CHEMICAL || !nodeIndex(edge.from()) || sample.isEmpty()) return false;
+        var routing = routes[routeIndex(edge.from(), MediaType.CHEMICAL, edge.fromFace())];
+        if (routing == null) return false;
+        var match = routing.explicit(sample.id(), null);
+        for (long bits = routing.advanced; bits != 0; bits &= bits - 1) {
+            var candidate = orderedEdges.get(Long.numberOfTrailingZeros(bits));
+            if (!precedes(candidate, match)) break;
+            if (candidate.filter().matches(sample)) return candidate.id() == edge.id();
+        }
+        return owns(routing, edge, match);
+    }
+
     private static boolean owns(Routing routing, Edge edge, Edge match) {
         return match != null ? match.id() == edge.id()
                 : routing.fallback(edge.role() == EdgeRole.OVERFLOW) == edge.id();
@@ -403,7 +417,7 @@ public final class DagGraph {
 
     public static int maxFilterLength(MediaType type) {
         return switch (type) {
-            case ITEM -> MAX_ITEM_ID_LENGTH;
+            case ITEM, CHEMICAL -> MAX_ITEM_ID_LENGTH;
             case FLUID -> MAX_FLUID_RULE_LENGTH;
             case ENERGY -> 0;
         };

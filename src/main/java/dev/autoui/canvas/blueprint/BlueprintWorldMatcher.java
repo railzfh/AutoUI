@@ -22,22 +22,25 @@ import java.util.Set;
 public final class BlueprintWorldMatcher {
     public static final int MAX_CANDIDATES = WorkflowBlueprint.MAX_BINDINGS;
     private static final int MAX_REPAIR_CHECKS = 65_536;
+    private static final int FACES_PER_MASK = Long.SIZE / 3;
     private static final Direction[] DIRECTIONS = Direction.values();
     private static final Comparator<Candidate> ORDER = Comparator.comparingLong(Candidate::distanceSqr)
             .thenComparingInt(d -> d.pos().getX()).thenComparingInt(d -> d.pos().getY())
             .thenComparingInt(d -> d.pos().getZ()).thenComparing(Candidate::block)
-            .thenComparingLong(BlueprintWorldMatcher::faceMask);
+            .thenComparingLong(candidate -> faceMask(candidate, true))
+            .thenComparingLong(candidate -> faceMask(candidate, false));
 
     private BlueprintWorldMatcher() {}
 
     public enum Port {
-        ITEM_INPUT, ITEM_OUTPUT, ENERGY_INPUT, ENERGY_OUTPUT, FLUID_INPUT, FLUID_OUTPUT;
+        ITEM_INPUT, ITEM_OUTPUT, ENERGY_INPUT, ENERGY_OUTPUT, FLUID_INPUT, FLUID_OUTPUT, CHEMICAL_INPUT, CHEMICAL_OUTPUT;
 
         private static Port of(MediaType type, boolean output) {
             return switch (type) {
                 case ITEM -> output ? ITEM_OUTPUT : ITEM_INPUT;
                 case ENERGY -> output ? ENERGY_OUTPUT : ENERGY_INPUT;
                 case FLUID -> output ? FLUID_OUTPUT : FLUID_INPUT;
+                case CHEMICAL -> output ? CHEMICAL_OUTPUT : CHEMICAL_INPUT;
             };
         }
     }
@@ -369,10 +372,12 @@ public final class BlueprintWorldMatcher {
         return false;
     }
 
-    private static long faceMask(Candidate candidate) {
+    private static long faceMask(Candidate candidate, boolean upper) {
         long mask = 0;
         for (var port : candidate.ports()) {
-            int bit = 3 * (port.type().ordinal() * DagGraph.FACE_COUNT + port.side().ordinal());
+            int face = port.type().ordinal() * DagGraph.FACE_COUNT + port.side().ordinal();
+            if ((face >= FACES_PER_MASK) != upper) continue;
+            int bit = 3 * (face % FACES_PER_MASK);
             if (port.input()) mask |= 1L << bit;
             if (port.output()) mask |= 1L << (bit + 1);
             if (port.buffer()) mask |= 1L << (bit + 2);

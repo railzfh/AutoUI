@@ -1,5 +1,6 @@
 package dev.autoui.logistics.dag;
 
+import dev.autoui.logistics.chemical.ChemicalStack;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.Registry;
@@ -64,22 +65,24 @@ public final class EdgeFilter {
         public boolean isExact() { return components == ComponentMode.EXACT_COMPONENTS; }
     }
 
-    public static final EdgeFilter NONE = new EdgeFilter(null, Selection.EMPTY, NO_PATCH, null, null, null);
+    public static final EdgeFilter NONE = new EdgeFilter(null, Selection.EMPTY, NO_PATCH, null, null, null, null);
 
     private final MediaType media;
     private final Selection selection;
     private final byte[] encoded;
     private final Members<Item> items;
     private final Members<Fluid> fluids;
+    private final ChemicalMembers chemicals;
     private final ExactPatch exact;
 
     private EdgeFilter(MediaType media, Selection selection, byte[] encoded, Members<Item> items, Members<Fluid> fluids,
-                       ExactPatch exact) {
+                       ChemicalMembers chemicals, ExactPatch exact) {
         this.media = media;
         this.selection = selection;
         this.encoded = encoded;
         this.items = items;
         this.fluids = fluids;
+        this.chemicals = chemicals;
         this.exact = exact;
     }
 
@@ -93,7 +96,7 @@ public final class EdgeFilter {
             if (!sample.isEmpty()) throw new IllegalArgumentException("An ignore-components rule cannot store a patch");
             return decode(media, selection, NO_PATCH, registries);
         }
-        requireMedia(media);
+        requireComponents(media);
         byte[] bytes = encodePatch(sample, registries);
         var detached = decodePatch(bytes, registries);
         if (!sample.equals(detached)) throw new IllegalArgumentException("Component patch cannot round-trip");
@@ -118,6 +121,7 @@ public final class EdgeFilter {
     static EdgeFilter decode(MediaType media, Selection selection, byte[] encoded, HolderLookup.Provider registries) {
         if (selection.isExact() != (encoded.length != 0)) throw new IllegalArgumentException("Invalid filter patch presence");
         if (!selection.isEmpty()) requireMedia(media);
+        if (selection.isExact()) requireComponents(media);
         return compile(media, selection, encoded, selection.isExact() ? new ExactPatch(decodePatch(encoded, registries)) : null);
     }
 
@@ -130,14 +134,21 @@ public final class EdgeFilter {
         if (selection.isEmpty()) return NONE;
         requireMedia(media);
         return switch (media) {
-            case ITEM -> new EdgeFilter(media, selection, encoded, Members.compile(BuiltInRegistries.ITEM, selection), null, exact);
-            case FLUID -> new EdgeFilter(media, selection, encoded, null, Members.compile(BuiltInRegistries.FLUID, selection), exact);
+            case ITEM -> new EdgeFilter(media, selection, encoded, Members.compile(BuiltInRegistries.ITEM, selection), null, null, exact);
+            case FLUID -> new EdgeFilter(media, selection, encoded, null, Members.compile(BuiltInRegistries.FLUID, selection), null, exact);
+            case CHEMICAL -> new EdgeFilter(media, selection, NO_PATCH, null, null, ChemicalMembers.compile(selection), null);
             case ENERGY -> throw new IllegalArgumentException("FE cannot filter material");
         };
     }
 
     private static void requireMedia(MediaType media) {
-        if (media != MediaType.ITEM && media != MediaType.FLUID) throw new IllegalArgumentException("FE cannot filter material");
+        if (media == null || media == MediaType.ENERGY) throw new IllegalArgumentException("FE cannot filter material");
+    }
+
+    private static void requireComponents(MediaType media) {
+        if (media != MediaType.ITEM && media != MediaType.FLUID) {
+            throw new IllegalArgumentException("Only items and fluids support component filters");
+        }
     }
 
     public boolean matches(ItemStack stack) {
@@ -150,6 +161,10 @@ public final class EdgeFilter {
         if (fluids == null || stack.isEmpty()) return false;
         return accept(selects(stack.getFluid()) && (exact == null
                 || (expectsEmptyPatch() ? stack.isComponentsPatchEmpty() : matchesPatch(stack.getComponentsPatch()))));
+    }
+
+    public boolean matches(ChemicalStack stack) {
+        return chemicals != null && !stack.isEmpty() && accept(chemicals.contains(stack));
     }
 
     boolean selects(Item item) { return items.contains(item, item.builtInRegistryHolder()); }
@@ -189,6 +204,26 @@ public final class EdgeFilter {
         boolean contains(T value, Holder<T> holder) {
             if (ids.contains(value)) return true;
             for (int i = 0; i < tags.size(); i++) if (holder.is(tags.get(i))) return true;
+            return false;
+        }
+    }
+
+    private record ChemicalMembers(Set<ResourceLocation> ids, List<ResourceLocation> tags) {
+        static ChemicalMembers compile(Selection selection) {
+            // The graph can load without Mekanism; tags are tested against the live sample's registry holder.
+            var ids = new HashSet<ResourceLocation>();
+            var tags = new ArrayList<ResourceLocation>();
+            for (var selector : selection.selectors()) {
+                var id = selectorId(selector);
+                if (selector.startsWith("#")) tags.add(id);
+                else ids.add(id);
+            }
+            return new ChemicalMembers(Set.copyOf(ids), List.copyOf(tags));
+        }
+
+        boolean contains(ChemicalStack stack) {
+            if (ids.contains(stack.id())) return true;
+            for (int i = 0; i < tags.size(); i++) if (stack.is(tags.get(i))) return true;
             return false;
         }
     }

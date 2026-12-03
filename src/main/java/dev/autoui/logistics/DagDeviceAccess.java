@@ -1,9 +1,11 @@
 package dev.autoui.logistics;
 
+import dev.autoui.compat.mekanism.ChemicalCapabilities;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.DagLineState.Device;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.MachineHandle;
+import dev.autoui.logistics.chemical.ChemicalPort;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.media.MediaCapabilityAdapter;
@@ -40,6 +42,8 @@ final class DagDeviceAccess {
 
     static boolean canPair(ProbeScope scope, Port from, Port to, boolean array) {
         return from.handler() != to.handler()
+                && !(from.handler() instanceof ChemicalPort a && to.handler() instanceof ChemicalPort b
+                && a.backingIdentity() == b.backingIdentity())
                 && (!array || ControllerAccess.inRange(from.pos(), to.pos(), scope.linkRadius()));
     }
 
@@ -134,6 +138,11 @@ final class DagDeviceAccess {
         if (type == MediaType.ENERGY) {
             var probe = MediaCapabilityAdapter.probeEnergy(scope, pos, face);
             return new Port(probe.status(), probe.value(), null, pos);
+        }
+        if (type == MediaType.CHEMICAL) {
+            var handler = ChemicalCapabilities.block(level, pos, face);
+            return handler == null || handler.tanks() <= 0 ? new Port(Availability.MISSING, null, null, null)
+                    : new Port(Availability.AVAILABLE, handler, null, pos);
         }
         if (level.getBlockEntity(pos) instanceof AbstractFurnaceBlockEntity) {
             // The opposite side is not part of this edge; use the adapter's canonical face there.

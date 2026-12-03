@@ -1,0 +1,158 @@
+package dev.autoui.logistics.chemical;
+
+import dev.autoui.logistics.dag.ThresholdRule;
+import dev.autoui.logistics.dag.ThresholdRule.Mode;
+import dev.autoui.logistics.media.MediaTransferStatus;
+import net.minecraft.resources.ResourceLocation;
+
+import java.util.function.Consumer;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+
+import static dev.autoui.logistics.media.MediaTransferStatus.*;
+
+/** A simulated and accounted long-quantity move between two exact chemical tanks. */
+public final class ChemicalTransfer {
+    public static final int TANKS_PER_STEP = 64;
+
+    private ChemicalTransfer() {}
+
+    /** Lost also covers quantities at risk after an execute call with an unknowable outcome. */
+    public record Result(MediaTransferStatus status, long moved, long returned, long lost, boolean unobserved) {}
+
+    /** A pair of rotating endpoints, without capability or world references. */
+    public static final class Cursor {
+        private int source, target, sourceTank = -1, targetCount, remaining;
+        private ResourceLocation chemical;
+        private boolean rejected;
+
+        private void beginTarget(int candidate, ResourceLocation id, int count) {
+            if (remaining == 0 || sourceTank != candidate || !id.equals(chemical) || targetCount != count) {
+                sourceTank = candidate;
+                chemical = id;
+                targetCount = remaining = count;
+                rejected = false;
+            }
+            target = Math.floorMod(target, count);
+        }
+    }
+
+    /** Limits each side to one tank window. The destination is only opened for a routed sample. */
+    public static Result step(ChemicalPort from, Supplier<ChemicalPort> destination, long budget,
+                              Predicate<ChemicalStack> route, Cursor cursor, ThresholdRule rule,
+                              Consumer<Boolean> accessingSource) {
+        if (from == null) return idle(UNAVAILABLE, false);
+        if (budget <= 0) return idle(EMPTY, false);
+        accessingSource.accept(true);
+        int tanks = ChemicalStorage.tanks(from);
+        if (tanks == 0) return idle(EMPTY, false);
+        ChemicalStorage.Snapshot sourceSnapshot = null;
+        if (rule.mode() == Mode.SOURCE_ABOVE) {
+            sourceSnapshot = ChemicalStorage.snapshot(from, tanks, rule);
+            budget = sourceSnapshot == null ? -1 : sourceSnapshot.clip(rule, budget);
+            if (budget <= 0) return idle(budget == 0 ? THRESHOLD_MET : UNAVAILABLE, false);
+        }
+
+        cursor.source = Math.floorMod(cursor.source, tanks);
+        for (int checked = 0; checked < Math.min(tanks, TANKS_PER_STEP); checked++) {
+            int tank = cursor.source;
+            cursor.source = next(tank, tanks);
+            var stock = sourceSnapshot == null ? ChemicalStorage.contents(from, tank) : sourceSnapshot.stacks()[tank];
+            if (stock.isEmpty() || !route.test(stock)) continue;
+            long requested = Math.min(stock.amount(), budget);
+            var offered = from.extract(tank, requested, true);
+            if (!validReply(stock, requested, offered)) throw new IllegalStateException("Invalid simulated chemical extract");
+            if (offered.isEmpty()) continue;
+            var to = destination.get();
+            if (to == null || from.backingIdentity() == to.backingIdentity()) return idle(UNAVAILABLE, false);
+            accessingSource.accept(false);
+            int targetTanks = ChemicalStorage.tanks(to);
+            if (targetTanks == 0) return idle(UNAVAILABLE, false);
+            ChemicalStorage.Snapshot targetSnapshot = null;
+            if (rule.mode() == Mode.TARGET_BELOW) {
+                targetSnapshot = ChemicalStorage.snapshot(to, targetTanks, rule);
+                long allowed = targetSnapshot == null ? -1 : targetSnapshot.clip(rule, offered.amount());
+                if (allowed <= 0) return idle(allowed == 0 ? THRESHOLD_MET : UNAVAILABLE, false);
+                if (allowed < offered.amount()) offered = offered.withAmount(allowed);
+            }
+            return offer(from, tank, to, targetTanks, targetSnapshot, offered, cursor, accessingSource);
+        }
+        cursor.remaining = 0;
+        return idle(EMPTY, tanks > TANKS_PER_STEP);
+    }
+
+    private static Result offer(ChemicalPort from, int sourceTank, ChemicalPort to, int tanks,
+                                ChemicalStorage.Snapshot snapshot, ChemicalStack offer, Cursor cursor,
+                                Consumer<Boolean> accessingSource) {
+        cursor.beginTarget(sourceTank, offer.id(), tanks);
+        for (int checked = 0; checked < TANKS_PER_STEP && cursor.remaining > 0; checked++, cursor.remaining--) {
+            int tank = cursor.target;
+            cursor.target = next(tank, tanks);
+            var stored = snapshot == null ? ChemicalStorage.contents(to, tank) : snapshot.stacks()[tank];
+            if (!stored.isEmpty() && !stored.id().equals(offer.id())) continue;
+            long capacity = snapshot == null ? ChemicalStorage.capacity(to, tank, stored.amount()) : snapshot.capacities()[tank];
+            long limit = Math.min(offer.amount(), capacity - stored.amount());
+            if (limit == 0) continue;
+            var request = offer.withAmount(limit);
+            long fit = accepted(request, to.insert(tank, request, true));
+            if (fit == 0) {
+                cursor.rejected = true;
+                continue;
+            }
+            cursor.remaining = 0;
+            return commit(from, sourceTank, to, tank, request, fit, accessingSource);
+        }
+        // Continue searching for this material first; rotating both windows independently can skip compatible pairs forever.
+        if (cursor.remaining > 0) cursor.source = sourceTank;
+        return idle(cursor.rejected ? REJECTED : BLOCKED, cursor.remaining > 0);
+    }
+
+    private static Result commit(ChemicalPort from, int sourceTank, ChemicalPort to, int targetTank, ChemicalStack request,
+                                 long fit, Consumer<Boolean> accessingSource) {
+        ChemicalStack actual;
+        accessingSource.accept(true);
+        try {
+            actual = from.extract(sourceTank, fit, false);
+        } catch (RuntimeException uncertainExtract) {
+            return new Result(UNAVAILABLE, 0, 0, fit, false);
+        }
+        // An over-reported count is not a trustworthy payload to insert or refund.
+        if (actual == null || actual.amount() > fit) return new Result(UNAVAILABLE, 0, 0, fit, false);
+        if (actual.isEmpty()) return idle(EMPTY, false);
+        boolean expected = request.id().equals(actual.id());
+        long moved = 0;
+        if (expected) {
+            accessingSource.accept(false);
+            try {
+                moved = accepted(actual, to.insert(targetTank, actual, false));
+            } catch (RuntimeException uncertainInsert) {
+                // No refund when the target may already have consumed the material.
+                return new Result(UNAVAILABLE, 0, 0, actual.amount(), false);
+            }
+        }
+        long remainder = actual.amount() - moved;
+        long returned = 0;
+        if (remainder > 0) {
+            accessingSource.accept(true);
+            var refund = actual.withAmount(remainder);
+            try {
+                returned = accepted(refund, from.insert(sourceTank, refund, false));
+            } catch (RuntimeException uncertainRefund) {
+                return new Result(UNAVAILABLE, moved, 0, remainder, false);
+            }
+        }
+        return new Result(expected ? moved > 0 ? MOVED : BLOCKED : UNAVAILABLE, moved, returned, remainder - returned, false);
+    }
+
+    private static long accepted(ChemicalStack offer, ChemicalStack remainder) {
+        if (!validReply(offer, offer.amount(), remainder)) throw new IllegalStateException("Invalid chemical insert remainder");
+        return offer.amount() - remainder.amount();
+    }
+
+    private static boolean validReply(ChemicalStack expected, long max, ChemicalStack reply) {
+        return reply != null && (reply.isEmpty() || reply.amount() <= max && expected.id().equals(reply.id()));
+    }
+
+    private static Result idle(MediaTransferStatus status, boolean unobserved) { return new Result(status, 0, 0, 0, unobserved); }
+    private static int next(int tank, int count) { return tank + 1 == count ? 0 : tank + 1; }
+}

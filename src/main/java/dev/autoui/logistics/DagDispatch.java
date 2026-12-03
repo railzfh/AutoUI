@@ -4,11 +4,15 @@ import com.mojang.logging.LogUtils;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.DagLineState.Transit;
 import dev.autoui.logistics.LiveLineData.Line;
+import dev.autoui.logistics.chemical.ChemicalPort;
+import dev.autoui.logistics.chemical.ChemicalStack;
+import dev.autoui.logistics.chemical.ChemicalTransfer;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.NodePolicy;
 import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.media.MediaCapabilityAdapter;
 import dev.autoui.logistics.media.MediaTransferStatus;
@@ -242,6 +246,7 @@ final class DagDispatch {
             case ITEM -> profile.maxItems();
             case FLUID -> profile.maxFluid();
             case ENERGY -> profile.maxEnergy();
+            case CHEMICAL -> profile.chemicalBudgetPerTurn();
         };
     }
 
@@ -262,7 +267,9 @@ final class DagDispatch {
         private static final int SOURCE = 1, TARGET = 2;
         private final Predicate<ItemStack> itemRoute = this::routesItem;
         private final Predicate<FluidStack> fluidRoute = this::routesFluid;
+        private final Predicate<ChemicalStack> chemicalRoute = this::routesChemical;
         private final Supplier<IFluidHandler> fluidTarget = this::fluidTarget;
+        private final Supplier<ChemicalPort> chemicalTarget = this::chemicalTarget;
         private final Consumer<Boolean> mediaAccess = this::accessing;
         private final ParallelDispatch.Attempt pair = this::tryPair;
         private ProbeScope scope;
@@ -275,6 +282,7 @@ final class DagDispatch {
         private int fromMember, toMember, cachedFrom, cachedTo, budget, spent, fluidStart, accessed, faults;
         private boolean lastAccessSource, array, fluidHashPending;
         private LegacyFluidFingerprints fluidHashes;
+        private ChemicalTransfer.Cursor[][] chemicalCursors;
         private String gate, bestState;
         private int bestFaultNode, bestFaultMember;
         private ParallelDispatch.Outcome targetFailure;
@@ -293,7 +301,7 @@ final class DagDispatch {
             cachedFrom = cachedTo = -1;
             array = dag.members.containsKey(edge.from()) || dag.members.containsKey(edge.to());
             try {
-                if (edge.type() == MediaType.ENERGY && !relayOpen()) return 0;
+                if ((edge.type() == MediaType.ENERGY || edge.type() == MediaType.CHEMICAL) && !relayOpen()) return 0;
                 var inputs = observation.pending.isEmpty() ? dag.memberIds(edge.from()) : ESCROW;
                 observation.dispatch.run(inputs, dag.graph.policy(edge.from()).mode(),
                         dag.memberIds(edge.to()), dag.graph.policy(edge.to()).mode(), pair);
@@ -333,7 +341,7 @@ final class DagDispatch {
                     return remember(NEXT_SOURCE);
                 }
             }
-            int returned = 0;
+            long returned = 0;
             try {
                 spent = switch (edge.type()) {
                     case ITEM -> from < 0 ? DagItemExecution.deliverPending(data, observation, this, budget, edge.threshold())
@@ -356,6 +364,14 @@ final class DagDispatch {
                         if (receiver == null) yield 0;
                         var result = MediaCapabilityAdapter.transferEnergy((IEnergyStorage) source.handler(),
                                 (IEnergyStorage) receiver, budget, edge.threshold(), mediaAccess);
+                        if (result.lost() > 0) failed();
+                        returned = result.returned();
+                        yield observeMedia(result.status(), result.moved(), returned, result.lost());
+                    }
+                    case CHEMICAL -> {
+                        var result = ChemicalTransfer.step((ChemicalPort) source.handler(), chemicalTarget, budget,
+                                chemicalRoute, chemicalCursor(), edge.threshold(), mediaAccess);
+                        if (result.unobserved()) yield 0;
                         if (result.lost() > 0) failed();
                         returned = result.returned();
                         yield observeMedia(result.status(), result.moved(), returned, result.lost());
@@ -425,6 +441,19 @@ final class DagDispatch {
         }
 
         private IFluidHandler fluidTarget() { return (IFluidHandler) destination(); }
+        private ChemicalPort chemicalTarget() { return (ChemicalPort) destination(); }
+        private boolean routesChemical(ChemicalStack sample) { return dag.graph.routesTo(edge, sample); }
+
+        private ChemicalTransfer.Cursor chemicalCursor() {
+            if (chemicalCursors == null) chemicalCursors = new ChemicalTransfer.Cursor[DagGraph.MAX_EDGES][];
+            int width = NodePolicy.MAX_MEMBER_ID + 1;
+            int index = array ? fromMember * width + toMember : 0;
+            var pairs = chemicalCursors[edge.id()];
+            if (pairs == null) pairs = chemicalCursors[edge.id()] = new ChemicalTransfer.Cursor[array ? width * width : 1];
+            if (pairs[index] == null) pairs[index] = new ChemicalTransfer.Cursor();
+            return pairs[index];
+        }
+
         @Override public IItemHandler open() { return (IItemHandler) destination(); }
         @Override public boolean accepts(ItemStack stack) { return target.accepts(scope, stack); }
         @Override public TransferSlots.TargetCursor slots() { return observation.target(toMember); }
@@ -475,16 +504,18 @@ final class DagDispatch {
             var handler = target.handler();
             if (source != null && !DagDeviceAccess.canPair(scope, source, target, array)) {
                 targetFailure = INCOMPATIBLE;
-            } else if (edge.role() == EdgeRole.FEEDBACK && !BufferCapacity.present(edge.type(), handler)) {
+            } else if (edge.role() == EdgeRole.FEEDBACK && edge.type() != MediaType.CHEMICAL
+                    && !BufferCapacity.present(edge.type(), handler)) {
                 targetFailure = NEXT_TARGET;
             } else {
+                // The chemical simulation itself proves positive capacity on the selected tank.
                 return handler;
             }
             observation.state = "unavailable";
             return null;
         }
 
-        private int observeMedia(MediaTransferStatus status, int moved, int returned, int lost) {
+        private int observeMedia(MediaTransferStatus status, long moved, long returned, long lost) {
             if ("waiting".equals(observation.state)) observation.state = switch (status) {
                 case MOVED -> "running";
                 case EMPTY -> "empty";
@@ -494,16 +525,16 @@ final class DagDispatch {
                 case THRESHOLD_MET -> "threshold_met";
             };
             if (status == MediaTransferStatus.UNAVAILABLE && observation.telemetryFaultNode < 0) pointToAccessedMember();
-            observation.moved = moved;
+            observation.moved = (int) moved;
             if (lost > 0) {
                 observation.fault = "lost";
-                observation.lost = lost;
+                observation.lost = (int) Math.min(Integer.MAX_VALUE, lost);
                 line.running = line.desiredRunning = false;
                 data.setDirty();
                 LOGGER.warn("Stopped AutoUI {}: edge {} lost or could not account for {} {} units",
                         line.id, edge.id(), lost, edge.type());
             }
-            return moved + returned + lost;
+            return (int) Math.min(Integer.MAX_VALUE, moved + returned + lost);
         }
     }
 }

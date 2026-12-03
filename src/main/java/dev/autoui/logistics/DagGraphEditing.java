@@ -1,5 +1,6 @@
 package dev.autoui.logistics;
 
+import dev.autoui.compat.mekanism.ChemicalCapabilities;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.DagLineState.Device;
 import dev.autoui.logistics.DagNetwork.Op;
@@ -20,6 +21,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponentPatch;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 
 import java.util.ArrayList;
@@ -120,8 +122,15 @@ final class DagGraphEditing {
 
         EdgeFilter filter;
         try {
-            filter = captureHeld ? EdgeFilter.create(edge.type(), selection, heldPatch(scope, edge.type()),
-                    scope.level().registryAccess()) : edge.filter().reselect(edge.type(), selection);
+            if (edge.type() == MediaType.CHEMICAL && captureHeld) {
+                if (!selection.isEmpty()) throw new Refused("filter_invalid");
+                var id = heldChemical(scope.player().getMainHandItem());
+                filter = EdgeFilter.create(MediaType.CHEMICAL, new EdgeFilter.Selection(EdgeFilter.Mode.ALLOWLIST,
+                        EdgeFilter.ComponentMode.IGNORE_COMPONENTS, List.of(id)), DataComponentPatch.EMPTY, null);
+            } else {
+                filter = captureHeld ? EdgeFilter.create(edge.type(), selection, heldPatch(scope, edge.type()),
+                        scope.level().registryAccess()) : edge.filter().reselect(edge.type(), selection);
+            }
         } catch (IllegalArgumentException invalid) {
             throw new Refused("filter_invalid");
         }
@@ -273,8 +282,15 @@ final class DagGraphEditing {
                 if (sample.isEmpty()) throw new Refused("hold_fluid");
                 yield FluidIdentity.id(sample) + "#" + FluidIdentity.componentHash(sample, player.serverLevel().registryAccess());
             }
+            case CHEMICAL -> heldChemical(held);
             case ENERGY -> throw new Refused("invalid");
         };
+    }
+
+    private static String heldChemical(ItemStack held) {
+        var sample = ChemicalCapabilities.heldSampleId(held);
+        if (sample == null) throw new Refused("hold_chemical");
+        return sample.toString();
     }
 
     private static Edge withRule(Edge edge, List<String> allow, boolean enabled, int relay) {
