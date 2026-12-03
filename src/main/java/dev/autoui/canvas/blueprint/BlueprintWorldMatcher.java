@@ -9,6 +9,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -19,8 +20,8 @@ import java.util.Set;
 
 /** Selects distinct physical devices for capability requirements without accessing the world. */
 public final class BlueprintWorldMatcher {
-    public static final int MAX_CANDIDATES = 256;
-
+    public static final int MAX_CANDIDATES = WorkflowBlueprint.MAX_BINDINGS;
+    private static final int MAX_REPAIR_CHECKS = 65_536;
     private static final Direction[] DIRECTIONS = Direction.values();
     private static final Comparator<Candidate> ORDER = Comparator.comparingLong(Candidate::distanceSqr)
             .thenComparingInt(d -> d.pos().getX()).thenComparingInt(d -> d.pos().getY())
@@ -98,6 +99,7 @@ public final class BlueprintWorldMatcher {
         }
     }
 
+    /** Truncation means the candidate or repair budget prevented a full search. */
     public record MatchPlan(List<Slot> slots, boolean truncated) {
         public MatchPlan { slots = List.copyOf(slots); }
         public boolean isComplete() { return slots.stream().allMatch(slot -> slot.placement() != null); }
@@ -145,7 +147,12 @@ public final class BlueprintWorldMatcher {
             if (requirement.members().isEmpty()) slots.add(singleSlots.next());
             else slots.addAll(arrays.get(requirement.id()));
         }
-        return new MatchPlan(slots, size > limit);
+        var greedy = new MatchPlan(slots, size > limit);
+        if (greedy.isComplete() || arrays.isEmpty() || slots.size() > byPosition.size()
+                || slots.stream().anyMatch(slot -> slot.missing() == MissingReason.NO_COMPATIBLE_DEVICE)) {
+            return greedy;
+        }
+        return repair(requirements, ordered, byPosition, greedy);
     }
 
     private static List<Slot> matchArray(Requirement requirement, List<Candidate> ordered,
@@ -160,19 +167,107 @@ public final class BlueprintWorldMatcher {
                     missing = MissingReason.COMPATIBLE_DEVICES_EXHAUSTED;
                     continue;
                 }
-                var slots = new ArrayList<Slot>(group.size());
-                slots.add(new Slot(requirement.id(), false, group.getFirst(), null));
-                for (int i = 0; i < requirement.members().size(); i++) {
-                    slots.add(new Slot(requirement.id(), requirement.members().get(i).id(), false, group.get(i + 1), null));
-                }
                 for (var placement : group) occupied.add(placement.pos());
-                return slots;
+                return slotsFor(requirement, group, null);
             }
         }
+        return slotsFor(requirement, List.of(), missing);
+    }
+
+    private static List<Slot> slotsFor(Requirement requirement, List<Placement> group, MissingReason missing) {
         var slots = new ArrayList<Slot>(1 + requirement.members().size());
-        slots.add(new Slot(requirement.id(), false, null, missing));
-        for (var member : requirement.members()) slots.add(new Slot(requirement.id(), member.id(), false, null, missing));
+        slots.add(new Slot(requirement.id(), requirement.relay(), group.isEmpty() ? null : group.getFirst(), missing));
+        for (int i = 0; i < requirement.members().size(); i++) {
+            slots.add(new Slot(requirement.id(), requirement.members().get(i).id(), false,
+                    group.isEmpty() ? null : group.get(i + 1), missing));
+        }
         return slots;
+    }
+
+    private record Choice(List<Placement> group, BitSet footprint) {}
+    private record NodeChoices(int index, List<Choice> options) {}
+
+    private static MatchPlan repair(List<Requirement> requirements, List<Candidate> ordered,
+                                    Map<BlockPos, List<Candidate>> byPosition, MatchPlan greedy) {
+        var indices = new HashMap<BlockPos, Integer>();
+        for (var candidate : ordered) indices.computeIfAbsent(candidate.pos(), ignored -> indices.size());
+        var choices = new ArrayList<NodeChoices>(requirements.size());
+        for (int i = 0; i < requirements.size(); i++) {
+            var options = repairChoices(requirements.get(i), ordered, byPosition, indices);
+            choices.add(new NodeChoices(i, options));
+        }
+        // Try the most constrained nodes first; ties preserve blueprint order.
+        choices.sort(Comparator.comparingInt(choice -> choice.options().size()));
+        var search = new RepairSearch(choices);
+        if (!search.find(0)) return search.truncated ? new MatchPlan(greedy.slots(), true) : greedy;
+
+        var slots = new ArrayList<Slot>(greedy.slots().size());
+        for (int i = 0; i < requirements.size(); i++) {
+            slots.addAll(slotsFor(requirements.get(i), search.selected[i].group(), null));
+        }
+        return new MatchPlan(slots, greedy.truncated());
+    }
+
+    private static List<Choice> repairChoices(Requirement requirement, List<Candidate> ordered,
+                                              Map<BlockPos, List<Candidate>> byPosition, Map<BlockPos, Integer> indices) {
+        var choices = new ArrayList<Choice>();
+        // Any compatible group based at the same primary occupies the same footprint.
+        var primaries = new BitSet(indices.size());
+        for (boolean exact : new boolean[]{true, false}) {
+            for (var candidate : ordered) {
+                int primary = indices.get(candidate.pos());
+                if (primaries.get(primary) || candidate.block().equals(requirement.block()) != exact) continue;
+                List<Placement> group;
+                if (requirement.members().isEmpty()) {
+                    var single = placement(requirement, candidate);
+                    if (single == null) continue;
+                    group = List.of(single);
+                } else {
+                    group = formation(requirement, candidate, byPosition);
+                    if (group.isEmpty()) continue;
+                }
+                primaries.set(primary);
+                var footprint = new BitSet(indices.size());
+                for (var device : group) footprint.set(indices.get(device.pos()));
+                choices.add(new Choice(group, footprint));
+            }
+        }
+        return choices;
+    }
+
+    private static final class RepairSearch {
+        private final List<NodeChoices> choices;
+        private final Choice[] selected;
+        private final BitSet occupied = new BitSet(MAX_CANDIDATES);
+        private int remaining = MAX_REPAIR_CHECKS;
+        private boolean truncated;
+
+        private RepairSearch(List<NodeChoices> choices) {
+            this.choices = choices;
+            selected = new Choice[choices.size()];
+        }
+
+        private boolean find(int depth) {
+            if (depth == choices.size()) return true;
+            var next = choices.get(depth);
+            for (var option : next.options()) {
+                // Count conflicts too, not just branches that can be explored.
+                if (remaining == 0) {
+                    truncated = true;
+                    return false;
+                }
+                remaining--;
+                var footprint = option.footprint();
+                if (footprint.intersects(occupied)) continue;
+                selected[next.index()] = option;
+                occupied.or(footprint);
+                if (find(depth + 1)) return true;
+                occupied.andNot(footprint);
+                selected[next.index()] = null;
+                if (truncated) return false;
+            }
+            return false;
+        }
     }
 
     private static List<Placement> formation(Requirement requirement, Candidate primary, Map<BlockPos, List<Candidate>> byPosition) {

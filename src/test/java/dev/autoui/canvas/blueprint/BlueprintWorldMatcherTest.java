@@ -16,9 +16,11 @@ import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static dev.autoui.canvas.blueprint.BlueprintWorldMatcher.MissingReason.COMPATIBLE_DEVICES_EXHAUSTED;
 import static dev.autoui.canvas.blueprint.BlueprintWorldMatcher.MissingReason.NO_COMPATIBLE_DEVICE;
@@ -177,30 +179,108 @@ class BlueprintWorldMatcherTest {
         var plan = match(List.of(singleton, array), List.of(base, member));
 
         assertFalse(plan.isComplete());
+        assertFalse(plan.truncated());
         assertEquals(COMPATIBLE_DEVICES_EXHAUSTED, plan.slots().getFirst().missing());
         assertEquals(List.of(base.pos(), member.pos()), plan.slots().subList(1, 3).stream().map(s -> s.placement().pos()).toList());
     }
 
     @Test
-    void respectsTheProbeBudgetAndDoesNotReturnMutablePlans() {
-        var tank = candidate(255, "test:tank", out(FLUID, EAST));
+    void repairsTwoArraysWhenTheNearestPairBlocksBothOuterPairs() {
+        var candidates = IntStream.range(0, 4).mapToObj(x -> new Candidate(new BlockPos(x, 0, 0), id("test:press"),
+                (long) (x - 1) * (x - 1), List.of(in(ITEM, NORTH)))).toList();
+        var first = adjacentPair(0);
+        var second = adjacentPair(1);
+
+        var greedy = match(List.of(first), candidates);
+        assertEquals(List.of(new BlockPos(1, 0, 0), new BlockPos(2, 0, 0)), positions(greedy.slots()));
+        var repaired = match(List.of(first, second), candidates);
+        assertTrue(repaired.isComplete());
+        assertFalse(repaired.truncated());
+        assertEquals(List.of(BlockPos.ZERO, new BlockPos(1, 0, 0), new BlockPos(2, 0, 0), new BlockPos(3, 0, 0)),
+                positions(repaired.slots()));
+        assertEquals(List.of(0, 1, 0, 1), repaired.slots().stream().map(Slot::memberId).toList());
+        assertEquals(repaired, match(List.of(first, second), candidates.reversed()));
+    }
+
+    @Test
+    void movesAnArrayOffTheOnlyDeviceThatCanServeASingleton() {
+        var near = candidate(0, "test:press", in(ITEM, NORTH));
+        var shared = candidate(1, "test:press", in(ITEM, NORTH), in(ENERGY, EAST));
+        var far = candidate(3, "test:press", in(ITEM, NORTH));
+        var member = candidate(4, "test:press", in(ITEM, NORTH));
+        var singleton = new Requirement(1, null, List.of(in(ENERGY, EAST)));
+
+        var plan = match(List.of(adjacentPair(0), singleton), List.of(near, shared, far, member));
+        assertTrue(plan.isComplete());
+        assertEquals(List.of(far.pos(), member.pos(), shared.pos()), positions(plan.slots()));
+    }
+
+    @Test
+    void preservesGreedyArrayOrderWhenBothArraysAlreadyFit() {
+        var energyPair = new Requirement(1, id("test:press"), List.of(in(ENERGY, EAST)),
+                List.of(new MemberSpec(1, new BlockPos(1, 0, 0))));
+        var candidates = List.of(
+                candidate(0, "test:press", in(ITEM, NORTH), in(ENERGY, EAST)),
+                candidate(1, "test:press", in(ITEM, NORTH), in(ENERGY, EAST)),
+                candidate(3, "test:press", in(ITEM, NORTH), in(ENERGY, EAST)),
+                candidate(4, "test:press", in(ITEM, NORTH), in(ENERGY, EAST)),
+                candidate(6, "test:press", in(ITEM, NORTH)),
+                candidate(7, "test:press", in(ITEM, NORTH)));
+
+        var plan = match(List.of(adjacentPair(0), energyPair), candidates);
+        assertTrue(plan.isComplete());
+        assertEquals(List.of(BlockPos.ZERO, new BlockPos(1, 0, 0), new BlockPos(3, 0, 0), new BlockPos(4, 0, 0)),
+                positions(plan.slots()));
+    }
+
+    @Test
+    void reportsAnInconclusiveMatchWhenCompetingFormationsExhaustTheSearchBudget() {
+        var requirements = IntStream.range(0, 13).mapToObj(BlueprintWorldMatcherTest::adjacentPair).toList();
+        // Twelve interchangeable pairs and two isolated devices: enough positions, but not enough pairs.
+        var candidates = new ArrayList<Candidate>();
+        for (int i = 0; i < 12; i++) {
+            candidates.add(candidate(4 * i, "test:press", in(ITEM, NORTH)));
+            candidates.add(candidate(4 * i + 1, "test:press", in(ITEM, NORTH)));
+        }
+        candidates.add(candidate(48, "test:press", in(ITEM, NORTH)));
+        candidates.add(candidate(50, "test:press", in(ITEM, NORTH)));
+
+        var plan = assertTimeoutPreemptively(Duration.ofSeconds(5), () -> match(requirements, candidates));
+        assertFalse(plan.isComplete());
+        assertTrue(plan.truncated(), "a bounded search did not prove that the blueprint cannot be bound");
+        assertEquals(COMPATIBLE_DEVICES_EXHAUSTED, plan.slots().getLast().missing());
+        assertEquals(plan, match(requirements, candidates.reversed()));
+    }
+
+    @Test
+    void respectsTheCandidateCapAndDoesNotReturnMutablePlans() {
+        var tank = candidate(511, "test:tank", out(FLUID, EAST));
         var chest = candidate(0, "minecraft:chest", in(ITEM, NORTH));
         var candidates = new AbstractList<Candidate>() {
             @Override public Candidate get(int index) {
-                assertTrue(index < 256, "Read beyond the candidate budget");
-                return index == 255 ? tank : chest;
+                assertTrue(index < 512, "Read beyond the candidate budget");
+                return index == 511 ? tank : chest;
             }
 
-            @Override public int size() { return 257; }
+            @Override public int size() { return 513; }
         };
         var requirements = new ArrayList<>(List.of(new Requirement(16, null, List.of(out(FLUID, EAST)))));
         var plan = match(requirements, candidates);
         assertTrue(plan.truncated());
         assertTrue(plan.isComplete());
         assertEquals(tank.pos(), plan.slots().getFirst().placement().pos());
-        assertFalse(match(requirements, candidates.subList(0, 256)).truncated());
+        assertFalse(match(requirements, candidates.subList(0, 512)).truncated());
         assertThrows(UnsupportedOperationException.class, () -> plan.slots().clear());
         assertThrows(UnsupportedOperationException.class, () -> plan.slots().getFirst().placement().ports().clear());
+    }
+
+    private static Requirement adjacentPair(int node) {
+        return new Requirement(node, id("test:press"), List.of(in(ITEM, NORTH)),
+                List.of(new MemberSpec(1, new BlockPos(1, 0, 0))));
+    }
+
+    private static List<BlockPos> positions(List<Slot> slots) {
+        return slots.stream().map(slot -> slot.placement().pos()).toList();
     }
 
     private static ResourceLocation id(String value) { return ResourceLocation.parse(value); }

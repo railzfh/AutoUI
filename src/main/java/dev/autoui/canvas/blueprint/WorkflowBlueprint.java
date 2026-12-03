@@ -23,6 +23,7 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
     public static final int MAX_NODES = DagGraph.MAX_NODES;
     public static final int MAX_EDGES = DagGraph.MAX_EDGES;
     public static final int MAX_MEMBERS_PER_NODE = ExecutionProfile.MAX_PARALLEL_MEMBERS_PER_NODE;
+    public static final int MAX_BINDINGS = MAX_NODES * MAX_MEMBERS_PER_NODE;
     public static final int MAX_JSON_LENGTH = 256 * 1024;
     public static final int MAX_NAME_LENGTH = 64;
     public static final int MAX_BLOCK_ID_LENGTH = 256;

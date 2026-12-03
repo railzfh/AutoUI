@@ -36,10 +36,9 @@ public final class BlueprintScanNetwork {
     private static final int UUID_BYTES = 2 * Long.BYTES;
     private static final int MAX_SCAN_BYTES = UUID_BYTES + 1 + MAX_LINE_ID + 3 + 3 * WorkflowBlueprint.MAX_JSON_LENGTH;
     private static final int MAX_CONFIRM_BYTES = 2 * UUID_BYTES + 1 + MAX_LINE_ID;
-    private static final int MAX_SLOTS = WorkflowBlueprint.MAX_NODES * WorkflowBlueprint.MAX_MEMBERS_PER_NODE;
     private static final int MAX_SLOT_BYTES = 4 + Long.BYTES + 2 + WorkflowBlueprint.MAX_BLOCK_ID_LENGTH
             + 1 + 3 * DagGraph.MAX_PORTS_PER_NODE;
-    private static final int MAX_PREVIEW_BYTES = 2 * UUID_BYTES + 8 + MAX_SLOTS * MAX_SLOT_BYTES;
+    private static final int MAX_PREVIEW_BYTES = 2 * UUID_BYTES + 8 + WorkflowBlueprint.MAX_BINDINGS * MAX_SLOT_BYTES;
     private static volatile Reply latest;
 
     private BlueprintScanNetwork() {}
@@ -109,7 +108,7 @@ public final class BlueprintScanNetwork {
             boolean truncated = DagNetwork.readFlag(buf, "blueprint truncated");
             var token = status == Status.READY ? buf.readUUID() : null;
             int count = buf.readVarInt();
-            if (count < 0 || count > MAX_SLOTS) throw new DecoderException("Invalid blueprint binding count");
+            if (count < 0 || count > WorkflowBlueprint.MAX_BINDINGS) throw new DecoderException("Invalid blueprint binding count");
             var slots = new ArrayList<Slot>(count);
             for (int i = 0; i < count; i++) {
                 int device = buf.readVarInt();
@@ -126,7 +125,7 @@ public final class BlueprintScanNetwork {
 
         public Reply {
             slots = List.copyOf(slots);
-            if (requestId == null || status == null || slots.size() > MAX_SLOTS
+            if (requestId == null || status == null || slots.size() > WorkflowBlueprint.MAX_BINDINGS
                     || (token != null) != (status == Status.READY)) throw new IllegalArgumentException("Invalid preview envelope");
             var ids = new int[WorkflowBlueprint.MAX_NODES];
             var primaries = new Slot[ids.length];

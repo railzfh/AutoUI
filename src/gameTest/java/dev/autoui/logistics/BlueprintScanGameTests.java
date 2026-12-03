@@ -68,6 +68,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.IntStream;
 
 import static dev.autoui.logistics.dag.MediaType.*;
 import static net.minecraft.core.Direction.*;
@@ -310,6 +311,73 @@ public final class BlueprintScanGameTests {
                     "a changed face on the same extra block invalidated the whole plan");
             helper.assertTrue(fixture.line.dag == old && fixture.line.running && fixture.line.desiredRunning,
                     "member failure did not replace or stop the previous line");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void blueprintScansAndConfirms512BindingsAfterRecheckingTheLastMember(GameTestHelper helper) {
+        var anchor = new BlockPos(2_001_607, 100, 2_001_607);
+        helper.getLevel().getChunk(anchor);
+        try (var fixture = new Fixture(helper, anchor)) {
+            var start = anchor.offset(-7, 2, 2);
+            var members = IntStream.range(1, 16).mapToObj(i -> new MemberSpec(i, new BlockPos(i, 0, 0))).toList();
+            var nodes = new ArrayList<NodeSpec>();
+            for (int node = 0; node < 32; node++) {
+                nodes.add(new NodeSpec(node, id(Blocks.BARREL), List.of(port(node, ITEM, NORTH)), false,
+                        ParallelDispatchMode.PRIORITY_FILL, members));
+                for (int member = 0; member < 16; member++) fixture.put(start.offset(member, node, 0), Blocks.BARREL);
+            }
+            var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Full arrays", nodes,
+                    List.of(edge(0, 0, 1, ITEM, NORTH, NORTH)));
+            var denied = fixture.put(anchor.east(), Blocks.BARREL);
+            fixture.owner.denied = denied;
+            var old = fixture.line.dag;
+            var preview = fixture.scan(blueprint);
+            helper.assertValueEqual(preview.status(), Status.READY, "512 legal devices behind a closer protected device can bind");
+            helper.assertValueEqual(preview.slots().size(), 512, "every array member has a placement");
+            helper.assertFalse(preview.truncated(), "discarding a protected device does not consume a binding");
+            helper.assertTrue(fixture.line.dag == old, "preview did not install the graph");
+
+            var last = start.offset(15, 31, 0);
+            helper.assertValueEqual(preview.slots().getLast().placement().pos(), last, "the last member is in the preview");
+            fixture.owner.denied = last;
+            helper.assertValueEqual(fixture.confirm(preview), Status.DEVICE_CHANGED, "confirmation still checks permissions on slot 512");
+            helper.assertTrue(fixture.line.dag == old, "failed confirmation leaves the line untouched");
+
+            var retry = fixture.otherConnection();
+            retry.denied = denied;
+            fixture.put(anchor.above(60), Blocks.BARREL);
+            var refreshed = fixture.scan(retry, blueprint);
+            helper.assertValueEqual(refreshed.status(), Status.READY, "the nearest 512 still fill the graph");
+            helper.assertTrue(refreshed.truncated(), "a 513th compatible device exceeds the candidate cap");
+            helper.assertValueEqual(BlueprintScanService.confirm(retry,
+                    new ConfirmRequest(UUID.randomUUID(), fixture.line.id, refreshed.token())).status(), Status.APPLIED,
+                    "confirmation can install all 512 verified bindings");
+            helper.assertValueEqual(fixture.line.dag.devices.size(), 32, "all primaries are installed");
+            helper.assertValueEqual(fixture.line.dag.members.values().stream().mapToInt(Map::size).sum(), 480,
+                    "all additional members are installed");
+            helper.assertValueEqual(fixture.line.dag.members.get(31).get(15).pos(), last, "the final member was installed too");
+            helper.assertFalse(fixture.line.running || fixture.line.desiredRunning
+                    || fixture.line.dag.graph.edges().getFirst().enabled(), "the confirmed graph stays paused");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void blueprintStopsProbingTheWorldEvenWhenTheBindingCapacityIsUnused(GameTestHelper helper) {
+        var anchor = new BlockPos(2_001_767, 100, 2_001_767);
+        helper.getLevel().getChunk(anchor);
+        try (var fixture = new Fixture(helper, anchor)) {
+            var start = anchor.offset(-7, 2, -7);
+            for (int i = 0; i < 1024; i++) fixture.put(start.offset(i % 16, i / 256, i / 16 % 16), Blocks.BARREL);
+            var energy = fixture.put(anchor.above(60), Blocks.DROPPER);
+            ENERGY_PORTS.put(energy, new EnergyPort(NORTH, new EnergyStorage(1000)));
+            var blueprint = itemBlueprint(node(0, Blocks.DROPPER, port(0, ENERGY, NORTH)));
+
+            var preview = fixture.scan(blueprint);
+            helper.assertValueEqual(preview.status(), Status.INCOMPLETE, "the only compatible device is beyond the probe budget");
+            helper.assertTrue(preview.truncated() && preview.token() == null, "a capped probe cannot be mistaken for a complete scan");
             helper.succeed();
         }
     }
