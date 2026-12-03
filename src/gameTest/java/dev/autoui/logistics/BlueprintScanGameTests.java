@@ -523,7 +523,7 @@ public final class BlueprintScanGameTests {
             helper.assertValueEqual(preview.slots().getFirst().placement().pos(), machine,
                     "the nearer identical block cannot supply the second fluid face");
             helper.assertValueEqual(preview.slots().getFirst().placement().ports(), List.of(
-                    new Need(ITEM, NORTH, false, true), new Need(FLUID, WEST, true, true),
+                    new Need(ITEM, NORTH, false, true), new Need(FLUID, WEST, true, true, true),
                     new Need(FLUID, UP, false, true), new Need(ENERGY, EAST, false, true)), "all four faces are previewed");
             helper.assertTrue(fixture.line.running && fixture.line.desiredRunning && fixture.line.dag == old,
                     "read-only preview did not alter the active graph or its run intent");
