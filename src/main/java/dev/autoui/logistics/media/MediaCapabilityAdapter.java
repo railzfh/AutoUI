@@ -154,7 +154,7 @@ public final class MediaCapabilityAdapter {
         @Override public int fillTank(int tank, FluidStack stack, boolean simulate) {
             return ((IndexedFluidHandler) access()).fillTank(tank, stack, simulate ? FluidAction.SIMULATE : FluidAction.EXECUTE);
         }
-        // NeoForge's aggregate methods have no tank selector. The engine only calls these on one exposed tank.
+        // Aggregate methods have no tank selector. Only faces fitting in one scan window may use them.
         @Override public FluidStack drain(FluidStack request, boolean simulate) {
             return access().drain(request, simulate ? FluidAction.SIMULATE : FluidAction.EXECUTE);
         }

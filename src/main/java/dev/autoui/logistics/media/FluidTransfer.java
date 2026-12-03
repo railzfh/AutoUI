@@ -61,7 +61,7 @@ public final class FluidTransfer {
         F drain(F request, boolean simulate);
         int fill(F stack, boolean simulate);
 
-        /** Multi-tank handlers must explicitly provide bounded, tank-local operations. */
+        /** Banks larger than one scan window must provide bounded, tank-local operations. */
         default boolean indexed() { return false; }
         default F drainTank(int tank, F request, boolean simulate) { throw new UnsupportedOperationException(); }
         default int fillTank(int tank, F stack, boolean simulate) { throw new UnsupportedOperationException(); }
@@ -109,7 +109,7 @@ public final class FluidTransfer {
         int tankCount = from.tanks();
         if (tankCount == 0) return new Result(EMPTY, 0, 0, 0, 0);
         boolean indexedSource = from.indexed();
-        if (tankCount < 0 || tankCount > 1 && !indexedSource) return new Result(UNAVAILABLE, 0, 0, 0, sourceStart);
+        if (tankCount < 0 || tankCount > TANKS_PER_STEP && !indexedSource) return new Result(UNAVAILABLE, 0, 0, 0, sourceStart);
 
         var outcome = EMPTY;
         Handler<F> to = null;
@@ -136,7 +136,7 @@ public final class FluidTransfer {
                 if (to == null || to == from) return new Result(UNAVAILABLE, 0, 0, 0, next);
                 int targetCount = to.tanks();
                 indexedTarget = to.indexed();
-                if (targetCount <= 0 || targetCount > 1 && !indexedTarget) {
+                if (targetCount <= 0 || targetCount > TANKS_PER_STEP && !indexedTarget) {
                     return new Result(UNAVAILABLE, 0, 0, 0, next);
                 }
                 cursor.prepare(targetCount);
@@ -151,6 +151,7 @@ public final class FluidTransfer {
             int offered = amount(stacks, drained);
             if (offered == 0) {
                 cursor.clearSearch();
+                if (!indexedSource && tankCount > 1) return new Result(outcome, 0, 0, 0, next);
                 continue;
             }
             if (offered > request || !stacks.sameFluid(identity, drained)) {
@@ -167,6 +168,17 @@ public final class FluidTransfer {
                     cursor.clearSearch();
                     return commit(from, indexedSource, source, to, indexedTarget, target, stacks, drained, fit, next, outcome);
                 }
+                if (!indexedTarget && cursor.tanks > 1) {
+                    // This typed simulation covered the whole face. Do not repeat it for each tank.
+                    for (int i = 0; i < cursor.tanks; i++) {
+                        if (amount(stacks, to.fluidInTank(i)) == 0 && to.tankCapacity(i) > 0) {
+                            refusal = REJECTED;
+                            break;
+                        }
+                    }
+                    cursor.clearSearch();
+                    return new Result(MediaTransferStatus.merge(outcome, refusal), 0, 0, 0, next);
+                }
                 if (amount(stacks, to.fluidInTank(target)) == 0 && to.tankCapacity(target) > 0) refusal = REJECTED;
             }
             outcome = MediaTransferStatus.merge(outcome, refusal);
@@ -177,6 +189,7 @@ public final class FluidTransfer {
                 return new Result(outcome, 0, 0, 0, source);
             }
             cursor.clearSearch();
+            if (!indexedSource && tankCount > 1) return new Result(outcome, 0, 0, 0, next);
             if (targetLeft == 0 && checked + 1 < sourceLimit) {
                 cursor.searching = true;
                 return new Result(outcome, 0, 0, 0, next);

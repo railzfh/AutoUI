@@ -22,6 +22,23 @@ class NativeFluidBoundsTest {
     }
 
     @Test
+    void smallStandardBanksRetainTypedTransferAndSimulateRefusalOnlyOnce() {
+        var source = new OpaqueBank(2);
+        source.setFluid(new FluidStack(Fluids.WATER, 500));
+        var receiver = new OpaqueBank(3);
+        var result = MediaCapabilityAdapter.transferFluid(source, 100, null, 0, () -> receiver);
+        assertEquals(100, result.moved());
+        assertEquals(400, source.getFluidAmount());
+        assertEquals(100, receiver.getFluidAmount());
+        receiver.setFluid(new FluidStack(Fluids.LAVA, 1000));
+        int calls = receiver.aggregateCalls;
+        result = MediaCapabilityAdapter.transferFluid(source, 100, null, 0, () -> receiver);
+        assertEquals(0, result.moved());
+        assertEquals(calls + 1, receiver.aggregateCalls, "one aggregate simulation covers the entire receiver");
+        assertEquals(400, source.getFluidAmount());
+    }
+
+    @Test
     void opaqueMultiTankPortsAreNeverInvokedThroughAggregateTransfer() {
         var source = new FluidTank(1000);
         source.setFluid(new FluidStack(Fluids.WATER, 500));
