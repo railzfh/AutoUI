@@ -31,3 +31,5 @@
 原始 NBT、命令回执、截图及复现步骤保存在 `D:\AutoUI-QA-30` 的 `stocks.jsonl`、`verification.txt`、`01`–`16` 号 PNG 和 `REPLAY.md` 中。源 JAR 与实际装载 JAR 哈希一致，见[任务追踪](./TASKS.md)。测试结束已保存退出，端口 28565 无监听、QA 客户端无残留。此轮记录只对应 `f92ce05`。
 
 `4d0eec2` 修复共享化学罐身份后，用原方向重新验证：断电 120 个服务器 tick，氢目标罐持续为 0，氧目标罐从 1,000 增至 7,000 mB；通电后源罐清空，氢罐 18,000 mB、氧罐 23,000 mB。八份库存快照分别守恒，另一次跨 tick 的顺序读数单列，未计入守恒样本。暂停保存与中文重载的终态一致。同一采样点 `profile` 和 `top` 均报告 7 个样本、1 条活跃边、2 条退避边。见[英文氢流量悬停](./screenshots/qa30-chemical-flow-en.png)和[中文氧气图层与方向](./screenshots/qa30-chemical-layer-zh.png)，原始回执在 `D:\AutoUI-QA-30\4d0eec2`。
+
+`d76783d` 最终 JAR 在独立的紧凑布局夹具中原生渲染 12 条化学品边：1068×720、GUI 3（逻辑宽 356）时，[按钮完整显示 `Chem (12)`，悬停显示全名和启用数](./screenshots/qa30-compact-chemical-count.png)。逻辑宽 372 时使用短名，373 时切换为全名。另用真实存档验证了同一 JAR：初始源罐含氢 2,000 mB、氧 3,000 mB；断电后氢留在源端，氧交付完毕。复电后源罐清空，两目标罐分别为氢 18,000 mB、氧 23,000 mB，五次 NBT 采样分别守恒。断电时 `profile` 与 `top` 对同一条线均报告 4 条退避边、6 个样本；总览调度成本 7.34 μs/tick。原始截图、`stocks.jsonl` 及 `profiles.jsonl` 在 `D:\AutoUI-QA-30\final-ui`。两个复本均已保存退出，无 Java 进程或端口 28565 监听。
