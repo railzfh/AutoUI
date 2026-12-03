@@ -84,3 +84,9 @@ $env:AUTOUI_LOCAL_MAVEN = Join-Path $realTemp 'autoui-maven-repository'
 ```
 
 JUnit 155/155，通过三项编译；新增剖析 8 项、匹配 9 项、主题 4 项，零失败、错误或跳过。专用服 GameTest 46/46；首次启动生成本地资产配置后，再跳过资产下载任务复跑。`jdeps -s` 确认剖析包只依赖 `java.base`，`javap -c` 确认 `recordNanos` 没有堆分配指令。
+
+## 服主诊断命令
+
+Wave 17 的命令需要权限等级 2，设计基准见 [ADR-028](./DECISIONS.md#adr-028可选化学品有界探测与空闲退避)。先运行 `/autoui profile` 查看总开销和最耗时的五条产线，再用 `/autoui profile top 10` 对比平均与峰值。对可疑产线运行 `/autoui profile line <lineId>`，区分缺料、拒收、阈值待机和故障，并检查空闲边当前的退避倍数。`/autoui profile reset` 用于开始新的采样区间，不清空设备或暂停产线。
+
+单次执行耗时（μs/轮）和摊到每个服务器 tick 的耗时（μs/tick）是不同指标。后者除以 50,000 μs 才是 20 TPS 目标的预算占比；不代表整台服务器的 MSPT。
