@@ -26,6 +26,7 @@ import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.UUID;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -36,7 +37,8 @@ public final class DagNetwork {
     static final int MAX_GRAPH_PACKET_BYTES = 256 * 1024;
     private static final int POLICY_BYTES = 4 + Integer.BYTES;
     private static final int MAX_REQUEST_BYTES = 1 + LiveLineNetwork.MAX_LINE_ID_LENGTH + 2 + 4 * 5 + POLICY_BYTES;
-    private static final int MAX_JUMP_BYTES = 2 * (LiveLineNetwork.MAX_LINE_ID_LENGTH + 2);
+    private static final int UUID_BYTES = 2 * Long.BYTES;
+    private static final int MAX_JUMP_BYTES = UUID_BYTES + 2 * (LiveLineNetwork.MAX_LINE_ID_LENGTH + 2);
     private static final int MAX_NAME = 256, MAX_KEY = 32;
     private static final MediaType[] MEDIA = MediaType.values();
     private static final Direction[] FACES = Direction.values();
@@ -49,6 +51,7 @@ public final class DagNetwork {
     private static final BlockingReason[] BLOCKING_REASONS = BlockingReason.values();
     private static final Pattern KEY = Pattern.compile("[a-z][a-z0-9_]*");
     private static Reply latest;
+    private static final JumpInbox JUMPS = new JumpInbox();
 
     private DagNetwork() {}
 
@@ -120,25 +123,54 @@ public final class DagNetwork {
         @Override public Type<Request> type() { return ID; }
     }
 
-    public record JumpRequest(String expectedLine, int node, String peerLine, int peerNode) implements CustomPacketPayload {
+    public record JumpRequest(UUID requestId, String expectedLine, int node, String peerLine, int peerNode) implements CustomPacketPayload {
+        public JumpRequest(String expectedLine, int node, String peerLine, int peerNode) {
+            this(UUID.randomUUID(), expectedLine, node, peerLine, peerNode);
+        }
         public static final Type<JumpRequest> ID = new Type<>(LiveLineNetwork.channel("dag_jump"));
         public static final StreamCodec<FriendlyByteBuf, JumpRequest> CODEC = StreamCodec.of((buf, jump) -> {
             if (!jump.valid()) throw new IllegalArgumentException("Invalid DAG jump");
-            buf.writeUtf(jump.expectedLine(), LiveLineNetwork.MAX_LINE_ID_LENGTH).writeVarInt(jump.node())
+            buf.writeUUID(jump.requestId()).writeUtf(jump.expectedLine(), LiveLineNetwork.MAX_LINE_ID_LENGTH).writeVarInt(jump.node())
                     .writeUtf(jump.peerLine(), LiveLineNetwork.MAX_LINE_ID_LENGTH).writeVarInt(jump.peerNode());
         }, buf -> decodeBounded(buf, MAX_JUMP_BYTES, "DAG jump", in -> {
-            var jump = new JumpRequest(in.readUtf(LiveLineNetwork.MAX_LINE_ID_LENGTH), in.readVarInt(),
+            var jump = new JumpRequest(in.readUUID(), in.readUtf(LiveLineNetwork.MAX_LINE_ID_LENGTH), in.readVarInt(),
                     in.readUtf(LiveLineNetwork.MAX_LINE_ID_LENGTH), in.readVarInt());
             if (!jump.valid()) throw new DecoderException("Invalid DAG jump");
             return jump;
         }));
 
         boolean valid() {
-            return LiveLineNetwork.validLineId(expectedLine) && LiveLineNetwork.validLineId(peerLine)
+            return requestId != null && LiveLineNetwork.validLineId(expectedLine) && LiveLineNetwork.validLineId(peerLine)
                     && !expectedLine.equals(peerLine) && index(node, MAX_NODES) && index(peerNode, MAX_NODES);
         }
 
         @Override public Type<JumpRequest> type() { return ID; }
+    }
+
+    public record JumpResult(UUID requestId, Reply reply) implements CustomPacketPayload {
+        public static final Type<JumpResult> ID = new Type<>(LiveLineNetwork.channel("dag_jump_result"));
+        public static final StreamCodec<FriendlyByteBuf, JumpResult> CODEC = StreamCodec.of((buf, result) -> {
+            buf.writeUUID(result.requestId());
+            Reply.CODEC.encode(buf, result.reply());
+        }, buf -> decodeBounded(buf, UUID_BYTES + MAX_GRAPH_PACKET_BYTES, "DAG jump result",
+                in -> new JumpResult(in.readUUID(), Reply.CODEC.decode(in))));
+        @Override public Type<JumpResult> type() { return ID; }
+    }
+
+    static final class JumpInbox {
+        private UUID expected;
+        private Reply result;
+        void begin(UUID requestId) { expected = requestId; result = null; }
+        void receive(JumpResult message) {
+            if (!message.requestId().equals(expected)) return;
+            result = message.reply();
+            expected = null;
+        }
+        Reply take() {
+            var reply = result;
+            result = null;
+            return reply;
+        }
     }
 
     public enum PeerDirection { DOWNSTREAM, UPSTREAM, BIDIRECTIONAL }
@@ -538,8 +570,14 @@ public final class DagNetwork {
 
     public static void jump(String expectedLine, int node, String peerLine, int peerNode) {
         var jump = new JumpRequest(expectedLine, node, peerLine, peerNode);
-        if (jump.valid()) PacketDistributor.sendToServer(jump);
+        if (jump.valid()) {
+            JUMPS.begin(jump.requestId());
+            PacketDistributor.sendToServer(jump);
+        }
     }
+
+    public static Reply takeJumpReply() { return JUMPS.take(); }
+    public static void clearJump() { JUMPS.begin(null); }
 
     static void register(PayloadRegistrar registrar) {
         registrar.playToServer(Request.ID, Request.CODEC, (request, context) -> {
@@ -553,10 +591,11 @@ public final class DagNetwork {
             }
         });
         registrar.playToClient(Reply.ID, Reply.CODEC, (reply, context) -> latest = reply);
+        registrar.playToClient(JumpResult.ID, JumpResult.CODEC, (message, context) -> JUMPS.receive(message));
         registrar.playToServer(JumpRequest.ID, JumpRequest.CODEC, (jump, context) -> {
-            if (context.player() instanceof ServerPlayer player && NetworkRegistry.hasChannel(player.connection, Reply.ID.id())) {
+            if (context.player() instanceof ServerPlayer player && NetworkRegistry.hasChannel(player.connection, JumpResult.ID.id())) {
                 var reply = LiveLineService.handleJump(player, jump);
-                PacketDistributor.sendToPlayer(player, reply);
+                PacketDistributor.sendToPlayer(player, new JumpResult(jump.requestId(), reply));
                 if (reply.focusedNode() >= 0) {
                     LiveLineService.sendSnapshot(player, LiveLineData.get(player.serverLevel()).findLines(player.getUUID()));
                 }

@@ -122,7 +122,8 @@ final class DagNodeInspector {
         }
         peerRows = peers.update(showPeers ? node.peers() : List.of(), showPeers);
         memberRows = members.update(showMembers ? node.members() : List.of(), showMembers);
-        for (int i = 0; i < jumpButtons.size(); i++) show(jumpButtons.get(i), i < peerRows.size(), ready);
+        boolean canJump = !peerRows.isEmpty() && ready && AutoUiClient.canJump();
+        for (int i = 0; i < jumpButtons.size(); i++) show(jumpButtons.get(i), i < peerRows.size(), canJump);
         for (int i = 0; i < locateButtons.size(); i++) {
             var member = i < memberRows.size() ? memberRows.get(i) : null;
             show(locateButtons.get(i), member != null, canLocate && member != null && member.pos() != null);

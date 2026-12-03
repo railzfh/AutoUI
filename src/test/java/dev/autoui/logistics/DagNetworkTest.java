@@ -83,7 +83,7 @@ class DagNetworkTest {
         var jump = new JumpRequest("line-9223372036854775807", 31, "line-9223372036854775806", 30);
         withBuffer(buf -> {
             JumpRequest.CODEC.encode(buf, jump);
-            assertTrue(buf.readableBytes() <= 52);
+            assertTrue(buf.readableBytes() <= 68);
             assertEquals(jump, JumpRequest.CODEC.decode(buf));
             JumpRequest.CODEC.encode(buf, jump);
             buf.writeByte(0);
@@ -93,10 +93,32 @@ class DagNetworkTest {
                 new JumpRequest("line-1", 0, "line-2", -1), new JumpRequest("line-1", 0, "line-0", 1))) {
             withBuffer(buf -> {
                 assertThrows(IllegalArgumentException.class, () -> JumpRequest.CODEC.encode(buf, bad));
-                buf.writeUtf(bad.expectedLine()).writeVarInt(bad.node()).writeUtf(bad.peerLine()).writeVarInt(bad.peerNode());
+                buf.writeUUID(bad.requestId()).writeUtf(bad.expectedLine()).writeVarInt(bad.node())
+                        .writeUtf(bad.peerLine()).writeVarInt(bad.peerNode());
                 assertThrows(DecoderException.class, () -> JumpRequest.CODEC.decode(buf));
             });
         }
+    }
+
+    @Test
+    void lateJumpRepliesCannotCancelOrOverwriteANewAttempt() {
+        var first = new JumpRequest("line-1", 0, "line-2", 1);
+        var retry = new JumpRequest("line-1", 0, "line-2", 1);
+        var denied = new Reply(null, false, List.of(), List.of(), "denied");
+        var stale = new Reply(null, false, List.of(), List.of(), "stale");
+        var inbox = new DagNetwork.JumpInbox();
+        inbox.begin(first.requestId());
+        inbox.begin(retry.requestId());
+        inbox.receive(new DagNetwork.JumpResult(first.requestId(), denied));
+        org.junit.jupiter.api.Assertions.assertNull(inbox.take());
+        withBuffer(buf -> {
+            var correct = new DagNetwork.JumpResult(retry.requestId(), stale);
+            DagNetwork.JumpResult.CODEC.encode(buf, correct);
+            inbox.receive(DagNetwork.JumpResult.CODEC.decode(buf));
+        });
+        inbox.receive(new DagNetwork.JumpResult(first.requestId(), denied));
+        assertEquals(stale, inbox.take());
+        org.junit.jupiter.api.Assertions.assertNull(inbox.take());
     }
 
     @Test

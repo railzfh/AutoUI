@@ -88,6 +88,7 @@ public final class DagScreen extends Screen {
         memberAim = null;
         nextRead = ticks;
         DagNetwork.takeReply();
+        DagNetwork.clearJump();
         AutoUiClient.send(Action.SYNC);
     }
 
@@ -203,7 +204,7 @@ public final class DagScreen extends Screen {
         if (ticks % 20 == 0 && (jump != null || currentLine())) AutoUiClient.send(Action.SYNC);
         var reply = DagNetwork.takeReply();
         if (jump != null) {
-            receiveJump(reply);
+            receiveJump(DagNetwork.takeJumpReply());
         } else if (!currentLine()) {
             if (editor.snapshot() != null) {
                 editor.invalidate("stale");
@@ -224,7 +225,7 @@ public final class DagScreen extends Screen {
 
     void jump(PeerView peer) {
         var node = editor.node();
-        if (!ready() || node == null || !node.handoff() || !node.peers().contains(peer)) return;
+        if (!ready() || !AutoUiClient.canJump() || node == null || !node.handoff() || !node.peers().contains(peer)) return;
         jump = new DagJump(peer);
         responseAt = ticks + RESPONSE_TICKS;
         DagNetwork.jump(lineId(), node.id(), peer.lineId(), peer.nodeId());
@@ -236,6 +237,7 @@ public final class DagScreen extends Screen {
         var result = jump.receive(reply, live == null ? null : live.lineId());
         if (result == null && ticks < responseAt) return;
         jump = null;
+        DagNetwork.clearJump();
         nextRead = ticks + READ_INTERVAL;
         if (result == null || !editor.focus(result)) {
             notice = result == null ? "timeout" : result.diagnostic();
