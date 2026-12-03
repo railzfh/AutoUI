@@ -40,9 +40,24 @@ class LanguageResourcesTest {
                 assertTrue(catalog.has(key) && !catalog.get(key).getAsString().isBlank(), locale + ": " + key);
             }
             var legacy = "autoui.blueprint.legacy_version";
-            assertTrue(catalog.has(legacy) && catalog.get(legacy).getAsString().contains("v4")
-                    && !catalog.get(legacy).getAsString().matches(".*v[123].*"),
-                    locale + ": " + legacy);
+            assertTrue(catalog.has(legacy), locale + ": " + legacy);
+            var message = catalog.get(legacy).getAsString();
+            for (var version : List.of("v1", "v2", "v3", "v4")) {
+                assertTrue(message.contains(version), locale + ": missing " + version + " in " + legacy);
+            }
+        }
+    }
+
+    @Test
+    void bothLanguagesDistinguishTheBlueprintPreviewViews() throws IOException {
+        for (var locale : List.of("en_us", "zh_cn")) {
+            var catalog = language(locale);
+            var edges = "autoui.blueprint.scan.show_edges";
+            var devices = "autoui.blueprint.scan.show_devices";
+            for (var key : List.of(edges, devices)) {
+                assertTrue(catalog.has(key) && !catalog.get(key).getAsString().isBlank(), locale + ": " + key);
+            }
+            assertTrue(!catalog.get(edges).getAsString().equals(catalog.get(devices).getAsString()), locale);
         }
     }
 
