@@ -371,7 +371,9 @@ public final class DagScreen extends Screen {
         var blockId = ResourceLocation.tryParse(view.name());
         var item = blockId != null && BuiltInRegistries.BLOCK.containsKey(blockId)
                 ? BuiltInRegistries.BLOCK.get(blockId).asItem().getDefaultInstance() : ItemStack.EMPTY;
-        if (box.width() < 43) {
+        int inset = box.width() >= 62 && !item.isEmpty() ? 23 : 5;
+        var name = nodeName(view);
+        if (box.width() < 43 || !item.isEmpty() && p.width(name, false) > box.width() - inset - 4) {
             if (!item.isEmpty()) {
                 g.pose().pushPose();
                 g.pose().translate(box.x() + box.width() / 2 - 5, box.y() + 2, 0);
@@ -387,13 +389,11 @@ public final class DagScreen extends Screen {
                     box.width() - 2, idColor, true);
             return;
         }
-        int inset = 5;
-        if (box.width() >= 62 && !item.isEmpty()) {
+        if (inset == 23) {
             g.renderItem(item, box.x() + 4, box.y() + 4);
-            inset = 23;
         }
         p.textLine(id, box.x() + inset, box.y() + 3, box.width() - inset - 4, idColor, true);
-        p.textLine(nodeName(view), box.x() + inset, box.y() + 13, box.width() - inset - 4, c(TEXT), false);
+        p.textLine(name, box.x() + inset, box.y() + 13, box.width() - inset - 4, c(TEXT), false);
     }
 
     private Component drawInspector(UiPainter p, int mouseX, int mouseY) {
