@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "Terminal",
+  "background": "#080E0C",
+  "canvas": "#0B1512",
+  "panel": "#101C18",
+  "surface": "#172622",
+  "hover": "#21362D",
+  "line": "#365448",
+  "grid": "#253C33",
+  "text": "#E5F4EA",
+  "muted": "#9AB7AA",
+  "accent": "#5DEBA2",
+  "item": "#FFAA72",
+  "number": "#89B9FF",
+  "signal": "#D1A1FA",
+  "alert": "#FF8188",
+  "track": "#2A4439",
+  "energy": "#E9CD6A",
+  "fluid": "#5DD8EB"
+}
