@@ -405,6 +405,7 @@ public final class LiveLineService {
         return line.dag.graph.edges().stream().map(edge -> {
             var transit = line.dag.transit.get(edge.id());
             String state = transit != null && transit.fault != null ? transit.fault
+                    : line.running && edge.enabled() && transit != null && "threshold_met".equals(transit.state) ? transit.state
                     : transit != null && !transit.pending.isEmpty() ? "held"
                     : !line.running || !edge.enabled() ? "paused" : transit == null ? "waiting" : transit.state;
             int moved = line.running && transit != null ? transit.moved : 0;

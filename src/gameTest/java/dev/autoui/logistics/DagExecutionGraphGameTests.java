@@ -93,6 +93,34 @@ public final class DagExecutionGraphGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void thresholdWaitIsVisibleWithEscrowStillRecoverable(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var box = new ItemStackHandler(1) {
+                @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+                    return simulate ? super.insertItem(slot, stack, true) : stack;
+                }
+            };
+            var target = f.port(f.base.anchor.above(2), box);
+            f.add(f.base.source, Direction.NORTH);
+            f.add(target, Direction.NORTH);
+            var rule = new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.ABSOLUTE, 4);
+            var request = new Request(f.line.id, ADD_EDGE, 0, 1, ITEM, Direction.NORTH.ordinal(),
+                    Direction.NORTH.ordinal(), EdgeRole.NORMAL, 0, rule);
+            helper.assertValueEqual(LiveLineService.applyGraph(f.base.owner, request).diagnostic(), "ok", "add limited edge");
+            f.edit(TOGGLE_LINE, 0, 0);
+            f.turn();
+            helper.assertValueEqual(f.line.pendingCount(), 4, "failed commit retains the exact offer");
+            box.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 4));
+            f.turn();
+            helper.assertValueEqual(f.view().edges().getFirst().state(), "threshold_met", "snapshot reports why delivery waits");
+            helper.assertValueEqual(f.line.pendingCount(), 4, "waiting does not discard held items");
+            f.edit(TOGGLE_LINE, 0, 0);
+            helper.assertValueEqual(f.view().edges().getFirst().state(), "held", "paused escrow remains visible for recovery");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void catalystTopUpKeepsSixteenAndNeverSpillsIntoFallback(GameTestHelper helper) {
         try (var f = new Fixture(helper)) {
             var fallback = f.put(f.base.anchor.above(2), Blocks.BARREL);
