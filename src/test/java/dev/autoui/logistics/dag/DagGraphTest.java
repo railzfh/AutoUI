@@ -15,6 +15,14 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class DagGraphTest {
     @Test
+    void aPhysicalItemPortCannotOwnAnImplicitAndExplicitRouteTable() {
+        var paused = new DagGraph.Edge(0, 0, 1, List.of("minecraft:stone"), false, -1, ITEM, 5, 0);
+        var fallback = edge(1, 0, 2);
+        assertThrows(IllegalArgumentException.class, () -> new DagGraph(List.of(0, 1, 2),
+                List.of(paused, fallback), List.of(port(0, ITEM, 5), port(1, ITEM, 0))));
+    }
+
+    @Test
     void usesStableIdsForTopologicalTiesAndLongestPathsForLayers() {
         var nodes = List.of(12, 9, 7, 5, 3, 1);
         var edges = List.of(edge(8, 9, 7), edge(4, 7, 3), edge(5, 1, 3),

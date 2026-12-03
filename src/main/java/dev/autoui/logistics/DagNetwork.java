@@ -56,7 +56,7 @@ public final class DagNetwork {
                     var request = new Request(line, op, input.readVarInt(), input.readVarInt(), readMedia(input),
                             readRange(input, DagGraph.DEFAULT_FACE, DagGraph.FACE_COUNT - 1, "DAG source face"),
                             readRange(input, DagGraph.DEFAULT_FACE, DagGraph.FACE_COUNT - 1, "DAG destination face"));
-                    if (!request.validOnWire() || input.isReadable()) throw new DecoderException("Invalid DAG request");
+                    if (!request.validOnWire()) throw new DecoderException("Invalid DAG request");
                     return request;
                 }));
 
@@ -158,7 +158,8 @@ public final class DagNetwork {
         }
 
         public DagGraph graph() {
-            return logicalGraph(nodes, edges, profile);
+            var logical = logicalTopology(nodes, edges);
+            return new DagGraph(logical.nodes(), logical.edges(), logical.ports(), profile);
         }
     }
 
@@ -263,14 +264,17 @@ public final class DagNetwork {
                 throw new IllegalArgumentException("Invalid DAG edge view");
             }
         }
-        logicalGraph(nodes, edges, profile);
+        var logical = logicalTopology(nodes, edges);
+        DagGraph.validateTopology(logical.nodes(), logical.edges(), logical.ports(), profile);
     }
 
-    private static DagGraph logicalGraph(List<NodeView> nodes, List<EdgeView> edges, ExecutionProfile profile) {
-        return new DagGraph(nodes.stream().map(NodeView::id).toList(),
+    private record LogicalTopology(List<Integer> nodes, List<DagGraph.Edge> edges, List<DagGraph.Port> ports) {}
+
+    private static LogicalTopology logicalTopology(List<NodeView> nodes, List<EdgeView> edges) {
+        return new LogicalTopology(nodes.stream().map(NodeView::id).toList(),
                 edges.stream().map(e -> new DagGraph.Edge(e.id(), e.from(), e.to(), e.allow(), e.enabled(), e.relay(),
                         e.type(), e.fromFace(), e.toFace())).toList(),
-                nodes.stream().flatMap(node -> node.ports().stream()).toList(), profile);
+                nodes.stream().flatMap(node -> node.ports().stream()).toList());
     }
 
     static void validateLocation(List<NodeView> nodes, List<EdgeView> edges, int node, int edge) {
@@ -292,7 +296,9 @@ public final class DagNetwork {
     static <T> T decodeBounded(FriendlyByteBuf buf, int max, String label, Function<FriendlyByteBuf, T> read) {
         if (buf.readableBytes() > max) throw new DecoderException(label + " exceeds size limit");
         try {
-            return read.apply(buf);
+            var value = read.apply(buf);
+            if (buf.isReadable()) throw new DecoderException("Trailing bytes in " + label);
+            return value;
         } catch (DecoderException malformed) {
             throw malformed;
         } catch (RuntimeException malformed) {

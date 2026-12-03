@@ -46,14 +46,40 @@ public final class DagGraph {
         this.edges = boundedCopy(edges, MAX_EDGES, "Edge");
         this.ports = boundedCopy(ports, this.nodes.size() * MAX_PORTS_PER_NODE, "Port");
 
+        var structure = inspect(this.nodes, this.edges, this.ports, profile);
+        topology = structure.topology();
+        var schedule = new ArrayList<Edge>(this.edges.size());
+        for (int from : order()) {
+            for (long ids = structure.outgoing()[from]; ids != 0; ids &= ids - 1) {
+                var edge = structure.byId()[Long.numberOfTrailingZeros(ids)];
+                schedule.add(edge);
+                int index = routeIndex(from, edge.type(), edge.fromFace());
+                if (routes[index] == null) routes[index] = new Routing();
+                routes[index].add(edge);
+            }
+        }
+        orderedEdges = List.copyOf(schedule);
+    }
+
+    /** Validate an immutable wire view without compiling execution schedules and component lookup tables. */
+    public static void validateTopology(List<Integer> nodes, List<Edge> edges, List<Port> ports, ExecutionProfile profile) {
+        inspect(nodes, edges, ports, profile);
+    }
+
+    private record Structure(Topology topology, Edge[] byId, long[] outgoing) {}
+
+    private static Structure inspect(List<Integer> nodes, List<Edge> edges, List<Port> ports, ExecutionProfile profile) {
+        if (nodes.size() > MAX_NODES || edges.size() > MAX_EDGES || ports.size() > nodes.size() * MAX_PORTS_PER_NODE) {
+            throw new IllegalArgumentException("Graph exceeds size limits");
+        }
         int nodeIds = 0;
-        for (int id : this.nodes) {
+        for (int id : nodes) {
             if (!nodeIndex(id)) throw new IllegalArgumentException("Invalid node ID: " + id);
             if (hasNode(nodeIds, id)) throw new IllegalArgumentException("Duplicate node ID: " + id);
             nodeIds |= 1 << id;
         }
         int[] declaredPorts = new int[MAX_NODES];
-        for (var port : this.ports) {
+        for (var port : ports) {
             if (!hasNode(nodeIds, port.node())) throw new IllegalArgumentException("Missing port node " + port.node());
             int bit = portBit(port.type(), port.face());
             if ((declaredPorts[port.node()] & bit) != 0) throw new IllegalArgumentException("Duplicate port " + port);
@@ -65,7 +91,8 @@ public final class DagGraph {
         var successors = new int[MAX_NODES];
         var incoming = new int[MAX_NODES];
         var connections = new HashSet<Integer>();
-        for (var edge : this.edges) {
+        int implicitItemSources = 0, explicitItemSources = 0;
+        for (var edge : edges) {
             int id = edge.id(), from = edge.from(), to = edge.to();
             if (id < 0 || id >= MAX_EDGES) throw new IllegalArgumentException("Invalid edge ID: " + id);
             if (byId[id] != null) throw new IllegalArgumentException("Duplicate edge ID: " + id);
@@ -73,6 +100,13 @@ public final class DagGraph {
                 throw new IllegalArgumentException("Missing endpoint for edge " + id);
             }
             if (from == to) throw new IllegalArgumentException("Cycle rejected: self-loop on edge " + id);
+            if (edge.type() == MediaType.ITEM) {
+                if (edge.fromFace() == DEFAULT_FACE) implicitItemSources |= 1 << from;
+                else explicitItemSources |= 1 << from;
+                if ((implicitItemSources & explicitItemSources) != 0) {
+                    throw new IllegalArgumentException("Ambiguous default item output on node " + from);
+                }
+            }
             if (edge.relay() != NO_RELAY && !hasNode(nodeIds, edge.relay())) {
                 throw new IllegalArgumentException("Missing relay node for edge " + id);
             }
@@ -94,19 +128,9 @@ public final class DagGraph {
                 incoming[to]++;
             }
         }
-        topology = compileTopology(nodeIds, successors, incoming);
-        validate(profile);
-        var schedule = new ArrayList<Edge>(this.edges.size());
-        for (int from : order()) {
-            for (long ids = outgoingEdges[from]; ids != 0; ids &= ids - 1) {
-                var edge = byId[Long.numberOfTrailingZeros(ids)];
-                schedule.add(edge);
-                int index = routeIndex(from, edge.type(), edge.fromFace());
-                if (routes[index] == null) routes[index] = new Routing();
-                routes[index].add(edge);
-            }
-        }
-        orderedEdges = List.copyOf(schedule);
+        var topology = compileTopology(nodes, nodeIds, successors, incoming);
+        validate(profile, nodes, edges, ports, topology.layers().size());
+        return new Structure(topology, byId, outgoingEdges);
     }
 
     public record Port(int node, MediaType type, int face) {
@@ -156,10 +180,14 @@ public final class DagGraph {
 
     /** Validates a host's additional restrictions without rebuilding the graph. */
     public void validate(ExecutionProfile profile) {
+        validate(profile, nodes, edges, ports, depth());
+    }
+
+    private static void validate(ExecutionProfile profile, List<Integer> nodes, List<Edge> edges, List<Port> ports, int depth) {
         if (profile == null) throw new IllegalArgumentException("Missing execution profile");
         if (nodes.size() > profile.maxNodes()) throw new IllegalArgumentException("Node count exceeds limit " + profile.maxNodes());
         if (edges.size() > profile.maxEdges()) throw new IllegalArgumentException("Edge count exceeds limit " + profile.maxEdges());
-        if (depth() > profile.maxDepth()) throw new IllegalArgumentException("Graph depth exceeds limit " + profile.maxDepth());
+        if (depth > profile.maxDepth()) throw new IllegalArgumentException("Graph depth exceeds limit " + profile.maxDepth());
         var allowed = profile.allowedMedia();
         for (var port : ports) {
             if (!allowed.contains(port.type())) throw new IllegalArgumentException("Port media not allowed: " + port.type());
@@ -211,7 +239,7 @@ public final class DagGraph {
 
     private record Topology(List<Integer> order, List<List<Integer>> layers) {}
 
-    private Topology compileTopology(int nodeIds, int[] successors, int[] incoming) {
+    private static Topology compileTopology(List<Integer> nodes, int nodeIds, int[] successors, int[] incoming) {
         int[] levels = new int[MAX_NODES];
         int ready = 0;
         for (int id : nodes) {

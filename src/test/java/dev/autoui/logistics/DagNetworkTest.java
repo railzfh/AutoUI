@@ -31,6 +31,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DagNetworkTest {
     @Test
+    void clientboundPacketsRejectTrailingData() {
+        withBuffer(buf -> {
+            Reply.CODEC.encode(buf, new Reply(null, false, List.of(), List.of(), "denied"));
+            buf.writeByte(0);
+            assertThrows(DecoderException.class, () -> Reply.CODEC.decode(buf));
+        });
+        withBuffer(buf -> {
+            LiveLineNetwork.Snapshot.CODEC.encode(buf,
+                    LiveLineNetwork.Snapshot.empty(LiveLineNetwork.BlockingReason.CONTROLLER_REQUIRED, null));
+            buf.writeByte(0);
+            assertThrows(DecoderException.class, () -> LiveLineNetwork.Snapshot.CODEC.decode(buf));
+        });
+    }
+
+    @Test
     void allDagOperationsRoundTripOnDistinctV19Channels() {
         assertEquals("autoui:dag_request_v19", Request.ID.id().toString());
         assertEquals("autoui:dag_reply_v19", Reply.ID.id().toString());

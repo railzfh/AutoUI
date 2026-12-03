@@ -83,11 +83,11 @@ class LiveLineProtocolTest {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             Snapshot.CODEC.encode(buf, pending);
-            Snapshot.CODEC.encode(buf, paused);
             var decoded = Snapshot.CODEC.decode(buf);
             assertEquals(pending, decoded);
             assertTrue(decoded.canStop());
             assertFalse(decoded.runnable());
+            Snapshot.CODEC.encode(buf, paused);
             var stopped = Snapshot.CODEC.decode(buf);
             assertEquals(paused, stopped);
             assertFalse(stopped.canStop());
