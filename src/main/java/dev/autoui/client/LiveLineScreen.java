@@ -266,8 +266,13 @@ final class LiveLineScreen extends Screen {
                     compareSymbol(relay.compare()), relay.threshold(), relay.powered() ? 15 : 0), top + 151,
                     relay.powered() ? c(SIGNAL) : c(MUTED), 34);
         }
-        for (var row : mediaRows) drawMediaRow(p, row);
+        Component mediaTooltip = null;
+        for (var row : mediaRows) {
+            var tip = drawMediaRow(p, row, mouseX, mouseY);
+            if (tip != null) mediaTooltip = tip;
+        }
         super.render(g, mouseX, mouseY, delta);
+        if (mediaTooltip != null) g.renderTooltip(font, mediaTooltip, mouseX, mouseY);
         if (mouseY >= top + CARDS_Y && mouseY < top + CARDS_Y + 54) {
             if (mouseX >= first && mouseX < first + cardWidth || mouseX >= last && mouseX < last + cardWidth) {
                 g.renderTooltip(font, t("hint", sourceKey, targetKey), mouseX, mouseY);
@@ -277,7 +282,7 @@ final class LiveLineScreen extends Screen {
         }
     }
 
-    private void drawMediaRow(UiPainter p, MediaRow row) {
+    private Component drawMediaRow(UiPainter p, MediaRow row, int mouseX, int mouseY) {
         var link = mediaLink(row.kind());
         int x = left + 12, y = top + row.y(), w = row.run().getX() - x - 4;
         int accent = c(MediaUi.color(row.kind()));
@@ -285,13 +290,16 @@ final class LiveLineScreen extends Screen {
         p.rect(x + 2, y + 3, 2, 13, accent);
         var rate = MediaUi.rate(link);
         int rateX = x + w - p.width(rate, false) - 5;
-        p.textLine(MediaUi.title(row.kind()), x + 8, y + 2, rateX - x - 12, accent, true);
-        p.text(rate, rateX, y + 2, c(link.flowing() ? MediaUi.color(row.kind()) : MUTED), false);
+        var title = MediaUi.title(row.kind());
+        int baseline = y + 7, statusX = x + 16 + p.width(title, true);
+        p.textLine(title, x + 8, baseline, rateX - x - 12, accent, true);
+        p.text(rate, rateX, baseline, c(link.flowing() ? MediaUi.color(row.kind()) : MUTED), false);
         boolean editFailed = mediaNotice != null && mediaNotice.kind() == row.kind() && ticks < mediaNoticeUntil;
         var status = editFailed ? t("feedback." + mediaNotice.feedbackKey())
                 : state == null ? t("status.connecting") : state.lineId() == null ? describe(state.output())
                 : !link.configured() ? AutoUiClient.mediaBindHint(row.kind()) : MediaUi.status(link);
-        p.textLine(status, x + 8, y + 14, w - 12, c(link.fault() || editFailed ? ALERT : TEXT), false);
+        p.textLine(status, statusX, baseline, rateX - statusX - 6, c(link.fault() || editFailed ? ALERT : TEXT), false);
+        return mouseX >= x && mouseX < x + w && mouseY >= y && mouseY < y + MEDIA_ROW - 1 ? status : null;
     }
 
     static String compareSymbol(ControlCompare compare) {

@@ -403,6 +403,7 @@
   "autoui.blueprint.scan.scan": "Scan blueprint",
   "autoui.blueprint.scan.title": "Blueprint preview",
   "autoui.blueprint.scan.rescan": "Scan again",
+  "autoui.blueprint.scan.use_export": "Scan last canvas export",
   "autoui.blueprint.scan.confirm": "Confirm bind",
   "autoui.blueprint.scan.subtitle": "%s / %s",
   "autoui.blueprint.scan.coordinates": "X %s, Y %s, Z %s",

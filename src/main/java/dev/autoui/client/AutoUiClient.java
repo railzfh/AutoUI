@@ -193,6 +193,7 @@ public final class AutoUiClient {
             if (client.level != lastLevel) {
                 lastLevel = client.level;
                 liveCanvas = null;
+                BlueprintPreviewScreen.forgetExport();
                 LiveLineNetwork.clearSnapshot();
                 requestedMediaLine = false;
             }

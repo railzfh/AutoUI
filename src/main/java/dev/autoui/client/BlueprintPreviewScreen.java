@@ -32,7 +32,9 @@ final class BlueprintPreviewScreen extends Screen {
     private final UiTheme theme;
     private final LineSelection line;
     private Layout layout;
-    private Button scan, confirm, previous, next;
+    private static WorkflowBlueprint lastExport;
+    private Button scan, confirm, previous, next, useExport;
+    private boolean clipboardInvalid;
     private boolean opened, confirming;
     private int ticks, requestedAt, page;
     private UUID requestId;
@@ -49,6 +51,13 @@ final class BlueprintPreviewScreen extends Screen {
     }
 
     static Component entryLabel() { return t("scan"); }
+
+    static void export(WorkflowBlueprint validated, String json) {
+        lastExport = validated;
+        Minecraft.getInstance().keyboardHandler.setClipboard(json);
+    }
+
+    static void forgetExport() { lastExport = null; }
 
     static boolean canOpen(LineSelection line) {
         var connection = Minecraft.getInstance().getConnection();
@@ -69,6 +78,11 @@ final class BlueprintPreviewScreen extends Screen {
         previous = button(Component.literal("<"), b -> turnPage(-1), right - 91, TOP + 6, 20);
         next = button(Component.literal(">"), b -> turnPage(1), right - 28, TOP + 6, 20);
         scan = button(t("rescan"), b -> scanClipboard(), layout.left() + 8, layout.footerY(), 80);
+        useExport = button(t("use_export"), b -> {
+            if (clipboardInvalid && lastExport != null && currentLine() && requestId == null) {
+                scanBlueprint(lastExport);
+            }
+        }, layout.left() + 8, FIRST_ROW, 178);
         confirm = button(t("confirm"), b -> confirm(), layout.confirmX(), layout.footerY(), layout.confirmWidth());
         button(Component.translatable("autoui.live.members.back"), b -> onClose(), layout.backX(), layout.footerY(), 60);
         if (!opened) {
@@ -122,10 +136,16 @@ final class BlueprintPreviewScreen extends Screen {
         var decoded = WorkflowBlueprint.decode(minecraft.keyboardHandler.getClipboard());
         if (!decoded.isSuccess()) {
             feedback = t("invalid_clipboard");
+            clipboardInvalid = true;
             warning = true;
             return;
         }
-        var blueprint = decoded.blueprint();
+        scanBlueprint(decoded.blueprint());
+    }
+
+    private void scanBlueprint(WorkflowBlueprint blueprint) {
+        clipboardInvalid = false;
+        warning = false;
         var request = ScanRequest.forBlueprint(UUID.randomUUID(), line.id(), blueprint);
         if (!request.valid()) {
             feedback = status(Status.INVALID_REQUIREMENTS);
@@ -166,6 +186,7 @@ final class BlueprintPreviewScreen extends Screen {
     private void updateActions() {
         page = Math.min(page, pageCount() - 1);
         scan.active = requestId == null && currentLine();
+        useExport.visible = useExport.active = clipboardInvalid && lastExport != null && scan.active;
         confirm.active = scan.active && !confirming && preview != null && preview.token() != null;
         previous.active = page > 0;
         next.active = page + 1 < pageCount();

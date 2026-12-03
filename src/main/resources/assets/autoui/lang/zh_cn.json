@@ -403,6 +403,7 @@
   "autoui.blueprint.scan.scan": "扫描蓝图",
   "autoui.blueprint.scan.title": "蓝图绑定预览",
   "autoui.blueprint.scan.rescan": "重新扫描",
+  "autoui.blueprint.scan.use_export": "扫描上次导出的画布",
   "autoui.blueprint.scan.confirm": "确认绑定",
   "autoui.blueprint.scan.subtitle": "%s / %s",
   "autoui.blueprint.scan.coordinates": "X %s，Y %s，Z %s",

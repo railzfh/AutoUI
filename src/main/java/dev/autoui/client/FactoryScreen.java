@@ -886,7 +886,7 @@ final class FactoryScreen extends Screen {
             blueprintError(result);
             return;
         }
-        minecraft.keyboardHandler.setClipboard(json);
+        BlueprintPreviewScreen.export(result.blueprint(), json);
         hint(tr("blueprint.copied"));
     }
 
