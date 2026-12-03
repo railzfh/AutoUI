@@ -47,7 +47,15 @@ final class DagXray {
         var board = frame.board();
         int y = board.y() + GAP;
         int filterWidth = Math.clamp(board.width() / 4, 32, 52);
-        var filter = new Rect(board.x(), y, filterWidth, 16);
+        int strip = stripHeight(frame);
+        var filter = new Rect(board.x(), y + strip - STRIP_HEIGHT, filterWidth, 16);
+        if (strip > STRIP_HEIGHT) {
+            var locate = new Rect(board.right() - 16, y, 16, 16);
+            return new Controls(new Rect(width - TOGGLE_WIDTH - 8, 5, TOGGLE_WIDTH, 16), filter,
+                    new Rect(board.right() - 30, filter.y(), 14, 16),
+                    new Rect(board.x(), y, locate.x() - GAP - board.x(), 16),
+                    new Rect(board.right() - 14, filter.y(), 14, 16), locate);
+        }
         var previous = new Rect(filter.right() + GAP, y, 14, 16);
         var locate = new Rect(board.right() - 16, y, 16, 16);
         var next = new Rect(locate.x() - GAP - 14, y, 14, 16);
@@ -55,15 +63,20 @@ final class DagXray {
         return new Controls(new Rect(width - TOGGLE_WIDTH - 8, 5, TOGGLE_WIDTH, 16), filter, previous, row, next, locate);
     }
 
-    private static boolean fits(Frame frame) { return frame.board().width() >= 92 && frame.graph().height() >= 48; }
+    private static int stripHeight(Frame frame) { return frame.board().width() < 160 ? 2 * STRIP_HEIGHT : STRIP_HEIGHT; }
+
+    private static boolean fits(Frame frame) {
+        return frame.board().width() >= 92 && frame.graph().height() - stripHeight(frame) >= 29;
+    }
 
     static Frame fit(Frame frame) {
         if (!fits(frame)) return frame;
         var board = frame.board();
         var graph = frame.graph();
+        int strip = stripHeight(frame);
         return new Frame(frame.toolbar(), frame.layers(), frame.recordType(),
-                new Rect(board.x(), board.y() + STRIP_HEIGHT, board.width(), board.height() - STRIP_HEIGHT),
-                new Rect(graph.x(), graph.y() + STRIP_HEIGHT, graph.width(), graph.height() - STRIP_HEIGHT),
+                new Rect(board.x(), board.y() + strip, board.width(), board.height() - strip),
+                new Rect(graph.x(), graph.y() + strip, graph.width(), graph.height() - strip),
                 frame.inspector(), frame.footer());
     }
 

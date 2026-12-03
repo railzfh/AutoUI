@@ -27,14 +27,18 @@ class DagXrayUiTest {
             assertEquals(frame.toolbar(), fitted.toolbar());
             assertEquals(frame.footer(), fitted.footer());
             assertTrue(controls.toggle().bottom() < frame.toolbar().y());
-            int previous = frame.board().x() - 1;
-            for (var cell : List.of(controls.filter(), controls.previous(), controls.row(), controls.next(), controls.locate())) {
-                assertTrue(cell.x() > previous);
+            var cells = List.of(controls.filter(), controls.previous(), controls.row(), controls.next(), controls.locate());
+            assertTrue(controls.row().width() >= 64, "fit a two-digit edge ID and its short English/Chinese state");
+            for (var cell : cells) {
+                assertTrue(cell.x() >= frame.board().x());
                 assertTrue(cell.y() >= frame.board().y());
                 assertTrue(cell.bottom() <= fitted.board().y(), "diagnostics belong above the canvas");
                 assertTrue(cell.right() <= frame.board().right());
                 assertTrue(cell.bottom() < frame.footer().y());
-                previous = cell.right();
+                for (var other : cells) if (other != cell) {
+                    assertTrue(cell.right() <= other.x() || other.right() <= cell.x()
+                            || cell.bottom() <= other.y() || other.bottom() <= cell.y(), "controls overlap");
+                }
             }
         }
     }
