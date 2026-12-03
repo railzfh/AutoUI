@@ -6,7 +6,8 @@ license="All Rights Reserved"
 modId="autoui"
 version="${file.jarVersion}"
 displayName="AutoUI"
-description='''A factory console with a node-based demonstration canvas and a live chest-to-chest transfer prototype.'''
+authors="railzfh"
+description='''Build and monitor factory lines with a bounded item execution graph, filtered branches and redstone relay controls. Manage item, energy and fluid transfers from an in-game factory controller.'''
 
 [[dependencies.autoui]]
 modId="neoforge"

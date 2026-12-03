@@ -20,10 +20,10 @@
 - [ ] 确认建议的 MVP 范围与必须兼容的整合包（[PRD](./PRD.md)）
 - [x] 为候选平台建立 Gradle 构建与单元测试基线
 - [x] 配置版本管理、CI 工作流和[公开协作规则](./GOVERNANCE.md)
-- [ ] 验证首轮平台、画布和换肤路线（[验证清单](./RESEARCH.md#首轮验证清单)、[ADR-004](./DECISIONS.md#adr-004首轮验证平台与节点画布路线提议)、[ADR-005](./DECISIONS.md#adr-005客户端皮肤与生产线逻辑分离提议)）
-- [ ] 根据验证结果确定技术栈与总体架构（[系统架构](./ARCHITECTURE.md)）
+- [x] 验证本预览版的平台、原生画布和换肤路线（[QA-23](./DAG-EXECUTION-GRAPH.md#qa-23-实机记录)）。
+- [x] 根据验证结果记录预览版[技术栈与总体架构](./ARCHITECTURE.md)。
 
-## Phase 1：首轮产线验证（候选）
+## Phase 1：产线验证
 
 - [x] 实现原生[游戏内画布原型](./UI-PROTOTYPE.md)，已在单人测试世界验证示例产线、连线编辑与换肤
 - [x] 验证[真实单箱物品产线](./LIVE-LINE.md)的绑定、送料、堵塞和持久化
@@ -32,7 +32,7 @@
 - [x] 让[实时节点画布](./LIVE-LINE.md#实时节点总览)展示服务端数据和异常
 - [x] 验证[真实物品连线编辑](./LIVE-LINE.md#连线编辑)能改变服务端运输并保存，覆盖断开、换线暂停和拒绝
 - [x] 定案生存锚点为区域工厂中控台（[ADR-018](./DECISIONS.md#adr-018采用区域工厂中控台方块定案生存锚点与后台恢复)）
-- [ ] 测通远程送料、独立机器启停和画布排错（[验收场景](./PRD.md#里程碑验收标准)）
+- [x] 在[富集机实测](./MEKANISM-TEST.md)及 [QA-23](./DAG-EXECUTION-GRAPH.md#qa-23-实机记录)范围内测通远程送料、独立红石控制和画布排错；整合包规模性能另行验收。
 - [x] 验证[输入组原型](./SOURCE-GROUP.md)的轮询与故障定位
 - [x] 验证[输入组成员检查器](./SOURCE-GROUP.md)：分页、异常筛选、服务端安全解绑
 - [x] 验证[富集机适配](./MEKANISM-TEST.md)：真实送料、侧面约束、反压与独立红石控制
@@ -46,6 +46,7 @@
 - [x] [QA-22 实机验收](./PROFILER-AND-BLUEPRINT-MATCH.md#qa-22-实机验收)：中控台、Laboratory / Terminal、耗时与扫描确认后暂停。
 - [x] Alpha.23 [有界 DAG 执行图](./DAG-EXECUTION-GRAPH.md)：v17 离线门禁 JUnit 220/220（含 `ChineseFontTest`）、GameTest 76/76，其中新增 DAG 世界用例 14 项。原协议通道用例随版本从 v16 更新为 v17。
 - [x] [QA-23 实机验收](./DAG-EXECUTION-GRAPH.md#qa-23-实机记录)：服务端库存守恒、双继电器独立门控、旧线快捷键及双语画布复拍通过，已清场。
+- [x] Wave 10：整理[首个公开预览候选说明](../CHANGELOG.md)、升级边界及本地 PR 草案。推送、PR、合并和预发布由维护者确认后按[发布流程](./GOVERNANCE.md#发布流程)执行。
 - [ ] 在隔离 Mekanism 实例完成 [Phase C 实机验收](./MEDIA-TRANSPORT.md#mekanism-实机适配)。
 - [ ] 验证标签组扩容、成员展开与定位，记录服务端负载与实际吞吐（[性能验证](./ARCHITECTURE.md#构建测试与质量保障基线)）
 
