@@ -28,6 +28,8 @@ import net.neoforged.neoforge.items.wrapper.SidedInvWrapper;
  * so pure-Java helper methods on {@link UniversalDeviceAdapter} verify cleanly in standalone JUnit tests.
  */
 final class UniversalDeviceWorldProbe {
+    private static final int FURNACE_FACE_PROBE_LIMIT = 64;
+
     private UniversalDeviceWorldProbe() {}
 
     static ProbeResult<IItemHandler> probeContainer(ProbeScope scope, BlockPos pos, Direction side) {
@@ -101,7 +103,9 @@ final class UniversalDeviceWorldProbe {
 
     private static int faceSlot(AbstractFurnaceBlockEntity furnace, Direction side, int slot) {
         var slots = furnace.getSlotsForFace(side);
-        for (int index = 0; index < slots.length; index++) if (slots[index] == slot) return index;
+        for (int index = 0, limit = Math.min(slots.length, FURNACE_FACE_PROBE_LIMIT); index < limit; index++) {
+            if (slots[index] == slot) return index;
+        }
         return -1;
     }
 

@@ -10,6 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 class UniversalDeviceAdapterTest {
     @Test
@@ -19,6 +20,12 @@ class UniversalDeviceAdapterTest {
         var badTank = UniversalDeviceAdapter.summarizeTanks(2, i -> i == 1 ? -1L : 100L, i -> 1000L);
         assertEquals(new AmountPair(-1, -1), badTank);
         assertEquals(new AmountPair(-1, -1), UniversalDeviceAdapter.summarizeTanks(0, i -> 0, i -> 0));
+    }
+
+    @Test
+    void largeTankMetricsRemainUnknownWithoutAnExhaustiveProbe() {
+        assertEquals(new AmountPair(-1, -1), UniversalDeviceAdapter.summarizeTanks(8192,
+                i -> fail("Cannot count a bank this large"), i -> fail("Cannot count a bank this large")));
     }
 
     @Test

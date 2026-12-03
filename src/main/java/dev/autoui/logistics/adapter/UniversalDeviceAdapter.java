@@ -1,6 +1,7 @@
 package dev.autoui.logistics.adapter;
 
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
+import dev.autoui.logistics.media.FluidTransfer;
 import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -205,11 +206,11 @@ public final class UniversalDeviceAdapter {
     }
 
     /**
-     * Pure-Java multi-tank fluid aggregator. Returns {@code (-1, -1)} when no valid tanks exist.
+     * Reads a complete, bounded tank inventory. An unavailable or partial total is {@code (-1, -1)}.
      */
     public static AmountPair summarizeTanks(
             int tankCount, IntToLongFunction amountFn, IntToLongFunction capacityFn) {
-        if (tankCount <= 0 || amountFn == null || capacityFn == null) {
+        if (tankCount <= 0 || tankCount > FluidTransfer.TANKS_PER_STEP || amountFn == null || capacityFn == null) {
             return new AmountPair(-1, -1);
         }
         long totalAmount = 0L;

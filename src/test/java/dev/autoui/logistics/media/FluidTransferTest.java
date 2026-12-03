@@ -12,6 +12,7 @@ import static dev.autoui.logistics.dag.ThresholdRule.Mode.*;
 import static dev.autoui.logistics.dag.ThresholdRule.Unit.*;
 import static dev.autoui.logistics.media.MediaTransferStatus.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 class FluidTransferTest {
@@ -99,9 +100,9 @@ class FluidTransferTest {
     @Test
     void unmatchedFluidIsNotEvenOfferedToTheSourceDrain() {
         Tanks from = new Tanks(2, 100) {
-            @Override public Fluid drain(Fluid request, boolean simulate) {
+            @Override public Fluid drainTank(int tank, Fluid request, boolean simulate) {
                 if (request.sameFluid(LAVA)) throw new AssertionError("Another edge owns this fluid");
-                return super.drain(request, simulate);
+                return super.drainTank(tank, request, simulate);
             }
         };
         from.put(0, LAVA).put(1, WATER);
@@ -288,8 +289,8 @@ class FluidTransferTest {
     void anEmptyActualDrainStopsTheCommitAndAdvancesTheCursor() {
         Tanks from = new Tanks(2, 100) {
             @Override
-            public Fluid drain(Fluid request, boolean simulate) {
-                return !simulate && request.sameFluid(WATER) ? EMPTY_STACK : super.drain(request, simulate);
+            public Fluid drainTank(int tank, Fluid request, boolean simulate) {
+                return !simulate && request.sameFluid(WATER) ? EMPTY_STACK : super.drainTank(tank, request, simulate);
             }
         };
         from.put(0, WATER).put(1, LAVA);
@@ -301,18 +302,92 @@ class FluidTransferTest {
     }
 
     @Test
-    void actualDrainWithDifferentComponentsIsRefundedInsteadOfDelivered() {
+    void actualDrainWithDifferentComponentsIsRefundedToTheSelectedTankInsteadOfDelivered() {
         Tanks from = new Tanks(2, 100) {
             @Override
-            public Fluid drain(Fluid request, boolean simulate) {
-                return super.drain(simulate ? request : SALT_WATER.withAmount(request.amount()), simulate);
+            public Fluid drainTank(int tank, Fluid request, boolean simulate) {
+                var read = super.drainTank(tank, request, simulate);
+                return simulate ? read : SALT_WATER.withAmount(read.amount());
             }
         };
-        from.put(0, WATER).put(1, SALT_WATER);
+        from.put(0, WATER);
         var to = new Tanks(1, 100);
 
         assertEquals(new FluidTransfer.Result(UNAVAILABLE, 0, 100, 0, 1), transfer(from, to, 100));
-        assertEquals(List.of(WATER, SALT_WATER), from.contents);
+        assertEquals(List.of(SALT_WATER, EMPTY_STACK), from.contents);
+        assertEquals(EMPTY_STACK, to.contents.getFirst());
+    }
+
+    @Test
+    void unknownWholeBankNeverAllowsACommitForAnyThresholdModeOrUnit() {
+        for (var unit : ThresholdRule.Unit.values()) {
+            var from = new Tanks(4096, 100).put(0, WATER);
+            var to = new Tanks(4096, 100).put(4095, LAVA);
+            for (var mode : List.of(TARGET_BELOW, SOURCE_ABOVE)) {
+                assertEquals(UNAVAILABLE, threshold(from, to, new ThresholdRule(mode, unit, 50)).status());
+                assertEquals(WATER, from.contents.getFirst());
+                assertEquals(LAVA, to.contents.getLast());
+                assertEquals(0, to.reads, "a scan window is never treated as a whole-bank amount");
+            }
+        }
+    }
+
+    @Test
+    void aContinuallyWritableFirstTankDoesNotHideTheLastReceiverTank() {
+        var from = new Tanks(1, 100);
+        Tanks to = new Tanks(4096, 100) {
+            @Override public int fillTank(int tank, Fluid stack, boolean simulate) {
+                return tank == 0 || tank == 4095 ? super.fillTank(tank, stack, simulate) : 0;
+            }
+        };
+        var cursor = new FluidTransfer.TargetCursor();
+        int sourceTank = 0;
+        for (int turn = 0; turn < 66 && to.contents.getLast().amount() == 0; turn++) {
+            from.put(0, WATER);
+            to.put(0, EMPTY_STACK);
+            int reads = to.reads;
+            var result = FluidTransfer.step(from, to, STACKS, 50, null, sourceTank, ThresholdRule.NONE, cursor);
+            assertTrue(to.reads - reads <= 64);
+            sourceTank = result.nextSourceTank();
+        }
+        assertEquals(WATER.withAmount(50), to.contents.getLast());
+        assertEquals(WATER.withAmount(50), from.contents.getFirst());
+    }
+
+    @Test
+    void unreadableActualComponentsDoNotStrandTheDrainedAmount() {
+        Tanks from = new Tanks(1, 100) {
+            @Override public Fluid drain(Fluid request, boolean simulate) {
+                return super.drain(simulate ? request : request.withAmount(40), simulate);
+            }
+        };
+        from.put(0, WATER);
+        var to = new Tanks(1, 100);
+        var ops = new FluidTransfer.StackOps<Fluid>() {
+            @Override public int amount(Fluid stack) { return stack.amount(); }
+            @Override public Fluid withAmount(Fluid stack, int amount) { return stack.withAmount(amount); }
+            @Override public boolean sameFluid(Fluid a, Fluid b) {
+                if (b.amount() == 40) throw new IllegalStateException("Broken component comparator");
+                return a.sameFluid(b);
+            }
+        };
+        var result = FluidTransfer.step(from, to, ops, 50, null, 0);
+        assertEquals(new FluidTransfer.Result(UNAVAILABLE, 0, 40, 0, 0), result);
+        assertEquals(WATER, from.contents.getFirst());
+        assertEquals(EMPTY_STACK, to.contents.getFirst());
+    }
+
+    @Test
+    void anExcessiveActualDrainIsReturnedWithoutWritingTheReceiver() {
+        Tanks from = new Tanks(1, 100) {
+            @Override public Fluid drain(Fluid request, boolean simulate) {
+                return super.drain(simulate ? request : request.withAmount(request.amount() + 7), simulate);
+            }
+        };
+        from.put(0, WATER);
+        var to = new Tanks(1, 100);
+        assertEquals(new FluidTransfer.Result(UNAVAILABLE, 0, 57, 0, 0), transfer(from, to, 50));
+        assertEquals(WATER, from.contents.getFirst());
         assertEquals(EMPTY_STACK, to.contents.getFirst());
     }
 
@@ -373,6 +448,7 @@ class FluidTransferTest {
 
         @Override public int tanks() { return contents.size(); }
         @Override public int tankCapacity(int tank) { return capacity; }
+        @Override public boolean indexed() { return contents.size() > 1; }
 
         @Override
         public Fluid fluidInTank(int tank) {
@@ -381,32 +457,36 @@ class FluidTransferTest {
         }
 
         @Override
-        public Fluid drain(Fluid request, boolean simulate) {
+        public Fluid drainTank(int tank, Fluid request, boolean simulate) {
             if (!canDrain) return EMPTY_STACK;
-            int drained = 0;
-            for (int tank = 0; tank < contents.size() && drained < request.amount(); tank++) {
-                var fluid = contents.get(tank);
-                if (!fluid.sameFluid(request)) continue;
-                int amount = Math.min(fluid.amount(), request.amount() - drained);
-                drained += amount;
-                if (!simulate) contents.set(tank, fluid.withAmount(fluid.amount() - amount));
-            }
+            var fluid = contents.get(tank);
+            if (!fluid.sameFluid(request)) return EMPTY_STACK;
+            int drained = Math.min(fluid.amount(), request.amount());
+            if (!simulate) contents.set(tank, fluid.withAmount(fluid.amount() - drained));
             return request.withAmount(drained);
         }
 
         @Override
-        public int fill(Fluid stack, boolean simulate) {
+        public int fillTank(int tank, Fluid stack, boolean simulate) {
             if (!accepts.test(stack)) return 0;
             int limit = simulate ? stack.amount() : Math.min(stack.amount(), actualFillLimit);
-            int filled = 0;
-            for (int tank = 0; tank < contents.size() && filled < limit; tank++) {
-                var fluid = contents.get(tank);
-                if (fluid.amount() > 0 && !fluid.sameFluid(stack)) continue;
-                int amount = Math.min(capacity - fluid.amount(), limit - filled);
-                filled += amount;
-                if (!simulate) contents.set(tank, stack.withAmount(fluid.amount() + amount));
-            }
+            var fluid = contents.get(tank);
+            if (fluid.amount() > 0 && !fluid.sameFluid(stack)) return 0;
+            int filled = Math.min(capacity - fluid.amount(), limit);
+            if (!simulate) contents.set(tank, stack.withAmount(fluid.amount() + filled));
             return filled;
+        }
+
+        @Override
+        public Fluid drain(Fluid request, boolean simulate) {
+            if (indexed()) return fail("An indexed port cannot use aggregate extraction");
+            return drainTank(0, request, simulate);
+        }
+
+        @Override
+        public int fill(Fluid stack, boolean simulate) {
+            if (indexed()) return fail("An indexed port cannot use aggregate insertion");
+            return fillTank(0, stack, simulate);
         }
     }
 }

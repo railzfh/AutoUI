@@ -34,12 +34,16 @@ public final class MediaCapabilityAdapter {
 
     public static FluidStack heldFluid(ItemStack held) {
         if (held.isEmpty()) return FluidStack.EMPTY;
-        var handler = FluidUtil.getFluidHandler(held.copyWithCount(1)).orElse(null);
-        if (handler == null) return FluidStack.EMPTY;
-        // Read the raw sample; a container's drain can transform the offered components.
-        for (int tank = 0, limit = Math.min(handler.getTanks(), FluidTransfer.TANKS_PER_STEP); tank < limit; tank++) {
-            var sample = handler.getFluidInTank(tank);
-            if (sample != null && !sample.isEmpty()) return sample.copy();
+        try {
+            var handler = FluidUtil.getFluidHandler(held.copyWithCount(1)).orElse(null);
+            if (handler == null) return FluidStack.EMPTY;
+            // Read the raw sample; a container's drain can transform the offered components.
+            for (int tank = 0, limit = Math.min(handler.getTanks(), FluidTransfer.TANKS_PER_STEP); tank < limit; tank++) {
+                var sample = handler.getFluidInTank(tank);
+                if (sample != null && !sample.isEmpty()) return sample.copy();
+            }
+        } catch (RuntimeException unusableCapability) {
+            return FluidStack.EMPTY;
         }
         return FluidStack.EMPTY;
     }
@@ -117,10 +121,19 @@ public final class MediaCapabilityAdapter {
     public static FluidTransfer.Result transferFluid(IFluidHandler from, int budgetMb, Predicate<FluidStack> filter,
                                                      int sourceStart, Supplier<IFluidHandler> destination, ThresholdRule rule,
                                                      Consumer<Boolean> accessingSource) {
-        return FluidTransfer.step(new FluidPort(from, accessingSource, true), FLUID_STACKS, budgetMb, filter, sourceStart, () -> {
+        return transferFluid(from, budgetMb, filter, sourceStart, destination, rule, accessingSource,
+                new FluidTransfer.TargetCursor());
+    }
+
+    public static FluidTransfer.Result transferFluid(IFluidHandler from, int budgetMb, Predicate<FluidStack> filter,
+                                                     int sourceStart, Supplier<IFluidHandler> destination, ThresholdRule rule,
+                                                     Consumer<Boolean> accessingSource, FluidTransfer.TargetCursor cursor) {
+        var source = from == null ? null : new FluidPort(from, accessingSource, true);
+        return FluidTransfer.step(source, FLUID_STACKS, budgetMb, filter, sourceStart, () -> {
+            if (accessingSource != null) accessingSource.accept(false);
             var to = destination.get();
             return to == null || to == from ? null : new FluidPort(to, accessingSource, false);
-        }, rule);
+        }, rule, cursor);
     }
 
     private static <T> T accessing(T handler, Consumer<Boolean> accessingSource, boolean source) {
@@ -134,6 +147,14 @@ public final class MediaCapabilityAdapter {
         @Override public int tanks() { return access().getTanks(); }
         @Override public FluidStack fluidInTank(int tank) { return access().getFluidInTank(tank); }
         @Override public int tankCapacity(int tank) { return access().getTankCapacity(tank); }
+        @Override public boolean indexed() { return handler instanceof IndexedFluidHandler; }
+        @Override public FluidStack drainTank(int tank, FluidStack request, boolean simulate) {
+            return ((IndexedFluidHandler) access()).drainTank(tank, request, simulate ? FluidAction.SIMULATE : FluidAction.EXECUTE);
+        }
+        @Override public int fillTank(int tank, FluidStack stack, boolean simulate) {
+            return ((IndexedFluidHandler) access()).fillTank(tank, stack, simulate ? FluidAction.SIMULATE : FluidAction.EXECUTE);
+        }
+        // NeoForge's aggregate methods have no tank selector. The engine only calls these on one exposed tank.
         @Override public FluidStack drain(FluidStack request, boolean simulate) {
             return access().drain(request, simulate ? FluidAction.SIMULATE : FluidAction.EXECUTE);
         }

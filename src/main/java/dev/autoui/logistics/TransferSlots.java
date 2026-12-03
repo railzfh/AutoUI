@@ -1,5 +1,7 @@
 package dev.autoui.logistics;
 
+import dev.autoui.logistics.dag.NodePolicy;
+import dev.autoui.logistics.media.FluidTransfer;
 import dev.autoui.logistics.model.Status;
 
 /** A bounded range of slot indices with room for one productive slot outside it. */
@@ -35,12 +37,24 @@ record TransferSlots(int start, int width, int extra) {
     static final class TargetCursor {
         private int slots = -1, start, productive = -1;
         private boolean retry;
+        private FluidTransfer.TargetCursor primaryFluid;
+        private FluidTransfer.TargetCursor[] memberFluids;
         int deliveryStart;
 
-        private boolean prepare(int count) {
+        FluidTransfer.TargetCursor fluid(int sourceMember) {
+            if (sourceMember == 0) {
+                if (primaryFluid == null) primaryFluid = new FluidTransfer.TargetCursor();
+                return primaryFluid;
+            }
+            if (memberFluids == null) memberFluids = new FluidTransfer.TargetCursor[NodePolicy.MAX_MEMBER_ID + 1];
+            if (memberFluids[sourceMember] == null) memberFluids[sourceMember] = new FluidTransfer.TargetCursor();
+            return memberFluids[sourceMember];
+        }
+
+        boolean prepare(int count) {
             if (slots == count) return false;
             slots = count;
-            start = 0;
+            start = deliveryStart = 0;
             productive = -1;
             retry = false;
             return true;

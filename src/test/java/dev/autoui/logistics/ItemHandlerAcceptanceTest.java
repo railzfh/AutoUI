@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import java.util.stream.IntStream;
 
@@ -204,6 +205,65 @@ class ItemHandlerAcceptanceTest {
         for (int turn = 0; turn < 8 && transit.moved == 0; turn++) step(data, transit, source, target, 8);
         assertEquals(8, target.getStackInSlot(31).getCount());
         assertEquals(8, source.getStackInSlot(23).getCount());
+    }
+
+    @Test
+    void thousandSlotPortsReachTheTailAndBoundEveryIndexedCall() {
+        var extracts = new AtomicInteger();
+        var insertions = new AtomicInteger();
+        var validations = new AtomicInteger();
+        var source = new ItemStackHandler(4096) {
+            @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                extracts.incrementAndGet();
+                return super.extractItem(slot, amount, simulate);
+            }
+        };
+        var target = new ItemStackHandler(4096) {
+            @Override public boolean isItemValid(int slot, ItemStack stack) {
+                validations.incrementAndGet();
+                return slot == 4095;
+            }
+            @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+                insertions.incrementAndGet();
+                return super.insertItem(slot, stack, simulate);
+            }
+        };
+        source.setStackInSlot(4095, new ItemStack(Items.COBBLESTONE, 8));
+        var transit = new DagLineState.Transit();
+        var data = new LiveLineData();
+        for (int turn = 0; turn < 1300 && transit.moved == 0; turn++) {
+            extracts.set(0);
+            insertions.set(0);
+            validations.set(0);
+            step(data, transit, source, target, 8);
+            assertTrue(extracts.get() <= 16);
+            assertTrue(insertions.get() <= 128);
+            assertTrue(validations.get() <= 128);
+        }
+        assertEquals(8, target.getStackInSlot(4095).getCount());
+        assertTrue(source.getStackInSlot(4095).isEmpty());
+        assertTrue(transit.pending.isEmpty());
+    }
+
+    @Test
+    void unreadableTargetStopsTheAttemptWithoutTryingItsOtherSlots() {
+        var attempts = new AtomicInteger();
+        var source = new ItemStackHandler(2);
+        source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 8));
+        source.setStackInSlot(1, new ItemStack(Items.GOLD_INGOT, 8));
+        var target = new ItemStackHandler(2) {
+            @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+                if (attempts.getAndIncrement() == 0) throw new IllegalStateException("Broken receiver");
+                return super.insertItem(slot, stack, simulate);
+            }
+        };
+        var result = transfer(source, target);
+        assertEquals("unavailable", result.state);
+        assertEquals(1, attempts.get());
+        assertEquals(8, source.getStackInSlot(0).getCount());
+        assertEquals(8, source.getStackInSlot(1).getCount());
+        assertTrue(target.getStackInSlot(0).isEmpty());
+        assertNull(result.fault, "an unreadable simulation never spends real stock");
     }
 
     @Test

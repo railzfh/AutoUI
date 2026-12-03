@@ -307,9 +307,11 @@ final class DagDispatch {
                                     itemRoute, budget, edge.threshold(), observation.source(from).slots);
                     case FLUID -> {
                         fluidHashPending = false;
+                        var cursor = observation.target(to).fluid(from);
                         var result = MediaCapabilityAdapter.transferFluid((IFluidHandler) source.handler(), budget,
-                                fluidRoute, fluidStart, fluidTarget, edge.threshold(), mediaAccess);
+                                fluidRoute, fluidStart, fluidTarget, edge.threshold(), mediaAccess, cursor);
                         observation.source(from).nextFluidTank = result.nextSourceTank();
+                        if (cursor.searching()) yield 0; // A partial window does not establish starvation or backpressure.
                         if (fluidHashPending && result.status() == MediaTransferStatus.EMPTY) yield 0; // Stock exists, but its route is unresolved.
                         if (result.lost() > 0) failed();
                         returned = result.returned();
