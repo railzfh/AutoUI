@@ -2,6 +2,9 @@
 
 ## 0.2.0：统一图
 
+- [x] Wave 15 定案 [ADR-026](./DECISIONS.md#adr-026跨画布共享缓冲接力与单节点并行机器阵列) 与[实施分工](./superpowers/plans/2026-12-04-wave15.md)。
+- [ ] Wave 15 集成 v21 / v5、三介质阵列、权限过滤的接力跳转；离线门禁与 QA-28 通过后记录证据。
+
 - [x] Wave 14 采用 [ADR-025](./DECISIONS.md#adr-025带缓冲回流与阈值仲裁)；[实施与验收](./superpowers/plans/2026-12-04-wave14-feedback.md)规定模块接口和测试范围。
 - [x] Wave 14 候选 `837754f` 通过离线 `test --rerun-tasks build runGameTestServer`：JUnit **340/340**（无跳过，含 `ChineseFontTest`、零 Mixin 和独立内核守卫），专用服 GameTest **77/77**，中英文 **352** 个键及占位符一致。覆盖回收优先、同轮跨面屏障、三介质阈值、溢流底仓、回流缓冲接收资格及 v4 蓝图暂停重载。
 - [x] [QA-27 真实水路与双语画布](./DAG-EXECUTION-GRAPH.md#qa-27-实机记录)通过。实机 JAR 与离线门禁构建 SHA-256 一致（`06A48BE777B3F0F2AF1694A5545D5497592368F9F4DEE3AFAE704600499214CE`）；保存退出后 `28565` 无监听，无残留 Java 进程。
