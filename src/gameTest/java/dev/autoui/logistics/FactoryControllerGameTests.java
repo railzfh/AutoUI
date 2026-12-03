@@ -299,7 +299,7 @@ public final class FactoryControllerGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void controllerFieldsAndCommandsRoundTripWithV19(GameTestHelper helper) {
+    public static void controllerFieldsAndCommandsRoundTripWithV20(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var line = fixture.configure();
             helper.assertValueEqual(LiveLineService.toggleAutoResume(fixture.owner, fixture.data, "line-99"),

@@ -7,6 +7,8 @@ import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.DagNetwork.Request;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.EdgeRole;
+import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.telemetry.LineTelemetry.RateSnapshot;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -58,6 +60,62 @@ public final class DagExecutionGraphGameTests {
             return ports == null ? null : side == Direction.NORTH || side == null ? ports.north()
                     : side == Direction.SOUTH ? ports.south() : null;
         }, Blocks.DIAMOND_BLOCK);
+    }
+
+    @GameTest(template = "line_test")
+    public static void twoRealChestsNeverBounceReturnedStockThroughAnotherFaceInOneTurn(GameTestHelper helper) {
+        var f = new Fixture(helper);
+        try {
+            f.container(f.base.source).clearContent();
+            f.container(f.base.target).setItem(0, new ItemStack(Items.IRON_INGOT, 4));
+            f.add(f.base.source, Direction.NORTH);
+            f.add(f.base.source, Direction.SOUTH);
+            f.add(f.base.target, Direction.NORTH);
+            f.connect(0, 1, Direction.NORTH, Direction.NORTH);
+            var feedback = new Request(f.line.id, ADD_EDGE, 1, 0, ITEM, Direction.NORTH.ordinal(),
+                    Direction.SOUTH.ordinal(), EdgeRole.FEEDBACK, 0, ThresholdRule.NONE);
+            helper.assertValueEqual(LiveLineService.applyGraph(f.base.owner, feedback).diagnostic(), "ok", "close explicit loop");
+            f.edit(TOGGLE_LINE, 0, 0);
+            f.turn();
+            helper.assertValueEqual(f.count(f.base.source, Items.IRON_INGOT), 4, "returned stock stays in the buffer");
+            helper.assertValueEqual(f.count(f.base.target, Items.IRON_INGOT), 0, "nothing bounced back this turn");
+            helper.runAfterDelay(1, () -> {
+                try (f) {
+                    f.turn();
+                    helper.assertValueEqual(f.count(f.base.target, Items.IRON_INGOT), 4, "buffer is consumable next turn");
+                    helper.succeed();
+                }
+            });
+        } catch (RuntimeException | Error failure) {
+            f.close();
+            throw failure;
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void catalystTopUpKeepsSixteenAndNeverSpillsIntoFallback(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var fallback = f.put(f.base.anchor.above(2), Blocks.BARREL);
+            f.container(f.base.target).setItem(0, new ItemStack(Items.IRON_INGOT, 15));
+            f.add(f.base.source, Direction.NORTH);
+            f.add(f.base.target, Direction.NORTH);
+            f.add(fallback, Direction.NORTH);
+            f.connect(0, 2, Direction.NORTH, Direction.NORTH);
+            var rule = new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.ABSOLUTE, 16);
+            var request = new Request(f.line.id, ADD_EDGE, 0, 1, ITEM, Direction.NORTH.ordinal(),
+                    Direction.NORTH.ordinal(), EdgeRole.NORMAL, 0, rule);
+            helper.assertValueEqual(LiveLineService.applyGraph(f.base.owner, request).diagnostic(), "ok", "add catalyst rule");
+            f.base.owner.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.IRON_INGOT));
+            f.edit(SET_HELD, 1, 0);
+            f.edit(TOGGLE_LINE, 0, 0);
+            f.turn();
+            f.turn();
+            helper.assertValueEqual(f.count(f.base.target, Items.IRON_INGOT), 16, "top-up delivers exactly one");
+            helper.assertValueEqual(f.count(f.base.source, Items.IRON_INGOT), 31, "idle branch retains its stock");
+            helper.assertValueEqual(f.count(fallback, Items.IRON_INGOT), 0, "a threshold never weakens the filter");
+            helper.assertValueEqual(f.view().edges().get(1).state(), "threshold_met", "full catalyst quota is idle");
+            helper.succeed();
+        }
     }
 
     @GameTest(template = "line_test")
@@ -164,7 +222,7 @@ public final class DagExecutionGraphGameTests {
             helper.assertValueEqual(fixture.line.timingSnapshot().samples(), 3L, "missing relay still costs one timed line turn");
             helper.assertTrue(fixture.view().running(), "a missing relay does not stop the whole line");
             helper.assertValueEqual(fixture.reload().find(fixture.base.owner.getUUID()).dag.graph, fixture.line.dag.graph,
-                    "v3 retains both relay bindings and the edge filter");
+                    "v4 retains both relay bindings and the edge filter");
             helper.succeed();
         }
     }
@@ -392,7 +450,7 @@ public final class DagExecutionGraphGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void corruptV3GraphStaysNonNullAndQuarantinesRecoverableTransit(GameTestHelper helper) {
+    public static void corruptV4GraphStaysNonNullAndQuarantinesRecoverableTransit(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             fixture.base.configure();
             fixture.base.enableResume(fixture.line);
