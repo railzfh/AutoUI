@@ -3,7 +3,8 @@
 ## 0.2.0：统一图
 
 - [x] Wave 14 采用 [ADR-025](./DECISIONS.md#adr-025带缓冲回流与阈值仲裁)；[实施与验收](./superpowers/plans/2026-12-04-wave14-feedback.md)规定模块接口和测试范围。
-- [ ] Wave 14 离线全量门禁与 QA-27 真实闭环验收。
+- [x] Wave 14 候选 `837754f` 通过离线 `test --rerun-tasks build runGameTestServer`：JUnit **340/340**（无跳过，含 `ChineseFontTest`、零 Mixin 和独立内核守卫），专用服 GameTest **77/77**，中英文 **352** 个键及占位符一致。覆盖回收优先、同轮跨面屏障、三介质阈值、溢流底仓、回流缓冲接收资格及 v4 蓝图暂停重载。
+- [x] [QA-27 真实水路与双语画布](./DAG-EXECUTION-GRAPH.md#qa-27-实机记录)通过。实机 JAR 与离线门禁构建 SHA-256 一致（`06A48BE777B3F0F2AF1694A5545D5497592368F9F4DEE3AFAE704600499214CE`）；保存退出后 `28565` 无监听，无残留 Java 进程。
 
 - [x] Wave 13 通过 [ADR-024](./DECISIONS.md#adr-024零-mixin-与物理像素抗锯齿) 确定渲染边界；[实施计划](./superpowers/plans/2026-12-04-wave13-renderer.md) 划分着色器、曲线与架构守卫。
 - [x] Wave 13 候选 `832e753` 通过离线全量 `test --rerun-tasks build runGameTestServer`：JUnit **284/284**（含 `ChineseFontTest`），专用服 GameTest **67/67**，中英文 **323** 个键及占位符一致。复核发现的叠影、链接后 GLSL 类型不匹配和 AT 配置缺失均已修复。
