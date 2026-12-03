@@ -1,0 +1,42 @@
+package dev.autoui.logistics.dag;
+
+import java.util.EnumSet;
+import java.util.Set;
+
+/** Capability limits for a graph host. A slower interval and zero budgets both further restrict execution. */
+public record ExecutionProfile(int maxNodes, int maxEdges, int maxDepth, Set<MediaType> allowedMedia,
+                               boolean allowFeedbackEdges, boolean allowCrossCanvasHandoff,
+                               int maxEdgeAttempts, int maxItems, int maxFluid, int maxEnergy,
+                               int intervalTicks, int controllerRadius, int directRadius) {
+    private static final int MAX_EDGE_ATTEMPTS = 8, MAX_ITEMS = 8, MAX_FLUID = 1000, MAX_ENERGY = 4096;
+    private static final int MIN_INTERVAL = 20, MAX_CONTROLLER_RADIUS = 64, MAX_DIRECT_RADIUS = 128;
+
+    public static final ExecutionProfile DEFAULT = new ExecutionProfile(DagGraph.MAX_NODES, DagGraph.MAX_EDGES,
+            DagGraph.MAX_DEPTH, EnumSet.allOf(MediaType.class), false, false, MAX_EDGE_ATTEMPTS, MAX_ITEMS,
+            MAX_FLUID, MAX_ENERGY, MIN_INTERVAL, MAX_CONTROLLER_RADIUS, MAX_DIRECT_RADIUS);
+
+    public ExecutionProfile {
+        limit(maxNodes, DagGraph.MAX_NODES, "nodes");
+        limit(maxEdges, DagGraph.MAX_EDGES, "edges");
+        limit(maxDepth, DagGraph.MAX_DEPTH, "depth");
+        limit(maxEdgeAttempts, MAX_EDGE_ATTEMPTS, "edge attempts");
+        limit(maxItems, MAX_ITEMS, "items");
+        limit(maxFluid, MAX_FLUID, "fluid");
+        limit(maxEnergy, MAX_ENERGY, "energy");
+        limit(controllerRadius, MAX_CONTROLLER_RADIUS, "controller radius");
+        limit(directRadius, MAX_DIRECT_RADIUS, "direct radius");
+        if (intervalTicks < MIN_INTERVAL) throw new IllegalArgumentException("Execution interval is too short");
+        if (allowFeedbackEdges || allowCrossCanvasHandoff) {
+            throw new IllegalArgumentException("Execution profile enables a reserved feature");
+        }
+        try {
+            allowedMedia = Set.copyOf(allowedMedia);
+        } catch (NullPointerException invalid) {
+            throw new IllegalArgumentException("Missing allowed media", invalid);
+        }
+    }
+
+    private static void limit(int value, int max, String name) {
+        if (value < 0 || value > max) throw new IllegalArgumentException("Invalid execution limit for " + name);
+    }
+}

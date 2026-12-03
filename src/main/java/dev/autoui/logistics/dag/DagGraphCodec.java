@@ -6,19 +6,20 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 
 /**
  * Versioned binary form for logical graphs; world bindings and transit are stored separately.
- * Version 1 stores a version byte, node count and IDs, then edge count and edges. Each edge stores
- * byte-sized ID/from/to/enabled/relay/allowlist count, followed by {@link DataOutputStream#writeUTF}
- * item IDs. Only the relay byte is signed.
+ * Version 2 stores byte-sized node IDs, a short port count and (node, media, face) triples, then
+ * byte-sized edge fields followed by length-prefixed ASCII filters. Only the relay byte is signed.
  */
 public final class DagGraphCodec {
-    private static final int VERSION = 1;
-    private static final int MAX_ITEM_BYTES = 3 * DagGraph.MAX_ITEM_ID_LENGTH;
-    private static final int MAX_PAYLOAD_BYTES = 3 + DagGraph.MAX_NODES
-            + DagGraph.MAX_EDGES * (6 + DagGraph.MAX_ALLOW * (Short.BYTES + MAX_ITEM_BYTES));
+    private static final int VERSION = 2;
+    private static final MediaType[] MEDIA = MediaType.values();
+    private static final int MAX_PORTS = DagGraph.MAX_NODES * DagGraph.MAX_PORTS_PER_NODE;
+    private static final int MAX_PAYLOAD_BYTES = 5 + DagGraph.MAX_NODES + 3 * MAX_PORTS
+            + DagGraph.MAX_EDGES * (9 + DagGraph.MAX_ALLOW * (Short.BYTES + DagGraph.MAX_FLUID_RULE_LENGTH));
 
     private DagGraphCodec() {}
 
@@ -28,15 +29,30 @@ public final class DagGraphCodec {
             output.writeByte(VERSION);
             output.writeByte(graph.nodes().size());
             for (int id : graph.nodes()) output.writeByte(id);
+            output.writeShort(graph.ports().size());
+            for (var port : graph.ports()) {
+                output.writeByte(port.node());
+                output.writeByte(port.type().ordinal());
+                output.writeByte(port.face());
+            }
             output.writeByte(graph.edges().size());
             for (var edge : graph.edges()) {
+                if (edge.fromFace() == DagGraph.DEFAULT_FACE) {
+                    throw new IllegalArgumentException("Persistent edges require explicit ports");
+                }
                 output.writeByte(edge.id());
                 output.writeByte(edge.from());
                 output.writeByte(edge.to());
+                output.writeByte(edge.type().ordinal());
+                output.writeByte(edge.fromFace());
+                output.writeByte(edge.toFace());
                 output.writeBoolean(edge.enabled());
                 output.writeByte(edge.relay());
                 output.writeByte(edge.allow().size());
-                for (var item : edge.allow()) output.writeUTF(item);
+                for (var filter : edge.allow()) {
+                    output.writeShort(filter.length());
+                    output.writeBytes(filter);
+                }
             }
         } catch (IOException error) {
             throw new UncheckedIOException(error);
@@ -55,11 +71,19 @@ public final class DagGraphCodec {
             var nodes = new ArrayList<Integer>(nodeCount);
             for (int i = 0; i < nodeCount; i++) nodes.add(input.readUnsignedByte());
 
+            int portCount = input.readUnsignedShort();
+            if (portCount > nodeCount * DagGraph.MAX_PORTS_PER_NODE) {
+                throw new IllegalArgumentException("Port count exceeds limit");
+            }
+            var ports = new ArrayList<DagGraph.Port>(portCount);
+            for (int i = 0; i < portCount; i++) {
+                ports.add(new DagGraph.Port(input.readUnsignedByte(), readMedia(input), readFace(input)));
+            }
             int edgeCount = readCount(input, DagGraph.MAX_EDGES, "Edge");
             var edges = new ArrayList<DagGraph.Edge>(edgeCount);
             for (int i = 0; i < edgeCount; i++) edges.add(readEdge(input));
             if (input.read() != -1) throw new IllegalArgumentException("Trailing bytes in graph payload");
-            return new DagGraph(nodes, edges);
+            return new DagGraph(nodes, edges, ports);
         } catch (IOException error) {
             throw new IllegalArgumentException("Malformed graph payload", error);
         }
@@ -69,21 +93,33 @@ public final class DagGraphCodec {
         int id = input.readUnsignedByte();
         int from = input.readUnsignedByte();
         int to = input.readUnsignedByte();
+        var type = readMedia(input);
+        int fromFace = readFace(input), toFace = readFace(input);
         int enabled = input.readUnsignedByte();
         if (enabled > 1) throw new IllegalArgumentException("Invalid enabled flag on edge " + id);
         int relay = input.readByte();
-        int count = readCount(input, DagGraph.MAX_ALLOW, "Allowlist");
+        int count = readCount(input, type == MediaType.ENERGY ? 0 : DagGraph.MAX_ALLOW, "Allowlist");
         var allow = new ArrayList<String>(count);
         for (int i = 0; i < count; i++) {
-            // Bound the modified UTF length prefix before readUTF allocates its buffer.
-            input.mark(Short.BYTES);
-            if (input.readUnsignedShort() > MAX_ITEM_BYTES) {
-                throw new IllegalArgumentException("Encoded item ID exceeds size limit");
-            }
-            input.reset();
-            allow.add(input.readUTF());
+            int length = input.readUnsignedShort();
+            if (length > DagGraph.maxFilterLength(type)) throw new IllegalArgumentException("Filter exceeds size limit");
+            byte[] ascii = new byte[length];
+            input.readFully(ascii);
+            allow.add(new String(ascii, StandardCharsets.US_ASCII));
         }
-        return new DagGraph.Edge(id, from, to, allow, enabled == 1, relay);
+        return new DagGraph.Edge(id, from, to, allow, enabled == 1, relay, type, fromFace, toFace);
+    }
+
+    private static MediaType readMedia(DataInputStream input) throws IOException {
+        int ordinal = input.readUnsignedByte();
+        if (ordinal >= MEDIA.length) throw new IllegalArgumentException("Invalid media type");
+        return MEDIA[ordinal];
+    }
+
+    private static int readFace(DataInputStream input) throws IOException {
+        int face = input.readUnsignedByte();
+        if (!DagGraph.explicitFace(face)) throw new IllegalArgumentException("Invalid port face");
+        return face;
     }
 
     private static int readCount(DataInputStream input, int maximum, String name) throws IOException {
