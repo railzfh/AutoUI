@@ -31,8 +31,9 @@ class LogisticsModelArchitectureTest {
     }
 
     @Test
-    void noParallelItemLineModelOrExecutionServicesRemain() {
+    void noParallelLineModelsOrSidecarExecutionServicesRemain() {
         var retired = List.of("DagLineService", "LineItemTransfer", "ItemTransfer", "dag.DagLegacyAdapter",
+                "media.MediaLineSection", "media.MediaLinkService", "LiveLineNetwork$MediaRequest",
                 "LiveLineData$Leg", "LiveLineNetwork$Route", "LiveLineNetwork$MemberDetails",
                 "adapter.DeviceTelemetry", "filter.ItemFilter");
         for (var type : retired) {
@@ -44,9 +45,13 @@ class LogisticsModelArchitectureTest {
     }
 
     @Test
-    void energyAndFluidTransfersDoNotDependOnEachOtherOrLiveLineNetwork() throws IOException {
+    void eachTransferKernelIsIndependent() throws IOException {
         assertIndependent(EnergyTransfer.class, FluidTransfer.class);
         assertIndependent(FluidTransfer.class, EnergyTransfer.class);
+        assertIndependent(EnergyTransfer.class, DagItemExecution.class);
+        assertIndependent(FluidTransfer.class, DagItemExecution.class);
+        assertIndependent(DagItemExecution.class, FluidTransfer.class);
+        assertIndependent(DagItemExecution.class, EnergyTransfer.class);
     }
 
     private static void assertIndependent(Class<?> transfer, Class<?> other) throws IOException {

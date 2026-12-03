@@ -2,6 +2,8 @@
 
 ## 0.2.0：统一图
 
+- [x] Wave 12 设计契约已采纳：[ADR-023](./DECISIONS.md#adr-023多介质端口与执行能力边界)。[集成计划](./superpowers/plans/2026-12-03-wave12-ports.md)列出图、协议、蓝图及画布的交付边界。
+- [ ] Wave 12 全量离线门禁与 QA-25 双语图层冒烟。
 - [x] Wave 11 架构与破坏性升级策略已采纳：[ADR-022](./DECISIONS.md#adr-022020-单一执行图与破坏性升级策略)。
 - [x] Wave 11 单一图、v18 快照及 v2 存档／蓝图已集成。`0000fd3` 完成离线 `test --rerun-tasks build runGameTestServer`：JUnit **207/207**、专用服 GameTest **60/60**；中英文 **336** 个键及占位符一致，`ChineseFontTest` 通过。模块边界见[交付计划](./superpowers/plans/2026-12-03-wave11.md)。
 - [x] [QA-24 双语实机](./DAG-EXECUTION-GRAPH.md#qa-24-实机记录)确认新建、三节点快捷接线、启停与重启读回。实机构建为 `436fa3a`；其后的代码改动仅在服务端，熔炉面、媒体异常和库存槽公平性由上述最终离线门禁覆盖。此分支交付供终审，未发布。
