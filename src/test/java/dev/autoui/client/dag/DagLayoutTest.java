@@ -3,6 +3,9 @@ package dev.autoui.client.dag;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.DagNetwork.Reply;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -84,13 +87,16 @@ class DagLayoutTest {
         }
     }
 
-    private static NodeView node(int id) { return new NodeView(id, "minecraft:chest"); }
+    private static NodeView node(int id) {
+        return new NodeView(id, "minecraft:chest", new BlockPos(id, 64, 0),
+                ResourceLocation.withDefaultNamespace("chest"), Direction.UP, Direction.DOWN);
+    }
 
     private static EdgeView edge(int id, int from, int to) {
         return new EdgeView(id, from, to, List.of(), true, -1, "paused", 0);
     }
 
     private static Reply reply(List<NodeView> nodes, List<EdgeView> edges) {
-        return new Reply("line-1", true, false, nodes, edges, "ok");
+        return new Reply("line-1", false, nodes, edges, "ok");
     }
 }

@@ -7,11 +7,13 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Objects;
 import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LanguageResourcesTest {
     private static final Pattern PLACEHOLDER = Pattern.compile("%(?:\\d+\\$)?s|%%");
@@ -25,6 +27,21 @@ class LanguageResourcesTest {
             var expected = PLACEHOLDER.matcher(english.get(key).getAsString()).results().map(MatchResult::group).toList();
             var actual = PLACEHOLDER.matcher(chinese.get(key).getAsString()).results().map(MatchResult::group).toList();
             assertEquals(expected, actual, key);
+        }
+    }
+
+    @Test
+    void bothLanguagesExplainGraphBlockersAndTheUnsupportedBlueprintVersion() throws IOException {
+        for (var locale : List.of("en_us", "zh_cn")) {
+            var catalog = language(locale);
+            for (var reason : List.of("none", "unauthorized", "controller_required", "empty_graph", "invalid_graph",
+                    "no_enabled_edge", "unloaded", "missing", "inaccessible", "edge_fault")) {
+                var key = "autoui.live.blocking." + reason;
+                assertTrue(catalog.has(key) && !catalog.get(key).getAsString().isBlank(), locale + ": " + key);
+            }
+            var legacy = "autoui.blueprint.legacy_version";
+            assertTrue(catalog.has(legacy) && catalog.get(legacy).getAsString().contains("0.1.x")
+                    && catalog.get(legacy).getAsString().contains("v1"), locale + ": " + legacy);
         }
     }
 

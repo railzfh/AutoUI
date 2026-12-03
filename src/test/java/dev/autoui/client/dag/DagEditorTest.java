@@ -5,6 +5,9 @@ import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.DagNetwork.Request;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -16,26 +19,34 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DagEditorTest {
     private static final List<NodeView> NODES = List.of(
-            new NodeView(8, "minecraft:chest"), new NodeView(1, "minecraft:barrel"),
-            new NodeView(3, "minecraft:chest"), new NodeView(4, "minecraft:chest"), new NodeView(9, "autoui:stock_relay"));
+            node(8, "minecraft:chest"), node(1, "minecraft:barrel"), node(3, "minecraft:chest"),
+            node(4, "minecraft:chest"), node(9, "autoui:stock_relay"));
     private static final EdgeView EDGE = new EdgeView(23, 8, 1, List.of("minecraft:iron_ingot"), true, 9, "running", 2);
 
     @Test
-    void readsLineProjectionWithoutSwitchingItToExplicitOrMutatingIt() {
+    void quickConnectSendsOneScopedRequestAndWaitsForTheServerEdges() {
         var editor = new DagEditor("line-2");
         assertEquals(new Request("line-2", Op.READ, -1, -1), editor.request(Op.READ));
         assertNull(editor.request(Op.ADD_NODE), "no edits before the first matching snapshot");
-        var projection = new Reply("line-2", false, true, NODES, List.of(EDGE), "ok");
-        editor.receive(projection);
-        assertEquals(new Request("line-2", Op.TOGGLE_LINE, -1, -1), editor.request(Op.TOGGLE_LINE));
-        editor.pickNode(8);
-        assertFalse(editor.begin(DagEditor.Mode.EDGE_TARGET));
-        assertNull(editor.request(Op.REMOVE_NODE));
-        editor.selectEdge(23);
-        assertNull(editor.request(Op.CLEAR_FILTER));
-        assertNull(editor.request(Op.ADD_NODE), "a projection with legacy bindings is read-only");
-        assertFalse(editor.snapshot().explicit());
-        assertTrue(editor.snapshot().running(), "only a reply changes run state");
+        assertNull(editor.request(Op.QUICK_CONNECT));
+        var devices = List.of(NODES.get(2), NODES.getFirst(), NODES.get(1));
+        editor.receive(new Reply("line-2", false, devices, List.of(), "ok"));
+        assertEquals(new Request("line-2", Op.QUICK_CONNECT, -1, -1), editor.request(Op.QUICK_CONNECT));
+        assertTrue(editor.snapshot().edges().isEmpty(), "wait for both server edges, never show an optimistic link");
+        editor.receive(new Reply("line-2", false, devices, List.of(EDGE), "ok"));
+        assertNull(editor.request(Op.QUICK_CONNECT), "quick connect is only for unwired graphs");
+    }
+
+    @Test
+    void quickConnectNeedsExactlyThreeNonRelayDevicesAndAMatchingReply() {
+        var editor = new DagEditor("line-2");
+        for (var nodes : List.of(NODES.subList(0, 2), NODES.subList(0, 4),
+                List.of(NODES.getFirst(), NODES.get(1), NODES.getLast()))) {
+            editor.receive(new Reply("line-2", false, nodes, List.of(), "ok"));
+            assertNull(editor.request(Op.QUICK_CONNECT));
+        }
+        editor.receive(new Reply("line-3", false, NODES.subList(0, 3), List.of(), "ok"));
+        assertNull(editor.request(Op.QUICK_CONNECT));
     }
 
     @Test
@@ -90,11 +101,11 @@ class DagEditorTest {
         var editor = new DagEditor("line-2");
         editor.receive(reply(List.of(EDGE), "ok"));
         editor.selectEdge(23);
-        editor.receive(new Reply("line-3", true, true, NODES, List.of(EDGE), "ok"));
+        editor.receive(new Reply("line-3", true, NODES, List.of(EDGE), "ok"));
         assertEquals("stale", editor.diagnostic());
         assertNull(editor.edge());
         assertNull(editor.request(Op.TOGGLE_LINE));
-        editor.receive(new Reply(null, false, false, List.of(), List.of(), "denied"));
+        editor.receive(new Reply(null, false, List.of(), List.of(), "denied"));
         assertEquals("denied", editor.diagnostic());
         assertNull(editor.request(Op.ADD_NODE));
         assertEquals("line-2", editor.request(Op.READ).expectedLine());
@@ -105,7 +116,7 @@ class DagEditorTest {
         var editor = new DagEditor("line-2");
         editor.receive(reply(List.of(EDGE), "ok"));
         editor.selectEdge(23);
-        editor.receive(new Reply(null, false, false, List.of(), List.of(), "throttled"));
+        editor.receive(new Reply(null, false, List.of(), List.of(), "throttled"));
         assertEquals("throttled", editor.diagnostic());
         assertEquals(23, editor.edge().id());
         assertNull(editor.request(Op.TOGGLE_EDGE));
@@ -120,19 +131,24 @@ class DagEditorTest {
         var gated = new EdgeView(7, 1, 3, List.of(), true, 9, "held", 0);
         var partial = new EdgeView(8, 1, 4, List.of(), true, -1, "held", 2);
         var disabled = new EdgeView(8, 1, 4, List.of(), false, -1, "paused", 2);
-        editor.receive(new Reply("line-2", true, true, NODES, List.of(EDGE, fallback, gated, partial), "ok"));
+        editor.receive(new Reply("line-2", true, NODES, List.of(EDGE, fallback, gated, partial), "ok"));
         assertTrue(editor.flowing(23, true));
         assertFalse(editor.flowing(23, false));
         assertFalse(editor.flowing(6, true));
         assertFalse(editor.flowing(7, true));
         assertTrue(editor.flowing(8, true), "partial delivery still moved items");
-        editor.receive(new Reply("line-2", true, true, NODES, List.of(EDGE, fallback, disabled), "ok"));
+        editor.receive(new Reply("line-2", true, NODES, List.of(EDGE, fallback, disabled), "ok"));
         assertFalse(editor.flowing(8, true));
         editor.receive(reply(List.of(EDGE), "ok"));
         assertFalse(editor.flowing(23, true));
     }
 
     private static Reply reply(List<EdgeView> edges, String diagnostic) {
-        return new Reply("line-2", true, false, NODES, edges, diagnostic);
+        return new Reply("line-2", false, NODES, edges, diagnostic);
+    }
+
+    private static NodeView node(int id, String block) {
+        return new NodeView(id, "Device " + id, new BlockPos(id, 64, 0), ResourceLocation.parse(block),
+                Direction.UP, Direction.DOWN);
     }
 }

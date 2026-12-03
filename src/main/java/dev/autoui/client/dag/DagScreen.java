@@ -12,8 +12,12 @@ import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.Request;
 import dev.autoui.logistics.LiveLineNetwork;
+import dev.autoui.logistics.LiveLineNetwork.Action;
+import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection;
+import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import net.minecraft.Util;
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
@@ -21,6 +25,7 @@ import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.resources.language.I18n;
+import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
@@ -49,7 +54,7 @@ public final class DagScreen extends Screen {
     private List<UiTheme> themes;
     private UiTheme theme;
     private DagLayout layout;
-    private Control aim, connect, themeButton, bindRelay, prevEdge, nextEdge;
+    private Control aim, connect, themeButton, bindRelay, prevEdge, nextEdge, locate;
     private Op pending;
     private String notice;
     private int scroll, ticks, nextRead, responseAt, noticeUntil, lastSnapshotTick;
@@ -69,6 +74,7 @@ public final class DagScreen extends Screen {
         pending = null;
         nextRead = ticks;
         DagNetwork.takeReply();
+        AutoUiClient.send(Action.SYNC);
     }
 
     @Override protected void init() {
@@ -84,11 +90,14 @@ public final class DagScreen extends Screen {
         aim.crosshair = true;
         aim.setTooltip(Tooltip.create(t("aim_tooltip", opener.getTranslatedKeyMessage())));
         edit(top.get(1), "add_node", Op.ADD_NODE);
+        edits.get(Op.ADD_NODE).setTooltip(Tooltip.create(t("add_node_tooltip")));
         connect = control(top.get(2), t("connect"), () -> pick(Mode.EDGE_TARGET));
-        edit(top.get(3), "start", Op.TOGGLE_LINE);
-        themeButton = control(top.get(4), themeName(), this::cycleTheme);
+        edit(top.get(3), "quick_connect", Op.QUICK_CONNECT);
+        edits.get(Op.QUICK_CONNECT).setTooltip(Tooltip.create(t("quick_tooltip")));
+        edit(top.get(4), "start", Op.TOGGLE_LINE);
+        themeButton = control(top.get(5), themeName(), this::cycleTheme);
         themeButton.setTooltip(Tooltip.create(Component.translatable("autoui.theme.button", themeName())));
-        control(top.get(5), t("back"), this::onClose);
+        control(top.get(6), t("back"), this::onClose);
 
         var p = layout.frame().inspector();
         prevEdge = control(new Rect(p.right() - 46, p.y() + 4, 18, 15), Component.literal("<"), () -> cycleEdge(-1));
@@ -109,6 +118,8 @@ public final class DagScreen extends Screen {
         edit(actions.get(0), "pause_edge", Op.TOGGLE_EDGE);
         edit(actions.get(1), "remove", Op.REMOVE_EDGE);
         edit(new Rect(p.x() + 6, p.y() + 134, p.width() - 12, 17), "remove_node", Op.REMOVE_NODE);
+        locate = control(new Rect(p.x() + 6, p.y() + 114, p.width() - 12, 17),
+                Component.translatable("autoui.live.locate"), this::locateNode);
         updateControls();
     }
 
@@ -123,6 +134,11 @@ public final class DagScreen extends Screen {
     private boolean currentLine() {
         var live = LiveLineNetwork.snapshot();
         return level == minecraft.level && (live == null || editor.expectedLine().equals(live.lineId()));
+    }
+
+    private Snapshot liveState() {
+        var live = LiveLineNetwork.snapshot();
+        return live != null && level == minecraft.level && editor.expectedLine().equals(live.lineId()) ? live : null;
     }
 
     private boolean canRequest() { return pending == null && AutoUiClient.hasDag() && currentLine(); }
@@ -140,6 +156,7 @@ public final class DagScreen extends Screen {
     @Override
     public void tick() {
         ticks++;
+        if (ticks % 20 == 0 && currentLine()) AutoUiClient.send(Action.SYNC);
         var reply = DagNetwork.takeReply();
         if (!currentLine()) {
             if (editor.snapshot() != null) {
@@ -158,8 +175,10 @@ public final class DagScreen extends Screen {
             if (!sameLayout(old, snapshot)) refreshLayout();
             if (pending != null && pending != Op.READ) {
                 var diagnostic = editor.diagnostic();
-                notice = "held".equals(diagnostic) ? "pending" : diagnostic;
+                notice = "held".equals(diagnostic) ? "pending"
+                        : pending == Op.QUICK_CONNECT && "ok".equals(diagnostic) ? "quick_connected" : diagnostic;
                 noticeUntil = ticks + NOTICE_TICKS;
+                AutoUiClient.send(Action.SYNC);
             }
             pending = null;
             nextRead = ticks + READ_INTERVAL;
@@ -192,19 +211,36 @@ public final class DagScreen extends Screen {
     private void updateControls() {
         var snapshot = editor.snapshot();
         var edge = editor.edge();
+        var node = editor.node();
+        var live = liveState();
         boolean ready = ready();
         for (var entry : edits.entrySet()) entry.getValue().active = ready && editor.request(entry.getKey()) != null;
         for (var op : List.of(Op.SET_HELD, Op.CLEAR_FILTER, Op.CLEAR_RELAY, Op.TOGGLE_EDGE, Op.REMOVE_EDGE)) {
             edits.get(op).visible = edge != null;
         }
-        edits.get(Op.REMOVE_NODE).visible = editor.node() != null;
-        edits.get(Op.TOGGLE_LINE).setMessage(t(snapshot != null && snapshot.running() ? "stop" : "start"));
+        edits.get(Op.REMOVE_NODE).visible = node != null;
+        var run = edits.get(Op.TOGGLE_LINE);
+        boolean running = snapshot != null && snapshot.running();
+        run.setMessage(t(running ? "stop" : "start"));
+        run.active &= running || live != null && live.runnable();
+        run.setTooltip(!running && live != null && live.blockingReason() != BlockingReason.NONE
+                ? Tooltip.create(AutoUiClient.blockingText(live.blockingReason())) : null);
         edits.get(Op.TOGGLE_EDGE).setMessage(t(edge != null && edge.enabled() ? "pause_edge" : "enable_edge"));
-        aim.active = AutoUiClient.hasDag() && (pending == null || pending == Op.READ);
+        aim.active = AutoUiClient.hasDag() && currentLine() && (pending == null || pending == Op.READ);
         connect.active = ready && editor.canBegin(Mode.EDGE_TARGET);
         bindRelay.active = ready && editor.canBegin(Mode.RELAY_TARGET);
         bindRelay.visible = edge != null;
         prevEdge.active = nextEdge.active = snapshot != null && !snapshot.edges().isEmpty();
+        locate.visible = node != null;
+        locate.active = locate.visible && node.pos() != null && live != null;
+    }
+
+    private void locateNode() {
+        var node = editor.node();
+        var live = liveState();
+        if (node != null && live != null) {
+            AutoUiClient.locateGraphNode(editor.expectedLine(), node, node.id() == live.blockedNode());
+        }
     }
 
     private void pick(Mode mode) {
@@ -278,9 +314,7 @@ public final class DagScreen extends Screen {
         var p = new UiPainter(g, font);
         p.rect(0, 0, width, height, c(BACKGROUND));
         p.textLine(getTitle(), 8, 9, 103, c(ACCENT), true);
-        p.textLine(lineName, 115, 9, width - 214, c(TEXT), true);
-        var snapshot = editor.snapshot();
-        if (snapshot != null) p.textLine(t(snapshot.explicit() ? "explicit" : "legacy"), width - 94, 9, 86, c(MUTED), false);
+        p.textLine(lineName, 115, 9, width - 123, c(TEXT), true);
         drawGraph(g, p, x, y);
         var tip = drawInspector(p, x, y);
         var footer = layout.frame().footer();
@@ -351,7 +385,9 @@ public final class DagScreen extends Screen {
 
     private void drawWire(UiPainter p, DagLayout.Wire wire, boolean selected, boolean hover) {
         var edge = editor.edge(wire.id());
-        int color = c(selected ? NUMBER : hover ? TEXT : edge.enabled() ? statusColor(edge.state()) : MUTED);
+        var live = liveState();
+        boolean blocked = live != null && live.blockedEdge() == edge.id();
+        int color = c(blocked ? ALERT : selected ? NUMBER : hover ? TEXT : edge.enabled() ? statusColor(edge.state()) : MUTED);
         p.path(wire.path(), selected ? 2.8 : 1.4, color, false);
         p.path(wire.arrow(), selected ? 1.9 : 1.35, color, false);
         if (editor.flowing(edge.id(), !awaitingSnapshot && ticks - lastSnapshotTick <= 2 * READ_INTERVAL + 8)) {
@@ -364,11 +400,13 @@ public final class DagScreen extends Screen {
         var view = editor.node(node.id());
         var box = node.box();
         boolean selected = editor.node() != null && node.id() == editor.node().id();
-        p.frame(box.x(), box.y(), box.width(), box.height(), 4, c(selected ? ACCENT : hover ? NUMBER : LINE),
+        var live = liveState();
+        boolean blocked = live != null && live.blockedNode() == node.id();
+        p.frame(box.x(), box.y(), box.width(), box.height(), 4, c(blocked ? ALERT : selected ? ACCENT : hover ? NUMBER : LINE),
                 c(selected || hover ? HOVER : SURFACE));
         var id = Component.literal((box.width() < 23 ? "" : "#") + node.id());
         int idColor = c(DagEditor.isRelay(view) ? SIGNAL : NUMBER);
-        var blockId = ResourceLocation.tryParse(view.name());
+        var blockId = view.block();
         var item = blockId != null && BuiltInRegistries.BLOCK.containsKey(blockId)
                 ? BuiltInRegistries.BLOCK.get(blockId).asItem().getDefaultInstance() : ItemStack.EMPTY;
         int inset = box.width() >= 62 && !item.isEmpty() ? 23 : 5;
@@ -427,6 +465,14 @@ public final class DagScreen extends Screen {
             var edges = editor.snapshot().edges();
             p.textLine(t("node_links", edges.stream().filter(e -> e.to() == node.id()).count(),
                     edges.stream().filter(e -> e.from() == node.id()).count()), x, y + 54, room, c(MUTED), false);
+            var pos = node.pos();
+            if (pos != null) {
+                p.textLine(Component.translatable("autoui.live.machine_position", pos.getX(), pos.getY(), pos.getZ()),
+                        x, y + 68, room, c(MUTED), false);
+            }
+            if (!DagEditor.isRelay(node)) {
+                p.textLine(t("faces", side(node.input()), side(node.output())), x, y + 82, room, c(TEXT), false);
+            }
         } else {
             p.textLine(t("no_selection"), x, y + 26, room, c(MUTED), false);
             if (minecraft.level != null && minecraft.hitResult instanceof BlockHitResult hit
@@ -442,7 +488,7 @@ public final class DagScreen extends Screen {
     }
 
     private Component filter(EdgeView edge) {
-        if (edge.allow().isEmpty()) return t(editor.snapshot().explicit() ? "fallback" : "legacy_filter");
+        if (edge.allow().isEmpty()) return t("fallback");
         return edge.allow().size() == 1 ? t("filter", itemName(edge.allow().getFirst())) : t("filter_count", edge.allow().size());
     }
 
@@ -455,11 +501,15 @@ public final class DagScreen extends Screen {
     }
 
     private static Component nodeName(NodeView node) {
-        String key = "autoui.dag.node." + node.name();
-        if (I18n.exists(key)) return Component.translatable(key);
-        var id = ResourceLocation.tryParse(node.name());
-        return id != null && BuiltInRegistries.BLOCK.containsKey(id) ? BuiltInRegistries.BLOCK.get(id).getName()
-                : Component.literal(node.name());
+        var id = node.block();
+        if (id != null && id.toString().equals(node.name()) && BuiltInRegistries.BLOCK.containsKey(id)) {
+            return Component.literal(ChatFormatting.stripFormatting(BuiltInRegistries.BLOCK.get(id).getName().getString()));
+        }
+        return Component.literal(node.name());
+    }
+
+    private static Component side(Direction direction) {
+        return direction == null ? Component.literal("-") : Component.translatable("autoui.live.side." + direction.getName());
     }
 
     private static Component itemName(String name) {
@@ -474,7 +524,7 @@ public final class DagScreen extends Screen {
 
     private static UiTheme.Color statusColor(String state) {
         return switch (state) {
-            case "running", "moved", "ok" -> ACCENT;
+            case "running", "moved", "ok", "quick_connected" -> ACCENT;
             case "held", "gated" -> SIGNAL;
             case "paused", "connecting", "waiting", "empty", "unknown" -> MUTED;
             case "edge_target", "relay_target", "applying" -> NUMBER;

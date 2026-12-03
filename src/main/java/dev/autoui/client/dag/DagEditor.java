@@ -7,8 +7,10 @@ import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.DagNetwork.Request;
+import net.minecraft.resources.ResourceLocation;
 
 final class DagEditor {
+    private static final ResourceLocation STOCK_RELAY = ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "stock_relay");
     enum Mode { SELECT, EDGE_TARGET, RELAY_TARGET }
 
     private final String expectedLine;
@@ -137,21 +139,24 @@ final class DagEditor {
 
     Request request(Op op) {
         if (op == Op.READ) return send(op, -1, -1);
-        if (snapshot == null || "throttled".equals(diagnostic)) return null;
+        if (!editable()) return null;
         return switch (op) {
-            case ADD_NODE -> snapshot.explicit() || snapshot.nodes().isEmpty() ? send(op, -1, -1) : null;
-            case REMOVE_NODE -> editable() && selectedNode >= 0 ? send(op, selectedNode, -1) : null;
-            case TOGGLE_LINE -> snapshot.running() || !snapshot.edges().isEmpty() ? send(op, -1, -1) : null;
-            case REMOVE_EDGE, SET_HELD, TOGGLE_EDGE -> editable() && selectedEdge >= 0 ? send(op, selectedEdge, -1) : null;
-            case CLEAR_FILTER -> editable() && selectedEdge >= 0 && !edge().allow().isEmpty() ? send(op, selectedEdge, -1) : null;
-            case CLEAR_RELAY -> editable() && selectedEdge >= 0 && edge().relay() >= 0 ? send(op, selectedEdge, -1) : null;
+            case ADD_NODE -> send(op, -1, -1);
+            case QUICK_CONNECT -> snapshot.nodes().size() == 3 && snapshot.edges().isEmpty()
+                    && snapshot.nodes().stream().noneMatch(DagEditor::isRelay) ? send(op, -1, -1) : null;
+            case REMOVE_NODE -> selectedNode >= 0 ? send(op, selectedNode, -1) : null;
+            case TOGGLE_LINE -> snapshot.running() || snapshot.edges().stream().anyMatch(EdgeView::enabled)
+                    ? send(op, -1, -1) : null;
+            case REMOVE_EDGE, SET_HELD, TOGGLE_EDGE -> selectedEdge >= 0 ? send(op, selectedEdge, -1) : null;
+            case CLEAR_FILTER -> selectedEdge >= 0 && !edge().allow().isEmpty() ? send(op, selectedEdge, -1) : null;
+            case CLEAR_RELAY -> selectedEdge >= 0 && edge().relay() >= 0 ? send(op, selectedEdge, -1) : null;
             default -> null;
         };
     }
 
-    private boolean editable() { return snapshot != null && snapshot.explicit() && !"throttled".equals(diagnostic); }
+    private boolean editable() { return snapshot != null && !"throttled".equals(diagnostic); }
 
-    static boolean isRelay(NodeView node) { return node != null && (AutoUi.ID + ":stock_relay").equals(node.name()); }
+    static boolean isRelay(NodeView node) { return node != null && STOCK_RELAY.equals(node.block()); }
 
     private Request send(Op op, int a, int b) { return new Request(expectedLine, op, a, b); }
 }
