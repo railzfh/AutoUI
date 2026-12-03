@@ -7,6 +7,7 @@ import dev.autoui.logistics.dag.EdgeFilter.Selection;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ThresholdRule;
+import dev.autoui.logistics.media.FluidIdentity;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.component.DataComponentPatch;
 import net.minecraft.core.component.DataComponents;
@@ -104,6 +105,12 @@ class AdvancedEdgeFilterTest {
         assertFalse(graph.routesTo(preferred, water, null));
         assertTrue(graph.routesTo(fallback, water, null));
         assertTrue(graph.routesTo(preferred, new FluidStack(Fluids.LAVA, 10), null));
+    }
+
+    @Test
+    void emptyFluidPatchKeepsTheExistingV6Digest() {
+        assertEquals("0e80ce166062695c598ba895934d64324477022676e6e8c30e03d2d2d17c604a",
+                FluidIdentity.componentHash(new FluidStack(Fluids.WATER, 25), RegistryAccess.EMPTY));
     }
 
     @Test

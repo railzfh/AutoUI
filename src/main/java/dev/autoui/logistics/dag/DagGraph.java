@@ -342,6 +342,13 @@ public final class DagGraph {
         return owns(routing, edge, match);
     }
 
+    /** A competing legacy rule on this output may reserve this ID, regardless of its edge's enabled state. */
+    public boolean needsLegacyFluidHash(Edge edge, FluidStack sample) {
+        if (edge.type() != MediaType.FLUID || !nodeIndex(edge.from()) || sample.isEmpty()) return false;
+        var routing = routes[routeIndex(edge.from(), MediaType.FLUID, edge.fromFace())];
+        return routing != null && routing.byComponent.containsKey(BuiltInRegistries.FLUID.getKey(sample.getFluid()));
+    }
+
     public boolean routesTo(Edge edge, FluidStack sample, String legacyHash) {
         if (edge.type() != MediaType.FLUID || !nodeIndex(edge.from()) || sample.isEmpty()) return false;
         var routing = routes[routeIndex(edge.from(), edge.type(), edge.fromFace())];

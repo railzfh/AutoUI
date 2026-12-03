@@ -10,7 +10,6 @@ import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ThresholdRule;
-import dev.autoui.logistics.media.FluidIdentity;
 import dev.autoui.logistics.media.MediaCapabilityAdapter;
 import dev.autoui.logistics.media.MediaTransferStatus;
 import dev.autoui.logistics.model.Availability;
@@ -240,7 +239,8 @@ final class DagDispatch {
         private Transit observation;
         private DagDeviceAccess.Port source, target;
         private int fromMember, toMember, cachedFrom, cachedTo, budget, spent, fluidStart, accessed, faults;
-        private boolean lastAccessSource, array;
+        private boolean lastAccessSource, array, fluidHashPending;
+        private LegacyFluidFingerprints fluidHashes;
         private String gate, bestState;
         private int bestFaultNode, bestFaultMember;
         private ParallelDispatch.Outcome targetFailure;
@@ -306,9 +306,11 @@ final class DagDispatch {
                             : DagItemExecution.transfer(data, observation, (IItemHandler) source.handler(), this,
                                     itemRoute, budget, edge.threshold(), observation.source(from).slots);
                     case FLUID -> {
+                        fluidHashPending = false;
                         var result = MediaCapabilityAdapter.transferFluid((IFluidHandler) source.handler(), budget,
                                 fluidRoute, fluidStart, fluidTarget, edge.threshold(), mediaAccess);
                         observation.source(from).nextFluidTank = result.nextSourceTank();
+                        if (fluidHashPending && result.status() == MediaTransferStatus.EMPTY) yield 0; // Stock exists, but its route is unresolved.
                         if (result.lost() > 0) failed();
                         returned = result.returned();
                         yield observeMedia(result.status(), result.moved(), returned, result.lost());
@@ -375,11 +377,12 @@ final class DagDispatch {
 
         private boolean routesFluid(FluidStack sample) {
             String hash = null;
-            if (dag.needsFluidFingerprint(edge)) {
-                try {
-                    hash = FluidIdentity.componentHash(sample, scope.level().registryAccess());
-                } catch (IllegalArgumentException unsavableComponent) {
-                    // ID-wide filters can still handle variants with transient components.
+            if (dag.graph.needsLegacyFluidHash(edge, sample)) {
+                if (fluidHashes == null) fluidHashes = new LegacyFluidFingerprints();
+                hash = fluidHashes.resolve(sample.getComponentsPatch(), scope.level().registryAccess(), scope.level().getGameTime());
+                if (hash == null) {
+                    fluidHashPending = true;
+                    return false;
                 }
             }
             return dag.graph.routesTo(edge, sample, hash);

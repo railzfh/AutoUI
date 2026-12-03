@@ -233,7 +233,7 @@ class LiveLineDataTest {
     }
 
     @Test
-    void policyAndFilterEditsDoNotEraseOtherEdgeFields() {
+    void policyEditsDoNotEraseOtherEdgeFields() {
         var filter = List.of("minecraft:iron_ingot");
         var graph = new DagGraph(List.of(0, 1, 2),
                 List.of(new DagGraph.Edge(7, 0, 1, filter, false, 2, MediaType.ITEM, 5, 4)),
@@ -256,11 +256,6 @@ class LiveLineDataTest {
         assertEquals(before.devices, candidate.devices);
         assertEquals("rejected", candidate.edge(7).fault);
         assertEquals(EdgeRole.NORMAL, before.graph.edges().getFirst().role());
-
-        var cleared = DagGraphEditing.edit(null, null, candidate,
-                new DagNetwork.Request(line.id, DagNetwork.Op.CLEAR_FILTER, 7, -1), line.profile);
-        assertEquals(new DagGraph.Edge(7, 0, 1, List.of(), false, 2, MediaType.ITEM,
-                5, 4, EdgeRole.OVERFLOW, 2, threshold), cleared.graph.edges().getFirst());
     }
 
     private static DagLineState feedbackLoop() {

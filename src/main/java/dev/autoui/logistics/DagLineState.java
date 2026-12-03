@@ -82,7 +82,6 @@ final class DagLineState {
     private final long[][] memberFaults = new long[DagGraph.MAX_NODES][];
     final List<DagGraph.Edge> ordered;
     final Map<Integer, List<DagGraph.Port>> ports;
-    private final int[] fluidFingerprintFaces = new int[DagGraph.MAX_NODES];
     final int[] turnVisits = new int[MediaType.values().length], turnBudget = new int[turnVisits.length];
     final int[] feedbackReceipts = new int[turnVisits.length];
     final int[] bucketCursors = new int[DagGraph.SCHEDULE_BUCKETS];
@@ -170,9 +169,6 @@ final class DagLineState {
         long outputs = 0;
         for (var edge : ordered) {
             if (edge.type() == MediaType.ITEM) outputs |= 1L << edge.from();
-            if (edge.type() == MediaType.FLUID && edge.allow().stream().anyMatch(rule -> rule.indexOf('#') >= 0)) {
-                fluidFingerprintFaces[edge.from()] |= 1 << edge.fromFace();
-            }
         }
         itemOutputs = outputs;
         invalidGraph = invalidTransit = null;
@@ -247,9 +243,6 @@ final class DagLineState {
     }
 
     boolean itemOutput(int node) { return (itemOutputs & (1L << node)) != 0; }
-    boolean needsFluidFingerprint(DagGraph.Edge edge) {
-        return (fluidFingerprintFaces[edge.from()] & (1 << edge.fromFace())) != 0;
-    }
 
     int lossEdge() {
         for (var edge : ordered) {

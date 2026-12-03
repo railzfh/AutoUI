@@ -36,6 +36,7 @@ final class CanvasGraphEdits {
         if (target.type() != source.type()) throw new Refused("clipboard_medium");
         var changed = withRules(target, source);
         if (changed.equals(target)) return current;
+        if (filterChanged(target, changed)) DagGraphEditing.requireFilterAccess(scope, current, target);
         var edges = new ArrayList<>(current.graph.edges());
         edges.set(edges.indexOf(target), changed);
         var next = rebuild(current, profile, edges, current.graph.layout());
@@ -68,6 +69,7 @@ final class CanvasGraphEdits {
         var previous = byId(current.graph.edges());
         for (var after : next.graph.edges()) {
             var before = previous[after.id()];
+            if (filterChanged(before, after)) DagGraphEditing.requireFilterAccess(scope, next, after);
             if (!sameRoute(current, before, next, after) || after.role() == EdgeRole.FEEDBACK && !after.equals(before)) {
                 var from = next.devices.get(after.from());
                 var to = next.devices.get(after.to());
@@ -80,6 +82,11 @@ final class CanvasGraphEdits {
         }
         retainFaults(current, next, previous);
         return next;
+    }
+
+    private static boolean filterChanged(Edge before, Edge after) {
+        return before == null ? !after.allow().isEmpty() || !after.filter().isEmpty()
+                : !before.allow().equals(after.allow()) || !before.filter().equals(after.filter());
     }
 
     private static DagLineState rebuild(DagLineState current, ExecutionProfile profile, List<Edge> edges,

@@ -1,20 +1,25 @@
 package dev.autoui.logistics;
 
 import com.mojang.authlib.GameProfile;
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.DataResult;
 import dev.autoui.AutoUi;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.Request;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
+import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.EdgeFilter;
 import dev.autoui.logistics.dag.EdgeFilter.Selection;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.media.FluidIdentity;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
+import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
@@ -55,7 +60,9 @@ import net.neoforged.neoforge.fluids.capability.templates.FluidTank;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import net.neoforged.neoforge.items.ItemStackHandler;
+import net.neoforged.neoforge.registries.RegisterEvent;
 
+import java.util.ArrayList;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -84,8 +91,25 @@ public final class MediaTransportGameTests {
     private static final BlockPos SOURCE = new BlockPos(1, 1, 1), TARGET = new BlockPos(7, 1, 1);
     private static final Map<BlockPos, Ports> DEVICES = new HashMap<>();
     private static final Set<BlockPos> FAILING_ENERGY_PROBES = new HashSet<>();
+    private static int legacyPatchEncodes;
+    private record LegacyProbe(String label) {
+        @Override public int hashCode() { return 0; }
+    }
+    private static final DataComponentType<LegacyProbe> LEGACY_PROBE = DataComponentType.<LegacyProbe>builder()
+            .persistent(Codec.STRING.flatXmap(label -> DataResult.success(new LegacyProbe(label)), probe -> {
+                legacyPatchEncodes++;
+                return probe.label().equals("unencodable") ? DataResult.error(() -> "Cannot encode this test value")
+                        : DataResult.success(probe.label());
+            })).build();
+
     private record Ports(Direction side, IEnergyStorage energy, IFluidHandler fluid, ItemStackHandler items) {
         boolean exposes(Direction requested) { return requested == side || requested == null; }
+    }
+
+    @SubscribeEvent
+    public static void legacyProbeComponent(RegisterEvent event) {
+        event.register(Registries.DATA_COMPONENT_TYPE, ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "legacy_fluid_probe"),
+                () -> LEGACY_PROBE);
     }
 
     @SubscribeEvent
@@ -772,6 +796,110 @@ public final class MediaTransportGameTests {
             helper.assertValueEqual(fixture.snapshot().rates().outputPerMin(), 8.0, "item throughput never sums mB or FE");
             helper.succeed();
         }
+    }
+
+    @GameTest(template = "line_test")
+    public static void legacyFluidSelectorSkipsTheCodecForUnrelatedIds(GameTestHelper helper) {
+        var source = tank(8000, Fluids.LAVA, 100);
+        var reserved = new FluidTank(8000);
+        var fallback = new FluidTank(8000);
+        try (var f = new Fixture(helper, null, null, source, reserved)) {
+            source.getFluid().set(LEGACY_PROBE, new LegacyProbe("probe"));
+            installLegacyWaterFilter(f, fallback, source.getFluid().get(LEGACY_PROBE));
+            legacyPatchEncodes = 0;
+            f.start();
+            f.cycle();
+            helper.assertValueEqual(fallback.getFluidAmount(), 100, "lava reaches the fallback");
+            helper.assertValueEqual(reserved.getFluidAmount(), 0, "the same patch cannot make lava selected as water");
+            helper.assertValueEqual(legacyPatchEncodes, 0, "the water selector never serializes lava's patch");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void legacyFluidCachesEqualPatchesAndRechecksChangesBeforeRouting(GameTestHelper helper) {
+        var source = tank(8000, Fluids.WATER, 5000);
+        var reserved = new FluidTank(8000);
+        var fallback = new FluidTank(8000);
+        var f = new Fixture(helper, null, null, source, reserved);
+        try {
+            var accepted = new LegacyProbe("selected");
+            var other = new LegacyProbe("other");
+            source.getFluid().set(LEGACY_PROBE, accepted);
+            installLegacyWaterFilter(f, fallback, accepted);
+            legacyPatchEncodes = 0;
+            f.start();
+            f.cycle();
+            int firstDelivery = reserved.getFluidAmount();
+            helper.assertTrue(firstDelivery > 0, "a non-empty legacy patch still routes after loading v6 data");
+            helper.assertValueEqual(legacyPatchEncodes, 1, "each edge on the port shares the same resolution");
+            f.cycle();
+            int selected = reserved.getFluidAmount();
+            helper.assertTrue(selected > firstDelivery, "changing only the quantity still routes to the owner");
+            helper.assertValueEqual(legacyPatchEncodes, 1, "an unchanged patch is not encoded on later turns");
+            var live = source.getFluid();
+            live.set(LEGACY_PROBE, other);
+            f.cycle();
+            helper.assertValueEqual(legacyPatchEncodes, 1, "cold patches are rate limited");
+            helper.assertValueEqual(reserved.getFluidAmount(), selected, "same Java hash does not make another patch selected");
+            helper.assertValueEqual(fallback.getFluidAmount(), 0, "an unresolved patch cannot escape via fallback");
+
+            helper.runAfterDelay(3, () -> {
+                try (f) {
+                    // Other GameTests may use the codec while this test is waiting.
+                    int encodes = legacyPatchEncodes;
+                    f.cycle();
+                    helper.assertValueEqual(legacyPatchEncodes - encodes, 1, "the changed patch is resolved once");
+                    helper.assertValueEqual(reserved.getFluidAmount(), selected, "the changed patch never entered the reserved tank");
+                    helper.assertTrue(fallback.getFluidAmount() > 0, "the confirmed mismatch reaches fallback");
+                    f.cycle();
+                    helper.assertValueEqual(legacyPatchEncodes - encodes, 1, "mismatches are also cached");
+                    source.getFluid().set(LEGACY_PROBE, new LegacyProbe("selected"));
+                    int received = fallback.getFluidAmount();
+                    f.cycle();
+                    helper.assertTrue(reserved.getFluidAmount() > selected, "the original patch matches even on a new component value");
+                    helper.assertValueEqual(fallback.getFluidAmount(), received, "the exact owner still reserves the original patch");
+                    helper.assertValueEqual(legacyPatchEncodes - encodes, 1, "cached matches survive intervening variants");
+                    helper.assertValueEqual(source.getFluidAmount() + reserved.getFluidAmount() + fallback.getFluidAmount(),
+                            5000, "all fluid remains accounted for");
+                    helper.succeed();
+                }
+            });
+        } catch (RuntimeException | Error failure) {
+            f.close();
+            throw failure;
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void legacyFluidKeepsAnUnencodableCandidateOutOfFallback(GameTestHelper helper) {
+        var source = tank(8000, Fluids.WATER, 100);
+        var reserved = new FluidTank(8000);
+        var fallback = new FluidTank(8000);
+        try (var f = new Fixture(helper, null, null, source, reserved)) {
+            source.getFluid().set(LEGACY_PROBE, new LegacyProbe("unencodable"));
+            installLegacyWaterFilter(f, fallback, new LegacyProbe("selected"));
+            f.start();
+            f.cycle();
+            helper.assertValueEqual(source.getFluidAmount(), 100, "unresolvable stock stays at the source");
+            helper.assertValueEqual(reserved.getFluidAmount() + fallback.getFluidAmount(), 0, "neither receiver can claim it");
+            helper.succeed();
+        }
+    }
+
+    private static void installLegacyWaterFilter(Fixture f, FluidTank fallback, LegacyProbe expected) {
+        f.bind(FLUID);
+        f.branch(FLUID, f.target().above(2), 2, null, fallback);
+        var sample = new FluidStack(Fluids.WATER, 1);
+        sample.set(LEGACY_PROBE, expected);
+        var registries = f.level().registryAccess();
+        var rule = "minecraft:water#" + FluidIdentity.componentHash(sample, registries);
+        var dag = f.line().dag;
+        var edges = new ArrayList<>(dag.graph.edges());
+        edges.set(0, new DagGraph.Edge(0, 0, 1, List.of(rule), true, DagGraph.NO_RELAY, FLUID, NORTH.ordinal(), SOUTH.ordinal()));
+        var saved = new CompoundTag();
+        DagLineStore.write(saved, new DagLineState(new DagGraph(dag.graph.nodes(), edges, dag.graph.ports()), dag.devices), registries);
+        LiveLineService.replaceGraph(f.data, f.line(), DagLineStore.read(saved, registries));
     }
 
     @GameTest(template = "line_test")

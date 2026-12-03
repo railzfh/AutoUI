@@ -95,6 +95,7 @@ final class DagGraphEditing {
                     var after = request.op() == Op.SET_POLICY ? withPolicy(scope, devices, profile, edge, request)
                             : editEdge(scope, player, devices, edge, request.op(), b);
                     if (after.equals(edge)) return current;
+                    if (!after.allow().equals(edge.allow())) requireFilterAccess(scope, current, edge);
                     if (request.op() == Op.TOGGLE_EDGE && after.enabled()) acknowledge = a;
                     edges.set(edges.indexOf(edge), after);
                 }
@@ -115,10 +116,7 @@ final class DagGraphEditing {
 
     static DagLineState editFilter(ProbeScope scope, DagLineState current, Edge edge, EdgeFilter.Selection selection,
                                    boolean captureHeld, ExecutionProfile profile) {
-        var relay = current.devices.get(edge.relay());
-        for (int member : current.memberIds(edge.from())) requireAccess(scope, current, current.device(edge.from(), member).pos());
-        for (int member : current.memberIds(edge.to())) requireAccess(scope, current, current.device(edge.to(), member).pos());
-        if (relay != null) requireAvailable(DagDeviceAccess.relayAvailability(scope, relay));
+        requireFilterAccess(scope, current, edge);
 
         EdgeFilter filter;
         try {
@@ -136,6 +134,13 @@ final class DagGraphEditing {
                 current.graph.layout(), profile), current.devices, current.members);
         retainFaults(current, next, -1);
         return next;
+    }
+
+    static void requireFilterAccess(ProbeScope scope, DagLineState dag, Edge edge) {
+        for (int member : dag.memberIds(edge.from())) requireAccess(scope, dag, dag.device(edge.from(), member).pos());
+        for (int member : dag.memberIds(edge.to())) requireAccess(scope, dag, dag.device(edge.to(), member).pos());
+        var relay = dag.devices.get(edge.relay());
+        if (relay != null) requireAvailable(DagDeviceAccess.relayAvailability(scope, relay));
     }
 
     private static void requireAccess(ProbeScope scope, DagLineState current, BlockPos pos) {
