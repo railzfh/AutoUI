@@ -2,14 +2,13 @@ package dev.autoui.logistics;
 
 import com.mojang.authlib.GameProfile;
 import dev.autoui.AutoUi;
-import dev.autoui.logistics.LiveLineNetwork.Action;
-import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.MediaAction;
 import dev.autoui.logistics.LiveLineNetwork.MediaReply;
 import dev.autoui.logistics.LiveLineNetwork.MediaRequest;
 import dev.autoui.logistics.media.MediaKind;
 import dev.autoui.logistics.media.MediaLinkService;
 import dev.autoui.logistics.media.MediaSnapshot;
+import dev.autoui.logistics.model.Availability;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
@@ -17,7 +16,6 @@ import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.server.level.ClientInformation;
@@ -67,6 +65,7 @@ import static dev.autoui.logistics.media.MediaTransferStatus.*;
 public final class MediaTransportGameTests {
     private static final BlockPos SOURCE = new BlockPos(1, 1, 1), TARGET = new BlockPos(7, 1, 1);
     private static final Map<BlockPos, Device> DEVICES = new HashMap<>();
+    private static final Set<BlockPos> FAILING_ENERGY_PROBES = new java.util.HashSet<>();
     private record Device(Direction side, IEnergyStorage energy, IFluidHandler fluid) {
         boolean exposes(Direction requested) { return requested == side || requested == null; }
     }
@@ -74,6 +73,7 @@ public final class MediaTransportGameTests {
     @SubscribeEvent
     public static void capabilities(RegisterCapabilitiesEvent event) {
         event.registerBlock(Capabilities.EnergyStorage.BLOCK, (level, pos, state, entity, side) -> {
+            if (FAILING_ENERGY_PROBES.contains(pos)) throw new IllegalStateException("capability query failed");
             var device = DEVICES.get(pos);
             return device != null && device.exposes(side) ? device.energy() : null;
         }, Blocks.IRON_BLOCK);
@@ -84,7 +84,31 @@ public final class MediaTransportGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void savedMediaMigratesAndReloadsPaused(GameTestHelper helper) {
+    public static void failedMediaReadingCannotHideTheSelectedGraph(GameTestHelper helper) {
+        var bad = new EnergyStorage(10000) {
+            @Override public int getEnergyStored() { throw new IllegalStateException("device is restarting"); }
+        };
+        try (var fixture = new Fixture(helper, bad, new EnergyStorage(10000), null, null)) {
+            fixture.bind(MediaKind.ENERGY);
+            var snapshot = LiveLineService.snapshot(fixture.player, fixture.data.findLines(fixture.player.getUUID()));
+            helper.assertValueEqual(snapshot.lineId(), fixture.line().id, "graph snapshot delivered");
+            helper.assertFalse(snapshot.media().energy().source().hasStorage(), "unreadable source has unknown amounts");
+            helper.assertTrue(snapshot.media().energy().target().hasStorage(), "healthy target reading survives");
+            FAILING_ENERGY_PROBES.add(fixture.source());
+            try {
+                var partial = LiveLineService.snapshot(fixture.player, fixture.data.findLines(fixture.player.getUUID()));
+                helper.assertValueEqual(partial.media().energy().source().availability(), Availability.UNKNOWN,
+                        "throwing provider leaves only its own bound port unknown");
+                helper.assertTrue(partial.media().energy().target().hasStorage(), "healthy target still reports its storage");
+            } finally {
+                FAILING_ENERGY_PROBES.remove(fixture.source());
+            }
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void savedV2MediaReloadsPausedWithoutRuntimeObservations(GameTestHelper helper) {
         try (var fixture = new Fixture(helper, new EnergyStorage(10000, 10000, 10000, 5000), new EnergyStorage(10000),
                 tank(4000, Fluids.WATER, 2000), new FluidTank(4000))) {
             fixture.bind(ENERGY);
@@ -96,6 +120,7 @@ public final class MediaTransportGameTests {
             fixture.cycle();
             var registries = helper.getLevel().registryAccess();
             var tag = fixture.data.save(new CompoundTag(), registries);
+            helper.assertValueEqual(tag.getInt("version"), 2, "media is in the v2 save");
             var entry = tag.getList("players", Tag.TAG_COMPOUND).getCompound(0);
             for (var value : tag.getList("players", Tag.TAG_COMPOUND)) {
                 var owner = (CompoundTag) value;
@@ -107,7 +132,7 @@ public final class MediaTransportGameTests {
                     "only configuration was written to the energy section");
             energyTag.putInt("budget", 512);
 
-            var loaded = LiveLineData.load(tag, registries).find(fixture.player.getUUID()).snapshot(fixture.time()).media();
+            var loaded = LiveLineData.load(tag, registries).find(fixture.player.getUUID()).media.snapshot(fixture.time());
             helper.assertValueEqual(loaded.energy().id(), "energy-1", "fixed energy slot");
             helper.assertValueEqual(loaded.energy().budget(), 512, "custom saved energy budget");
             helper.assertValueEqual(loaded.fluid().budget(), 1000, "fluid default budget");
@@ -119,22 +144,17 @@ public final class MediaTransportGameTests {
             helper.assertTrue(loaded.fluid().status() == null && loaded.fluid().lost() == 0, "restart forgets diagnostics");
 
             lineTag.remove("media");
-            var modern = LiveLineData.load(tag, registries).find(fixture.player.getUUID()).snapshot(fixture.time()).media();
-            helper.assertFalse(modern.energy().configured() || modern.fluid().configured(), "v13 lines have no media binding");
-            var legacy = new CompoundTag();
-            var lines = new ListTag();
-            var oldLine = new CompoundTag();
-            oldLine.putUUID("owner", fixture.player.getUUID());
-            lines.add(oldLine);
-            legacy.put("lines", lines);
-            var migrated = LiveLineData.load(legacy, registries).find(fixture.player.getUUID()).snapshot(fixture.time()).media();
-            helper.assertFalse(migrated.energy().configured() || migrated.fluid().configured(), "legacy lines have no media binding");
+            var noMedia = LiveLineData.load(tag, registries).find(fixture.player.getUUID()).media.snapshot(fixture.time());
+            helper.assertFalse(noMedia.energy().configured() || noMedia.fluid().configured(), "the sidecar can be absent in v2");
+            tag.putInt("version", 1);
+            helper.assertTrue(LiveLineData.load(tag, registries).find(fixture.player.getUUID()) == null,
+                    "a v1 save does not create a line or migrate media");
             helper.succeed();
         }
     }
 
     @GameTest(template = "line_test")
-    public static void v14RoundTripsAndRejectsStaleOrMalformedWrites(GameTestHelper helper) {
+    public static void v18RoundTripsMediaAndRejectsStaleOrMalformedWrites(GameTestHelper helper) {
         try (var fixture = new Fixture(helper, new EnergyStorage(10000, 10000, 10000, 5000), new EnergyStorage(10000),
                 tank(4000, Fluids.WATER, 2000), new FluidTank(4000))) {
             fixture.bind(ENERGY);
@@ -148,9 +168,9 @@ public final class MediaTransportGameTests {
             var request = new MediaRequest(FLUID, CLEAR, line.id);
             var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), helper.getLevel().registryAccess());
             try {
-                var snapshot = line.snapshot(fixture.time());
+                var snapshot = LiveLineService.snapshot(fixture.player, fixture.data.findLines(fixture.player.getUUID()));
                 LiveLineNetwork.Snapshot.CODEC.encode(buf, snapshot);
-                helper.assertValueEqual(LiveLineNetwork.Snapshot.CODEC.decode(buf), snapshot, "media holdings, filter and rates survive v14");
+                helper.assertValueEqual(LiveLineNetwork.Snapshot.CODEC.decode(buf), snapshot, "media holdings, filter and rates survive v18");
                 helper.assertValueEqual(buf.readableBytes(), 0, "sync packet consumed exactly");
                 buf.clear();
                 MediaRequest.CODEC.encode(buf, request);
@@ -179,7 +199,7 @@ public final class MediaTransportGameTests {
             owned.create();
             helper.assertValueEqual(MediaLinkService.apply(fixture.player, request), STALE_LINE, "old ID cannot edit the new active line");
             helper.assertFalse(fixture.link(FLUID).configured(), "new line unchanged");
-            helper.assertTrue(line.snapshot(fixture.time()).media().fluid().running(), "old line unchanged");
+            helper.assertTrue(line.media.snapshot(fixture.time()).fluid().running(), "old line unchanged");
             helper.succeed();
         }
     }
@@ -232,7 +252,7 @@ public final class MediaTransportGameTests {
             fixture.data.findLines(fixture.player.getUUID()).create();
             fixture.cycle();
             fixture.cycle();
-            var link = first.snapshot(fixture.time()).media().energy();
+            var link = first.media.snapshot(fixture.time()).energy();
             helper.assertValueEqual(from.getEnergyStored(), 3904, "only one draining attempt before shutdown");
             helper.assertValueEqual(to.getEnergyStored(), 100, "only actual delivery is credited");
             helper.assertValueEqual(link.status(), MOVED, "last outcome survives automatic shutdown");
@@ -332,7 +352,7 @@ public final class MediaTransportGameTests {
             players.add(fixture.player);
             for (int i = 0; i < 8; i++) {
                 var player = new MediaPlayer(helper.getLevel());
-                var line = fixture.data.edit(player.getUUID());
+                var line = fixture.data.editLines(player.getUUID()).active();
                 player.aim(fixture.source(), Direction.NORTH);
                 helper.assertValueEqual(MediaLinkService.apply(player, new MediaRequest(ENERGY, BIND_SOURCE, line.id)), UPDATED, "bind source");
                 player.aim(fixture.target(), Direction.SOUTH);
@@ -350,20 +370,25 @@ public final class MediaTransportGameTests {
             helper.setBlock(input, Blocks.CHEST);
             helper.setBlock(output, Blocks.CHEST);
             ((ChestBlockEntity) helper.getBlockEntity(input)).setItem(0, new ItemStack(Items.IRON_INGOT, 12));
-            extra.source = new LiveLineNetwork.Endpoint(helper.absolutePos(input), Direction.UP);
-            extra.target = new LiveLineNetwork.Endpoint(helper.absolutePos(output), Direction.UP);
-            LiveLineService.start(extra);
+            for (var port : List.of(input, output)) {
+                fixture.player.aim(helper.absolutePos(port), Direction.UP);
+                var reply = LiveLineService.applyGraph(fixture.player, new DagNetwork.Request(extra.id, DagNetwork.Op.ADD_NODE, -1, -1));
+                helper.assertValueEqual(reply.diagnostic(), "ok", "bind an item graph device");
+            }
+            helper.assertValueEqual(LiveLineService.applyGraph(fixture.player,
+                    new DagNetwork.Request(extra.id, DagNetwork.Op.ADD_EDGE, 0, 1)).diagnostic(), "ok", "bind item graph edge");
+            helper.assertValueEqual(LiveLineService.applyGraph(fixture.player,
+                    new DagNetwork.Request(extra.id, DagNetwork.Op.TOGGLE_LINE, -1, -1)).diagnostic(), "ok", "start item graph");
             var list = List.<ServerPlayer>copyOf(players);
-            MediaLinkService.runScheduledLinks(helper.getLevel().getServer(), list);
+            FactoryScheduler.runInterval(helper.getLevel().getServer(), list);
             helper.assertValueEqual(to.getEnergyStored(), 8 * 4096, "global media cap, not a cap per player");
-            helper.assertTrue(extra.snapshot(fixture.time()).media().energy().status() == null, "player gets no second turn before others");
+            helper.assertTrue(extra.media.snapshot(fixture.time()).energy().status() == null, "player gets no second turn before others");
             var last = fixture.data.find(players.getLast().getUUID());
-            helper.assertTrue(last.snapshot(fixture.time()).media().energy().status() == null, "ninth player deferred");
-            LiveLineService.runScheduledLines(list);
-            helper.assertValueEqual(extra.output.result.moved(), 8, "media cap did not consume the item scheduler turn");
-            MediaLinkService.runScheduledLinks(helper.getLevel().getServer(), list);
-            helper.assertValueEqual(last.snapshot(fixture.time()).media().energy().moved(), 4096, "deferred player gets a turn next cycle");
-            helper.assertValueEqual(extra.snapshot(fixture.time()).media().energy().moved(), 4096, "deferred line gets its owner's next turn");
+            helper.assertTrue(last.media.snapshot(fixture.time()).energy().status() == null, "ninth player deferred");
+            helper.assertValueEqual(extra.dag.transit.get(0).moved, 8, "media cap did not consume the item scheduler turn");
+            FactoryScheduler.runInterval(helper.getLevel().getServer(), list);
+            helper.assertValueEqual(last.media.snapshot(fixture.time()).energy().moved(), 4096, "deferred player gets a turn next cycle");
+            helper.assertValueEqual(extra.media.snapshot(fixture.time()).energy().moved(), 4096, "deferred line gets its owner's next turn");
             helper.assertValueEqual(to.getEnergyStored(), 16 * 4096, "second cycle also obeys cap");
             helper.succeed();
         }
@@ -497,7 +522,8 @@ public final class MediaTransportGameTests {
             this.helper = helper;
             player = new MediaPlayer(helper.getLevel());
             data = LiveLineData.get(helper.getLevel());
-            data.edit(player.getUUID());
+            data.editLines(player.getUUID());
+            player.setPos(source().getX() + 0.5, source().getY() + 1, source().getZ() + 0.5);
             helper.setBlock(SOURCE, Blocks.IRON_BLOCK);
             helper.setBlock(TARGET, Blocks.IRON_BLOCK);
             DEVICES.put(source(), new Device(Direction.NORTH, energyFrom, fluidFrom));
@@ -508,8 +534,8 @@ public final class MediaTransportGameTests {
         BlockPos target() { return helper.absolutePos(TARGET); }
         LiveLineData.Line line() { return data.find(player.getUUID()); }
         long time() { return helper.getLevel().getGameTime(); }
-        MediaSnapshot.Link link(MediaKind kind) { return line().snapshot(time()).media().link(kind); }
-        void cycle() { MediaLinkService.runScheduledLinks(helper.getLevel().getServer(), List.of(player)); }
+        MediaSnapshot.Link link(MediaKind kind) { return line().media.snapshot(time()).link(kind); }
+        void cycle() { FactoryScheduler.runInterval(helper.getLevel().getServer(), List.of(player)); }
 
         void bind(MediaKind kind) {
             player.aim(source(), Direction.NORTH);

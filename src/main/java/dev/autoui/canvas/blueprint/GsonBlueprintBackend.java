@@ -53,13 +53,7 @@ final class GsonBlueprintBackend {
             JsonPrimitive primitive = element.getAsJsonPrimitive();
             if (primitive.isBoolean()) return primitive.getAsBoolean();
             if (primitive.isString()) return primitive.getAsString();
-            if (primitive.isNumber()) {
-                double val = primitive.getAsDouble();
-                if (!Double.isFinite(val)) {
-                    throw new BlueprintJson.JsonSyntaxException("Non-finite number in JSON");
-                }
-                return val;
-            }
+            if (primitive.isNumber()) return BlueprintJson.exactNumber(primitive.getAsString());
             throw new BlueprintJson.JsonSyntaxException("Unsupported JSON primitive");
         }
         if (element.isJsonArray()) {

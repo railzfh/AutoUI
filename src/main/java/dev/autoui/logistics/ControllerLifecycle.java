@@ -1,9 +1,7 @@
 package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
-import dev.autoui.logistics.LiveLineNetwork.ControlEdit;
 import dev.autoui.logistics.LiveLineNetwork.OpenConsolePayload;
-import dev.autoui.logistics.LiveLineNetwork.RouteEdit;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -25,12 +23,16 @@ final class ControllerLifecycle {
         var data = LiveLineData.get(level);
         var owned = data.editLines(player.getUUID());
         if (!pos.equals(owned.controllerPos)) {
-            if (owned.controllerPos != null) pause(level, data, player.getUUID(), owned, false);
+            if (owned.controllerPos != null) LiveLineService.pause(data, owned, false);
             owned.controllerPos = pos.immutable();
             data.setDirty();
         }
+        openConsole(player, owned);
+    }
+
+    static void openConsole(ServerPlayer player, LiveLineData.PlayerLines owned) {
         if (player.connection != null && NetworkRegistry.hasChannel(player.connection, Snapshot.ID.id())) {
-            LiveLineService.sendSnapshot(player, owned, RouteEdit.NONE, ControlEdit.NONE);
+            LiveLineService.sendSnapshot(player, owned);
             if (NetworkRegistry.hasChannel(player.connection, OpenConsolePayload.ID.id())) {
                 PacketDistributor.sendToPlayer(player, new OpenConsolePayload());
             }
@@ -51,24 +53,8 @@ final class ControllerLifecycle {
         var owned = data.findLines(owner);
         if (owned == null || !pos.equals(owned.controllerPos)) return;
         owned.controllerPos = null;
-        pause(level, data, owner, owned, false);
+        LiveLineService.pause(data, owned, false);
         data.setDirty();
-    }
-
-    static String toggleAutoResume(ServerPlayer player, LiveLineData data, String expectedLine) {
-        var owned = data.findLines(player.getUUID());
-        if (owned == null || !owned.active().id.equals(expectedLine)) return "line_changed";
-        var line = owned.active();
-        if (!line.autoResume && !ControllerAccess.available(player.serverLevel(), player, owned.controllerPos)) {
-            return "controller_required";
-        }
-        line.autoResume = !line.autoResume;
-        if (!line.autoResume) {
-            line.desiredRunning = line.running;
-            line.media.keepOnlyActiveIntent();
-        }
-        data.setDirty();
-        return null;
     }
 
     @SubscribeEvent
@@ -94,20 +80,8 @@ final class ControllerLifecycle {
         var owned = data.findLines(player.getUUID());
         if (owned != null) {
             boolean keep = allowResume && ControllerAccess.available(level, player, owned.controllerPos);
-            pause(level, data, player.getUUID(), owned, keep);
+            LiveLineService.pause(data, owned, keep);
         }
         LiveLineService.clearRequests(player);
-    }
-
-    static void pause(ServerLevel level, LiveLineData data, UUID owner, LiveLineData.PlayerLines owned, boolean keepResume) {
-        for (var line : owned.all()) {
-            if (!keepResume || !line.autoResume) {
-                if (line.autoResume && (line.desiredRunning || line.media.hasResumeIntent())) data.setDirty();
-                line.releaseTiming();
-                line.stop();
-                line.media.pauseAll();
-            }
-            LiveLineService.stopRelay(level, line, owner);
-        }
     }
 }

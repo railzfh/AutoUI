@@ -2,9 +2,9 @@ package dev.autoui.logistics;
 
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.DagLineState.Device;
-import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.MachineHandle;
+import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -70,7 +70,9 @@ final class DagDeviceAccess {
             return new Port(Availability.MISSING, null, null);
         }
         if (level.getBlockEntity(pos) instanceof AbstractFurnaceBlockEntity) {
-            var handle = UniversalDeviceAdapter.probeMachine(scope, pos, device.input(), device.output());
+            // The opposite side is not part of this edge; use the adapter's canonical face there.
+            var handle = UniversalDeviceAdapter.probeMachine(scope, pos,
+                    output ? null : device.input(), output ? device.output() : null);
             if (!handle.isAvailable()) return new Port(handle.status(), null, null);
             return new Port(Availability.AVAILABLE, output ? handle.value().output() : handle.value().input(), handle.value());
         }
@@ -80,15 +82,16 @@ final class DagDeviceAccess {
                 : new Port(Availability.AVAILABLE, handler, null);
     }
 
-    static boolean isRelay(ProbeScope scope, Device device) {
-        return device.relay() && scope.check(device.pos()) == Availability.AVAILABLE
-                && scope.level().getBlockEntity(device.pos()) instanceof StockRelay.Entity;
+    static Availability relayAvailability(ProbeScope scope, Device device) {
+        var status = scope.check(device.pos());
+        if (status != Availability.AVAILABLE) return status;
+        return device.relay() && scope.level().getBlockEntity(device.pos()) instanceof StockRelay.Entity relay && !relay.isRemoved()
+                ? Availability.AVAILABLE : Availability.MISSING;
     }
 
     static String relayState(ProbeScope scope, Device device) {
-        var status = scope.check(device.pos());
+        var status = relayAvailability(scope, device);
         if (status != Availability.AVAILABLE) return diagnostic(status);
-        if (!isRelay(scope, device)) return "unavailable";
         var view = new ScopedBlocks(scope);
         for (var direction : Direction.values()) {
             var neighbor = device.pos().relative(direction);

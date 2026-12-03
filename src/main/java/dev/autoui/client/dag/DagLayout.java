@@ -32,7 +32,7 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
     }
 
     record Frame(Rect toolbar, Rect board, Rect graph, Rect inspector, Rect footer) {
-        List<Rect> toolbarControls() { return toolbar.split(24, 70, 60, 56, 70, 40); }
+        List<Rect> toolbarControls() { return toolbar.split(21, 32, 32, 64, 36, 62, 33); }
         List<Rect> inspectorRow(int y) {
             return new Rect(inspector.x() + 6, inspector.y() + y, inspector.width() - 12, 17).split(1, 1);
         }

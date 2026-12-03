@@ -1,18 +1,14 @@
 package dev.autoui.canvas.blueprint;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
-/**
- * JSON parsing and serialization facade for {@link WorkflowBlueprint}.
- * Reads clipboard input with the same strict, depth-limited parser on every runtime.
- * Serialization uses NeoForge's built-in Gson when available.
- */
+/** Strict, depth-limited reader for untrusted clipboard and packet input. */
 final class BlueprintJson {
     static final int MAX_DEPTH = 32;
-    private static final boolean GSON_AVAILABLE = detectGson();
+    private static final int MAX_NUMBER_LENGTH = 64;
 
     private BlueprintJson() {}
 
@@ -26,122 +22,13 @@ final class BlueprintJson {
         return new StrictParser(json).parseRoot();
     }
 
-    static String stringify(Map<String, Object> root, boolean pretty) {
-        if (GSON_AVAILABLE) {
-            return GsonBlueprintBackend.stringify(root, pretty);
-        }
-        var sb = new StringBuilder(256);
-        writeValue(sb, root, pretty, 0);
-        return sb.toString();
-    }
-
-    private static boolean detectGson() {
+    static BigDecimal exactNumber(String token) {
+        if (token.length() > MAX_NUMBER_LENGTH) throw new JsonSyntaxException("JSON number exceeds length limit");
         try {
-            Class.forName("com.google.gson.Gson", false, BlueprintJson.class.getClassLoader());
-            return true;
-        } catch (ClassNotFoundException | LinkageError ignored) {
-            return false;
+            return new BigDecimal(token);
+        } catch (NumberFormatException ex) {
+            throw new JsonSyntaxException("Invalid number in JSON");
         }
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void writeValue(StringBuilder sb, Object value, boolean pretty, int depth) {
-        if (value == null) {
-            sb.append("null");
-        } else if (value instanceof Boolean b) {
-            sb.append(b ? "true" : "false");
-        } else if (value instanceof Integer i) {
-            sb.append(i.intValue());
-        } else if (value instanceof Long l) {
-            sb.append(l.longValue());
-        } else if (value instanceof Double d) {
-            if (!Double.isFinite(d)) throw new IllegalArgumentException("Non-finite JSON number");
-            sb.append(d.doubleValue());
-        } else if (value instanceof Number n) {
-            sb.append(n);
-        } else if (value instanceof String s) {
-            writeString(sb, s);
-        } else if (value instanceof Map<?, ?> map) {
-            writeObject(sb, (Map<String, Object>) map, pretty, depth);
-        } else if (value instanceof List<?> list) {
-            writeArray(sb, list, pretty, depth);
-        } else {
-            throw new IllegalArgumentException("Unsupported JSON value: " + value.getClass());
-        }
-    }
-
-    private static void writeObject(StringBuilder sb, Map<String, Object> map, boolean pretty, int depth) {
-        if (map.isEmpty()) {
-            sb.append("{}");
-            return;
-        }
-        sb.append('{');
-        boolean first = true;
-        for (var entry : map.entrySet()) {
-            if (!first) sb.append(',');
-            first = false;
-            if (pretty) {
-                sb.append('\n');
-                indent(sb, depth + 1);
-            }
-            writeString(sb, entry.getKey());
-            sb.append(pretty ? ": " : ":");
-            writeValue(sb, entry.getValue(), pretty, depth + 1);
-        }
-        if (pretty) {
-            sb.append('\n');
-            indent(sb, depth);
-        }
-        sb.append('}');
-    }
-
-    private static void writeArray(StringBuilder sb, List<?> list, boolean pretty, int depth) {
-        if (list.isEmpty()) {
-            sb.append("[]");
-            return;
-        }
-        sb.append('[');
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) sb.append(',');
-            if (pretty) {
-                sb.append('\n');
-                indent(sb, depth + 1);
-            }
-            writeValue(sb, list.get(i), pretty, depth + 1);
-        }
-        if (pretty) {
-            sb.append('\n');
-            indent(sb, depth);
-        }
-        sb.append(']');
-    }
-
-    private static void indent(StringBuilder sb, int depth) {
-        for (int i = 0; i < depth; i++) sb.append("  ");
-    }
-
-    private static void writeString(StringBuilder sb, String value) {
-        sb.append('"');
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            switch (c) {
-                case '"' -> sb.append("\\\"");
-                case '\\' -> sb.append("\\\\");
-                case '\b' -> sb.append("\\b");
-                case '\f' -> sb.append("\\f");
-                case '\n' -> sb.append("\\n");
-                case '\r' -> sb.append("\\r");
-                case '\t' -> sb.append("\\t");
-                default -> {
-                    if (c < 0x20) {
-                        sb.append(String.format("\\u%04x", (int) c));
-                    } else {
-                        sb.append(c);
-                    }
-                }
-            }
-        }
-        sb.append('"');
     }
 
     private static final class StrictParser {
@@ -197,6 +84,7 @@ final class BlueprintJson {
                 String key = parseString();
                 skipWhitespace();
                 expect(':');
+                if (map.containsKey(key)) throw new JsonSyntaxException("Duplicate object key at index " + pos);
                 Object value = parseValue(depth);
                 map.put(key, value);
                 skipWhitespace();
@@ -211,7 +99,7 @@ final class BlueprintJson {
             }
         }
 
-        private List<Object> parseArray(int depth) {
+        private ArrayList<Object> parseArray(int depth) {
             expect('[');
             var list = new ArrayList<Object>();
             skipWhitespace();
@@ -273,7 +161,7 @@ final class BlueprintJson {
             throw new JsonSyntaxException("Unterminated string literal");
         }
 
-        private Double parseNumber() {
+        private BigDecimal parseNumber() {
             int start = pos;
             if (peek('-')) pos++;
             if (pos >= src.length()) throw new JsonSyntaxException("Invalid number at index " + start);
@@ -303,16 +191,7 @@ final class BlueprintJson {
                 }
                 while (pos < src.length() && isDigit(src.charAt(pos))) pos++;
             }
-            String token = src.substring(start, pos);
-            try {
-                double val = Double.parseDouble(token);
-                if (!Double.isFinite(val)) {
-                    throw new JsonSyntaxException("Non-finite number: " + token);
-                }
-                return val;
-            } catch (NumberFormatException ex) {
-                throw new JsonSyntaxException("Invalid number: " + token);
-            }
+            return exactNumber(src.substring(start, pos));
         }
 
         private Object parseLiteral(String literal, Object value) {

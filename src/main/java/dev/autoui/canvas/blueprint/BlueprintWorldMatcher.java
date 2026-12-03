@@ -1,183 +1,209 @@
 package dev.autoui.canvas.blueprint;
 
+import dev.autoui.canvas.blueprint.WorkflowBlueprint.MediaPort;
+import dev.autoui.logistics.media.MediaKind;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.resources.ResourceLocation;
+
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Objects;
+import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 
-/** Computes bindings against candidate data without accessing or modifying the world. */
+/** Selects distinct physical devices for capability requirements without accessing the world. */
 public final class BlueprintWorldMatcher {
     public static final int MAX_CANDIDATES = 256;
 
-    private static final Pattern BLOCK_ID = Pattern.compile("[a-z0-9_.-]+:[a-z0-9/._-]+");
-    private static final Comparator<WorldDeviceCandidate> DEVICE_ORDER = Comparator
-            .comparingLong(WorldDeviceCandidate::distanceSqr)
-            .thenComparingInt(WorldDeviceCandidate::x)
-            .thenComparingInt(WorldDeviceCandidate::y)
-            .thenComparingInt(WorldDeviceCandidate::z)
-            .thenComparing(WorldDeviceCandidate::blockId)
-            .thenComparing(WorldDeviceCandidate::hasItem)
-            .thenComparing(WorldDeviceCandidate::isMachine)
-            .thenComparing(WorldDeviceCandidate::hasEnergy)
-            .thenComparing(WorldDeviceCandidate::hasFluid)
-            .thenComparing(WorldDeviceCandidate::defaultSide, Comparator.nullsLast(Comparator.naturalOrder()));
+    private static final List<Direction> AUTO_FACES = List.of(Direction.NORTH, Direction.SOUTH, Direction.WEST,
+            Direction.EAST, Direction.UP, Direction.DOWN);
+    private static final Comparator<Candidate> ORDER = Comparator.comparingLong(Candidate::distanceSqr)
+            .thenComparingInt(d -> d.pos().getX()).thenComparingInt(d -> d.pos().getY())
+            .thenComparingInt(d -> d.pos().getZ()).thenComparing(Candidate::block)
+            .thenComparingLong(BlueprintWorldMatcher::faceMask);
 
     private BlueprintWorldMatcher() {}
 
-    public enum Role { SOURCE, MACHINE, TARGET, ENERGY_SOURCE, ENERGY_TARGET, FLUID_SOURCE, FLUID_TARGET }
+    public enum Port {
+        ITEM_INPUT, ITEM_OUTPUT, ENERGY_INPUT, ENERGY_OUTPUT, FLUID_INPUT, FLUID_OUTPUT;
 
-    public enum Side { DOWN, UP, NORTH, SOUTH, WEST, EAST }
-
-    /** One candidate in the anchor's dimension. A null default side means none was suggested. */
-    public record WorldDeviceCandidate(
-            int x, int y, int z, String blockId,
-            boolean hasItem, boolean isMachine, boolean hasEnergy, boolean hasFluid,
-            long distanceSqr, Side defaultSide
-    ) {
-        public WorldDeviceCandidate {
-            if (!isBlockId(blockId)) throw new IllegalArgumentException("blockId must be a namespaced block ID");
-            if (distanceSqr < 0) throw new IllegalArgumentException("distanceSqr must be non-negative");
-        }
-
-        public WorldDeviceCandidate(int x, int y, int z, String blockId, boolean hasItem, boolean isMachine,
-                                    boolean hasEnergy, boolean hasFluid, long distanceSqr) {
-            this(x, y, z, blockId, hasItem, isMachine, hasEnergy, hasFluid, distanceSqr, null);
-        }
-    }
-
-    /** Requests {@code count} devices for one logical slot. The block ID hint is nullable. */
-    public record SlotRequirement(String slotId, Role role, int count, String preferredBlockId) {
-        public SlotRequirement {
-            if (Objects.requireNonNull(slotId, "slotId").isBlank()) {
-                throw new IllegalArgumentException("slotId must not be blank");
-            }
-            Objects.requireNonNull(role, "role");
-            if (count < 1 || count > MAX_CANDIDATES) {
-                throw new IllegalArgumentException("count must be between 1 and " + MAX_CANDIDATES);
-            }
-            if (preferredBlockId != null && !isBlockId(preferredBlockId)) {
-                throw new IllegalArgumentException("preferredBlockId must be a namespaced block ID");
-            }
+        public static Port media(MediaKind kind, boolean source) {
+            return switch (kind) {
+                case ENERGY -> source ? ENERGY_OUTPUT : ENERGY_INPUT;
+                case FLUID -> source ? FLUID_OUTPUT : FLUID_INPUT;
+            };
         }
     }
 
     public enum MissingReason { NO_COMPATIBLE_DEVICE, COMPATIBLE_DEVICES_EXHAUSTED }
 
-    public record SlotMatch(SlotRequirement requirement, List<WorldDeviceCandidate> devices) {
-        public SlotMatch {
-            devices = List.copyOf(devices);
+    public record Need(Port port, Direction side) {}
+
+    public record Requirement(int id, ResourceLocation block, List<Need> ports) {
+        public Requirement { ports = List.copyOf(ports); }
+        public boolean relay() { return WorkflowBlueprint.RELAY_BLOCK.equals(block); }
+    }
+
+    public record Candidate(BlockPos pos, ResourceLocation block, long distanceSqr, Map<Port, List<Direction>> faces) {
+        public Candidate {
+            pos = pos.immutable();
+            var copy = new EnumMap<Port, List<Direction>>(Port.class);
+            faces.forEach((port, sides) -> copy.put(port, List.copyOf(sides)));
+            faces = Map.copyOf(copy);
         }
     }
 
-    public record MissingSlot(SlotRequirement requirement, int missingCount, MissingReason reason) {}
-
-    public record MatchPlan(List<SlotMatch> slots, List<MissingSlot> missing, boolean truncated) {
-        public MatchPlan {
-            slots = List.copyOf(slots);
-            missing = List.copyOf(missing);
-        }
-
-        public boolean isComplete() {
-            return missing.isEmpty();
+    public record Placement(BlockPos pos, ResourceLocation block, Map<Port, Direction> faces) {
+        public Placement {
+            pos = pos.immutable();
+            faces = Map.copyOf(faces);
         }
     }
 
-    /** Extracts physical slots from a validated blueprint, retaining its logical node IDs. */
-    public static List<SlotRequirement> requirementsFrom(WorkflowBlueprint blueprint) {
-        var requirements = new ArrayList<SlotRequirement>();
+    public record Slot(int id, boolean relay, Placement placement, MissingReason missing) {}
+
+    public record MatchPlan(List<Slot> slots, boolean truncated) {
+        public MatchPlan { slots = List.copyOf(slots); }
+        public boolean isComplete() { return slots.stream().allMatch(slot -> slot.placement() != null); }
+    }
+
+    public static List<Requirement> requirementsFrom(WorkflowBlueprint blueprint) {
+        var ports = new LinkedHashMap<Integer, List<Need>>();
+        var blocks = new HashMap<Integer, ResourceLocation>();
+        var incoming = new HashSet<Integer>();
+        var outgoing = new HashSet<Integer>();
+        for (var edge : blueprint.edges()) {
+            incoming.add(edge.to());
+            outgoing.add(edge.from());
+        }
         for (var node : blueprint.nodes()) {
-            var role = switch (node.kind()) {
-                case SOURCE -> Role.SOURCE;
-                case MACHINE, FOUNDRY -> Role.MACHINE;
-                case STORAGE -> Role.TARGET;
-                case ENERGY_SOURCE -> Role.ENERGY_SOURCE;
-                case ENERGY_TARGET -> Role.ENERGY_TARGET;
-                case FLUID_SOURCE -> Role.FLUID_SOURCE;
-                case FLUID_TARGET -> Role.FLUID_TARGET;
-                case WATCH, RULE -> null;
-            };
-            if (role == null) continue;
-            String hint = node.params().get("block_id");
-            requirements.add(new SlotRequirement(node.id(), role, 1, isBlockId(hint) ? hint : null));
+            var needs = new ArrayList<Need>();
+            if (!node.relay()) {
+                boolean input = incoming.contains(node.id()), output = outgoing.contains(node.id());
+                // Isolated nodes still need both ports; disabled edges retain their port requirements.
+                if (input || !output) needs.add(new Need(Port.ITEM_INPUT, node.input()));
+                if (output || !input) needs.add(new Need(Port.ITEM_OUTPUT, node.output()));
+            }
+            ports.put(node.id(), needs);
+            blocks.put(node.id(), node.block());
         }
-        return List.copyOf(requirements);
+        for (var link : blueprint.media()) {
+            addPort(link.source(), Port.media(link.kind(), true), ports, blocks);
+            addPort(link.target(), Port.media(link.kind(), false), ports, blocks);
+        }
+        return ports.entrySet().stream()
+                .map(entry -> new Requirement(entry.getKey(), blocks.get(entry.getKey()), entry.getValue())).toList();
     }
 
-    /** Evaluates only the first {@link #MAX_CANDIDATES} candidates and preserves slot order. */
-    public static MatchPlan match(List<SlotRequirement> requirements, List<WorldDeviceCandidate> candidates) {
-        var slots = List.copyOf(requirements);
-        int candidateCount = candidates.size();
-        int limit = Math.min(candidateCount, MAX_CANDIDATES);
-        var ordered = new ArrayList<LocatedCandidate>(limit);
+    private static void addPort(MediaPort port, Port kind, Map<Integer, List<Need>> ports, Map<Integer, ResourceLocation> blocks) {
+        if (port == null) return;
+        ports.computeIfAbsent(port.device(), ignored -> new ArrayList<>()).add(new Need(kind, port.side()));
+        if (port.block() != null) blocks.put(port.device(), port.block());
+    }
+
+    public static MatchPlan match(List<Requirement> requirements, List<Candidate> candidates) {
+        int size = candidates.size(), limit = Math.min(size, MAX_CANDIDATES);
+        var ordered = new ArrayList<Candidate>(limit);
         var input = candidates.iterator();
-        for (int i = 0; i < limit; i++) ordered.add(new LocatedCandidate(input.next()));
-        ordered.sort(Comparator.comparing(LocatedCandidate::device, DEVICE_ORDER));
+        for (int i = 0; i < limit; i++) ordered.add(input.next());
+        ordered.sort(ORDER);
 
-        var claimed = new HashSet<Position>();
-        var slotIds = new HashSet<String>();
-        var assignments = new ArrayList<List<WorldDeviceCandidate>>(slots.size());
-        // Reserve every slot's exact hits before any slot can claim a capability fallback.
-        for (var slot : slots) {
-            if (!slotIds.add(slot.slotId())) throw new IllegalArgumentException("Duplicate slot ID: " + slot.slotId());
-            var devices = new ArrayList<WorldDeviceCandidate>();
-            assignments.add(devices);
-            if (slot.preferredBlockId() != null) assign(slot, ordered, claimed, devices, true);
+        var options = new ArrayList<List<Placement>>(requirements.size());
+        for (var requirement : requirements) {
+            var exact = new ArrayList<Placement>();
+            var fallback = new ArrayList<Placement>();
+            for (var device : ordered) {
+                var match = placement(requirement, device);
+                if (match != null) (device.block().equals(requirement.block()) ? exact : fallback).add(match);
+            }
+            exact.addAll(fallback);
+            options.add(exact);
         }
 
-        var matches = new ArrayList<SlotMatch>(slots.size());
-        var missing = new ArrayList<MissingSlot>();
-        for (int i = 0; i < slots.size(); i++) {
-            var slot = slots.get(i);
-            var devices = assignments.get(i);
-            boolean compatible = assign(slot, ordered, claimed, devices, false);
-            matches.add(new SlotMatch(slot, devices));
-            int deficit = slot.count() - devices.size();
-            if (deficit > 0) {
-                var reason = compatible ? MissingReason.COMPATIBLE_DEVICES_EXHAUSTED : MissingReason.NO_COMPATIBLE_DEVICE;
-                missing.add(new MissingSlot(slot, deficit, reason));
+        var selected = new Placement[requirements.size()];
+        var owners = new HashMap<BlockPos, Integer>();
+        // Reserve exact block hints for all devices before spending any of them on fallbacks.
+        for (boolean exactOnly : new boolean[]{true, false}) {
+            for (int i = 0; i < selected.length; i++) {
+                if (selected[i] != null) continue;
+                for (var placement : options.get(i)) {
+                    if (exactOnly && !placement.block().equals(requirements.get(i).block())) break;
+                    if (owners.putIfAbsent(placement.pos(), i) != null) continue;
+                    selected[i] = placement;
+                    break;
+                }
             }
         }
-        return new MatchPlan(matches, missing, candidateCount > limit);
-    }
-
-    private static boolean assign(SlotRequirement slot, List<LocatedCandidate> ordered, Set<Position> claimed,
-                                  List<WorldDeviceCandidate> devices, boolean exactOnly) {
-        if (devices.size() == slot.count()) return true;
-        boolean compatible = false;
-        for (var candidate : ordered) {
-            var device = candidate.device();
-            if (exactOnly && !device.blockId().equals(slot.preferredBlockId())) continue;
-            if (!supports(slot.role(), device)) continue;
-            compatible = true;
-            if (claimed.add(candidate.position())) {
-                devices.add(device);
-                if (devices.size() == slot.count()) break;
+        for (boolean keepExact : new boolean[]{true, false}) {
+            for (int i = 0; i < selected.length; i++) {
+                if (selected[i] == null && !options.get(i).isEmpty()) {
+                    reassign(i, requirements, options, selected, owners, new HashSet<>(), keepExact);
+                }
             }
         }
-        return compatible;
-    }
 
-    private static boolean supports(Role role, WorldDeviceCandidate device) {
-        return switch (role) {
-            case SOURCE, TARGET -> device.hasItem();
-            case MACHINE -> device.isMachine();
-            case ENERGY_SOURCE, ENERGY_TARGET -> device.hasEnergy();
-            case FLUID_SOURCE, FLUID_TARGET -> device.hasFluid();
-        };
-    }
-
-    private static boolean isBlockId(String id) {
-        return id != null && BLOCK_ID.matcher(id).matches();
-    }
-
-    private record Position(int x, int y, int z) {}
-
-    private record LocatedCandidate(WorldDeviceCandidate device, Position position) {
-        private LocatedCandidate(WorldDeviceCandidate device) {
-            this(device, new Position(device.x(), device.y(), device.z()));
+        var slots = new ArrayList<Slot>(selected.length);
+        for (int i = 0; i < selected.length; i++) {
+            var requirement = requirements.get(i);
+            var missing = selected[i] != null ? null : options.get(i).isEmpty()
+                    ? MissingReason.NO_COMPATIBLE_DEVICE : MissingReason.COMPATIBLE_DEVICES_EXHAUSTED;
+            slots.add(new Slot(requirement.id(), requirement.relay(), selected[i], missing));
         }
+        return new MatchPlan(slots, size > limit);
+    }
+
+    private static Placement placement(Requirement requirement, Candidate device) {
+        if (requirement.relay() != WorkflowBlueprint.RELAY_BLOCK.equals(device.block())) return null;
+        var faces = new EnumMap<Port, Direction>(Port.class);
+        for (var need : requirement.ports()) {
+            var available = device.faces().getOrDefault(need.port(), List.of());
+            var side = need.side();
+            if (side == null) {
+                for (var candidate : AUTO_FACES) {
+                    if (available.contains(candidate)) {
+                        side = candidate;
+                        break;
+                    }
+                }
+                if (side == null) return null;
+            } else if (!available.contains(side)) return null;
+            faces.put(need.port(), side);
+        }
+        return new Placement(device.pos(), device.block(), faces);
+    }
+
+    /** Follow an alternating path to a free device; a failed search leaves all assignments intact. */
+    private static boolean reassign(int index, List<Requirement> requirements, List<List<Placement>> options,
+                                    Placement[] selected, Map<BlockPos, Integer> owners, Set<BlockPos> visited,
+                                    boolean keepExact) {
+        var previous = selected[index];
+        var hint = requirements.get(index).block();
+        boolean exactOnly = keepExact && previous != null && previous.block().equals(hint);
+        for (var placement : options.get(index)) {
+            if (exactOnly && !placement.block().equals(hint)) break;
+            if (!visited.add(placement.pos())) continue;
+            var owner = owners.get(placement.pos());
+            if (owner != null && (owner == index
+                    || !reassign(owner, requirements, options, selected, owners, visited, keepExact))) continue;
+            owners.put(placement.pos(), index);
+            selected[index] = placement;
+            return true;
+        }
+        return false;
+    }
+
+    private static long faceMask(Candidate candidate) {
+        long mask = 0;
+        for (var port : Port.values()) {
+            for (var side : candidate.faces().getOrDefault(port, List.of())) {
+                mask |= 1L << (port.ordinal() * AUTO_FACES.size() + side.ordinal());
+            }
+        }
+        return mask;
     }
 }

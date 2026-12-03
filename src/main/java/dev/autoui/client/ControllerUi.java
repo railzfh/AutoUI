@@ -2,10 +2,9 @@ package dev.autoui.client;
 
 import dev.autoui.client.highlight.HighlightTarget;
 import dev.autoui.logistics.LiveLineNetwork.Action;
+import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import net.minecraft.network.chat.Component;
-
-import java.util.List;
 
 final class ControllerUi {
     private ControllerUi() {}
@@ -30,7 +29,7 @@ final class ControllerUi {
         return state != null && !state.autoResume() && !state.controllerAvailable();
     }
 
-    static Component required() { return Component.translatable("autoui.live.status.controller_required"); }
+    static Component required() { return AutoUiClient.blockingText(BlockingReason.CONTROLLER_REQUIRED); }
 
     static void toggle(Snapshot state) {
         if (canToggle(state)) AutoUiClient.send(Action.TOGGLE_AUTO_RESUME, state.lineId());
@@ -38,7 +37,7 @@ final class ControllerUi {
 
     static void locate(Snapshot state) {
         if (state == null || state.controllerPos() == null) return;
-        AutoUiClient.locateBlocks(List.of(new AutoUiClient.DeviceLocation(state.controllerPos(), HighlightTarget.Kind.CONTROLLER,
-                Component.translatable("block.autoui.factory_controller"))));
+        AutoUiClient.locateBlock(state.controllerPos(), HighlightTarget.Kind.CONTROLLER,
+                Component.translatable("block.autoui.factory_controller"));
     }
 }

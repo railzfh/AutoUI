@@ -1,8 +1,8 @@
 package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
-import dev.autoui.logistics.adapter.DeviceTelemetry;
-import dev.autoui.logistics.filter.ItemFilter;
+import dev.autoui.logistics.DagNetwork.EdgeView;
+import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.media.MediaKind;
 import dev.autoui.logistics.media.MediaLinkService;
 import dev.autoui.logistics.media.MediaSnapshot;
@@ -10,9 +10,7 @@ import dev.autoui.logistics.profiling.LineTimingSnapshot;
 import dev.autoui.logistics.telemetry.LineTelemetry.RateSnapshot;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
@@ -24,14 +22,15 @@ import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
 import java.util.ArrayList;
-import java.util.EnumMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class LiveLineNetwork {
-    private static final String PROTOCOL = "17";
+    private static final String PROTOCOL = "18";
     static final int MAX_LINE_ID_LENGTH = 24;
     private static final Pattern LINE_ID = Pattern.compile("line-[1-9][0-9]{0,18}");
 
@@ -45,24 +44,16 @@ public final class LiveLineNetwork {
         return line != null && LINE_ID.matcher(line).matches();
     }
 
-    public enum Action {
-        SYNC, BIND_SOURCE, BIND_TARGET, BIND_MACHINE, CLEAR_MACHINE, START, STOP, RECOVER, DISARM_RELAY,
-        LOWER_THRESHOLD, RAISE_THRESHOLD, ROUTE_DIRECT, ROUTE_FURNACE, ROUTE_DISCONNECT, TOGGLE_SOURCE_MEMBER,
-        CONTROL_NONE, CONTROL_TARGET, CONTROL_SOURCE, CONTROL_AT_LEAST, CONTROL_AT_MOST,
-        PREV_LINE, NEXT_LINE, CREATE_LINE, DELETE_LINE,
-        CYCLE_MACHINE_INPUT_SIDE, CYCLE_MACHINE_OUTPUT_SIDE,
-        FILTER_TOGGLE_MODE, FILTER_ADD_HELD_ITEM, FILTER_ADD_HELD_MOD, FILTER_CLEAR,
-        TOGGLE_TARGET_MEMBER, CYCLE_TARGET_DISTRIBUTION, TOGGLE_MACHINE_MEMBER, TOGGLE_AUTO_RESUME
-    }
-    public enum Status {
-        UNAUTHORIZED, UNBOUND, PAUSED, WAITING, MOVED, EMPTY, BLOCKED, UNAVAILABLE, HELD, REJECTED, DISCONNECTED, SEARCHING,
-        CONTROLLER_REQUIRED
+    public enum Action { SYNC, START, STOP, RECOVER, PREV_LINE, NEXT_LINE, CREATE_LINE, DELETE_LINE, TOGGLE_AUTO_RESUME }
+    public enum BlockingReason {
+        NONE, UNAUTHORIZED, CONTROLLER_REQUIRED, EMPTY_GRAPH, INVALID_GRAPH, NO_ENABLED_EDGE,
+        UNLOADED, MISSING, INACCESSIBLE, EDGE_FAULT
     }
     public enum MediaAction { BIND_SOURCE, BIND_TARGET, CLEAR, START, STOP, SET_HELD_FILTER, CLEAR_FILTER }
 
     public record MediaRequest(MediaKind kind, MediaAction action, String expectedLine) implements CustomPacketPayload {
         public static final Type<MediaRequest> ID = new Type<>(channel("line_media"));
-        static final StreamCodec<RegistryFriendlyByteBuf, MediaRequest> CODEC = StreamCodec.of(
+        static final StreamCodec<FriendlyByteBuf, MediaRequest> CODEC = StreamCodec.of(
                 (buf, request) -> {
                     if (!request.valid()) throw new IllegalArgumentException("Invalid media request");
                     buf.writeEnum(request.kind()).writeEnum(request.action()).writeUtf(request.expectedLine(), MAX_LINE_ID_LENGTH);
@@ -78,13 +69,12 @@ public final class LiveLineNetwork {
                     && (kind == MediaKind.FLUID || action != MediaAction.SET_HELD_FILTER && action != MediaAction.CLEAR_FILTER);
         }
 
-        @Override
-        public Type<MediaRequest> type() { return ID; }
+        @Override public Type<MediaRequest> type() { return ID; }
     }
 
     public record MediaReply(MediaKind kind, MediaLinkService.Edit edit) implements CustomPacketPayload {
         private static final Type<MediaReply> ID = new Type<>(channel("line_media_reply"));
-        static final StreamCodec<RegistryFriendlyByteBuf, MediaReply> CODEC = StreamCodec.of(
+        static final StreamCodec<FriendlyByteBuf, MediaReply> CODEC = StreamCodec.of(
                 (buf, reply) -> buf.writeEnum(reply.kind()).writeEnum(reply.edit()),
                 buf -> new MediaReply(MediaSnapshot.readEnum(buf, MediaKind.values()),
                         MediaSnapshot.readEnum(buf, MediaLinkService.Edit.values())));
@@ -94,30 +84,10 @@ public final class LiveLineNetwork {
             return edit == MediaLinkService.Edit.CONTROLLER_RANGE || edit == MediaLinkService.Edit.CONTROLLER_REQUIRED ? key : "media." + key;
         }
 
-        @Override
-        public Type<MediaReply> type() { return ID; }
+        @Override public Type<MediaReply> type() { return ID; }
     }
-    public enum Route { DIRECT, FURNACE, DISCONNECTED }
-    public enum TargetDistribution { PRIORITY, ROUND_ROBIN }
-    public enum RouteEdit { NONE, APPLIED, UNCHANGED, PENDING, NOT_READY }
-    public enum ControlSource { NONE, TARGET, SOURCE }
-    public enum ControlCompare { AT_LEAST, AT_MOST }
-    public enum ControlEdit { NONE, APPLIED, DISCONNECTED, UNCHANGED, NOT_READY }
-    public enum MachineState { UNKNOWN, IDLE, LIT }
-    public enum MachineKind { FURNACE, ENRICHMENT_CHAMBER, UNKNOWN, GENERIC }
-    public enum Availability {
-        UNKNOWN, UNBOUND, AVAILABLE, UNLOADED, MISSING, INACCESSIBLE;
 
-        public boolean fault() { return this == UNLOADED || this == MISSING || this == INACCESSIBLE; }
-    }
-    public record Endpoint(BlockPos pos, Direction side) {}
-    public record Devices(Availability source, Availability machine, Availability target) {
-        static final Devices UNKNOWN = new Devices(Availability.UNKNOWN, Availability.UNKNOWN, Availability.UNKNOWN);
-    }
-    public record Telemetry(DeviceTelemetry source, DeviceTelemetry machine, DeviceTelemetry target) {
-        static final Telemetry UNKNOWN = new Telemetry(DeviceTelemetry.UNKNOWN, DeviceTelemetry.UNKNOWN, DeviceTelemetry.UNKNOWN);
-    }
-    public record LineSelection(String id, String name, int index, int count, boolean canDelete, boolean explicitGraph) {
+    public record LineSelection(String id, String name, int index, int count, boolean canDelete) {
         public static final int MAX_NAME_LENGTH = 32;
         private static final Pattern EDGE_SPACE = Pattern.compile("\\A\\s+|\\s+\\z", Pattern.UNICODE_CHARACTER_CLASS);
         public enum NameValidity { VALID, EMPTY, INVALID }
@@ -147,6 +117,7 @@ public final class LiveLineNetwork {
             };
         }
     }
+
     public record LineOverview(String id, String name, boolean running, boolean hasFault, double outputPerMin,
                                LineTimingSnapshot timing) {}
 
@@ -166,335 +137,192 @@ public final class LiveLineNetwork {
                 double avg = buf.readDouble();
                 long p95 = buf.readVarLong(), max = buf.readVarLong();
                 double percent = buf.readDouble();
-                if (last < 0 || p95 < 0 || last > max || p95 > max || !Double.isFinite(avg) || avg < 0
-                        || !Double.isFinite(percent) || percent < 0) {
+                if (last < 0 || p95 < 0 || last > max || p95 > max || !validRate(avg) || !validRate(percent)) {
                     throw new DecoderException("Invalid line timing");
                 }
                 return new LineTimingSnapshot(samples, last, avg, p95, max, percent);
             });
 
-    public record MachineBinding(ResourceLocation blockId, Direction inputSide, Direction outputSide) {}
-    public record Result(Status status, int moved) {}
-    public record RelayReading(int occupied, int totalSlots, int threshold, boolean powered, ControlSource source,
-                               ControlCompare compare, BlockPos relayPos) {
-        public int maxThreshold() { return Math.max(LiveLineData.Line.LEGACY_RELAY_LIMIT, totalSlots); }
-        public boolean hasReading() { return occupied >= 0; }
-    }
-    public enum GroupKind {
-        SOURCE, MACHINE, TARGET;
-
-        int maxMembers() {
-            return switch (this) {
-                case SOURCE -> LiveLineData.Line.MAX_SOURCES;
-                case MACHINE -> LiveLineData.Line.MAX_MACHINES;
-                case TARGET -> LiveLineData.Line.MAX_TARGETS;
-            };
-        }
-    }
-    public record GroupReading(int members, BlockPos lastFault, Availability fault) {
-        private static final GroupReading EMPTY = new GroupReading(0, null, Availability.UNKNOWN);
-    }
-    public record GroupMember(Endpoint endpoint, Availability availability, boolean primary) {}
-    public enum MemberEdit { NONE, REMOVED, NOT_MEMBER, PENDING, UNAUTHORIZED, STALE_LINE }
-
-    public record MemberRequest(Endpoint removal, String lineId, GroupKind kind) implements CustomPacketPayload {
-        public static final Type<MemberRequest> ID = new Type<>(channel("group_members_request"));
-        static final StreamCodec<RegistryFriendlyByteBuf, MemberRequest> CODEC = StreamCodec.of(
-                (buf, request) -> {
-                    Snapshot.encodeEndpoint(buf, request.removal());
-                    writeLineId(buf, request.lineId());
-                    buf.writeEnum(request.kind());
-                }, buf -> new MemberRequest(Snapshot.decodeEndpoint(buf), readLineId(buf), buf.readEnum(GroupKind.class)));
-
-        @Override
-        public Type<MemberRequest> type() { return ID; }
-    }
-
-    public record MemberDetails(List<GroupMember> members, boolean pending, MemberEdit edit, String lineId, GroupKind kind)
-            implements CustomPacketPayload {
-        public static final Type<MemberDetails> ID = new Type<>(channel("group_members"));
-        static final StreamCodec<RegistryFriendlyByteBuf, MemberDetails> CODEC = StreamCodec.of(
-                (buf, details) -> {
-                    buf.writeEnum(details.kind()).writeVarInt(details.members().size())
-                            .writeBoolean(details.pending()).writeEnum(details.edit());
-                    writeLineId(buf, details.lineId());
-                    for (var member : details.members()) {
-                        buf.writeBlockPos(member.endpoint().pos()).writeEnum(member.endpoint().side())
-                                .writeEnum(member.availability()).writeBoolean(member.primary());
-                    }
-                }, buf -> {
-                    var kind = buf.readEnum(GroupKind.class);
-                    int size = buf.readVarInt();
-                    if (size < 0 || size > kind.maxMembers()) throw new IllegalArgumentException("Invalid group member count");
-                    boolean pending = buf.readBoolean();
-                    var edit = buf.readEnum(MemberEdit.class);
-                    var lineId = readLineId(buf);
-                    var members = new ArrayList<GroupMember>(size);
-                    for (int i = 0; i < size; i++) {
-                        members.add(new GroupMember(new Endpoint(buf.readBlockPos(), buf.readEnum(Direction.class)),
-                                buf.readEnum(Availability.class), buf.readBoolean()));
-                    }
-                    return new MemberDetails(members, pending, edit, lineId, kind);
-                });
-
-        public MemberDetails { members = List.copyOf(members); }
-
-        @Override
-        public Type<MemberDetails> type() { return ID; }
-    }
-
     public record Request(Action action, String lineId) implements CustomPacketPayload {
         public static final Type<Request> ID = new Type<>(channel("line_request"));
-        static final StreamCodec<RegistryFriendlyByteBuf, Request> CODEC =
-                StreamCodec.of((buf, req) -> {
+        static final StreamCodec<FriendlyByteBuf, Request> CODEC = StreamCodec.of(
+                (buf, req) -> {
+                    if (!req.valid()) throw new IllegalArgumentException("Invalid line request");
                     buf.writeEnum(req.action());
                     writeLineId(buf, req.lineId());
-                }, buf -> new Request(buf.readEnum(Action.class), readLineId(buf)));
+                }, buf -> {
+                    var req = new Request(Action.values()[DagNetwork.readRange(buf, 0, Action.values().length - 1, "line action")],
+                            readLineId(buf));
+                    if (!req.valid()) throw new DecoderException("Invalid line request");
+                    return req;
+                });
 
-        @Override
-        public Type<Request> type() { return ID; }
+        private boolean valid() {
+            return action != null && (validLineId(lineId) || action == Action.SYNC && lineId == null);
+        }
+
+        @Override public Type<Request> type() { return ID; }
     }
 
     public record RenameLineRequest(String lineId, String name) implements CustomPacketPayload {
-        // Allow whitespace and control characters to be cleaned before enforcing the saved length.
         private static final int MAX_REQUEST_NAME_LENGTH = 128;
         public static final Type<RenameLineRequest> ID = new Type<>(channel("rename_line"));
-        static final StreamCodec<RegistryFriendlyByteBuf, RenameLineRequest> CODEC = StreamCodec.of(
-                (buf, req) -> {
+        static final StreamCodec<FriendlyByteBuf, RenameLineRequest> CODEC =
+                StreamCodec.of((buf, req) -> {
                     writeLineId(buf, req.lineId());
                     buf.writeUtf(req.name(), MAX_REQUEST_NAME_LENGTH);
                 }, buf -> new RenameLineRequest(readLineId(buf), buf.readUtf(MAX_REQUEST_NAME_LENGTH)));
 
-        @Override
-        public Type<RenameLineRequest> type() { return ID; }
+        @Override public Type<RenameLineRequest> type() { return ID; }
     }
 
     public record SelectLineRequest(String lineId) implements CustomPacketPayload {
         public static final Type<SelectLineRequest> ID = new Type<>(channel("select_line"));
-        static final StreamCodec<RegistryFriendlyByteBuf, SelectLineRequest> CODEC =
+        static final StreamCodec<FriendlyByteBuf, SelectLineRequest> CODEC =
                 StreamCodec.of((buf, req) -> writeLineId(buf, req.lineId()), buf -> new SelectLineRequest(readLineId(buf)));
 
-        @Override
-        public Type<SelectLineRequest> type() { return ID; }
+        @Override public Type<SelectLineRequest> type() { return ID; }
     }
 
     public record OpenConsolePayload() implements CustomPacketPayload {
         public static final Type<OpenConsolePayload> ID = new Type<>(channel("open_console"));
-        static final StreamCodec<RegistryFriendlyByteBuf, OpenConsolePayload> CODEC = StreamCodec.unit(new OpenConsolePayload());
+        static final StreamCodec<FriendlyByteBuf, OpenConsolePayload> CODEC = StreamCodec.unit(new OpenConsolePayload());
 
-        @Override
-        public Type<OpenConsolePayload> type() { return ID; }
+        @Override public Type<OpenConsolePayload> type() { return ID; }
     }
 
-    public record Snapshot(Endpoint source, Endpoint target, BlockPos machine, MachineState machineState,
-                           boolean running, Result feed, Result output, int pending, RelayReading relay, Devices devices,
-                           Route route, RouteEdit routeEdit, GroupReading group, GroupReading targetGroup, GroupReading machineGroup,
-                           TargetDistribution distribution, MachineKind machineKind,
-                           ControlEdit controlEdit, LineSelection selection, MachineBinding binding, Telemetry telemetry,
-                           ItemFilter filter, RateSnapshot rates, ResourceLocation sourceBlockId, ResourceLocation targetBlockId,
-                           List<LineOverview> overview, MediaSnapshot media,
-                           BlockPos controllerPos, boolean controllerAvailable, boolean autoResume, LineTimingSnapshot timing)
-            implements CustomPacketPayload {
+    public record Snapshot(LineSelection selection, boolean running, boolean runnable, BlockingReason blockingReason,
+                           int blockedNode, int blockedEdge, List<NodeView> nodes, List<EdgeView> edges, int pending,
+                           RateSnapshot rates, List<LineOverview> overview, MediaSnapshot media, BlockPos controllerPos,
+                           boolean controllerAvailable, boolean autoResume, boolean resumePending) implements CustomPacketPayload {
         public static final Type<Snapshot> ID = new Type<>(channel("line_snapshot"));
-        static final StreamCodec<RegistryFriendlyByteBuf, Snapshot> CODEC = StreamCodec.of(
-                (buf, snap) -> {
-                    encodeEndpoint(buf, snap.source());
-                    encodeEndpoint(buf, snap.target());
-                    buf.writeBoolean(snap.machine() != null);
-                    if (snap.machine() != null) buf.writeBlockPos(snap.machine());
-                    buf.writeEnum(snap.machineState()).writeBoolean(snap.running());
-                    encodeResult(buf, snap.feed());
-                    encodeResult(buf, snap.output());
-                    buf.writeVarInt(snap.pending());
-                    buf.writeBoolean(snap.relay() != null);
-                    if (snap.relay() != null) {
-                        buf.writeVarInt(snap.relay().occupied()).writeVarInt(snap.relay().totalSlots()).writeVarInt(snap.relay().threshold())
-                                .writeBoolean(snap.relay().powered())
-                                .writeEnum(snap.relay().source()).writeEnum(snap.relay().compare())
-                                .writeBlockPos(snap.relay().relayPos());
-                    }
-                    buf.writeEnum(snap.devices().source()).writeEnum(snap.devices().machine()).writeEnum(snap.devices().target());
-                    buf.writeEnum(snap.route()).writeEnum(snap.routeEdit());
-                    encodeGroup(buf, snap.group());
-                    encodeGroup(buf, snap.targetGroup());
-                    encodeGroup(buf, snap.machineGroup());
-                    buf.writeEnum(snap.distribution());
-                    buf.writeEnum(snap.machineKind()).writeEnum(snap.controlEdit());
-                    writeLineId(buf, snap.lineId());
-                    if (snap.selection() != null) {
-                        buf.writeUtf(snap.selection().name(), LineSelection.MAX_NAME_LENGTH)
-                                .writeVarInt(snap.selection().index()).writeVarInt(snap.selection().count())
-                                .writeBoolean(snap.selection().canDelete()).writeBoolean(snap.selection().explicitGraph());
-                    }
-                    buf.writeNullable(snap.binding().blockId(), FriendlyByteBuf::writeResourceLocation);
-                    buf.writeEnum(snap.binding().inputSide()).writeEnum(snap.binding().outputSide());
-                    encodeTelemetry(buf, snap.telemetry().source());
-                    encodeTelemetry(buf, snap.telemetry().machine());
-                    encodeTelemetry(buf, snap.telemetry().target());
-                    ItemFilter.streamCodec().encode(buf, snap.filter());
-                    buf.writeDouble(snap.rates().feedPerMin());
-                    buf.writeDouble(snap.rates().outputPerMin());
-                    buf.writeVarInt(snap.rates().idleTicks());
-                    buf.writeNullable(snap.sourceBlockId(), FriendlyByteBuf::writeResourceLocation);
-                    buf.writeNullable(snap.targetBlockId(), FriendlyByteBuf::writeResourceLocation);
-                    buf.writeVarInt(snap.overview().size());
-                    for (var line : snap.overview()) {
-                        buf.writeUtf(line.id(), MAX_LINE_ID_LENGTH).writeUtf(line.name(), LineSelection.MAX_NAME_LENGTH)
-                                .writeBoolean(line.running()).writeBoolean(line.hasFault()).writeDouble(line.outputPerMin());
-                        TIMING_CODEC.encode(buf, line.timing());
-                    }
-                    snap.media().write(buf);
-                    buf.writeNullable(snap.controllerPos(), (buffer, pos) -> buffer.writeBlockPos(pos));
-                    buf.writeBoolean(snap.controllerAvailable()).writeBoolean(snap.autoResume());
-                    TIMING_CODEC.encode(buf, snap.timing());
-                },
-                buf -> new Snapshot(decodeEndpoint(buf), decodeEndpoint(buf), buf.readBoolean() ? buf.readBlockPos() : null,
-                        buf.readEnum(MachineState.class), buf.readBoolean(), decodeResult(buf), decodeResult(buf), buf.readVarInt(),
-                        buf.readBoolean() ? new RelayReading(buf.readVarInt(), buf.readVarInt(), buf.readVarInt(), buf.readBoolean(),
-                                buf.readEnum(ControlSource.class), buf.readEnum(ControlCompare.class), buf.readBlockPos()) : null,
-                        new Devices(buf.readEnum(Availability.class), buf.readEnum(Availability.class),
-                                buf.readEnum(Availability.class)), buf.readEnum(Route.class), buf.readEnum(RouteEdit.class),
-                        decodeGroup(buf, GroupKind.SOURCE), decodeGroup(buf, GroupKind.TARGET), decodeGroup(buf, GroupKind.MACHINE),
-                        buf.readEnum(TargetDistribution.class),
-                        buf.readEnum(MachineKind.class), buf.readEnum(ControlEdit.class), decodeSelection(buf),
-                        new MachineBinding(buf.readNullable(FriendlyByteBuf::readResourceLocation),
-                                buf.readEnum(Direction.class), buf.readEnum(Direction.class)),
-                        new Telemetry(decodeTelemetry(buf), decodeTelemetry(buf), decodeTelemetry(buf)),
-                        ItemFilter.streamCodec().decode(buf), new RateSnapshot(buf.readDouble(), buf.readDouble(), buf.readVarInt()),
-                        buf.readNullable(FriendlyByteBuf::readResourceLocation), buf.readNullable(FriendlyByteBuf::readResourceLocation),
-                        decodeOverview(buf), MediaSnapshot.read(buf),
-                        buf.readNullable(buffer -> buffer.readBlockPos()), buf.readBoolean(), buf.readBoolean(), TIMING_CODEC.decode(buf)));
+        static final StreamCodec<FriendlyByteBuf, Snapshot> CODEC = StreamCodec.of(Snapshot::encode, Snapshot::decode);
 
-        public Snapshot { overview = List.copyOf(overview); }
-
-        static Snapshot empty(Status status) {
-            return empty(status, null);
+        public Snapshot {
+            nodes = List.copyOf(nodes);
+            edges = List.copyOf(edges);
+            overview = List.copyOf(overview);
         }
 
-        static Snapshot empty(Status status, BlockPos controllerPos) {
-            var result = new Result(status, 0);
-            return new Snapshot(null, null, null, MachineState.UNKNOWN, false, result, result, 0, null, Devices.UNKNOWN,
-                    Route.DISCONNECTED, RouteEdit.NONE, GroupReading.EMPTY, GroupReading.EMPTY, GroupReading.EMPTY, TargetDistribution.PRIORITY,
-                    MachineKind.UNKNOWN, ControlEdit.NONE, null, new MachineBinding(null, Direction.UP, Direction.DOWN),
-                    Telemetry.UNKNOWN, ItemFilter.ALLOW_ALL, RateSnapshot.EMPTY, null, null, List.of(), MediaSnapshot.EMPTY,
-                    controllerPos, false, false, LineTimingSnapshot.EMPTY);
+        static Snapshot empty(BlockingReason reason, BlockPos controllerPos) {
+            return new Snapshot(null, false, false, reason, -1, -1, List.of(), List.of(), 0, RateSnapshot.EMPTY,
+                    List.of(), MediaSnapshot.EMPTY, controllerPos, false, false, false);
         }
 
-        public Status status() { return output.status(); }
-        public int moved() { return output.moved(); }
-        public boolean lit() { return machineState == MachineState.LIT; }
         public String lineId() { return selection == null ? null : selection.id(); }
-        public GroupReading group(GroupKind kind) {
-            return switch (kind) {
-                case SOURCE -> group;
-                case MACHINE -> machineGroup;
-                case TARGET -> targetGroup;
-            };
+        public boolean canStop() { return running || resumePending; }
+        public LineTimingSnapshot timing() {
+            return selection == null ? LineTimingSnapshot.EMPTY : overview.get(selection.index()).timing();
         }
 
-        @Override
-        public Type<Snapshot> type() { return ID; }
+        @Override public Type<Snapshot> type() { return ID; }
 
-        private static void encodeEndpoint(RegistryFriendlyByteBuf buf, Endpoint endpoint) {
-            buf.writeBoolean(endpoint != null);
-            if (endpoint != null) buf.writeBlockPos(endpoint.pos()).writeEnum(endpoint.side());
-        }
-
-        private static Endpoint decodeEndpoint(RegistryFriendlyByteBuf buf) {
-            return buf.readBoolean() ? new Endpoint(buf.readBlockPos(), buf.readEnum(Direction.class)) : null;
-        }
-
-        private static void encodeResult(RegistryFriendlyByteBuf buf, Result result) {
-            buf.writeEnum(result.status()).writeVarInt(result.moved());
-        }
-
-        private static Result decodeResult(RegistryFriendlyByteBuf buf) {
-            return new Result(buf.readEnum(Status.class), buf.readVarInt());
-        }
-
-        private static void encodeGroup(RegistryFriendlyByteBuf buf, GroupReading group) {
-            buf.writeVarInt(group.members()).writeBoolean(group.lastFault() != null);
-            if (group.lastFault() != null) buf.writeBlockPos(group.lastFault()).writeEnum(group.fault());
-        }
-
-        private static GroupReading decodeGroup(RegistryFriendlyByteBuf buf, GroupKind kind) {
-            int members = buf.readVarInt();
-            if (members < 0 || members > kind.maxMembers()) throw new IllegalArgumentException("Invalid group member count");
-            return buf.readBoolean() ? new GroupReading(members, buf.readBlockPos(), buf.readEnum(Availability.class))
-                    : new GroupReading(members, null, Availability.UNKNOWN);
-        }
-
-        private static LineSelection decodeSelection(RegistryFriendlyByteBuf buf) {
-            var id = readLineId(buf);
-            if (id == null) return null;
-            var name = buf.readUtf(LineSelection.MAX_NAME_LENGTH);
-            int index = buf.readVarInt(), count = buf.readVarInt();
-            if (index < 0 || index >= count || count > LiveLineData.MAX_LINES) {
-                throw new IllegalArgumentException("Invalid active line index or count");
+        private static void encode(FriendlyByteBuf buf, Snapshot snap) {
+            snap.validate();
+            writeLineId(buf, snap.lineId());
+            if (snap.selection != null) {
+                buf.writeUtf(snap.selection.name(), LineSelection.MAX_NAME_LENGTH)
+                        .writeVarInt(snap.selection.index()).writeVarInt(snap.selection.count()).writeBoolean(snap.selection.canDelete());
             }
-            return new LineSelection(id, name, index, count, buf.readBoolean(), buf.readBoolean());
+            buf.writeBoolean(snap.running).writeBoolean(snap.runnable).writeEnum(snap.blockingReason)
+                    .writeVarInt(snap.blockedNode).writeVarInt(snap.blockedEdge);
+            DagNetwork.writeTopology(buf, snap.nodes, snap.edges);
+            buf.writeVarInt(snap.pending).writeDouble(snap.rates.feedPerMin()).writeDouble(snap.rates.outputPerMin())
+                    .writeVarInt(snap.rates.idleTicks()).writeVarInt(snap.overview.size());
+            for (var line : snap.overview) {
+                buf.writeUtf(line.id(), MAX_LINE_ID_LENGTH).writeUtf(line.name(), LineSelection.MAX_NAME_LENGTH)
+                        .writeBoolean(line.running()).writeBoolean(line.hasFault()).writeDouble(line.outputPerMin());
+                TIMING_CODEC.encode(buf, line.timing());
+            }
+            snap.media.write(buf);
+            buf.writeNullable(snap.controllerPos, (buffer, pos) -> buffer.writeBlockPos(pos));
+            buf.writeBoolean(snap.controllerAvailable).writeBoolean(snap.autoResume).writeBoolean(snap.resumePending);
         }
 
-        private static List<LineOverview> decodeOverview(RegistryFriendlyByteBuf buf) {
-            int size = buf.readVarInt();
-            if (size < 0 || size > LiveLineData.MAX_LINES) throw new IllegalArgumentException("Invalid line overview count");
-            var lines = new ArrayList<LineOverview>(size);
-            for (int i = 0; i < size; i++) {
+        private static Snapshot decode(FriendlyByteBuf buf) {
+            var id = readLineId(buf);
+            var selection = id == null ? null : new LineSelection(id, buf.readUtf(LineSelection.MAX_NAME_LENGTH),
+                    buf.readVarInt(), buf.readVarInt(), buf.readBoolean());
+            boolean running = buf.readBoolean(), runnable = buf.readBoolean();
+            var reasons = BlockingReason.values();
+            var reason = reasons[DagNetwork.readRange(buf, 0, reasons.length - 1, "line blocking reason")];
+            int node = buf.readVarInt(), edge = buf.readVarInt();
+            var topology = DagNetwork.readTopology(buf);
+            int pending = buf.readVarInt();
+            var rates = new RateSnapshot(buf.readDouble(), buf.readDouble(), buf.readVarInt());
+            int count = DagNetwork.readRange(buf, 0, LiveLineData.MAX_LINES, "line overview count");
+            var lines = new ArrayList<LineOverview>(count);
+            for (int i = 0; i < count; i++) {
                 lines.add(new LineOverview(buf.readUtf(MAX_LINE_ID_LENGTH), buf.readUtf(LineSelection.MAX_NAME_LENGTH),
                         buf.readBoolean(), buf.readBoolean(), buf.readDouble(), TIMING_CODEC.decode(buf)));
             }
-            return lines;
+            var snap = new Snapshot(selection, running, runnable, reason, node, edge, topology.nodes(), topology.edges(),
+                    pending, rates, lines, MediaSnapshot.read(buf), buf.readNullable(buffer -> buffer.readBlockPos()),
+                    buf.readBoolean(), buf.readBoolean(), buf.readBoolean());
+            try {
+                snap.validate();
+            } catch (IllegalArgumentException invalid) {
+                throw new DecoderException("Invalid line snapshot", invalid);
+            }
+            return snap;
         }
 
-        private static void encodeTelemetry(RegistryFriendlyByteBuf buf, DeviceTelemetry telemetry) {
-            buf.writeVarInt(telemetry.occupiedSlots()).writeVarInt(telemetry.totalSlots())
-                    .writeVarLong(telemetry.energyStored()).writeVarLong(telemetry.energyCapacity())
-                    .writeVarLong(telemetry.fluidAmount()).writeVarLong(telemetry.fluidCapacity());
-        }
-
-        private static DeviceTelemetry decodeTelemetry(RegistryFriendlyByteBuf buf) {
-            return new DeviceTelemetry(buf.readVarInt(), buf.readVarInt(), buf.readVarLong(), buf.readVarLong(),
-                    buf.readVarLong(), buf.readVarLong());
+        private void validate() {
+            if (blockingReason == null || runnable != (blockingReason == BlockingReason.NONE)
+                    || runnable && (blockedNode != -1 || blockedEdge != -1)
+                    || blockedNode != -1 && nodes.stream().noneMatch(node -> node.id() == blockedNode)
+                    || blockedEdge != -1 && edges.stream().noneMatch(edge -> edge.id() == blockedEdge)
+                    || pending < 0 || !validRate(rates.feedPerMin()) || !validRate(rates.outputPerMin()) || rates.idleTicks() < -1
+                    || controllerAvailable && controllerPos == null || resumePending && (!autoResume || running)) {
+                throw new IllegalArgumentException("Invalid line snapshot state");
+            }
+            if (selection == null) {
+                if (running || runnable || autoResume || pending != 0 || !overview.isEmpty() || !nodes.isEmpty() || !edges.isEmpty()) {
+                    throw new IllegalArgumentException("Line state without a selection");
+                }
+                return;
+            }
+            int index = selection.index();
+            if (index < 0 || index >= selection.count() || selection.count() > LiveLineData.MAX_LINES
+                    || selection.count() != overview.size() || selection.canDelete() && selection.count() < 2
+                    || !overview.get(index).id().equals(selection.id()) || !overview.get(index).name().equals(selection.name())) {
+                throw new IllegalArgumentException("Invalid active line selection");
+            }
+            var ids = new HashSet<String>();
+            for (var line : overview) {
+                if (!validLineId(line.id()) || !ids.add(line.id())
+                        || LineSelection.validateDraft(line.name()) != LineSelection.NameValidity.VALID || !validRate(line.outputPerMin())) {
+                    throw new IllegalArgumentException("Invalid line overview entry");
+                }
+            }
         }
     }
 
+    private static boolean validRate(double value) { return Double.isFinite(value) && value >= 0; }
+
     static void writeLineId(FriendlyByteBuf buf, String id) {
+        if (id != null && !validLineId(id)) throw new IllegalArgumentException("Invalid line id");
         buf.writeBoolean(id != null);
         if (id != null) buf.writeUtf(id, MAX_LINE_ID_LENGTH);
     }
 
     static String readLineId(FriendlyByteBuf buf) {
-        return buf.readBoolean() ? buf.readUtf(MAX_LINE_ID_LENGTH) : null;
+        if (!buf.readBoolean()) return null;
+        var id = buf.readUtf(MAX_LINE_ID_LENGTH);
+        if (!validLineId(id)) throw new DecoderException("Invalid line id");
+        return id;
     }
 
     private static Snapshot lastSnapshot;
-    private static RouteEdit lastRouteEdit = RouteEdit.NONE;
-    private static ControlEdit lastControlEdit = ControlEdit.NONE;
     private static MediaReply lastMediaReply;
     private static boolean openConsoleRequested;
-    private static final EnumMap<GroupKind, MemberDetails> LAST_MEMBER_DETAILS = new EnumMap<>(GroupKind.class);
 
     public static Snapshot snapshot() { return lastSnapshot; }
-    public static MemberDetails memberDetails(GroupKind kind) { return LAST_MEMBER_DETAILS.get(kind); }
+
     public static void clearSnapshot() {
         lastSnapshot = null;
-        lastRouteEdit = RouteEdit.NONE;
-        lastControlEdit = ControlEdit.NONE;
         lastMediaReply = null;
         openConsoleRequested = false;
-        LAST_MEMBER_DETAILS.clear();
-    }
-
-    public static RouteEdit takeRouteEdit() {
-        var edit = lastRouteEdit;
-        lastRouteEdit = RouteEdit.NONE;
-        return edit;
-    }
-
-    public static ControlEdit takeControlEdit() {
-        var edit = lastControlEdit;
-        lastControlEdit = ControlEdit.NONE;
-        return edit;
     }
 
     public static MediaReply takeMediaReply() {
@@ -517,16 +345,10 @@ public final class LiveLineNetwork {
             if (ctx.player() instanceof ServerPlayer player) LiveLineService.handle(player, req.action(), req.lineId());
         });
         registrar.playToClient(Snapshot.ID, Snapshot.CODEC, (snap, ctx) -> {
-            if (lastSnapshot != null && !java.util.Objects.equals(lastSnapshot.lineId(), snap.lineId())) clearSnapshot();
+            if (lastSnapshot != null && !Objects.equals(lastSnapshot.lineId(), snap.lineId())) clearSnapshot();
             lastSnapshot = snap;
-            if (snap.routeEdit() != RouteEdit.NONE) lastRouteEdit = snap.routeEdit();
-            if (snap.controlEdit() != ControlEdit.NONE) lastControlEdit = snap.controlEdit();
         });
         registrar.playToClient(OpenConsolePayload.ID, OpenConsolePayload.CODEC, (payload, ctx) -> openConsoleRequested = true);
-        registrar.playToServer(MemberRequest.ID, MemberRequest.CODEC, (req, ctx) -> {
-            if (ctx.player() instanceof ServerPlayer player) LiveLineService.handleMembers(player, req.removal(), req.lineId(), req.kind());
-        });
-        registrar.playToClient(MemberDetails.ID, MemberDetails.CODEC, (details, ctx) -> LAST_MEMBER_DETAILS.put(details.kind(), details));
         registrar.playToServer(RenameLineRequest.ID, RenameLineRequest.CODEC, (req, ctx) -> {
             if (ctx.player() instanceof ServerPlayer player) LiveLineService.handleRename(player, req.lineId(), req.name());
         });
@@ -537,7 +359,7 @@ public final class LiveLineNetwork {
             if (ctx.player() instanceof ServerPlayer player && LiveLineService.acceptRequest(player, false)) {
                 var reply = new MediaReply(req.kind(), MediaLinkService.apply(player, req));
                 var owned = LiveLineData.get(player.serverLevel()).editLines(player.getUUID());
-                LiveLineService.sendSnapshot(player, owned, RouteEdit.NONE, ControlEdit.NONE);
+                LiveLineService.sendSnapshot(player, owned);
                 LiveLineService.feedback(player, reply.feedbackKey());
                 if (NetworkRegistry.hasChannel(player.connection, MediaReply.ID.id())) PacketDistributor.sendToPlayer(player, reply);
             }

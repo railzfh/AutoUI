@@ -1,11 +1,8 @@
 package dev.autoui.client;
 
-import dev.autoui.canvas.CanvasModel.Kind;
-import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.media.MediaKind;
 import dev.autoui.logistics.media.MediaSnapshot.Link;
 import dev.autoui.logistics.media.MediaSnapshot.Port;
-import dev.autoui.logistics.media.MediaTransferStatus;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
@@ -26,12 +23,6 @@ final class MediaUi {
     static Component rate(Link link) {
         return Component.literal(String.format(Locale.ROOT, "%.1f %s", link.rate(), link.kind().rateUnit()));
     }
-
-    static Link link(Snapshot snapshot, Kind node) {
-        return snapshot == null || node.mediaKind() == null ? null : snapshot.media().link(node.mediaKind());
-    }
-
-    static Port port(Link link, Kind kind) { return kind.mediaSource() ? link.source() : link.target(); }
 
     static Component blockName(Port port) {
         if (port.blockId() == null) return text("unknown_device");
@@ -58,17 +49,8 @@ final class MediaUi {
         return text(link.status() == null ? "status.waiting" : "status." + id(link.status()));
     }
 
-    static Component availability(Port port) {
+    private static Component availability(Port port) {
         return Component.translatable("autoui.live.device.short." + id(port.availability()));
-    }
-
-    static boolean faultOnNode(Link link, Kind kind) {
-        if (link.lost() > 0) return !kind.mediaSource();
-        if (!link.running()) return false;
-        if (port(link, kind).availability().fault()) return true;
-        if (link.source().availability().fault() || link.target().availability().fault()) return false;
-        return kind.mediaSource() ? link.status() == MediaTransferStatus.UNAVAILABLE
-                : link.status() == MediaTransferStatus.BLOCKED || link.status() == MediaTransferStatus.REJECTED;
     }
 
     private static String id(Enum<?> value) { return value.name().toLowerCase(Locale.ROOT); }

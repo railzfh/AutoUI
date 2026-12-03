@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 2,
+  "name": "Branched ore processing",
+  "nodes": [
+    { "id": 0, "block": "minecraft:hopper" },
+    { "id": 2, "block": "minecraft:furnace", "input": "up", "output": "down" },
+    { "id": 3, "block": "minecraft:barrel" },
+    { "id": 5, "block": "autoui:stock_relay" }
+  ],
+  "edges": [
+    { "id": 1, "from": 0, "to": 2, "allow": ["minecraft:iron_ore"], "enabled": true, "relay": 5 },
+    { "id": 3, "from": 0, "to": 3, "allow": [], "enabled": true },
+    { "id": 5, "from": 2, "to": 3, "allow": [], "enabled": true }
+  ],
+  "media": [
+    {
+      "kind": "energy",
+      "source": { "device": 16 },
+      "target": { "device": 17 },
+      "budget": 4096
+    },
+    {
+      "kind": "fluid",
+      "source": { "device": 18 },
+      "target": { "device": 19 },
+      "budget": 1000,
+      "filter": "minecraft:water"
+    }
+  ]
+}

@@ -1,9 +1,9 @@
 package dev.autoui.logistics.media;
 
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
-import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.ProbeResult;
+import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.neoforged.neoforge.capabilities.BlockCapability;

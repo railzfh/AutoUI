@@ -2,9 +2,7 @@ package dev.autoui.logistics.media;
 
 import dev.autoui.logistics.ControllerAccess;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
-import dev.autoui.logistics.FactoryScheduler;
 import dev.autoui.logistics.LiveLineData;
-import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.MediaAction;
 import dev.autoui.logistics.LiveLineNetwork.MediaRequest;
 import dev.autoui.logistics.LiveLineService;
@@ -17,11 +15,11 @@ import dev.autoui.logistics.media.MediaLinkSpec.FluidFilter;
 import dev.autoui.logistics.media.MediaLinkSpec.Side;
 import dev.autoui.logistics.media.MediaLinkSpec.Validation;
 import dev.autoui.logistics.media.MediaSnapshot.Port;
+import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -30,7 +28,6 @@ import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.FluidUtil;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler;
 
-import java.util.List;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -113,10 +110,6 @@ public final class MediaLinkService {
         return Edit.UPDATED;
     }
 
-    public static void runScheduledLinks(MinecraftServer server, List<ServerPlayer> players) {
-        FactoryScheduler.runOnlineMedia(server, players);
-    }
-
     public static void runCycle(ProbeScope scope, LiveLineData data, MediaLineSection section, MediaKind kind) {
         var link = section.link(kind);
         link.start();
@@ -173,7 +166,14 @@ public final class MediaLinkService {
 
     private record Observation<T>(Endpoint endpoint, Availability availability, ResourceLocation blockId, T handle) {
         Port reading(Function<T, AmountPair> storage) {
-            var totals = handle == null ? null : storage.apply(handle);
+            AmountPair totals = null;
+            if (handle != null) {
+                try {
+                    totals = storage.apply(handle);
+                } catch (RuntimeException unreadable) {
+                    // A mod may expose a valid port but be unable to provide telemetry this tick.
+                }
+            }
             return new Port(endpoint, blockId, availability, totals == null ? -1 : totals.current(), totals == null ? -1 : totals.capacity());
         }
     }
@@ -182,7 +182,12 @@ public final class MediaLinkService {
         if (endpoint == null) return new Observation<>(null, Availability.UNBOUND, null, null);
         var level = scope.level();
         var pos = new BlockPos(endpoint.x(), endpoint.y(), endpoint.z());
-        var result = probe.at(scope, pos, Direction.valueOf(endpoint.side().name()));
+        ProbeResult<T> result;
+        try {
+            result = probe.at(scope, pos, Direction.valueOf(endpoint.side().name()));
+        } catch (RuntimeException unavailableCapability) {
+            return new Observation<>(endpoint, Availability.UNKNOWN, null, null);
+        }
         boolean readable = result.isAvailable() || result.status() != Availability.UNLOADED
                 && scope.check(pos) == Availability.AVAILABLE;
         var block = readable && level.hasChunkAt(pos) ? BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()) : null;

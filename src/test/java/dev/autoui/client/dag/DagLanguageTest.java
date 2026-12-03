@@ -41,10 +41,11 @@ class DagLanguageTest {
                 var toolbar = frame.toolbarControls();
                 assertFits(catalog, locale, latin, metrics, toolbar.get(1).width(), "add_node");
                 assertFits(catalog, locale, latin, metrics, toolbar.get(2).width(), "connect");
-                assertFits(catalog, locale, latin, metrics, toolbar.get(3).width(), "start", "stop");
-                assertFits(catalog, locale, latin, metrics, toolbar.get(4).width(), "theme.industrial",
+                assertFits(catalog, locale, latin, metrics, toolbar.get(3).width(), "quick_connect");
+                assertFits(catalog, locale, latin, metrics, toolbar.get(4).width(), "start", "stop");
+                assertFits(catalog, locale, latin, metrics, toolbar.get(5).width(), "theme.industrial",
                         "theme.contrast", "theme.laboratory", "theme.terminal");
-                assertFits(catalog, locale, latin, metrics, toolbar.get(5).width(), "back");
+                assertFits(catalog, locale, latin, metrics, toolbar.get(6).width(), "back");
                 int cell = frame.inspectorRow(94).getFirst().width();
                 assertFits(catalog, locale, latin, metrics, cell, "set_held", "clear_filter", "bind_relay",
                         "clear_relay", "pause_edge", "enable_edge", "remove");
