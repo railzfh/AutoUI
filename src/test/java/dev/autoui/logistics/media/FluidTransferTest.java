@@ -1,5 +1,6 @@
 package dev.autoui.logistics.media;
 
+import dev.autoui.logistics.dag.ThresholdRule;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -7,6 +8,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.function.Predicate;
 
+import static dev.autoui.logistics.dag.ThresholdRule.Mode.*;
+import static dev.autoui.logistics.dag.ThresholdRule.Unit.*;
 import static dev.autoui.logistics.media.MediaTransferStatus.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -47,6 +50,39 @@ class FluidTransferTest {
         assertEquals(new FluidTransfer.Result(MOVED, 25, 0, 0, 0), transfer(from, to, 100));
         assertEquals(WATER.withAmount(75), from.contents.getFirst());
         assertEquals(WATER, to.contents.getFirst());
+    }
+
+    @Test
+    void percentTargetCountsVisibleTanksAndClipsEvenWhenSimulatedFillWouldFitMore() {
+        var from = new Tanks(1, 100).put(0, WATER);
+        var to = new Tanks(3, 33).put(0, LAVA.withAmount(23)).put(1, LAVA.withAmount(23));
+        var rule = new ThresholdRule(TARGET_BELOW, PERCENT, 50);
+        assertEquals(new FluidTransfer.Result(MOVED, 3, 0, 0, 0), threshold(from, to, rule));
+        assertEquals(WATER.withAmount(97), from.contents.getFirst());
+        assertEquals(WATER.withAmount(3), to.contents.get(2));
+        assertEquals(new FluidTransfer.Result(THRESHOLD_MET, 0, 0, 0, 0), threshold(from, to, rule));
+        assertEquals(WATER.withAmount(97), from.contents.getFirst());
+    }
+
+    @Test
+    void sourceReserveKeepsTheCeilingAndStillReturnsShortWrites() {
+        var from = new Tanks(1, 99).put(0, SALT_WATER.withAmount(54));
+        var to = new Tanks(1, 100);
+        to.actualFillLimit = 1;
+        var rule = new ThresholdRule(SOURCE_ABOVE, PERCENT, 50);
+        assertEquals(new FluidTransfer.Result(MOVED, 1, 3, 0, 0), threshold(from, to, rule));
+        assertEquals(SALT_WATER.withAmount(53), from.contents.getFirst());
+        assertEquals(SALT_WATER.withAmount(1), to.contents.getFirst());
+    }
+
+    @Test
+    void unknownCapacityCannotBeUsedForAPercentRule() {
+        var from = new Tanks(1, 100).put(0, WATER);
+        var to = new Tanks(65, 100);
+        var rule = new ThresholdRule(TARGET_BELOW, PERCENT, 50);
+        assertEquals(new FluidTransfer.Result(UNAVAILABLE, 0, 0, 0, 0), threshold(from, to, rule));
+        assertEquals(0, to.reads);
+        assertEquals(WATER, from.contents.getFirst());
     }
 
     @Test
@@ -291,6 +327,10 @@ class FluidTransferTest {
 
     private static FluidTransfer.Result transfer(Tanks source, Tanks target, int budget) {
         return step(source, target, budget, null, 0);
+    }
+
+    private static FluidTransfer.Result threshold(Tanks source, Tanks target, ThresholdRule rule) {
+        return FluidTransfer.step(source, target, STACKS, 100, null, 0, rule);
     }
 
     private static FluidTransfer.Result step(Tanks source, Tanks target, int budget, Predicate<Fluid> filter, int start) {

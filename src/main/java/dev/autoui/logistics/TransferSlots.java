@@ -33,18 +33,26 @@ record TransferSlots(int start, int width, int extra) {
     }
 
     static final class Cursor {
-        private int sourceSlots = -1, targetSlots = -1;
+        private int sourceSlots = -1, targetSlots;
         private int sourceStart, sourceOffset, targetStart;
         private int productiveSource = -1, productiveTarget = -1;
         private boolean retryTargets;
         private Status outcome = Status.EMPTY;
 
-        void prepare(int sources, int targets) {
-            if (sources == sourceSlots && targets == targetSlots) return;
+        void prepareSource(int sources) {
+            if (sources == sourceSlots) return;
             sourceStart = sourceOffset = targetStart = 0;
             productiveSource = productiveTarget = -1;
             retryTargets = false;
             sourceSlots = sources;
+            outcome = Status.EMPTY;
+        }
+
+        void prepareTarget(int targets) {
+            if (targets == targetSlots) return;
+            targetStart = 0;
+            productiveTarget = -1;
+            retryTargets = false;
             targetSlots = targets;
             outcome = Status.EMPTY;
         }

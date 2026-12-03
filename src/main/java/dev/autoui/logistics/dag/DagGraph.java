@@ -21,6 +21,8 @@ public final class DagGraph {
     public static final int MAX_FLUID_RULE_LENGTH = MAX_ITEM_ID_LENGTH + 1 + 64;
     public static final int NO_RELAY = -1;
     public static final int DEFAULT_FACE = -1;
+    public static final int MAX_PRIORITY = 3;
+    public static final int SCHEDULE_BUCKETS = 3 * (MAX_PRIORITY + 1);
 
     private static final int ROUTES_PER_NODE = MAX_PORTS_PER_NODE + 1;
     private static final Pattern ID = Pattern.compile("[a-z0-9_.-]+:[a-z0-9/._-]+");
@@ -31,6 +33,7 @@ public final class DagGraph {
     private final List<Port> ports;
     private final Topology topology;
     private final List<Edge> orderedEdges;
+    private final int[] bucketStarts = new int[SCHEDULE_BUCKETS + 1];
     private final Routing[] routes = new Routing[MAX_NODES * ROUTES_PER_NODE];
 
     public DagGraph(List<Integer> nodes, List<Edge> edges) {
@@ -48,18 +51,23 @@ public final class DagGraph {
 
         var structure = inspect(this.nodes, this.edges, this.ports, profile);
         topology = structure.topology();
-        var schedule = new ArrayList<Edge>(this.edges.size());
+        for (var edge : this.edges) bucketStarts[bucket(edge) + 1]++;
+        for (int i = 1; i < bucketStarts.length; i++) bucketStarts[i] += bucketStarts[i - 1];
+        var positions = bucketStarts.clone();
+        var schedule = new Edge[this.edges.size()];
         for (int from : order()) {
             for (long ids = structure.outgoing()[from]; ids != 0; ids &= ids - 1) {
                 var edge = structure.byId()[Long.numberOfTrailingZeros(ids)];
-                schedule.add(edge);
-                if (edge.type() == MediaType.ENERGY) continue; // FE has no material to classify.
-                int index = routeIndex(from, edge.type(), edge.fromFace());
-                if (routes[index] == null) routes[index] = new Routing();
-                routes[index].add(edge);
+                schedule[positions[bucket(edge)]++] = edge;
             }
         }
-        orderedEdges = List.copyOf(schedule);
+        orderedEdges = List.of(schedule);
+        for (var edge : schedule) {
+            if (edge.type() == MediaType.ENERGY) continue; // FE has no material to classify.
+            int index = routeIndex(edge.from(), edge.type(), edge.fromFace());
+            if (routes[index] == null) routes[index] = new Routing();
+            routes[index].add(edge);
+        }
     }
 
     /** Validate an immutable wire view without compiling execution schedules and component lookup tables. */
@@ -122,6 +130,7 @@ public final class DagGraph {
             }
             byId[id] = edge;
             outgoingEdges[from] |= 1L << id;
+            if (edge.role() == EdgeRole.FEEDBACK) continue;
             // Parallel edges are separate transfers, but form one dependency for Kahn's algorithm.
             int bit = 1 << to;
             if ((successors[from] & bit) == 0) {
@@ -143,12 +152,20 @@ public final class DagGraph {
     }
 
     public record Edge(int id, int from, int to, List<String> allow, boolean enabled, int relay,
-                       MediaType type, int fromFace, int toFace) {
+                       MediaType type, int fromFace, int toFace, EdgeRole role, int priority, ThresholdRule threshold) {
+        public Edge(int id, int from, int to, List<String> allow, boolean enabled, int relay,
+                    MediaType type, int fromFace, int toFace) {
+            this(id, from, to, allow, enabled, relay, type, fromFace, toFace, EdgeRole.NORMAL, 0, ThresholdRule.NONE);
+        }
+
         public Edge(int id, int from, int to, List<String> allow, boolean enabled, int relay) {
             this(id, from, to, allow, enabled, relay, MediaType.ITEM, DEFAULT_FACE, DEFAULT_FACE);
         }
 
         public Edge {
+            if (role == null || threshold == null || priority < 0 || priority > MAX_PRIORITY) {
+                throw new IllegalArgumentException("Invalid edge policy");
+            }
             if (type == null || !(explicitFace(fromFace) && explicitFace(toFace)
                     || type == MediaType.ITEM && fromFace == DEFAULT_FACE && toFace == DEFAULT_FACE)) {
                 throw new IllegalArgumentException("Invalid edge ports");
@@ -176,8 +193,20 @@ public final class DagGraph {
     /** Longest path measured in nodes, or zero for an empty graph. */
     public int depth() { return layers().size(); }
 
-    /** Transfer order by topological source, then by stable edge ID. */
+    /** Role and priority, then topological source and stable edge ID within each bucket. */
     public List<Edge> orderedEdges() { return orderedEdges; }
+
+    /** The first schedule index in the given bucket, or the size for the end sentinel. */
+    public int bucketStart(int bucket) { return bucketStarts[bucket]; }
+
+    private static int bucket(Edge edge) {
+        int role = switch (edge.role()) {
+            case FEEDBACK -> 0;
+            case NORMAL -> 1;
+            case OVERFLOW -> 2;
+        };
+        return role * (MAX_PRIORITY + 1) + MAX_PRIORITY - edge.priority();
+    }
 
     /** Validates a host's additional restrictions without rebuilding the graph. */
     public void validate(ExecutionProfile profile) {
@@ -195,6 +224,9 @@ public final class DagGraph {
         }
         for (var edge : edges) {
             if (!allowed.contains(edge.type())) throw new IllegalArgumentException("Edge media not allowed: " + edge.type());
+            if (edge.role() == EdgeRole.FEEDBACK && !profile.allowFeedbackEdges()) {
+                throw new IllegalArgumentException("Feedback not allowed by the execution profile");
+            }
         }
     }
 
@@ -202,9 +234,19 @@ public final class DagGraph {
         return route(from, MediaType.ITEM, DEFAULT_FACE, item, null);
     }
 
+    /** Overflow gets a separate default route, but never receives stock owned by another explicit rule. */
+    public boolean routesTo(Edge edge, String id, String componentHash) {
+        if (!nodeIndex(edge.from()) || id == null || id.isBlank()) return false;
+        var routing = routes[routeIndex(edge.from(), edge.type(), edge.fromFace())];
+        if (routing == null) return false;
+        var match = routing.explicit(id, edge.type() == MediaType.FLUID ? componentHash : null);
+        return match != null ? match.id() == edge.id()
+                : routing.fallback(edge.role() == EdgeRole.OVERFLOW) == edge.id();
+    }
+
     /**
-     * Selects the lowest matching rule's edge ID, then the lowest fallback ID, or {@code -1}.
-     * Edge pause, relay and destination state never change the selected route.
+     * Selects the explicit owner, or the primary default followed by the overflow default.
+     * Edge pause, relay and destination state never change ownership.
      */
     public int route(int from, MediaType type, int face, String id, String componentHash) {
         if (!nodeIndex(from) || type == null || !(explicitFace(face) || type == MediaType.ITEM && face == DEFAULT_FACE)) {
@@ -213,7 +255,10 @@ public final class DagGraph {
         var routing = routes[routeIndex(from, type, face)];
         if (routing == null) return -1;
         if (id == null || id.isBlank()) return -1;
-        return routing.select(id, type == MediaType.FLUID ? componentHash : null);
+        var match = routing.explicit(id, type == MediaType.FLUID ? componentHash : null);
+        if (match != null) return match.id();
+        int primary = routing.fallback(false);
+        return primary >= 0 ? primary : routing.fallback(true);
     }
 
     public static boolean explicitFace(int face) { return face >= 0 && face < FACE_COUNT; }
@@ -271,31 +316,39 @@ public final class DagGraph {
         return new Topology(List.copyOf(order), layers.stream().map(List::copyOf).toList());
     }
 
-    /** Built in ascending edge-ID order. Lookups reuse the caller's ID and component hash as keys. */
+    /** Built in policy order; each source port retains its own explicit and default owners. */
     private static final class Routing {
-        private final Map<String, Integer> byId = new HashMap<>();
-        private final Map<String, Map<String, Integer>> byComponent = new HashMap<>();
-        private int fallback = -1;
+        private final Map<String, Edge> byId = new HashMap<>();
+        private final Map<String, Map<String, Edge>> byComponent = new HashMap<>();
+        private int primary = -1, overflow = -1;
 
         private void add(Edge edge) {
-            if (edge.allow().isEmpty() && fallback == -1) fallback = edge.id();
+            if (edge.allow().isEmpty()) {
+                if (edge.role() == EdgeRole.OVERFLOW) {
+                    if (overflow == -1) overflow = edge.id();
+                } else if (primary == -1) primary = edge.id();
+                return;
+            }
             for (var filter : edge.allow()) {
                 int hash = filter.indexOf('#');
-                if (hash == -1) byId.putIfAbsent(filter, edge.id());
+                if (hash == -1) byId.putIfAbsent(filter, edge);
                 else byComponent.computeIfAbsent(filter.substring(0, hash), ignored -> new HashMap<>())
-                        .putIfAbsent(filter.substring(hash + 1), edge.id());
+                        .putIfAbsent(filter.substring(hash + 1), edge);
             }
         }
 
-        private int select(String id, String componentHash) {
+        private Edge explicit(String id, String componentHash) {
             var generic = byId.get(id);
             if (componentHash != null) {
                 var components = byComponent.get(id);
                 var exact = components == null ? null : components.get(componentHash);
-                if (exact != null && (generic == null || exact < generic)) return exact;
+                if (exact != null && (generic == null || bucket(exact) < bucket(generic)
+                        || bucket(exact) == bucket(generic) && exact.id() < generic.id())) return exact;
             }
-            return generic == null ? fallback : generic;
+            return generic;
         }
+
+        private int fallback(boolean spill) { return spill ? overflow : primary; }
     }
 
     private static int routeIndex(int node, MediaType type, int face) {

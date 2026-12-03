@@ -1,0 +1,152 @@
+package dev.autoui.logistics;
+
+import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.DagGraph.Edge;
+import dev.autoui.logistics.dag.EdgeRole;
+import dev.autoui.logistics.dag.ExecutionProfile;
+import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.ThresholdRule;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.resources.ResourceLocation;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static dev.autoui.logistics.dag.EdgeRole.*;
+import static dev.autoui.logistics.dag.MediaType.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class DagDispatchTest {
+    @BeforeAll
+    static void bootstrapItems() {
+        ItemHandlerAcceptanceTest.bootstrapItems();
+    }
+
+    @Test
+    void rotatingWindowsNeverServeLowerPriorityBeforeAProductiveHigherBucket() {
+        var line = line(1, 0, 0, 1, List.of(
+                edge(9, 3, 2, ENERGY, 1, 0, FEEDBACK, 0),
+                edge(4, 0, 2, ENERGY, 0, 0, NORMAL, 3),
+                edge(1, 1, 2, ENERGY, 0, 0, OVERFLOW, 3)));
+        tryEachTurn(line, 5, List.of(9), List.of(9), List.of(9), List.of(9), List.of(9));
+    }
+
+    @Test
+    void lowerPriorityGetsAttemptsWhenEmptyHigherEdgesExceedTheWindow() {
+        var line = line(2, 0, 0, 1, List.of(
+                edge(9, 0, 5, ENERGY, 0, 0, FEEDBACK, 3),
+                edge(8, 1, 5, ENERGY, 0, 0, FEEDBACK, 3),
+                edge(7, 2, 5, ENERGY, 0, 0, FEEDBACK, 3),
+                edge(6, 3, 5, ENERGY, 0, 0, FEEDBACK, 3),
+                edge(0, 4, 5, ENERGY, 0, 0, NORMAL, 0)));
+        var visited = new ArrayList<Integer>();
+        for (int turn = 0; turn < 7 && !visited.contains(0); turn++) {
+            var thisTurn = new ArrayList<Integer>();
+            DagDispatch.run(null, null, line, (scope, data, current, edge, observation, budget) -> {
+                thisTurn.add(edge.id());
+                if (edge.id() == 0) observation.moved = budget;
+                return observation.moved;
+            });
+            assertTrue(thisTurn.size() <= 2);
+            visited.addAll(thisTurn);
+        }
+        assertTrue(visited.containsAll(List.of(6, 7, 8, 9, 0)));
+        assertEquals(1, line.dag.edge(0).moved);
+    }
+
+    @Test
+    void aSingleUnitOfBudgetCanReachTheNextPeerWithoutLettingOverflowJumpIt() {
+        var line = line(3, 0, 0, 1, List.of(
+                edge(2, 0, 3, ENERGY, 0, 0, NORMAL, 3),
+                edge(3, 1, 3, ENERGY, 0, 0, NORMAL, 3),
+                edge(0, 2, 3, ENERGY, 0, 0, OVERFLOW, 3)));
+        var tried = new ArrayList<Integer>();
+        DagDispatch.run(null, null, line, (scope, data, current, edge, observation, budget) -> {
+            tried.add(edge.id());
+            return edge.id() == 2 ? 0 : budget;
+        });
+        assertEquals(List.of(2, 3), tried);
+    }
+
+    @Test
+    void aQuietHighPriorityEdgeIsProbedAgainAfterMakingRoomForTheLowerBucket() {
+        var line = line(1, 0, 0, 1, List.of(
+                edge(2, 0, 2, ENERGY, 0, 0, NORMAL, 3), edge(0, 1, 2, ENERGY, 0, 0, NORMAL, 0)));
+        var tried = new ArrayList<Integer>();
+        boolean[] restocked = {false};
+        DagDispatch.EdgeStep step = (scope, data, current, edge, observation, budget) -> {
+            tried.add(edge.id());
+            return edge.id() == 0 || restocked[0] ? budget : 0;
+        };
+        DagDispatch.run(null, null, line, step);
+        DagDispatch.run(null, null, line, step);
+        restocked[0] = true;
+        DagDispatch.run(null, null, line, step);
+        DagDispatch.run(null, null, line, step);
+        assertEquals(List.of(2, 0, 2, 2), tried);
+    }
+
+    @Test
+    void feedbackDeliveryBlocksOtherFacesButNotOtherMediaAndResetsNextTurn() {
+        var line = line(3, 8, 0, 8, List.of(
+                edge(4, 1, 0, ITEM, 1, 1, FEEDBACK, 0), edge(1, 0, 1, ITEM, 2, 2, NORMAL, 0),
+                edge(2, 0, 1, ENERGY, 2, 2, NORMAL, 0)));
+        var tried = new ArrayList<Integer>();
+        DagDispatch.EdgeStep step = (scope, data, current, edge, observation, budget) -> {
+            tried.add(edge.id());
+            // Only the first pass writes to the real feedback destination.
+            if (tried.size() == 1) observation.moved = 1;
+            return observation.moved;
+        };
+        DagDispatch.run(null, null, line, step);
+        assertEquals(List.of(4, 2), tried);
+        DagDispatch.run(null, null, line, step);
+        assertEquals(List.of(4, 2, 4, 1, 2), tried);
+    }
+
+    @Test
+    void ordinaryPeersRetainTopologicalChainingAndOneUnitRoundRobin() {
+        var sameTurn = line(2, 8, 0, 0, List.of(
+                edge(0, 1, 2, ITEM, 0, 0, NORMAL, 0), edge(47, 0, 1, ITEM, 0, 0, NORMAL, 0)));
+        tryEachTurn(sameTurn, 1, List.of(47, 0));
+        var oneUnit = line(2, 0, 0, 1, List.of(
+                edge(1, 0, 1, ENERGY, 0, 0, NORMAL, 0), edge(4, 0, 2, ENERGY, 0, 0, NORMAL, 0)));
+        tryEachTurn(oneUnit, 4, List.of(1), List.of(4), List.of(1), List.of(4));
+    }
+
+    @SafeVarargs
+    private static void tryEachTurn(LiveLineData.Line line, int turns, List<Integer>... expected) {
+        for (int turn = 0; turn < turns; turn++) {
+            var visited = new ArrayList<Integer>();
+            DagDispatch.run(null, null, line, (scope, data, current, edge, observation, budget) -> {
+                visited.add(edge.id());
+                observation.moved = budget;
+                return budget;
+            });
+            assertEquals(expected[turn], visited);
+        }
+    }
+
+    private static LiveLineData.Line line(int attempts, int items, int fluid, int energy, List<Edge> edges) {
+        var profile = new ExecutionProfile(32, 48, 8, ExecutionProfile.DEFAULT.allowedMedia(), true, false,
+                attempts, items, fluid, energy, 20, 64, 128);
+        var nodes = edges.stream().flatMap(edge -> Stream.of(edge.from(), edge.to())).distinct().toList();
+        var ports = edges.stream().flatMap(edge -> Stream.of(new DagGraph.Port(edge.from(), edge.type(), edge.fromFace()),
+                new DagGraph.Port(edge.to(), edge.type(), edge.toFace()))).distinct().toList();
+        var devices = nodes.stream().collect(Collectors.toMap(id -> id, id -> new DagLineState.Device(
+                new BlockPos(id, 0, 0), ResourceLocation.withDefaultNamespace("barrel"), Direction.NORTH, Direction.SOUTH)));
+        var line = new LiveLineData.Line(1, "", profile);
+        line.dag = new DagLineState(new DagGraph(nodes, edges, ports, profile), devices);
+        line.running = true;
+        return line;
+    }
+
+    private static Edge edge(int id, int from, int to, MediaType type, int fromFace, int toFace, EdgeRole role, int priority) {
+        return new Edge(id, from, to, List.of(), true, -1, type, fromFace, toFace, role, priority, ThresholdRule.NONE);
+    }
+}

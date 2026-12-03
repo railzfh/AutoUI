@@ -1,5 +1,7 @@
 package dev.autoui.logistics.media;
 
+import dev.autoui.logistics.dag.ThresholdRule;
+
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -7,6 +9,7 @@ import static dev.autoui.logistics.media.MediaTransferStatus.BLOCKED;
 import static dev.autoui.logistics.media.MediaTransferStatus.EMPTY;
 import static dev.autoui.logistics.media.MediaTransferStatus.MOVED;
 import static dev.autoui.logistics.media.MediaTransferStatus.REJECTED;
+import static dev.autoui.logistics.media.MediaTransferStatus.THRESHOLD_MET;
 import static dev.autoui.logistics.media.MediaTransferStatus.UNAVAILABLE;
 
 /** One bounded transfer of an exact fluid variant. */
@@ -37,13 +40,18 @@ public final class FluidTransfer {
     /** Inspects at most one window from sourceStart. A null filter accepts all variants. */
     public static <F> Result step(Handler<F> from, Handler<F> to, StackOps<F> stacks, int budget,
                                    Predicate<F> filter, int sourceStart) {
+        return step(from, to, stacks, budget, filter, sourceStart, ThresholdRule.NONE);
+    }
+
+    public static <F> Result step(Handler<F> from, Handler<F> to, StackOps<F> stacks, int budget,
+                                  Predicate<F> filter, int sourceStart, ThresholdRule rule) {
         if (from == null || to == null || from == to) return new Result(UNAVAILABLE, 0, 0, 0, sourceStart);
-        return step(from, stacks, budget, filter, sourceStart, () -> to);
+        return step(from, stacks, budget, filter, sourceStart, () -> to, rule);
     }
 
     /** Resolves the gated destination only after a concrete source sample belongs to this edge. */
     static <F> Result step(Handler<F> from, StackOps<F> stacks, int budget, Predicate<F> filter,
-                           int sourceStart, Supplier<Handler<F>> destination) {
+                           int sourceStart, Supplier<Handler<F>> destination, ThresholdRule rule) {
         if (budget <= 0) return new Result(EMPTY, 0, 0, 0, sourceStart);
         int tankCount = from.tanks();
         if (tankCount <= 0) return new Result(EMPTY, 0, 0, 0, 0);
@@ -65,6 +73,10 @@ public final class FluidTransfer {
             if (to == null) {
                 to = destination.get();
                 if (to == null || to == from) return new Result(UNAVAILABLE, 0, 0, 0, next);
+                if (rule.mode() != ThresholdRule.Mode.NONE) {
+                    budget = clip(rule.mode() == ThresholdRule.Mode.TARGET_BELOW ? to : from, stacks, rule, budget);
+                    if (budget <= 0) return new Result(budget == 0 ? THRESHOLD_MET : UNAVAILABLE, 0, 0, 0, next);
+                }
             }
             F drained = from.drain(stacks.withAmount(identity, budget), true);
             int offered = Math.min(budget, amount(stacks, drained));
@@ -81,6 +93,24 @@ public final class FluidTransfer {
             return commit(from, to, stacks, offer, fit, next, outcome);
         }
         return new Result(outcome, 0, 0, 0, next);
+    }
+
+    private static <F> int clip(Handler<F> buffer, StackOps<F> stacks, ThresholdRule rule, int budget) {
+        int tanks = buffer.tanks();
+        if (tanks <= 0 || tanks > TANKS_PER_STEP) return -1;
+        long contents = 0, capacity = 0;
+        for (int tank = 0; tank < tanks; tank++) {
+            F fluid = buffer.fluidInTank(tank);
+            if (fluid == null) return -1;
+            int amount = amount(stacks, fluid);
+            contents += amount;
+            if (rule.unit() == ThresholdRule.Unit.PERCENT) {
+                int limit = buffer.tankCapacity(tank);
+                if (limit < 0 || limit == 0 && amount > 0) return -1;
+                capacity += limit;
+            }
+        }
+        return rule.clip(budget, contents, capacity);
     }
 
     private static <F> Result commit(Handler<F> from, Handler<F> to, StackOps<F> stacks, F offer, int fit,

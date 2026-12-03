@@ -12,7 +12,7 @@ public record ExecutionProfile(int maxNodes, int maxEdges, int maxDepth, Set<Med
     private static final int MIN_INTERVAL = 20, MAX_CONTROLLER_RADIUS = 64, MAX_DIRECT_RADIUS = 128;
 
     public static final ExecutionProfile DEFAULT = new ExecutionProfile(DagGraph.MAX_NODES, DagGraph.MAX_EDGES,
-            DagGraph.MAX_DEPTH, EnumSet.allOf(MediaType.class), false, false, MAX_EDGE_ATTEMPTS, MAX_ITEMS,
+            DagGraph.MAX_DEPTH, EnumSet.allOf(MediaType.class), true, false, MAX_EDGE_ATTEMPTS, MAX_ITEMS,
             MAX_FLUID, MAX_ENERGY, MIN_INTERVAL, MAX_CONTROLLER_RADIUS, MAX_DIRECT_RADIUS);
 
     public ExecutionProfile {
@@ -26,7 +26,7 @@ public record ExecutionProfile(int maxNodes, int maxEdges, int maxDepth, Set<Med
         limit(controllerRadius, MAX_CONTROLLER_RADIUS, "controller radius");
         limit(directRadius, MAX_DIRECT_RADIUS, "direct radius");
         if (intervalTicks < MIN_INTERVAL) throw new IllegalArgumentException("Execution interval is too short");
-        if (allowFeedbackEdges || allowCrossCanvasHandoff) {
+        if (allowCrossCanvasHandoff) {
             throw new IllegalArgumentException("Execution profile enables a reserved feature");
         }
         try {

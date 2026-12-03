@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.IntStream;
 
 import static dev.autoui.logistics.dag.MediaType.ENERGY;
@@ -226,6 +227,69 @@ class DagGraphTest {
     }
 
     @Test
+    void onlyExplicitFeedbackCanCloseTheLoopWithoutAddingLayers() {
+        var nodes = List.of(0, 1, 2);
+        var forward = List.of(edge(0, 0, 1), policy(1, 1, 2, EdgeRole.OVERFLOW, 0));
+        var feedback = policy(2, 2, 0, EdgeRole.FEEDBACK, 0);
+        var edges = List.of(forward.get(0), forward.get(1), feedback);
+        var graph = new DagGraph(nodes, edges);
+        assertEquals(List.of(List.of(0), List.of(1), List.of(2)), graph.layers());
+        assertEquals(List.of(2, 0, 1), graph.orderedEdges().stream().map(DagGraph.Edge::id).toList());
+        var restricted = new ExecutionProfile(3, 3, 3, Set.of(ITEM), false, false,
+                3, 8, 0, 0, 20, 64, 128);
+        assertThrows(IllegalArgumentException.class, () -> graph.validate(restricted));
+        assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes, edges, List.of(), restricted));
+        assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes,
+                List.of(forward.get(0), forward.get(1), policy(2, 2, 0, EdgeRole.OVERFLOW, 0))));
+        assertThrows(IllegalArgumentException.class,
+                () -> new DagGraph(nodes, List.of(policy(0, 1, 1, EdgeRole.FEEDBACK, 3))));
+    }
+
+    @Test
+    void sortsEachPriorityInTopologicalSourceAndStableEdgeOrder() {
+        var graph = new DagGraph(List.of(0, 1, 2, 3, 4, 5), List.of(
+                policy(8, 1, 2, EdgeRole.NORMAL, 2), policy(3, 1, 3, EdgeRole.NORMAL, 3),
+                policy(9, 0, 1, EdgeRole.NORMAL, 3), policy(5, 2, 0, EdgeRole.FEEDBACK, 0),
+                policy(4, 3, 4, EdgeRole.OVERFLOW, 3), policy(6, 4, 5, EdgeRole.NORMAL, 0)));
+        assertEquals(List.of(5, 9, 3, 8, 6, 4), graph.orderedEdges().stream().map(DagGraph.Edge::id).toList());
+        assertThrows(IllegalArgumentException.class, () -> policy(0, 0, 1, EdgeRole.NORMAL, -1));
+        assertThrows(IllegalArgumentException.class, () -> policy(0, 0, 1, EdgeRole.NORMAL, 4));
+    }
+
+    @Test
+    void overflowCanCarryUnmatchedStockButCannotStealAnExplicitlyOwnedFluid() {
+        var normal = typedEdge(10, 0, 1, FLUID, 0, 1);
+        var overflow = new DagGraph.Edge(1, 0, 2, List.of(), true, -1, FLUID, 0, 1,
+                EdgeRole.OVERFLOW, 3, ThresholdRule.NONE);
+        var hash = "a".repeat(64);
+        var exact = new DagGraph.Edge(47, 0, 3, List.of("minecraft:water#" + hash), false, -1, FLUID, 0, 1,
+                EdgeRole.NORMAL, 0, new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.ABSOLUTE, 4));
+        var graph = new DagGraph(List.of(0, 1, 2, 3), List.of(normal, overflow, exact),
+                List.of(port(0, FLUID, 0), port(1, FLUID, 1), port(2, FLUID, 1), port(3, FLUID, 1)));
+
+        assertEquals(10, graph.route(0, FLUID, 0, "minecraft:water", null));
+        assertTrue(graph.routesTo(normal, "minecraft:water", null));
+        assertTrue(graph.routesTo(overflow, "minecraft:water", null));
+        assertTrue(graph.routesTo(exact, "minecraft:water", hash));
+        assertFalse(graph.routesTo(normal, "minecraft:water", hash));
+        assertFalse(graph.routesTo(overflow, "minecraft:water", hash));
+    }
+
+    @Test
+    void anExplicitOwnerUsesRoleAndPriorityBeforeItsStableId() {
+        var normal = new DagGraph.Edge(0, 0, 1, List.of("minecraft:stone"), true, -1, ITEM, -1, -1,
+                EdgeRole.NORMAL, 3, ThresholdRule.NONE);
+        var feedback = new DagGraph.Edge(3, 0, 2, normal.allow(), true, -1, ITEM, -1, -1,
+                EdgeRole.FEEDBACK, 0, ThresholdRule.NONE);
+        var stronger = new DagGraph.Edge(47, 0, 3, normal.allow(), false, -1, ITEM, -1, -1,
+                EdgeRole.FEEDBACK, 1, ThresholdRule.NONE);
+        var graph = new DagGraph(List.of(0, 1, 2, 3), List.of(normal, feedback, stronger));
+        assertEquals(47, graph.route(0, "minecraft:stone"));
+        assertFalse(graph.routesTo(normal, "minecraft:stone", null));
+        assertFalse(graph.routesTo(feedback, "minecraft:stone", null));
+    }
+
+    @Test
     void cannotUseUndeclaredPortsOrRepeatAnIdenticalConnection() {
         var nodes = List.of(0, 31);
         var source = port(0, FLUID, 0);
@@ -303,6 +367,11 @@ class DagGraphTest {
 
     private static DagGraph.Edge typedEdge(int id, int from, int to, MediaType type, int fromFace, int toFace) {
         return new DagGraph.Edge(id, from, to, List.of(), true, -1, type, fromFace, toFace);
+    }
+
+    private static DagGraph.Edge policy(int id, int from, int to, EdgeRole role, int priority) {
+        return new DagGraph.Edge(id, from, to, List.of(), true, -1, ITEM, -1, -1,
+                role, priority, ThresholdRule.NONE);
     }
 
     private static List<DagGraph.Edge> chain(int nodes) {
