@@ -35,17 +35,7 @@ final class DagHandoffView {
         if (scope == null || scope.player() == null || LiveLineData.get(scope.level()).findLines(scope.player().getUUID()) != owned) {
             return List.of();
         }
-        return owned.handoffs.peers(line, node, endpoint -> {
-            var player = scope.player();
-            var profile = endpoint.line().profile;
-            var pos = endpoint.device().pos();
-            var center = scope.anchored() ? owned.controllerPos : player.blockPosition();
-            int radius = scope.anchored() ? profile.controllerRadius() : profile.directRadius();
-            // Chunk availability is a status, not a substitute for range or controller authorization.
-            return center != null && ControllerAccess.canAct(player) && player.serverLevel() == scope.level()
-                    && (!scope.anchored() || scope.anchorAvailable()) && scope.level().isInWorldBounds(pos)
-                    && ControllerAccess.inRange(center, pos, radius) && player.mayInteract(scope.level(), pos);
-        });
+        return owned.handoffs.peers(line, node, endpoint -> DagHandoffBuffer.probe(scope, endpoint));
     }
 
     static PeerView peer(ProbeScope scope, DagHandoffIndex.Link link) {
@@ -71,8 +61,7 @@ final class DagHandoffView {
                 if (reason == BlockingReason.NO_ENABLED_EDGE) reason = BlockingReason.EDGE_FAULT;
                 continue;
             }
-            var failed = DagHandoffBuffer.edgeFace(scope, dag, endpoint.device(), edge, edge.from() == endpoint.node());
-            if (failed == BlockingReason.NONE) failed = LiveLineService.checkEdge(scope, dag, edge).reason();
+            var failed = LiveLineService.checkEdge(scope, dag, edge).reason();
             if (failed == BlockingReason.NONE) return failed;
             if (reason == BlockingReason.NO_ENABLED_EDGE) reason = failed;
         }

@@ -106,7 +106,7 @@ final class DagDeviceAccess {
         return port(scope, device, edge.type(), side(device, edge, output), output, devices);
     }
 
-    private static Direction side(Device primary, Edge edge, boolean output) {
+    static Direction side(Device primary, Edge edge, boolean output) {
         int face = output ? edge.fromFace() : edge.toFace();
         return face < 0 ? (output ? primary.output() : primary.input()) : face(face);
     }
