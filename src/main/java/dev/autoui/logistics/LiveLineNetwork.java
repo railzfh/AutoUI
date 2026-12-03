@@ -117,7 +117,7 @@ public final class LiveLineNetwork {
     public record Telemetry(DeviceTelemetry source, DeviceTelemetry machine, DeviceTelemetry target) {
         static final Telemetry UNKNOWN = new Telemetry(DeviceTelemetry.UNKNOWN, DeviceTelemetry.UNKNOWN, DeviceTelemetry.UNKNOWN);
     }
-    public record LineSelection(String id, String name, int index, int count, boolean canDelete) {
+    public record LineSelection(String id, String name, int index, int count, boolean canDelete, boolean explicitGraph) {
         public static final int MAX_NAME_LENGTH = 32;
         private static final Pattern EDGE_SPACE = Pattern.compile("\\A\\s+|\\s+\\z", Pattern.UNICODE_CHARACTER_CLASS);
         public enum NameValidity { VALID, EMPTY, INVALID }
@@ -324,7 +324,7 @@ public final class LiveLineNetwork {
                     if (snap.selection() != null) {
                         buf.writeUtf(snap.selection().name(), LineSelection.MAX_NAME_LENGTH)
                                 .writeVarInt(snap.selection().index()).writeVarInt(snap.selection().count())
-                                .writeBoolean(snap.selection().canDelete());
+                                .writeBoolean(snap.selection().canDelete()).writeBoolean(snap.selection().explicitGraph());
                     }
                     buf.writeNullable(snap.binding().blockId(), FriendlyByteBuf::writeResourceLocation);
                     buf.writeEnum(snap.binding().inputSide()).writeEnum(snap.binding().outputSide());
@@ -432,7 +432,7 @@ public final class LiveLineNetwork {
             if (index < 0 || index >= count || count > LiveLineData.MAX_LINES) {
                 throw new IllegalArgumentException("Invalid active line index or count");
             }
-            return new LineSelection(id, name, index, count, buf.readBoolean());
+            return new LineSelection(id, name, index, count, buf.readBoolean(), buf.readBoolean());
         }
 
         private static List<LineOverview> decodeOverview(RegistryFriendlyByteBuf buf) {

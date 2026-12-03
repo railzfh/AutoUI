@@ -322,7 +322,7 @@ final class FactoryScreen extends Screen {
                         () -> send(Action.DELETE_LINE)),
                 new ToolbarControl(173, 49, tr("live.rename.button"), TEXT, line != null && AutoUiClient.canRenameLine(),
                         () -> minecraft.setScreen(new RenameLineScreen(this, theme, line))),
-                new ToolbarControl(226, 50, tr("blueprint.export_short"), TEXT, line != null, this::copyBlueprint)));
+                new ToolbarControl(226, 50, tr("blueprint.export_short"), TEXT, line != null && !line.explicitGraph(), this::copyBlueprint)));
         }
         int faults = countFaults();
         controls.add(new ToolbarControl(canvasW() - 240, 88, tr("header.arrange"), TEXT,

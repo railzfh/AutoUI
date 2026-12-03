@@ -411,6 +411,7 @@ public final class DagExecutionGraphGameTests {
                     new Endpoint(fixture.base.source, Direction.NORTH));
             helper.assertTrue(fixture.line.source == null && fixture.view().explicit() && fixture.line.running,
                     "legacy shortcut rejected without changing explicit configuration");
+            helper.assertTrue(fixture.base.owned.selection().explicitGraph(), "legacy canvas must disable lossy blueprint export");
             var preview = BlueprintScanService.scan(fixture.base.owner, new BlueprintScanNetwork.ScanRequest(UUID.randomUUID(),
                     fixture.line.id, List.of(new SlotRequirement("source", Role.SOURCE, 1, "minecraft:chest"),
                     new SlotRequirement("target", Role.TARGET, 1, "minecraft:chest"))));
@@ -419,6 +420,7 @@ public final class DagExecutionGraphGameTests {
                     new BlueprintScanNetwork.ConfirmRequest(UUID.randomUUID(), fixture.line.id, preview.token()));
             helper.assertValueEqual(confirmed.status(), BlueprintScanNetwork.Status.APPLIED, "validated legacy blueprint replaced graph");
             helper.assertFalse(fixture.view().explicit() || fixture.line.running || fixture.line.desiredRunning, "replacement is legacy and paused");
+            helper.assertFalse(fixture.base.owned.selection().explicitGraph(), "legacy blueprint export available after replacement");
             fixture.turn();
             helper.assertValueEqual(fixture.count(fixture.base.source, Items.IRON_INGOT), 32, "replacement could not resume old intent");
             helper.succeed();

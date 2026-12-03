@@ -101,7 +101,8 @@ public final class LiveLineData extends SavedData {
         LineSelection selection() {
             var line = active();
             return new LineSelection(line.id, line.name, activeIndex, size(),
-                    size() > 1 && !line.running && !line.media.hasRunning() && !line.hasPendingItems() && line.relay == null);
+                    size() > 1 && !line.running && !line.media.hasRunning() && !line.hasPendingItems() && line.relay == null,
+                    line.dag != null);
         }
 
         void selectRelative(int offset) { activeIndex = Math.floorMod(activeIndex + offset, size()); }
