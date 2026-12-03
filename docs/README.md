@@ -14,6 +14,7 @@
 | [docs/LIVE-LINE.md](./LIVE-LINE.md) | 真实物品产线的操作、边界与验证记录 | 真实设备原型变化时 | 单箱送料原型可试用 |
 | [docs/FACTORY-CONTROLLER.md](./FACTORY-CONTROLLER.md) | 生存权限、实体锚点与后台恢复 | 中控台操作或运行边界变化时 | Alpha.21 |
 | [docs/PROFILER-AND-BLUEPRINT-MATCH.md](./PROFILER-AND-BLUEPRINT-MATCH.md) | 实时耗时、蓝图匹配与内置主题 | 采样、扫描或确认流程变化时 | Alpha.22 |
+| [docs/DAG-EXECUTION-GRAPH.md](./DAG-EXECUTION-GRAPH.md) | 有界图、旧三段投影、分流与门控 | 图语义或迁移边界变化时 | Alpha.23 设计 |
 | [docs/SOURCE-GROUP.md](./SOURCE-GROUP.md) | 聚合输入组的规则与验证 | 组绑定或调度变化时 | 原型可试用 |
 | [docs/MEKANISM-TEST.md](./MEKANISM-TEST.md) | 可选富集机接入与兼容验证 | 第三方设备支持变化时 | 首台第三方机器可试用 |
 | [docs/STOCK-RELAY.md](./STOCK-RELAY.md) | 实体库存继电器、接线与失效行为 | 控制规则或支持设备变化时 | 漏斗控制已实测 |
