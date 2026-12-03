@@ -88,7 +88,7 @@ final class DagXray {
     Frame frame(Frame original) { return enabled ? fit(original) : original; }
     boolean active() { return enabled && available; }
 
-    void init(DagScreen screen, Frame original, int width, Runnable reflow, Runnable reveal) {
+    void init(DagScreen screen, Frame original, int width, Runnable reflow, java.util.function.IntConsumer center) {
         available = fits(original);
         var boxes = controls(original, width);
         toggle = screen.control(boxes.toggle(), x("toggle"), () -> {
@@ -112,7 +112,7 @@ final class DagXray {
                 return;
             }
             focusLocal(editor, rowEdge, cause);
-            reveal.run();
+            center.accept(cause == null ? editor.edge().from() : cause.node());
         }, null);
         next = screen.control(boxes.next(), Component.literal(">"), () -> page(1), "next_edge");
         locate = screen.control(boxes.locate(), x("locate"), () -> locate(screen), "xray.locate");

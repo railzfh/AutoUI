@@ -1032,8 +1032,11 @@ public final class BlueprintScanGameTests {
             var registries = f.level.registryAccess();
             var filter = EdgeFilter.create(FLUID, new EdgeFilter.Selection(EdgeFilter.Mode.ALLOWLIST,
                     EdgeFilter.ComponentMode.EXACT_COMPONENTS, List.of("#minecraft:water")), sample.getComponentsPatch(), registries);
+            var sourcePosition = new CanvasPosition(750, 1536);
             var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Filtered", List.of(
-                    node(0, Blocks.BEACON, port(0, FLUID, NORTH)), node(1, Blocks.TRAPPED_CHEST, port(1, FLUID, SOUTH))),
+                    new NodeSpec(0, id(Blocks.BEACON), List.of(port(0, FLUID, NORTH)), false,
+                            ParallelDispatchMode.ROUND_ROBIN, List.of(), sourcePosition),
+                    node(1, Blocks.TRAPPED_CHEST, port(1, FLUID, SOUTH))),
                     List.of(new Edge(5, 0, 1, List.of(), true, -1, FLUID, NORTH.ordinal(), SOUTH.ordinal(),
                             EdgeRole.NORMAL, 1, ThresholdRule.NONE, filter)));
             var preview = f.scan(blueprint);
@@ -1045,12 +1048,14 @@ public final class BlueprintScanGameTests {
             helper.assertValueEqual(installed.filter(), filter, "confirmation retains selector and sample");
             var exported = WorkflowBlueprint.fromSnapshot("Exported exact rule", LiveLineService.snapshot(f.owner, f.owned));
             helper.assertValueEqual(exported.edges().getFirst(), installed, "snapshot exports the complete paused rule");
+            helper.assertValueEqual(exported.graph().position(0), sourcePosition, "snapshot exports the same custom layout");
 
             var reloaded = LiveLineData.load(f.data.save(new CompoundTag(), registries), registries);
             var loaded = reloaded.find(f.owner.getUUID());
             var edge = loaded.dag.graph.edges().getFirst();
             helper.assertTrue(!edge.enabled() && !loaded.running && !loaded.desiredRunning, "pause also survives SavedData reload");
             helper.assertValueEqual(edge.filter(), filter, "actual component patch survives SavedData and registry re-resolution");
+            helper.assertValueEqual(loaded.dag.graph.position(0), sourcePosition, "custom layout survives with the filtered edge");
             helper.assertTrue(loaded.dag.graph.routesTo(edge, sample, null), "a paused reloaded rule still reserves the sample");
             helper.assertFalse(loaded.dag.graph.routesTo(edge, new FluidStack(WATER, 25), null), "unpatched fluid is not reserved");
             var storage = f.level.getDataStorage();

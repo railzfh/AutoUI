@@ -31,6 +31,8 @@ final class DagJump {
                 && (e.from() == root.node() || e.to() == root.node() || e.relay() == root.node())) ? root.edge() : -1;
     }
 
+    int rootNode() { return root == null ? target.nodeId() : root.node(); }
+
     Reply receive(Reply reply, String activeLine) {
         if (reply != null) {
             if (reply.lineId() == null) return reply;

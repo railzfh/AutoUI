@@ -142,8 +142,8 @@ public final class DagScreen extends Screen {
         xray.init(this, baseFrame, width, () -> {
             refreshLayout();
             updateControls();
-        }, () -> {
-            revealEdge();
+        }, node -> {
+            centerNode(node);
             updateControls();
         });
         canvas = new DagCanvasTools(this, editor, history, layout.frame(), canvas);
@@ -364,11 +364,11 @@ public final class DagScreen extends Screen {
         history.observe(result.lineId(), result.revision());
         canvas.reset();
         refreshLayout();
-        scroll = layout.centerNode(result.focusedNode(), 0);
+        centerNode(result.focusedNode());
         int rootEdge = completed.rootEdge(result);
         if (rootEdge >= 0) {
             editor.selectEdge(rootEdge);
-            revealEdge();
+            centerNode(completed.rootNode());
         }
         refreshQuickTooltip();
     }
@@ -441,10 +441,14 @@ public final class DagScreen extends Screen {
 
     void focusCanvasNode(int id) {
         if (!editor.focusNode(id)) return;
-        layout = layout.panToNode(id);
-        scroll = layout.centerNode(id, scroll);
+        centerNode(id);
         refreshQuickTooltip();
         updateControls();
+    }
+
+    private void centerNode(int id) {
+        layout = layout.panToNode(id);
+        scroll = layout.centerNode(id, scroll);
     }
 
     void updateControls() {
