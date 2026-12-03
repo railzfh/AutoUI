@@ -16,14 +16,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class LiveLineProtocolTest {
     @Test
-    void v16ReplacesEveryChannelSoOldPeersCannotPartlyNegotiateTheProtocol() {
+    void v17ReplacesEveryLiveLineChannelSoOldPeersCannotPartlyNegotiateIt() {
         var channels = List.of(LiveLineNetwork.Request.ID, LiveLineNetwork.Snapshot.ID, LiveLineNetwork.OpenConsolePayload.ID,
                 LiveLineNetwork.MemberRequest.ID, LiveLineNetwork.MemberDetails.ID, LiveLineNetwork.RenameLineRequest.ID,
                 LiveLineNetwork.SelectLineRequest.ID, LiveLineNetwork.MediaRequest.ID,
                 new LiveLineNetwork.MediaReply(MediaKind.ENERGY, MediaLinkService.Edit.UPDATED).type());
-        assertEquals(List.of("autoui:line_request_v16", "autoui:line_snapshot_v16", "autoui:open_console_v16",
-                        "autoui:group_members_request_v16", "autoui:group_members_v16", "autoui:rename_line_v16",
-                        "autoui:select_line_v16", "autoui:line_media_v16", "autoui:line_media_reply_v16"),
+        assertEquals(List.of("autoui:line_request_v17", "autoui:line_snapshot_v17", "autoui:open_console_v17",
+                        "autoui:group_members_request_v17", "autoui:group_members_v17", "autoui:rename_line_v17",
+                        "autoui:select_line_v17", "autoui:line_media_v17", "autoui:line_media_reply_v17"),
                 channels.stream().map(CustomPacketPayload.Type::id).map(Object::toString).toList());
     }
 

@@ -1,0 +1,514 @@
+package dev.autoui.client.dag;
+
+import dev.autoui.canvas.CanvasCable;
+import dev.autoui.client.AutoUiClient;
+import dev.autoui.client.UiPainter;
+import dev.autoui.client.UiTheme;
+import dev.autoui.client.dag.DagEditor.Mode;
+import dev.autoui.client.dag.DagLayout.Rect;
+import dev.autoui.logistics.DagNetwork;
+import dev.autoui.logistics.DagNetwork.EdgeView;
+import dev.autoui.logistics.DagNetwork.NodeView;
+import dev.autoui.logistics.DagNetwork.Op;
+import dev.autoui.logistics.DagNetwork.Request;
+import dev.autoui.logistics.LiveLineNetwork;
+import dev.autoui.logistics.LiveLineNetwork.LineSelection;
+import net.minecraft.Util;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.resources.language.I18n;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.neoforged.neoforge.network.PacketDistributor;
+import org.lwjgl.glfw.GLFW;
+
+import java.util.EnumMap;
+import java.util.List;
+import java.util.function.Consumer;
+
+import static dev.autoui.client.UiTheme.Color.*;
+
+public final class DagScreen extends Screen {
+    private static final int READ_INTERVAL = 12, RESPONSE_TICKS = 50, NOTICE_TICKS = 90;
+    private final Screen parent;
+    private final Component lineName;
+    private final DagEditor editor;
+    private final KeyMapping opener;
+    private final Consumer<DagScreen> worldAim;
+    private final EnumMap<Op, Control> edits = new EnumMap<>(Op.class);
+    private ClientLevel level;
+    private List<UiTheme> themes;
+    private UiTheme theme;
+    private DagLayout layout;
+    private Control aim, connect, themeButton, bindRelay, prevEdge, nextEdge;
+    private Op pending;
+    private String notice;
+    private int scroll, ticks, nextRead, responseAt, noticeUntil, lastSnapshotTick;
+    private boolean awaitingSnapshot;
+
+    public DagScreen(Screen parent, LineSelection line, KeyMapping opener, Consumer<DagScreen> worldAim) {
+        super(t("title"));
+        this.parent = parent;
+        this.lineName = Component.literal(line.name());
+        this.editor = new DagEditor(line.id());
+        this.opener = opener;
+        this.worldAim = worldAim;
+    }
+
+    @Override public void added() {
+        awaitingSnapshot = true;
+        pending = null;
+        nextRead = ticks;
+        DagNetwork.takeReply();
+    }
+
+    @Override protected void init() {
+        if (level == null) level = minecraft.level;
+        themes = UiTheme.available(minecraft.getResourceManager());
+        String preferred = UiTheme.preferred();
+        theme = themes.stream().filter(option -> option.id().equals(preferred)).findFirst().orElse(themes.getFirst());
+        layout = DagLayout.create(DagLayout.frame(width, height), editor.snapshot());
+        scroll = Math.min(scroll, layout.maxScroll());
+        edits.clear();
+        var top = layout.frame().toolbarControls();
+        aim = control(top.get(0), t("aim"), () -> worldAim.accept(this));
+        aim.crosshair = true;
+        aim.setTooltip(Tooltip.create(t("aim_tooltip", opener.getTranslatedKeyMessage())));
+        edit(top.get(1), "add_node", Op.ADD_NODE);
+        connect = control(top.get(2), t("connect"), () -> pick(Mode.EDGE_TARGET));
+        edit(top.get(3), "start", Op.TOGGLE_LINE);
+        themeButton = control(top.get(4), themeName(), this::cycleTheme);
+        themeButton.setTooltip(Tooltip.create(Component.translatable("autoui.theme.button", themeName())));
+        control(top.get(5), t("back"), this::onClose);
+
+        var p = layout.frame().inspector();
+        prevEdge = control(new Rect(p.right() - 46, p.y() + 4, 18, 15), Component.literal("<"), () -> cycleEdge(-1));
+        prevEdge.setTooltip(Tooltip.create(t("previous_edge")));
+        nextEdge = control(new Rect(p.right() - 24, p.y() + 4, 18, 15), Component.literal(">"), () -> cycleEdge(1));
+        nextEdge.setTooltip(Tooltip.create(t("next_edge")));
+        var filters = layout.frame().inspectorRow(94);
+        edit(filters.get(0), "set_held", Op.SET_HELD);
+        edits.get(Op.SET_HELD).setTooltip(Tooltip.create(t("set_held_tooltip")));
+        edit(filters.get(1), "clear_filter", Op.CLEAR_FILTER);
+        edits.get(Op.CLEAR_FILTER).setTooltip(Tooltip.create(t("clear_filter_tooltip")));
+        var relays = layout.frame().inspectorRow(114);
+        bindRelay = control(relays.get(0), t("bind_relay"), () -> pick(Mode.RELAY_TARGET));
+        bindRelay.setTooltip(Tooltip.create(t("bind_relay_tooltip")));
+        edit(relays.get(1), "clear_relay", Op.CLEAR_RELAY);
+        edits.get(Op.CLEAR_RELAY).setTooltip(Tooltip.create(t("clear_relay_tooltip")));
+        var actions = layout.frame().inspectorRow(134);
+        edit(actions.get(0), "pause_edge", Op.TOGGLE_EDGE);
+        edit(actions.get(1), "remove", Op.REMOVE_EDGE);
+        edit(new Rect(p.x() + 6, p.y() + 134, p.width() - 12, 17), "remove_node", Op.REMOVE_NODE);
+        updateControls();
+    }
+
+    private Control control(Rect box, Component label, Runnable press) {
+        return addRenderableWidget(new Control(box, label, press));
+    }
+
+    private void edit(Rect box, String label, Op op) {
+        edits.put(op, control(box, t(label), () -> send(editor.request(op))));
+    }
+
+    private boolean currentLine() {
+        var live = LiveLineNetwork.snapshot();
+        return level == minecraft.level && (live == null || editor.expectedLine().equals(live.lineId()));
+    }
+
+    private boolean canRequest() { return pending == null && AutoUiClient.hasDag() && currentLine(); }
+
+    private boolean ready() { return !awaitingSnapshot && canRequest(); }
+
+    private void send(Request request) {
+        if (request == null || !(request.op() == Op.READ ? canRequest() : ready())) return;
+        pending = request.op();
+        responseAt = ticks + RESPONSE_TICKS;
+        PacketDistributor.sendToServer(request);
+        updateControls();
+    }
+
+    @Override
+    public void tick() {
+        ticks++;
+        var reply = DagNetwork.takeReply();
+        if (!currentLine()) {
+            if (editor.snapshot() != null) {
+                editor.invalidate("stale");
+                refreshLayout();
+            }
+            pending = null;
+        } else if (reply != null) {
+            var old = editor.snapshot();
+            editor.receive(reply);
+            var snapshot = editor.snapshot();
+            if (snapshot != null && editor.expectedLine().equals(reply.lineId())) {
+                awaitingSnapshot = false;
+                lastSnapshotTick = ticks;
+            }
+            if (!sameLayout(old, snapshot)) refreshLayout();
+            if (pending != null && pending != Op.READ) {
+                var diagnostic = editor.diagnostic();
+                notice = "held".equals(diagnostic) ? "pending" : diagnostic;
+                noticeUntil = ticks + NOTICE_TICKS;
+            }
+            pending = null;
+            nextRead = ticks + READ_INTERVAL;
+        } else if (pending != null && ticks >= responseAt) {
+            notice = "timeout";
+            noticeUntil = ticks + NOTICE_TICKS;
+            pending = null;
+            nextRead = ticks + READ_INTERVAL;
+        }
+        if (ticks >= nextRead && pending == null) send(editor.request(Op.READ));
+        updateControls();
+    }
+
+    private static boolean sameLayout(DagNetwork.Reply old, DagNetwork.Reply next) {
+        if (old == null || next == null) return old == next;
+        if (!old.nodes().equals(next.nodes()) || old.edges().size() != next.edges().size()) return false;
+        for (int i = 0; i < old.edges().size(); i++) {
+            var a = old.edges().get(i);
+            var b = next.edges().get(i);
+            if (a.id() != b.id() || a.from() != b.from() || a.to() != b.to()) return false;
+        }
+        return true;
+    }
+
+    private void refreshLayout() {
+        layout = DagLayout.create(layout.frame(), editor.snapshot());
+        scroll = Math.min(scroll, layout.maxScroll());
+    }
+
+    private void updateControls() {
+        var snapshot = editor.snapshot();
+        var edge = editor.edge();
+        boolean ready = ready();
+        for (var entry : edits.entrySet()) entry.getValue().active = ready && editor.request(entry.getKey()) != null;
+        for (var op : List.of(Op.SET_HELD, Op.CLEAR_FILTER, Op.CLEAR_RELAY, Op.TOGGLE_EDGE, Op.REMOVE_EDGE)) {
+            edits.get(op).visible = edge != null;
+        }
+        edits.get(Op.REMOVE_NODE).visible = editor.node() != null;
+        edits.get(Op.TOGGLE_LINE).setMessage(t(snapshot != null && snapshot.running() ? "stop" : "start"));
+        edits.get(Op.TOGGLE_EDGE).setMessage(t(edge != null && edge.enabled() ? "pause_edge" : "enable_edge"));
+        aim.active = AutoUiClient.hasDag() && (pending == null || pending == Op.READ);
+        connect.active = ready && editor.canBegin(Mode.EDGE_TARGET);
+        bindRelay.active = ready && editor.canBegin(Mode.RELAY_TARGET);
+        bindRelay.visible = edge != null;
+        prevEdge.active = nextEdge.active = snapshot != null && !snapshot.edges().isEmpty();
+    }
+
+    private void pick(Mode mode) {
+        if (!ready()) return;
+        if (editor.mode() == mode) editor.cancel();
+        else editor.begin(mode);
+        updateControls();
+    }
+
+    private void cycleEdge(int step) {
+        editor.cycleEdge(step);
+        updateControls();
+    }
+
+    private void cycleTheme() {
+        theme = themes.get((themes.indexOf(theme) + 1) % themes.size());
+        UiTheme.savePreference(theme.id());
+        var name = themeName();
+        themeButton.setMessage(name);
+        themeButton.setTooltip(Tooltip.create(Component.translatable("autoui.theme.button", name)));
+    }
+
+    private Component themeName() {
+        String key = "theme." + theme.id();
+        return I18n.exists("autoui.dag." + key) ? t(key) : theme.name();
+    }
+
+    @Override public boolean isPauseScreen() { return false; }
+    @Override public void onClose() { minecraft.setScreen(level == minecraft.level ? parent : null); }
+    @Override public void renderBackground(GuiGraphics g, int x, int y, float delta) {}
+
+    @Override
+    public boolean keyPressed(int key, int scanCode, int modifiers) {
+        if (key == GLFW.GLFW_KEY_ESCAPE && editor.cancel()) return true;
+        if (opener.matches(key, scanCode)) {
+            onClose();
+            return true;
+        }
+        return super.keyPressed(key, scanCode, modifiers);
+    }
+
+    @Override
+    public boolean mouseClicked(double x, double y, int button) {
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && layout.frame().graph().contains(x, y)) {
+            int node = layout.nodeAt(x, y, scroll);
+            int edge = layout.edgeAt(x, y, scroll);
+            if (node >= 0) {
+                if (editor.mode() == Mode.SELECT || ready()) send(editor.pickNode(node));
+            } else if (edge >= 0) {
+                editor.selectEdge(edge);
+            } else {
+                editor.deselect();
+            }
+            updateControls();
+            return true;
+        }
+        return super.mouseClicked(x, y, button);
+    }
+
+    @Override
+    public boolean mouseScrolled(double x, double y, double horizontal, double vertical) {
+        if (layout.frame().graph().contains(x, y) && layout.maxScroll() > 0) {
+            scroll = Math.clamp(scroll - (int) Math.round(vertical * 24), 0, layout.maxScroll());
+            return true;
+        }
+        return super.mouseScrolled(x, y, horizontal, vertical);
+    }
+
+    @Override
+    public void render(GuiGraphics g, int x, int y, float delta) {
+        var p = new UiPainter(g, font);
+        p.rect(0, 0, width, height, c(BACKGROUND));
+        p.textLine(getTitle(), 8, 9, 103, c(ACCENT), true);
+        p.textLine(lineName, 115, 9, width - 214, c(TEXT), true);
+        var snapshot = editor.snapshot();
+        if (snapshot != null) p.textLine(t(snapshot.explicit() ? "explicit" : "legacy"), width - 94, 9, 86, c(MUTED), false);
+        drawGraph(g, p, x, y);
+        var tip = drawInspector(p, x, y);
+        var footer = layout.frame().footer();
+        var status = status();
+        p.textLine(t("status." + status), footer.x(), footer.y(), footer.width(), c(statusColor(status)), false);
+        if (tip == null) tip = graphTooltip(x, y);
+        super.render(g, x, y, delta);
+        if (tip != null) g.renderTooltip(font, font.split(tip, 220), x, y);
+    }
+
+    private String status() {
+        if (!AutoUiClient.hasDag()) return "unavailable";
+        if (!currentLine()) return "stale";
+        if (pending != null && pending != Op.READ) return "applying";
+        if (notice != null && !"ok".equals(notice) && ticks < noticeUntil) return checkedStatus(notice);
+        var diagnostic = editor.diagnostic();
+        if (!"ok".equals(diagnostic)) return checkedStatus(diagnostic);
+        var snapshot = editor.snapshot();
+        if (awaitingSnapshot || snapshot == null) return "connecting";
+        return switch (editor.mode()) {
+            case EDGE_TARGET -> "edge_target";
+            case RELAY_TARGET -> "relay_target";
+            case SELECT -> snapshot.running() ? "running" : "paused";
+        };
+    }
+
+    private void drawGraph(GuiGraphics g, UiPainter p, int x, int y) {
+        var board = layout.frame().board();
+        var graph = layout.frame().graph();
+        p.frame(board.x(), board.y(), board.width(), board.height(), 4, c(LINE), c(CANVAS));
+        p.rect(graph.x(), graph.y() - 1, graph.width(), 1, c(LINE));
+        if (layout.layers() == 0) {
+            p.textLine(t("empty"), graph.x() + 8, graph.y() + 10, graph.width() - 16, c(MUTED), false);
+            return;
+        }
+        for (int layer = 0; layer < layout.layers(); layer++) {
+            int center = layout.columnX(layer);
+            p.textLine(t("layer", layer + 1), center - 14, board.y() + 6, 30, c(MUTED), false);
+            p.rect(center, graph.y(), 1, graph.height(), c(GRID));
+        }
+        int hoveredNode = layout.nodeAt(x, y, scroll);
+        int hoveredEdge = hoveredNode < 0 ? layout.edgeAt(x, y, scroll) : -1;
+        int selectedEdge = editor.edge() == null ? -1 : editor.edge().id();
+        g.enableScissor(graph.x(), graph.y(), graph.right(), graph.bottom());
+        g.pose().pushPose();
+        g.pose().translate(0, -scroll, 0);
+        try {
+            for (var wire : layout.wires()) if (wire.id() != selectedEdge) drawWire(p, wire, false, wire.id() == hoveredEdge);
+            for (var wire : layout.wires()) if (wire.id() == selectedEdge) drawWire(p, wire, true, false);
+            for (var node : layout.nodes()) drawNode(g, p, node, node.id() == hoveredNode);
+        } finally {
+            g.pose().popPose();
+            g.disableScissor();
+        }
+        if (layout.maxScroll() > 0) {
+            int thumb = Math.max(10, graph.height() * graph.height() / (graph.height() + layout.maxScroll()));
+            int offset = (graph.height() - thumb) * scroll / layout.maxScroll();
+            p.rect(graph.right() - 3, graph.y() + offset, 2, thumb, c(MUTED));
+        }
+    }
+
+    private void drawWire(UiPainter p, DagLayout.Wire wire, boolean selected, boolean hover) {
+        var edge = editor.edge(wire.id());
+        int color = c(selected ? NUMBER : hover ? TEXT : edge.enabled() ? statusColor(edge.state()) : MUTED);
+        p.path(wire.path(), selected ? 2.8 : 1.4, color, false);
+        p.path(wire.arrow(), selected ? 1.9 : 1.35, color, false);
+        if (editor.flowing(edge.id(), !awaitingSnapshot && ticks - lastSnapshotTick <= 2 * READ_INTERVAL + 8)) {
+            double phase = ((Util.getMillis() + wire.id() * 97L) % 850) / 850.0;
+            p.pulse(CanvasCable.pointAt(wire.path(), phase), (c(ITEM) & 0x00ffffff) | 0x58000000, c(ITEM));
+        }
+    }
+
+    private void drawNode(GuiGraphics g, UiPainter p, DagLayout.Node node, boolean hover) {
+        var view = editor.node(node.id());
+        var box = node.box();
+        boolean selected = editor.node() != null && node.id() == editor.node().id();
+        p.frame(box.x(), box.y(), box.width(), box.height(), 4, c(selected ? ACCENT : hover ? NUMBER : LINE),
+                c(selected || hover ? HOVER : SURFACE));
+        var id = Component.literal((box.width() < 23 ? "" : "#") + node.id());
+        int idColor = c(DagEditor.isRelay(view) ? SIGNAL : NUMBER);
+        var blockId = ResourceLocation.tryParse(view.name());
+        var item = blockId != null && BuiltInRegistries.BLOCK.containsKey(blockId)
+                ? BuiltInRegistries.BLOCK.get(blockId).asItem().getDefaultInstance() : ItemStack.EMPTY;
+        if (box.width() < 43) {
+            if (!item.isEmpty()) {
+                g.pose().pushPose();
+                g.pose().translate(box.x() + box.width() / 2 - 5, box.y() + 2, 0);
+                g.pose().scale(0.625f, 0.625f, 1);
+                try {
+                    g.renderItem(item, 0, 0);
+                } finally {
+                    g.pose().popPose();
+                }
+            }
+            p.textLine(id, box.x() + Math.max(1, (box.width() - p.width(id, true)) / 2),
+                    box.y() + (item.isEmpty() ? 8 : 13),
+                    box.width() - 2, idColor, true);
+            return;
+        }
+        int inset = 5;
+        if (box.width() >= 62 && !item.isEmpty()) {
+            g.renderItem(item, box.x() + 4, box.y() + 4);
+            inset = 23;
+        }
+        p.textLine(id, box.x() + inset, box.y() + 3, box.width() - inset - 4, idColor, true);
+        p.textLine(nodeName(view), box.x() + inset, box.y() + 13, box.width() - inset - 4, c(TEXT), false);
+    }
+
+    private Component drawInspector(UiPainter p, int mouseX, int mouseY) {
+        var box = layout.frame().inspector();
+        int x = box.x() + 8, y = box.y(), room = box.width() - 16;
+        p.frame(box.x(), y, box.width(), box.height(), 4, c(LINE), c(PANEL));
+        p.textLine(t("inspector"), x, y + 7, room - 41, c(ACCENT), true);
+        var edge = editor.edge();
+        var node = editor.node();
+        if (edge != null) {
+            p.textLine(t("edge_title", edge.id(), edge.from(), edge.to()), x, y + 26, room, c(NUMBER), true);
+            p.textLine(t("status." + checkedStatus(edge.state())), x, y + 40, room, c(statusColor(edge.state())), true);
+            p.textLine(t("transfer", edge.moved()), x, y + 54, room, c(TEXT), false);
+            var filter = filter(edge);
+            p.textLine(filter, x, y + 68, room, c(ITEM), false);
+            var relay = editor.node(edge.relay());
+            p.textLine(relay == null ? t("relay_none") : t("relay", relay.id(), nodeName(relay)),
+                    x, y + 81, room, c(relay == null ? MUTED : SIGNAL), false);
+            if (mouseX >= x && mouseX < x + room && mouseY >= y + 67 && mouseY < y + 80 && !edge.allow().isEmpty()) {
+                var all = t("filter_count", edge.allow().size());
+                for (var item : edge.allow()) {
+                    var label = itemName(item);
+                    all.append("\n").append(font.width(label) <= 210 ? label
+                            : Component.literal(font.plainSubstrByWidth(label.getString(), 200) + "..."));
+                }
+                return all;
+            }
+        } else if (node != null) {
+            p.textLine(t("node_title", node.id()), x, y + 26, room, c(NUMBER), true);
+            p.textLine(nodeName(node), x, y + 40, room, c(TEXT), false);
+            var edges = editor.snapshot().edges();
+            p.textLine(t("node_links", edges.stream().filter(e -> e.to() == node.id()).count(),
+                    edges.stream().filter(e -> e.from() == node.id()).count()), x, y + 54, room, c(MUTED), false);
+        } else {
+            p.textLine(t("no_selection"), x, y + 26, room, c(MUTED), false);
+            if (minecraft.level != null && minecraft.hitResult instanceof BlockHitResult hit
+                    && hit.getType() == HitResult.Type.BLOCK && minecraft.level.hasChunkAt(hit.getBlockPos())) {
+                p.textLine(t("world_target"), x, y + 48, room, c(MUTED), false);
+                p.textLine(minecraft.level.getBlockState(hit.getBlockPos()).getBlock().getName(),
+                        x, y + 62, room, c(TEXT), true);
+                p.textLine(Component.translatable("autoui.live.side." + hit.getDirection().getName()),
+                        x, y + 75, room, c(MUTED), false);
+            }
+        }
+        return null;
+    }
+
+    private Component filter(EdgeView edge) {
+        if (edge.allow().isEmpty()) return t(editor.snapshot().explicit() ? "fallback" : "legacy_filter");
+        return edge.allow().size() == 1 ? t("filter", itemName(edge.allow().getFirst())) : t("filter_count", edge.allow().size());
+    }
+
+    private Component graphTooltip(int x, int y) {
+        var node = editor.node(layout.nodeAt(x, y, scroll));
+        if (node != null) return t("node_tooltip", node.id(), nodeName(node));
+        var edge = editor.edge(layout.edgeAt(x, y, scroll));
+        return edge == null ? null : t("edge_title", edge.id(), edge.from(), edge.to())
+                .append("\n").append(t("status." + checkedStatus(edge.state())));
+    }
+
+    private static Component nodeName(NodeView node) {
+        String key = "autoui.dag.node." + node.name();
+        if (I18n.exists(key)) return Component.translatable(key);
+        var id = ResourceLocation.tryParse(node.name());
+        return id != null && BuiltInRegistries.BLOCK.containsKey(id) ? BuiltInRegistries.BLOCK.get(id).getName()
+                : Component.literal(node.name());
+    }
+
+    private static Component itemName(String name) {
+        var id = ResourceLocation.tryParse(name);
+        return id != null && BuiltInRegistries.ITEM.containsKey(id) ? BuiltInRegistries.ITEM.get(id).getDescription()
+                : Component.literal(name);
+    }
+
+    private static String checkedStatus(String key) {
+        return I18n.exists("autoui.dag.status." + key) ? key : "unknown";
+    }
+
+    private static UiTheme.Color statusColor(String state) {
+        return switch (state) {
+            case "running", "moved", "ok" -> ACCENT;
+            case "held", "gated" -> SIGNAL;
+            case "paused", "connecting", "waiting", "empty", "unknown" -> MUTED;
+            case "edge_target", "relay_target", "applying" -> NUMBER;
+            default -> ALERT;
+        };
+    }
+
+    private static MutableComponent t(String key, Object... args) {
+        return Component.translatable("autoui.dag." + key, args);
+    }
+
+    private int c(UiTheme.Color role) { return theme.get(role); }
+
+    private final class Control extends Button {
+        private boolean crosshair;
+
+        private Control(Rect box, Component label, Runnable press) {
+            super(box.x(), box.y(), box.width(), box.height(), label, button -> press.run(), DEFAULT_NARRATION);
+        }
+
+        @Override
+        protected void renderWidget(GuiGraphics g, int mouseX, int mouseY, float delta) {
+            var p = new UiPainter(g, font);
+            int w = getWidth(), h = getHeight(), x = getX(), y = getY();
+            boolean chosen = this == connect && editor.mode() == Mode.EDGE_TARGET
+                    || this == bindRelay && editor.mode() == Mode.RELAY_TARGET;
+            int color = c(active ? (chosen ? ACCENT : TEXT) : MUTED);
+            p.frame(x, y, w, h, 4, c(chosen ? ACCENT : active && isHoveredOrFocused() ? NUMBER : LINE),
+                    c(active ? (isHoveredOrFocused() ? HOVER : SURFACE) : PANEL));
+            if (crosshair) {
+                int center = x + w / 2, mid = y + h / 2;
+                p.frame(center - 4, mid - 4, 9, 9, 2, color, c(SURFACE));
+                p.rect(center - 6, mid, 4, 1, color);
+                p.rect(center + 3, mid, 4, 1, color);
+                p.rect(center, mid - 6, 1, 4, color);
+                p.rect(center, mid + 3, 1, 4, color);
+            } else {
+                var text = getMessage();
+                int inset = Math.max(3, (w - p.width(text, true)) / 2);
+                p.textLine(text, x + inset, y + (h - font.lineHeight) / 2 + 1, w - inset - 3, color, true);
+            }
+        }
+    }
+}

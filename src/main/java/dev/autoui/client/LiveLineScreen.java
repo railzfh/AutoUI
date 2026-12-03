@@ -47,6 +47,7 @@ final class LiveLineScreen extends Screen {
     private Button raise;
     private Button autoResume, locateController;
     private Button previousLine, nextLine, createLine, deleteLine, lineCounter;
+    private Button dag;
     private List<MediaRow> mediaRows = List.of();
     private LiveLineNetwork.Snapshot state;
     private MediaReply mediaNotice;
@@ -93,6 +94,9 @@ final class LiveLineScreen extends Screen {
         nextLine = lineButton(Component.literal(">"), "line.next", Action.NEXT_LINE, 90, 20);
         createLine = lineButton(Component.literal("+"), "line.create", Action.CREATE_LINE, 114, 20);
         deleteLine = lineButton(t("line.delete"), "line.safe_delete", Action.DELETE_LINE, 138, 48);
+        dag = AutoUiClient.hasDag() ? addRenderableWidget(Button.builder(Component.translatable("autoui.dag.entry"),
+                b -> AutoUiClient.openDag(this, state == null ? null : state.selection()))
+                .bounds(left + 192, top + 27, 54, 18).build()) : null;
         int end = left + panelWidth - 12;
         autoResume = addRenderableWidget(Button.builder(ControllerUi.resume(null), b -> ControllerUi.toggle(state))
                 .bounds(end - 152, top + 49, 104, 18).build());
@@ -151,6 +155,7 @@ final class LiveLineScreen extends Screen {
         previousLine.active = nextLine.active = selection != null && selection.count() > 1;
         createLine.active = selection != null && selection.canCreate();
         deleteLine.active = selection != null && selection.canDelete();
+        if (dag != null) dag.active = selection != null;
         autoResume.active = ControllerUi.canToggle(state);
         autoResume.setMessage(ControllerUi.resume(state));
         autoResume.setTooltip(ControllerUi.needsController(state) ? Tooltip.create(ControllerUi.required()) : null);
@@ -206,10 +211,11 @@ final class LiveLineScreen extends Screen {
         p.rect(0, 0, width, height, c(BACKGROUND));
         p.frame(left, top, panelWidth, PANEL_HEIGHT, 8, c(LINE), c(PANEL));
         p.textLine(t("title"), left + 12, top + 12, Math.max(0, (panelWidth - 100) / 2 - 18), c(ACCENT), true);
-        if (state != null && state.selection() != null && panelWidth > 206) {
-            g.enableScissor(left + 193, top + 27, left + panelWidth - 8, top + 45);
+        int lineNameX = dag == null ? 193 : 252;
+        if (state != null && state.selection() != null && panelWidth > lineNameX + 13) {
+            g.enableScissor(left + lineNameX, top + 27, left + panelWidth - 8, top + 45);
             try {
-                p.text(Component.literal(state.selection().name()), left + 193, top + 31, c(TEXT), true);
+                p.text(Component.literal(state.selection().name()), left + lineNameX, top + 31, c(TEXT), true);
             } finally {
                 g.disableScissor();
             }

@@ -31,14 +31,18 @@ import java.util.regex.Pattern;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class LiveLineNetwork {
-    private static final String PROTOCOL = "16";
-    private static final int MAX_LINE_ID_LENGTH = 24;
+    private static final String PROTOCOL = "17";
+    static final int MAX_LINE_ID_LENGTH = 24;
     private static final Pattern LINE_ID = Pattern.compile("line-[1-9][0-9]{0,18}");
 
     private LiveLineNetwork() {}
 
-    private static ResourceLocation channel(String name) {
+    static ResourceLocation channel(String name) {
         return ResourceLocation.fromNamespaceAndPath(AutoUi.ID, name + "_v" + PROTOCOL);
+    }
+
+    static boolean validLineId(String line) {
+        return line != null && LINE_ID.matcher(line).matches();
     }
 
     public enum Action {
@@ -70,7 +74,7 @@ public final class LiveLineNetwork {
                 });
 
         public boolean valid() {
-            return kind != null && action != null && expectedLine != null && LINE_ID.matcher(expectedLine).matches()
+            return kind != null && action != null && validLineId(expectedLine)
                     && (kind == MediaKind.FLUID || action != MediaAction.SET_HELD_FILTER && action != MediaAction.CLEAR_FILTER);
         }
 
@@ -454,12 +458,12 @@ public final class LiveLineNetwork {
         }
     }
 
-    private static void writeLineId(RegistryFriendlyByteBuf buf, String id) {
+    static void writeLineId(FriendlyByteBuf buf, String id) {
         buf.writeBoolean(id != null);
         if (id != null) buf.writeUtf(id, MAX_LINE_ID_LENGTH);
     }
 
-    private static String readLineId(RegistryFriendlyByteBuf buf) {
+    static String readLineId(FriendlyByteBuf buf) {
         return buf.readBoolean() ? buf.readUtf(MAX_LINE_ID_LENGTH) : null;
     }
 
@@ -508,6 +512,7 @@ public final class LiveLineNetwork {
     @SubscribeEvent
     public static void register(RegisterPayloadHandlersEvent event) {
         var registrar = event.registrar(PROTOCOL).optional();
+        DagNetwork.register(registrar);
         registrar.playToServer(Request.ID, Request.CODEC, (req, ctx) -> {
             if (ctx.player() instanceof ServerPlayer player) LiveLineService.handle(player, req.action(), req.lineId());
         });

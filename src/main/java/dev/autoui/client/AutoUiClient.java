@@ -2,8 +2,10 @@ package dev.autoui.client;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.autoui.AutoUi;
+import dev.autoui.client.dag.DagScreen;
 import dev.autoui.client.highlight.HighlightTarget;
 import dev.autoui.client.highlight.WorldHighlighter;
+import dev.autoui.logistics.DagNetwork;
 import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.logistics.LiveLineNetwork.GroupKind;
@@ -50,6 +52,7 @@ public final class AutoUiClient {
             InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_K, "key.categories.autoui");
     private static FactoryScreen screen;
     private static FactoryScreen liveCanvas;
+    private static DagScreen aimingDag;
     private static ClientLevel lastLevel;
     private static boolean requestedMediaLine;
 
@@ -84,6 +87,7 @@ public final class AutoUiClient {
     static boolean hasServer() { return hasChannel(Request.ID); }
     static boolean canRenameLine() { return hasChannel(LiveLineNetwork.RenameLineRequest.ID); }
     static boolean hasMedia() { return hasChannel(MediaRequest.ID); }
+    public static boolean hasDag() { return hasChannel(DagNetwork.Request.ID) && hasChannel(DagNetwork.Reply.ID); }
 
     static Component mediaKey(MediaKind kind) {
         return (kind == MediaKind.ENERGY ? BIND_ENERGY : BIND_FLUID).getTranslatedKeyMessage();
@@ -172,6 +176,19 @@ public final class AutoUiClient {
         client.setScreen(liveCanvas);
     }
 
+    static void openDag(LiveLineScreen parent, LiveLineNetwork.LineSelection line) {
+        if (line == null || !hasDag()) return;
+        Minecraft.getInstance().setScreen(new DagScreen(parent, line, OPEN, AutoUiClient::aimDag));
+    }
+
+    private static void aimDag(DagScreen screen) {
+        var client = Minecraft.getInstance();
+        if (client.screen != screen || client.player == null) return;
+        aimingDag = screen;
+        client.setScreen(null);
+        client.player.displayClientMessage(Component.translatable("autoui.dag.aiming"), true);
+    }
+
     private static Path layoutFile(Minecraft client) {
         var localServer = client.getSingleplayerServer();
         var remote = client.getCurrentServer();
@@ -193,15 +210,20 @@ public final class AutoUiClient {
             if (client.level != lastLevel) {
                 lastLevel = client.level;
                 liveCanvas = null;
+                aimingDag = null;
                 BlueprintPreviewScreen.forgetExport();
                 LiveLineNetwork.clearSnapshot();
+                DagNetwork.takeReply();
                 requestedMediaLine = false;
             }
             if (client.level == null) {
                 screen = null;
                 return;
             }
-            if (client.player != null && LiveLineNetwork.takeOpenConsoleRequest() && hasServer()) openLive();
+            if (client.player != null && LiveLineNetwork.takeOpenConsoleRequest() && hasServer()) {
+                aimingDag = null;
+                openLive();
+            }
             if (client.player != null && !requestedMediaLine && hasMedia()) {
                 requestedMediaLine = true;
                 send(Action.SYNC);
@@ -214,7 +236,10 @@ public final class AutoUiClient {
             if (BIND_MACHINE.consumeClick() && client.screen == null) send(sneak ? Action.TOGGLE_MACHINE_MEMBER : Action.BIND_MACHINE);
             if (TOGGLE_SOURCE_MEMBER.consumeClick() && client.screen == null) send(Action.TOGGLE_SOURCE_MEMBER);
             if (OPEN.consumeClick() && client.screen == null) {
-                if (hasServer()) openLive();
+                var returning = aimingDag;
+                aimingDag = null;
+                if (returning != null && hasDag()) client.setScreen(returning);
+                else if (hasServer()) openLive();
                 else openDemo();
             }
             if (client.screen == null) LiveLineNetwork.takeMediaReply();

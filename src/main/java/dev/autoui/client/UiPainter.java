@@ -12,18 +12,18 @@ import net.minecraft.resources.ResourceLocation;
 
 import java.util.List;
 
-final class UiPainter {
+public final class UiPainter {
     private static final Style BODY = Style.EMPTY.withFont(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "ui"));
     private static final Style EMPHASIS = Style.EMPTY.withFont(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "ui_bold"));
     private final GuiGraphics graphics;
     private final Font font;
 
-    UiPainter(GuiGraphics graphics, Font font) {
+    public UiPainter(GuiGraphics graphics, Font font) {
         this.graphics = graphics;
         this.font = font;
     }
 
-    void rect(int x, int y, int width, int height, int color) {
+    public void rect(int x, int y, int width, int height, int color) {
         if (width > 0 && height > 0) graphics.fill(x, y, x + width, y + height, color);
     }
 
@@ -39,7 +39,7 @@ final class UiPainter {
         }
     }
 
-    void frame(int x, int y, int width, int height, int radius, int border, int background) {
+    public void frame(int x, int y, int width, int height, int radius, int border, int background) {
         round(x, y, width, height, radius, border);
         round(x + 1, y + 1, width - 2, height - 2, radius - 1, background);
     }
@@ -48,7 +48,7 @@ final class UiPainter {
         graphics.drawString(font, value.copy().withStyle(bold ? EMPHASIS : BODY), x, y, color, false);
     }
 
-    void textLine(Component value, int x, int y, int maxWidth, int color, boolean bold) {
+    public void textLine(Component value, int x, int y, int maxWidth, int color, boolean bold) {
         if (maxWidth <= 0) return;
         var style = bold ? EMPHASIS : BODY;
         var styled = value.copy().withStyle(style);
@@ -62,7 +62,7 @@ final class UiPainter {
         graphics.drawString(font, net.minecraft.locale.Language.getInstance().getVisualOrder(clipped), x, y, color, false);
     }
 
-    int width(Component value, boolean bold) {
+    public int width(Component value, boolean bold) {
         return font.width(value.copy().withStyle(bold ? EMPHASIS : BODY));
     }
 
@@ -78,7 +78,7 @@ final class UiPainter {
         round(x - radius, y - radius, 2 * radius + 1, 2 * radius + 1, radius, color);
     }
 
-    void pulse(Point position, int glow, int core) {
+    public void pulse(Point position, int glow, int core) {
         var poses = graphics.pose();
         poses.pushPose();
         poses.translate(position.x(), position.y(), 0);
@@ -87,7 +87,7 @@ final class UiPainter {
         poses.popPose();
     }
 
-    void path(List<Point> points, double width, int color, boolean dashed) {
+    public void path(List<Point> points, double width, int color, boolean dashed) {
         if (points.size() < 2) return;
         var vertices = graphics.bufferSource().getBuffer(RenderType.gui());
         double distance = 0;
