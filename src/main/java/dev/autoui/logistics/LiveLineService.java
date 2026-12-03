@@ -97,7 +97,8 @@ public final class LiveLineService {
             sendSnapshot(player, owned, RouteEdit.NONE, ControlEdit.NONE);
             return;
         }
-        if (line.dag != null && !DagLineService.allowsLegacy(action)) {
+        if (line.dag != null && (!DagLineService.allowsLegacy(action) || action != Action.SYNC
+                && (expectedLine == null || ControllerAccess.graph(player, owned.controllerPos) == null))) {
             player.displayClientMessage(Component.translatable("autoui.dag.status.invalid"), true);
             sendSnapshot(player, owned, RouteEdit.NONE, ControlEdit.NONE);
             return;
@@ -141,7 +142,7 @@ public final class LiveLineService {
             }
             case START -> {
                 if (!ControllerAccess.canStart(player, line)) feedback(player, "controller_required");
-                else if (start(line) && line.autoResume) data.setDirty();
+                else if (!line.running && (line.dag != null ? DagLineService.start(line) : start(line)) && line.autoResume) data.setDirty();
             }
             case STOP -> {
                 line.stop();

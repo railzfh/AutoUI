@@ -286,9 +286,14 @@ public final class DagScreen extends Screen {
         var footer = layout.frame().footer();
         var status = status();
         p.textLine(t("status." + status), footer.x(), footer.y(), footer.width(), c(statusColor(status)), false);
-        if (tip == null) tip = graphTooltip(x, y);
         super.render(g, x, y, delta);
         if (tip != null) g.renderTooltip(font, font.split(tip, 220), x, y);
+        else if ((tip = graphTooltip(x, y)) != null) {
+            var board = layout.frame().board();
+            g.renderTooltip(font, font.split(tip, board.width() - 12), (sw, sh, mx, my, w, h) ->
+                    new org.joml.Vector2i(Math.clamp(mx + 8, board.x() + 4, Math.max(board.x() + 4, board.right() - w - 5)),
+                            Math.clamp(my - h - 8, 5, Math.max(5, sh - h - 5))), x, y);
+        }
     }
 
     private String status() {
@@ -318,7 +323,9 @@ public final class DagScreen extends Screen {
         }
         for (int layer = 0; layer < layout.layers(); layer++) {
             int center = layout.columnX(layer);
-            p.textLine(t("layer", layer + 1), center - 14, board.y() + 6, 30, c(MUTED), false);
+            var title = t("layer", layer + 1);
+            int labelWidth = p.width(title, false);
+            p.textLine(title, center - labelWidth / 2, board.y() + 6, labelWidth, c(MUTED), false);
             p.rect(center, graph.y(), 1, graph.height(), c(GRID));
         }
         int hoveredNode = layout.nodeAt(x, y, scroll);

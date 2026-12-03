@@ -403,8 +403,10 @@ public final class DagExecutionGraphGameTests {
     public static void legacyBindingsRejectExplicitGraphButConfirmedBlueprintReplacesItPaused(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             fixture.add(fixture.base.source, Direction.NORTH);
+            helper.assertValueEqual(fixture.line.snapshot(0).status(), LiveLineNetwork.Status.UNAVAILABLE, "isolated node is not runnable");
             fixture.add(fixture.base.target, Direction.NORTH);
             fixture.edit(ADD_EDGE, 0, 1);
+            helper.assertValueEqual(fixture.line.snapshot(0).status(), LiveLineNetwork.Status.PAUSED, "connected DAG is paused, not disconnected");
             fixture.base.enableResume(fixture.line);
             fixture.edit(TOGGLE_LINE, 0, 0);
             LiveLineService.bindEndpoint(fixture.base.owner, fixture.base.data, fixture.line, Action.BIND_SOURCE,

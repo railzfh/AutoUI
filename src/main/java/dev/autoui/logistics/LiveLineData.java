@@ -390,7 +390,7 @@ public final class LiveLineData extends SavedData {
             var activeTiming = selection != null && selection.index() < overview.size() && id.equals(overview.get(selection.index()).id())
                     ? overview.get(selection.index()).timing() : timingSnapshot();
             if (dag != null) {
-                var result = new Result(running ? Status.WAITING : Status.DISCONNECTED, 0);
+                var result = new Result(running ? Status.WAITING : dag.runnable() ? Status.PAUSED : Status.UNAVAILABLE, 0);
                 return new Snapshot(null, null, null, MachineState.UNKNOWN, running, result, result, pendingCount(), null,
                         Devices.UNKNOWN, Route.DISCONNECTED, routeEdit, new GroupReading(0, null, Availability.UNKNOWN),
                         new GroupReading(0, null, Availability.UNKNOWN), new GroupReading(0, null, Availability.UNKNOWN),

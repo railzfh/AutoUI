@@ -163,8 +163,8 @@ final class LiveLineScreen extends Screen {
         lineCounter.setMessage(lineCounter(selection));
         boolean disconnected = state != null && state.route() == Route.DISCONNECTED
                 && state.source() != null && state.target() != null;
-        run.active = selection != null
-                && state.source() != null && state.target() != null && !disconnected;
+        run.active = selection != null && (selection.explicitGraph() ? state.running() || state.status() == Status.PAUSED
+                : state.source() != null && state.target() != null && !disconnected);
         run.setMessage(t(state != null && state.running() ? "stop" : "start"));
         run.setTooltip(disconnected ? Tooltip.create(t("reconnect_to_start")) : null);
         recover.visible = state != null && state.pending() > 0;
@@ -207,7 +207,6 @@ final class LiveLineScreen extends Screen {
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float delta) {
         var p = new UiPainter(g, font);
-        int center = left + panelWidth / 2;
         p.rect(0, 0, width, height, c(BACKGROUND));
         p.frame(left, top, panelWidth, PANEL_HEIGHT, 8, c(LINE), c(PANEL));
         p.textLine(t("title"), left + 12, top + 12, Math.max(0, (panelWidth - 100) / 2 - 18), c(ACCENT), true);
@@ -224,6 +223,35 @@ final class LiveLineScreen extends Screen {
         p.textLine(ControllerUi.status(state), left + 12, top + 48, controllerWidth,
                 c(state != null && state.controllerAvailable() ? ACCENT : MUTED), true);
         p.textLine(ControllerUi.position(state), left + 12, top + 59, controllerWidth, c(TEXT), false);
+        Component cardTip = null;
+        if (state != null && state.selection() != null && state.selection().explicitGraph()) {
+            p.frame(left + 12, top + CARDS_Y, panelWidth - 24, 74, 4, c(LINE), c(SURFACE));
+            drawResult(p, Component.translatable("autoui.dag.title"), top + CARDS_Y + 10, c(ACCENT), 18);
+            String status = state.running() ? "running" : state.status() == Status.PAUSED ? "paused" : "unavailable";
+            drawResult(p, Component.translatable("autoui.dag.status." + status), top + CARDS_Y + 30, c(TEXT), 18);
+            drawResult(p, t("dag_inspect"), top + CARDS_Y + 52, c(MUTED), 18);
+        } else cardTip = drawLegacyItems(g, p, mouseX, mouseY);
+        if (state != null && state.pending() > 0) {
+            drawResult(p, t("pending", state.pending()), top + 162, c(MUTED), 12);
+        }
+        if (state != null && state.relay() != null) {
+            var relay = state.relay();
+            drawResult(p, t("relay_reading", controlSourceName(relay.source()), relaySlots(relay),
+                    compareSymbol(relay.compare()), relay.threshold(), relay.powered() ? 15 : 0), top + 151,
+                    relay.powered() ? c(SIGNAL) : c(MUTED), 34);
+        }
+        Component mediaTooltip = null;
+        for (var row : mediaRows) {
+            var tip = drawMediaRow(p, row, mouseX, mouseY);
+            if (tip != null) mediaTooltip = tip;
+        }
+        super.render(g, mouseX, mouseY, delta);
+        if (mediaTooltip != null) g.renderTooltip(font, mediaTooltip, mouseX, mouseY);
+        else if (cardTip != null) g.renderTooltip(font, font.split(cardTip, Math.min(195, width - 24)), mouseX, mouseY);
+    }
+
+    private Component drawLegacyItems(GuiGraphics g, UiPainter p, int mouseX, int mouseY) {
+        int center = left + panelWidth / 2;
         boolean hasMachine = state != null && state.machine() != null;
         int gap = hasMachine ? 18 : 48;
         int cardWidth = hasMachine ? (panelWidth - 24 - 2 * gap) / 3 : (panelWidth - 24 - gap) / 2;
@@ -263,29 +291,14 @@ final class LiveLineScreen extends Screen {
             }
             drawResult(p, state == null ? t("status.connecting") : describe(state.output()), top + 131, outputColor, 12);
         }
-        if (state != null && state.pending() > 0) {
-            drawResult(p, t("pending", state.pending()), top + 162, c(MUTED), 12);
-        }
-        if (state != null && state.relay() != null) {
-            var relay = state.relay();
-            drawResult(p, t("relay_reading", controlSourceName(relay.source()), relaySlots(relay),
-                    compareSymbol(relay.compare()), relay.threshold(), relay.powered() ? 15 : 0), top + 151,
-                    relay.powered() ? c(SIGNAL) : c(MUTED), 34);
-        }
-        Component mediaTooltip = null;
-        for (var row : mediaRows) {
-            var tip = drawMediaRow(p, row, mouseX, mouseY);
-            if (tip != null) mediaTooltip = tip;
-        }
-        super.render(g, mouseX, mouseY, delta);
-        if (mediaTooltip != null) g.renderTooltip(font, mediaTooltip, mouseX, mouseY);
         if (mouseY >= top + CARDS_Y && mouseY < top + CARDS_Y + 54) {
             if (mouseX >= first && mouseX < first + cardWidth || mouseX >= last && mouseX < last + cardWidth) {
-                g.renderTooltip(font, t("hint", sourceKey, targetKey), mouseX, mouseY);
+                return t("hint", sourceKey, targetKey);
             } else if (hasMachine && mouseX >= center - cardWidth / 2 && mouseX < center - cardWidth / 2 + cardWidth) {
-                g.renderTooltip(font, t("machine_hint", machineKey, AutoUiClient.groupKey(GroupKind.MACHINE)), mouseX, mouseY);
+                return t("machine_hint", machineKey, AutoUiClient.groupKey(GroupKind.MACHINE));
             }
         }
+        return null;
     }
 
     private Component drawMediaRow(UiPainter p, MediaRow row, int mouseX, int mouseY) {

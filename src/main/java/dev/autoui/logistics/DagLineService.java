@@ -38,7 +38,7 @@ final class DagLineService {
 
     static boolean allowsLegacy(Action action) {
         return switch (action) {
-            case SYNC, PREV_LINE, NEXT_LINE, CREATE_LINE, DELETE_LINE, STOP, TOGGLE_AUTO_RESUME, RECOVER -> true;
+            case SYNC, PREV_LINE, NEXT_LINE, CREATE_LINE, DELETE_LINE, START, STOP, TOGGLE_AUTO_RESUME, RECOVER -> true;
             default -> false;
         };
     }
