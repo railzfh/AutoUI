@@ -183,6 +183,7 @@
 
 - **日期：** `2026-12-04`；**状态：** 已采纳。在 `guiScale=3` 下，一个 GUI 像素横跨三个屏幕像素；按整数行画圆角、用一整格画边框，会把台阶和描边一同放大。
 - **排期：** Wave 13（`0.2.0-alpha.3`）优先交付 UI 渲染，ADR-022 的显式循环边及跨画布接力留待后续波次。
-- **兼容边界：** AutoUI 保持 0 Mixin、0 ASM、0 AccessTransformer。只用 NeoForge `RegisterShadersEvent` 注册客户端 Core Shader，通过 `GuiGraphics` / `RenderSystem` 绘制二维界面。在批次切换时刷新队列，保留裁剪并恢复进入时的混合、深度和着色器状态，不绑定或改写世界 FBO。此约束面向 Sodium、Embeddium、Iris、Oculus、ModernFix；不能代替逐组合实测。
+- **兼容边界：** 整个模组保持 0 Mixin、0 ASM，渲染层不使用 AccessTransformer。只用 NeoForge `RegisterShadersEvent` 注册客户端 Core Shader，通过 `GuiGraphics` / `RenderSystem` 绘制二维界面。在批次切换时刷新队列，保留裁剪并恢复进入时的混合、深度和着色器状态，不绑定或改写世界 FBO。此约束面向 Sodium、Embeddium、Iris、Oculus、ModernFix；不能代替逐组合实测。
+- **唯一 AT 白名单：** 沿用 `public net.minecraft.world.level.block.entity.BaseContainerBlockEntity lockKey`，仅放宽字段可见性，生产代码只读。1.21.1 缺少无副作用的常数时间 getter；`collectComponents()` 会收集容器物品，`canOpen` 可能通知玩家，均不宜替代后台锁检查。守卫锁定配置路径和唯一有效规则，禁止新增 AT。上游提供等价的公开 getter 时删除例外。
 - **绘制契约：** 圆角、细描边、圆点和脉冲由 SDF 计算覆盖率；描边、羽化与投影按屏幕像素计算，卡片使用主题颜色并保持高对比主题的可读性。曲线保留实心带，沿两侧和端点插值到透明。字库不扩充字符，中文与拉丁字体均以 4 倍采样。
 - **降级与验证：** 可选着色器未注册或资源重载失败时，恢复原 CPU 图元画法。专用服务端不得加载客户端类。JUnit 检查资源、几何和架构约束，实机检查绘制顺序、文本、物品、裁剪与 GL 日志。本次不改变网络协议 v19、产线存档 v3 或蓝图 v3。
