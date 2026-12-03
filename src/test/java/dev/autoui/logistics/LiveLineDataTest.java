@@ -50,7 +50,7 @@ class LiveLineDataTest {
         var original = new LiveLineData();
         assertNotNull(original.editLines(OWNER).active().dag, "new lines must have a graph");
         var tag = original.save(new CompoundTag(), RegistryAccess.EMPTY);
-        assertEquals(5, tag.getInt("version"));
+        assertEquals(6, tag.getInt("version"));
         var reloaded = LiveLineData.load(tag, RegistryAccess.EMPTY);
         var line = reloaded.find(OWNER);
         assertEquals("line-1", line.id);
@@ -61,7 +61,7 @@ class LiveLineDataTest {
 
     @Test
     void unsupportedTablesResetInsteadOfImportingSavedOwnersOrResumeIntent() {
-        for (int version : new int[] {0, 1, 2, 3, 4, 6}) {
+        for (int version : new int[] {0, 1, 2, 3, 4, 5, 7}) {
             var root = new CompoundTag();
             if (version != 0) root.putInt("version", version);
             var player = new CompoundTag();
@@ -197,7 +197,7 @@ class LiveLineDataTest {
     }
 
     @Test
-    void malformedV5PolicyCannotRestartALineAndIsQuarantined() {
+    void malformedV6PolicyCannotRestartALineAndIsQuarantined() {
         var original = new LiveLineData();
         var line = original.editLines(OWNER).active();
         line.dag = feedbackLoop();

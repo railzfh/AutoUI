@@ -31,7 +31,7 @@ class WorkflowBlueprintTest {
     private static final String RETURN_POLICY = "\"role\":\"feedback\",\"priority\":3,"
             + "\"threshold\":{\"mode\":\"target_below\",\"unit\":\"percent\",\"value\":50}";
     private static final String BRANCH = """
-            {"schemaVersion":5,"name":"Refinery","nodes":[
+            {"schemaVersion":6,"name":"Refinery","nodes":[
               {"id":0,"block":"test:machine","ports":[{"type":"item","face":2},{"type":"fluid","face":4},
                                                       {"type":"fluid","face":5},{"type":"energy","face":3}]},
               {"id":2,"block":"minecraft:furnace","ports":[{"type":"item","face":1},{"type":"item","face":0},
@@ -59,17 +59,17 @@ class WorkflowBlueprintTest {
                 "{\"schemaVersion\":3,\"nodes\":[{\"id\":0,\"worldPos\":[1,2,3]}],\"edges\":[]}");
         assertError(ErrorCode.LEGACY_VERSION,
                 "{\"schemaVersion\":4,\"nodes\":[{\"id\":0,\"worldPos\":[1,2,3]}],\"edges\":[]}");
-        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("6", "[]", "[]"));
-        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("\"5\"", "[]", "[]"));
-        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("5.000000000000000000001", "[]", "[]"));
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("7", "[]", "[]"));
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("\"6\"", "[]", "[]"));
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("6.000000000000000000001", "[]", "[]"));
     }
 
     @Test
-    void v5RoundTripsHandoffAndSparseOrderedRelativeMembers() {
+    void v6RoundTripsHandoffAndSparseOrderedRelativeMembers() {
         var handoff = node(0).replace("\"ports\":", "\"handoff\":true,\"ports\":");
         var arrayNode = node(2).replace("\"ports\":",
                 "\"mode\":\"priority_fill\",\"members\":[{\"id\":9,\"offset\":[-3,2,0]},{\"id\":4,\"offset\":[1,0,2]}],\"ports\":");
-        var blueprint = decoded(envelope("5", array(List.of(handoff, arrayNode)), "[]"));
+        var blueprint = decoded(envelope("6", array(List.of(handoff, arrayNode)), "[]"));
         var encoded = blueprint.toGsonObject().getAsJsonArray("nodes");
         assertTrue(encoded.get(0).getAsJsonObject().get("handoff").getAsBoolean());
         var arrayJson = encoded.get(1).getAsJsonObject();
@@ -80,7 +80,7 @@ class WorkflowBlueprintTest {
     }
 
     @Test
-    void v5RejectsMalformedOrDuplicateMemberOffsetsBeforeAnyScan() {
+    void v6RejectsMalformedOrDuplicateMemberOffsetsBeforeAnyScan() {
         for (var members : List.of(
                 "[{\"id\":0,\"offset\":[1,0,0]}]",
                 "[{\"id\":16,\"offset\":[1,0,0]}]",
@@ -93,12 +93,12 @@ class WorkflowBlueprintTest {
                 "[{\"id\":1,\"offset\":[1,0,0]},{\"id\":1,\"offset\":[2,0,0]}]",
                 "[{\"id\":1,\"offset\":[1,0,0]},{\"id\":2,\"offset\":[1,0,0]}]")) {
             var arrayNode = node(2).replace("\"ports\":", "\"members\":" + members + ",\"ports\":");
-            assertError(ErrorCode.INVALID_NODE, envelope("5", array(List.of(arrayNode)), "[]"));
+            assertError(ErrorCode.INVALID_NODE, envelope("6", array(List.of(arrayNode)), "[]"));
         }
         var worldBound = node(2).replace("\"ports\":", "\"members\":[{\"id\":4,\"world_pos\":[1,0,0]}],\"ports\":");
-        assertError(ErrorCode.SENSITIVE_FIELD_FORBIDDEN, envelope("5", array(List.of(worldBound)), "[]"));
+        assertError(ErrorCode.SENSITIVE_FIELD_FORBIDDEN, envelope("6", array(List.of(worldBound)), "[]"));
         var boundary = node(2).replace("\"ports\":", "\"members\":[{\"id\":4,\"offset\":[-128,0,0]}],\"ports\":");
-        assertEquals(new BlockPos(-128, 0, 0), decoded(envelope("5", array(List.of(boundary)), "[]"))
+        assertEquals(new BlockPos(-128, 0, 0), decoded(envelope("6", array(List.of(boundary)), "[]"))
                 .nodes().getFirst().members().getFirst().offset());
     }
 
@@ -124,8 +124,8 @@ class WorkflowBlueprintTest {
     }
 
     @Test
-    void bundledExampleUsesV5AndRejectsLegacyExamples() throws IOException {
-        var example = decoded(Files.readString(Path.of("examples", "branched-workflow-v5.json")));
+    void bundledExampleUsesV6AndRejectsLegacyExamples() throws IOException {
+        var example = decoded(Files.readString(Path.of("examples", "branched-workflow-v6.json")));
         assertEquals(3, example.graph().depth());
         assertEquals(5, example.edges().getFirst().relay());
         assertTrue(example.graph().policy(3).handoff());
@@ -134,13 +134,14 @@ class WorkflowBlueprintTest {
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v2.json")));
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v3.json")));
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v4.json")));
+        assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v5.json")));
     }
 
     @Test
     void roundTripsAnExplicitReturnLoop() {
         var pair = array(List.of(node(0), node(1)));
         var edges = array(List.of(edge(0, 0, 1, "fluid"), edge(1, 1, 0, "fluid").replace(NORMAL, RETURN_POLICY)));
-        var blueprint = decoded(envelope("5", pair, edges));
+        var blueprint = decoded(envelope("6", pair, edges));
         var threshold = new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.PERCENT, 50);
         assertEquals(blueprint, decoded(blueprint.toCompactJson()));
         assertTrue(blueprint.graph().edges().stream().allMatch(DagGraph.Edge::enabled));
@@ -169,11 +170,11 @@ class WorkflowBlueprintTest {
                 normal.replace(NORMAL, RETURN_POLICY.replace("50", "0")),
                 normal.replace(NORMAL, RETURN_POLICY.replace("\"percent\"", "\"invalid\"")),
                 normal.replace(NORMAL, RETURN_POLICY.replace("\"target_below\"", "\"invalid\"")))) {
-            assertError(ErrorCode.INVALID_EDGE, envelope("5", pair, array(List.of(invalid))));
+            assertError(ErrorCode.INVALID_EDGE, envelope("6", pair, array(List.of(invalid))));
         }
-        assertError(ErrorCode.UNKNOWN_FIELD, envelope("5", pair, array(List.of(
+        assertError(ErrorCode.UNKNOWN_FIELD, envelope("6", pair, array(List.of(
                 normal.replace("\"value\":0", "\"value\":0,\"extra\":false")))));
-        assertError(ErrorCode.SENSITIVE_FIELD_FORBIDDEN, envelope("5", pair, array(List.of(
+        assertError(ErrorCode.SENSITIVE_FIELD_FORBIDDEN, envelope("6", pair, array(List.of(
                 normal.replace("\"value\":0", "\"value\":0,\"world_pos\":[]")))));
     }
 
@@ -233,30 +234,30 @@ class WorkflowBlueprintTest {
 
     @Test
     void emptyGraphsArePortableButGraphSizeAndDepthAreBounded() {
-        assertTrue(decoded(envelope("5", "[]", "[]")).graph().nodes().isEmpty());
-        assertError(ErrorCode.TOO_MANY_NODES, envelope("5", repeated("{}", DagGraph.MAX_NODES + 1), "[]"));
-        assertError(ErrorCode.TOO_MANY_EDGES, envelope("5", "[]", repeated("{}", DagGraph.MAX_EDGES + 1)));
+        assertTrue(decoded(envelope("6", "[]", "[]")).graph().nodes().isEmpty());
+        assertError(ErrorCode.TOO_MANY_NODES, envelope("6", repeated("{}", DagGraph.MAX_NODES + 1), "[]"));
+        assertError(ErrorCode.TOO_MANY_EDGES, envelope("6", "[]", repeated("{}", DagGraph.MAX_EDGES + 1)));
         var nodes = new ArrayList<String>();
         var edges = new ArrayList<String>();
         for (int i = 0; i <= DagGraph.MAX_DEPTH; i++) {
             nodes.add(node(i));
             if (i > 0) edges.add(edge(i - 1, i - 1, i, "item"));
         }
-        assertError(ErrorCode.INVALID_GRAPH, envelope("5", array(nodes), array(edges)));
+        assertError(ErrorCode.INVALID_GRAPH, envelope("6", array(nodes), array(edges)));
     }
 
     @Test
     void rejectsCrossMediaCyclesDanglingReferencesAndWrongRelayUsage() {
         var pair = array(List.of(node(0), node(1)));
-        assertError(ErrorCode.INVALID_GRAPH, envelope("5", pair, array(List.of(edge(0, 0, 1, "item"),
+        assertError(ErrorCode.INVALID_GRAPH, envelope("6", pair, array(List.of(edge(0, 0, 1, "item"),
                 edge(1, 1, 0, "fluid")))));
-        assertError(ErrorCode.INVALID_GRAPH, envelope("5", pair, array(List.of(edge(0, 1, 1, "item")))));
-        assertError(ErrorCode.INVALID_GRAPH, envelope("5", pair, array(List.of(edge(0, 0, 2, "item")))));
-        assertError(ErrorCode.INVALID_GRAPH, envelope("5", pair, array(List.of(edge(0, 0, 1, "item"),
+        assertError(ErrorCode.INVALID_GRAPH, envelope("6", pair, array(List.of(edge(0, 1, 1, "item")))));
+        assertError(ErrorCode.INVALID_GRAPH, envelope("6", pair, array(List.of(edge(0, 0, 2, "item")))));
+        assertError(ErrorCode.INVALID_GRAPH, envelope("6", pair, array(List.of(edge(0, 0, 1, "item"),
                 edge(1, 0, 1, "item")))));
         assertError(ErrorCode.INVALID_GRAPH, BRANCH.replace("\"relay\":4", "\"relay\":3"));
         assertError(ErrorCode.INVALID_GRAPH, BRANCH.replace("\"from\":0", "\"from\":4"));
-        assertError(ErrorCode.INVALID_GRAPH, envelope("5", array(List.of(node(2), node(2))), "[]"));
+        assertError(ErrorCode.INVALID_GRAPH, envelope("6", array(List.of(node(2), node(2))), "[]"));
     }
 
     @Test

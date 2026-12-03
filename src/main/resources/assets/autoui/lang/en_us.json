@@ -86,7 +86,7 @@
   "autoui.blueprint.export_short": "Export",
   "autoui.blueprint.export_unavailable": "Cannot copy this blueprint. Check for changed device bindings.",
   "autoui.blueprint.copied": "Blueprint copied to the clipboard.",
-  "autoui.blueprint.legacy_version": "AutoUI cannot import v1, v2, v3, or v4 blueprints. Rebuild the line and export it as v5.",
+  "autoui.blueprint.legacy_version": "AutoUI cannot import v1, v2, v3, v4, or v5 blueprints. Rebuild the line and export it as v6.",
   "autoui.blueprint.invalid": "Invalid blueprint [%s] at %s: %s",
   "autoui.live.title": "Factory Console",
   "autoui.live.open": "Factory console",

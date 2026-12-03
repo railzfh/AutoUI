@@ -15,7 +15,7 @@ import java.util.HashMap;
  * Version 5 stores nodes and ports, then edges with their filters and policies, and a sparse node-policy table.
  */
 public final class DagGraphCodec {
-    private static final int VERSION = 5;
+    private static final int VERSION = 6;
     private static final MediaType[] MEDIA = MediaType.values();
     private static final EdgeRole[] ROLES = EdgeRole.values();
     private static final ThresholdRule.Mode[] MODES = ThresholdRule.Mode.values();
