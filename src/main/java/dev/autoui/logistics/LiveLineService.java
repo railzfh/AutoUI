@@ -232,7 +232,7 @@ public final class LiveLineService {
             if (edge.type() == MediaType.ENERGY && !((IEnergyStorage) to.handler()).canReceive())
                 return blocked(Availability.MISSING, node, edge.id());
             if (from.handler() == to.handler()) return blocked(Availability.INACCESSIBLE, node, edge.id());
-            if (edge.role() == EdgeRole.FEEDBACK && !BufferCapacity.present(edge.type(), to.handler()))
+            if (edge.role() == EdgeRole.FEEDBACK && !BufferCapacity.feedbackEligible(scope, edge, from, to))
                 return blocked(Availability.MISSING, node, edge.id());
             if (edge.relay() != DagGraph.NO_RELAY) {
                 // A relay may be unpowered when a line starts. Only inaccessible or missing relays block readiness.
