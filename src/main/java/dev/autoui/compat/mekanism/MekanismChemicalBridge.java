@@ -19,7 +19,6 @@ import org.slf4j.Logger;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
-import java.lang.invoke.WrongMethodTypeException;
 
 import static java.lang.invoke.MethodType.methodType;
 
@@ -33,7 +32,8 @@ final class MekanismChemicalBridge implements ChemicalCapabilities.Bridge {
     private final DefaultedRegistry<?> registry;
     private final Object simulate, execute;
     private final MethodHandle tanks, contents, capacity, valid, insert, extract, amount, id, stack;
-    private volatile boolean enabled = true;
+    private final Class<?> proxyType, sidedTanks, basicTank;
+    private final MethodHandle internalHandler, sideFor, tankIdentity;
 
     static ChemicalCapabilities.Bridge resolve() {
         var mods = ModList.get();
@@ -56,9 +56,21 @@ final class MekanismChemicalBridge implements ChemicalCapabilities.Bridge {
         var multi = type("mekanism.common.capabilities.MultiTypeCapability");
         var capabilities = type("mekanism.common.capabilities.Capabilities");
         var handler = type("mekanism.api.chemical.IChemicalHandler");
+        var sided = type("mekanism.api.chemical.ISidedChemicalHandler");
+        var tank = type("mekanism.api.chemical.IChemicalTank");
         var chemicalStack = type("mekanism.api.chemical.ChemicalStack");
         var action = type("mekanism.api.Action");
         var api = type("mekanism.api.MekanismAPI");
+        proxyType = type("mekanism.common.capabilities.proxy.ProxyChemicalHandler");
+        sidedTanks = type("mekanism.api.chemical.IMekanismChemicalHandler");
+        basicTank = type("mekanism.api.chemical.BasicChemicalTank");
+
+        internalHandler = lookup.findVirtual(proxyType, "getInternalHandler", methodType(sided))
+                .asType(methodType(Object.class, Object.class));
+        sideFor = lookup.findVirtual(sided, "getSideFor", methodType(Direction.class))
+                .asType(methodType(Direction.class, Object.class));
+        tankIdentity = lookup.findVirtual(sidedTanks, "getChemicalTank", methodType(tank, int.class, Direction.class))
+                .asType(methodType(Object.class, Object.class, int.class, Direction.class));
 
         Object chemical = lookup.findStaticGetter(capabilities, "CHEMICAL", multi).invoke();
         block = (BlockCapability<?, Direction>) lookup.findVirtual(multi, "block", methodType(BlockCapability.class)).invoke(chemical);
@@ -95,24 +107,31 @@ final class MekanismChemicalBridge implements ChemicalCapabilities.Bridge {
     }
 
     @Override public ChemicalPort block(Level level, BlockPos pos, Direction side) {
-        if (!enabled) return null;
         try {
-            return wrap(level.getCapability(block, pos, side));
-        } catch (LinkageError mismatch) {
-            throw failed(mismatch);
+            return wrap(level.getCapability(block, pos, side), side);
+        } catch (Throwable failure) {
+            throw endpointFailure(failure);
         }
     }
 
     @Override public ChemicalPort item(ItemStack held) {
-        if (!enabled) return null;
         try {
-            return wrap(held.getCapability(item));
-        } catch (LinkageError mismatch) {
-            throw failed(mismatch);
+            return wrap(held.getCapability(item), null);
+        } catch (Throwable failure) {
+            throw endpointFailure(failure);
         }
     }
 
-    private ChemicalPort wrap(Object handler) { return handler == null ? null : new SidedPort(handler); }
+    private ChemicalPort wrap(Object handler, Direction side) throws Throwable {
+        if (handler == null) return null;
+        Object backing = null;
+        if (side != null) {
+            // The stock resolver constructs each proxy with the requested face. getTanksIfMekanism uses null.
+            if (handler.getClass() == proxyType) backing = internalHandler.invokeExact(handler);
+            else if (sidedTanks.isInstance(handler) && (Direction) sideFor.invokeExact(handler) == side) backing = handler;
+        }
+        return new SidedPort(handler, sidedTanks.isInstance(backing) ? backing : null, side);
+    }
 
     private ChemicalStack sample(Object raw) throws Throwable {
         long quantity = (long) amount.invokeExact(raw);
@@ -132,30 +151,39 @@ final class MekanismChemicalBridge implements ChemicalCapabilities.Bridge {
         return stack.invokeExact(holder, offer.amount());
     }
 
-    private RuntimeException failed(Throwable failure) {
-        if (failure instanceof LinkageError || failure instanceof WrongMethodTypeException) {
-            synchronized (this) {
-                if (enabled) {
-                    enabled = false;
-                    LOGGER.warn("AutoUI chemical bridge disabled: Mekanism linkage failed ({})", failure.toString());
-                }
-            }
-        } else if (failure instanceof Error error) throw error;
-        return failure instanceof RuntimeException runtime ? runtime : new IllegalStateException("Mekanism chemical probe failed", failure);
+    private static RuntimeException endpointFailure(Throwable failure) {
+        // An already-linked call can fail inside a provider, even after it wrote stock.
+        if (failure instanceof Error error && !(error instanceof LinkageError)) throw error;
+        return failure instanceof RuntimeException runtime ? runtime : new IllegalStateException("Mekanism chemical endpoint failed", failure);
     }
 
     private final class SidedPort implements ChemicalPort {
-        private final Object handler;
+        private final Object handler, sided;
+        private final Direction side;
 
-        SidedPort(Object handler) { this.handler = handler; }
+        SidedPort(Object handler, Object sided, Direction side) {
+            this.handler = handler;
+            this.sided = sided;
+            this.side = side;
+        }
 
         @Override public Object backingIdentity() { return handler; }
+
+        @Override public Object tankIdentity(int tank) {
+            try {
+                if (sided != null) return tankIdentity.invokeExact(sided, tank, side);
+                // A plain BasicChemicalTank is its own one-tank capability. Other opaque views cannot prove disjointness.
+                return tank == 0 && handler.getClass() == basicTank ? handler : null;
+            } catch (Throwable failure) {
+                throw endpointFailure(failure);
+            }
+        }
 
         @Override public int tanks() {
             try {
                 return (int) tanks.invokeExact(handler);
             } catch (Throwable failure) {
-                throw failed(failure);
+                throw endpointFailure(failure);
             }
         }
 
@@ -163,7 +191,7 @@ final class MekanismChemicalBridge implements ChemicalCapabilities.Bridge {
             try {
                 return sample(contents.invokeExact(handler, tank));
             } catch (Throwable failure) {
-                throw failed(failure);
+                throw endpointFailure(failure);
             }
         }
 
@@ -171,7 +199,7 @@ final class MekanismChemicalBridge implements ChemicalCapabilities.Bridge {
             try {
                 return (long) capacity.invokeExact(handler, tank);
             } catch (Throwable failure) {
-                throw failed(failure);
+                throw endpointFailure(failure);
             }
         }
 
@@ -179,7 +207,7 @@ final class MekanismChemicalBridge implements ChemicalCapabilities.Bridge {
             try {
                 return (boolean) valid.invokeExact(handler, tank, nativeStack(sample));
             } catch (Throwable failure) {
-                throw failed(failure);
+                throw endpointFailure(failure);
             }
         }
 
@@ -187,7 +215,7 @@ final class MekanismChemicalBridge implements ChemicalCapabilities.Bridge {
             try {
                 return sample(extract.invokeExact(handler, tank, quantity, probe ? simulate : execute));
             } catch (Throwable failure) {
-                throw failed(failure);
+                throw endpointFailure(failure);
             }
         }
 
@@ -195,7 +223,7 @@ final class MekanismChemicalBridge implements ChemicalCapabilities.Bridge {
             try {
                 return sample(insert.invokeExact(handler, tank, nativeStack(offer), probe ? simulate : execute));
             } catch (Throwable failure) {
-                throw failed(failure);
+                throw endpointFailure(failure);
             }
         }
     }

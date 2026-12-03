@@ -7,6 +7,7 @@ import dev.autoui.logistics.DagLineState.Device;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
 import dev.autoui.logistics.chemical.ChemicalPort;
+import dev.autoui.logistics.chemical.ChemicalTransfer;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.model.Availability;
@@ -19,30 +20,47 @@ import net.neoforged.neoforge.energy.IEnergyStorage;
 import net.neoforged.neoforge.items.VanillaHopperItemHandler;
 import net.neoforged.neoforge.items.wrapper.InvWrapper;
 
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Only a real, permission-checked storage face can be marked as a shared buffer. */
 final class DagHandoffBuffer {
     private DagHandoffBuffer() {}
 
-    record Storage(Object handler, Container inventory, Container partner) {
+    record Storage(Object handler, Container inventory, Container partner, Set<Object> chemicalTanks) {
         boolean sharesBacking(Storage other) {
-            return handler == other.handler
-                    || inventory != null && inventory == other.inventory && partner == other.partner;
+            if (handler == other.handler || inventory != null && inventory == other.inventory && partner == other.partner) return true;
+            if (!other.chemicalTanks.isEmpty()) {
+                for (var tank : chemicalTanks) {
+                    if (other.chemicalTanks.contains(tank)) return true;
+                }
+            }
+            return false;
         }
 
         static Storage of(Object handler, Container first, Container second) {
-            if (handler instanceof ChemicalPort chemical) return new Storage(chemical.backingIdentity(), null, null);
+            if (handler instanceof ChemicalPort chemical) {
+                var identities = Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>());
+                // A wider face can prove overlap within this window but is never scanned to exhaustion.
+                int limit = Math.min(chemical.tanks(), ChemicalTransfer.TANKS_PER_STEP);
+                for (int tank = 0; tank < limit; tank++) {
+                    var identity = chemical.tankIdentity(tank);
+                    if (identity != null) identities.add(identity);
+                }
+                return new Storage(chemical.backingIdentity(), null, null, identities);
+            }
             // Subclasses can change the slot mapping; only unwrap implementations we know.
             var inventory = handler.getClass() == InvWrapper.class || handler.getClass() == VanillaHopperItemHandler.class
                     ? ((InvWrapper) handler).getInv() : null;
             if (first != null && second != null && inventory != null && inventory.getClass() == CompoundContainer.class) {
                 var compound = (CompoundContainer) inventory;
-                if (compound.contains(first) && compound.contains(second)) return new Storage(handler, first, second);
+                if (compound.contains(first) && compound.contains(second)) return new Storage(handler, first, second, Set.of());
             }
-            return new Storage(handler, inventory, null);
+            return new Storage(handler, inventory, null, Set.of());
         }
     }
 
@@ -64,7 +82,12 @@ final class DagHandoffBuffer {
         var found = new HashMap<PortUse, Storage>();
         for (var use : endpoint.ports().keySet()) {
             var handler = storageHandler(scope, dag, device, use.type(), use.face(), use.output());
-            if (handler != null) found.put(use, Storage.of(handler, first, second));
+            if (handler == null) continue;
+            try {
+                found.put(use, Storage.of(handler, first, second));
+            } catch (RuntimeException invalidCapability) {
+                // This face cannot prove a connection; other faces remain available.
+            }
         }
         return found;
     }

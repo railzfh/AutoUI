@@ -138,10 +138,19 @@ public final class ChemicalTransfer {
     private static Result offer(ChemicalPort from, int sourceTank, ChemicalPort to, int tanks,
                                 ChemicalStorage.Snapshot snapshot, ChemicalStack offer, Cursor cursor,
                                 Consumer<Boolean> accessingSource) {
+        accessingSource.accept(true);
+        var sourceIdentity = from.tankIdentity(sourceTank);
+        if (sourceIdentity == null) return idle(UNAVAILABLE, false);
+        accessingSource.accept(false);
         cursor.beginTarget(offer.id(), tanks);
         for (int checked = 0; checked < TANKS_PER_STEP && cursor.remaining > 0; checked++, cursor.remaining--) {
             int tank = cursor.target;
             cursor.target = next(tank, tanks);
+            var targetIdentity = to.tankIdentity(tank);
+            if (targetIdentity == null || targetIdentity == sourceIdentity) {
+                if (tanks == 1) return idle(UNAVAILABLE, false);
+                continue;
+            }
             var stored = snapshot == null ? ChemicalStorage.contents(to, tank) : snapshot.stacks()[tank];
             if (!stored.isEmpty() && !stored.id().equals(offer.id())) continue;
             long capacity = snapshot == null ? ChemicalStorage.capacity(to, tank, stored.amount()) : snapshot.capacities()[tank];

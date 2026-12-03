@@ -11,6 +11,9 @@ public interface ChemicalPort {
     /** Returns the unaccepted remainder, never the inserted amount. */
     ChemicalStack insert(int tank, ChemicalStack offer, boolean simulate);
 
-    /** Opaque reference for identity comparisons during a single world probe; do not retain it. */
+    /** Reference shared by identical handler views, valid only for this world probe. */
     default Object backingIdentity() { return this; }
+
+    /** Physical tank reference on this face, or null if unknown. Do not retain it beyond this probe. */
+    default Object tankIdentity(int tank) { return backingIdentity(); }
 }
