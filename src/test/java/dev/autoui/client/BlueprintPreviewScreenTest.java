@@ -1,5 +1,7 @@
 package dev.autoui.client;
 
+import dev.autoui.canvas.blueprint.WorkflowBlueprint;
+import net.minecraft.network.chat.contents.TranslatableContents;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -21,5 +23,16 @@ class BlueprintPreviewScreenTest {
         var layout = BlueprintPreviewScreen.layout(320, 240);
 
         assertTrue(layout.confirmX() + layout.confirmWidth() < layout.backX());
+    }
+
+    @Test
+    void rejectsLegacyClipboardWithItsDedicatedLocalizedMessage() {
+        var legacy = WorkflowBlueprint.decode("{\"schemaVersion\":1,\"nodes\":[],\"edges\":[]}");
+        var generic = WorkflowBlueprint.decode("{}");
+
+        assertEquals("autoui.blueprint.legacy_version",
+                ((TranslatableContents) BlueprintPreviewScreen.clipboardError(legacy).getContents()).getKey());
+        assertEquals("autoui.blueprint.scan.invalid_clipboard",
+                ((TranslatableContents) BlueprintPreviewScreen.clipboardError(generic).getContents()).getKey());
     }
 }

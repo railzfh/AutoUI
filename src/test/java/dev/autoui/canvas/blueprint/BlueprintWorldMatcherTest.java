@@ -1,12 +1,18 @@
 package dev.autoui.canvas.blueprint;
 
-import dev.autoui.canvas.CanvasModel.Kind;
-import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.MissingSlot;
-import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Role;
-import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Side;
-import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.SlotRequirement;
-import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.WorldDeviceCandidate;
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Candidate;
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Need;
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Port;
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Requirement;
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Slot;
+import dev.autoui.canvas.blueprint.WorkflowBlueprint.MediaPort;
+import dev.autoui.canvas.blueprint.WorkflowBlueprint.MediaSpec;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.NodeSpec;
+import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.media.MediaKind;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
 import java.util.AbstractList;
@@ -17,176 +23,128 @@ import java.util.Map;
 import static dev.autoui.canvas.blueprint.BlueprintWorldMatcher.MissingReason.COMPATIBLE_DEVICES_EXHAUSTED;
 import static dev.autoui.canvas.blueprint.BlueprintWorldMatcher.MissingReason.NO_COMPATIBLE_DEVICE;
 import static dev.autoui.canvas.blueprint.BlueprintWorldMatcher.match;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 class BlueprintWorldMatcherTest {
     @Test
-    void extractsPhysicalSlotsInBlueprintOrderWithLogicalIdsAndOptionalBlockHints() {
-        var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Factory", List.of(
-                new NodeSpec("in", Kind.SOURCE, 9, 12, Map.of("block_id", "minecraft:barrel")),
-                new NodeSpec("watch", Kind.WATCH, 5, 2),
-                new NodeSpec("furnace", Kind.MACHINE, 180, 5, Map.of("block_id", "invalid id")),
-                new NodeSpec("rule", Kind.RULE, 250, 0),
-                new NodeSpec("foundry", Kind.FOUNDRY, 270, 0),
-                new NodeSpec("out", Kind.STORAGE, 300, 0),
-                new NodeSpec("power", Kind.ENERGY_SOURCE, 1, 2),
-                new NodeSpec("cell", Kind.ENERGY_TARGET, 2, 3),
-                new NodeSpec("water", Kind.FLUID_SOURCE, 3, 4),
-                new NodeSpec("tank", Kind.FLUID_TARGET, 4, 5)
-        ), List.of());
+    void sharedNodeAggregatesIndependentItemAndMediaFaces() {
+        var blueprint = new WorkflowBlueprint(2, "Mixed", List.of(
+                new NodeSpec(2, id("test:processor"), Direction.UP, Direction.DOWN),
+                new NodeSpec(7, null, null, null),
+                new NodeSpec(9, WorkflowBlueprint.RELAY_BLOCK, null, null)),
+                List.of(new DagGraph.Edge(3, 2, 7, List.of(), true, 9)),
+                List.of(new MediaSpec(MediaKind.ENERGY, new MediaPort(16, id("test:cell"), null),
+                        new MediaPort(2, null, Direction.NORTH), 256, null)));
 
+        var requirements = BlueprintWorldMatcher.requirementsFrom(blueprint);
         assertEquals(List.of(
-                new SlotRequirement("in", Role.SOURCE, 1, "minecraft:barrel"),
-                slot("furnace", Role.MACHINE, 1),
-                slot("foundry", Role.MACHINE, 1),
-                slot("out", Role.TARGET, 1),
-                slot("power", Role.ENERGY_SOURCE, 1),
-                slot("cell", Role.ENERGY_TARGET, 1),
-                slot("water", Role.FLUID_SOURCE, 1),
-                slot("tank", Role.FLUID_TARGET, 1)
-        ), BlueprintWorldMatcher.requirementsFrom(blueprint));
-    }
-
-    @Test
-    void reservesExactMatchesBeforeEarlierSlotsCanClaimThemAsFallbacks() {
-        var generic = slot("out", Role.TARGET, 3);
-        var preferred = new SlotRequirement("in", Role.SOURCE, 1, "minecraft:barrel");
-        var near = item(1, 0, 0, "minecraft:chest", 1, null);
-        var far = item(5, 0, 0, "minecraft:barrel", 25, null);
-        var other = item(2, 0, 0, "minecraft:hopper", 4, null);
-
-        var plan = match(List.of(generic, preferred), List.of(far, near, other));
-
-        assertEquals(List.of(near, other), plan.slots().get(0).devices());
-        assertEquals(List.of(far), plan.slots().get(1).devices());
-    }
-
-    @Test
-    void fallsBackToCapabilitiesButNeverToAnIncompatibleExactId() {
-        var requirement = new SlotRequirement("in", Role.ENERGY_SOURCE, 1, "example:cell");
-        var incompatible = new WorldDeviceCandidate(1, 0, 0, "example:cell", true, false, false, true, 1);
-        var compatible = new WorldDeviceCandidate(3, 0, 0, "example:battery", false, false, true, false, 9);
-
-        var plan = match(List.of(requirement), List.of(incompatible, compatible));
+                new Requirement(2, id("test:processor"), List.of(new Need(Port.ITEM_INPUT, Direction.UP),
+                        new Need(Port.ITEM_OUTPUT, Direction.DOWN), new Need(Port.ENERGY_INPUT, Direction.NORTH))),
+                item(7, null),
+                new Requirement(9, WorkflowBlueprint.RELAY_BLOCK, List.of()),
+                new Requirement(16, id("test:cell"), List.of(new Need(Port.ENERGY_OUTPUT, null)))), requirements);
+        var plan = match(requirements, List.of(
+                candidate(1, 0, 0, "test:processor", 1, itemFaces(Direction.NORTH)),
+                candidate(2, 0, 0, "test:processor", 4, Map.of(Port.ITEM_INPUT, List.of(Direction.UP),
+                        Port.ITEM_OUTPUT, List.of(Direction.DOWN), Port.ENERGY_INPUT, List.of(Direction.NORTH))),
+                candidate(3, 0, 0, "autoui:stock_relay", 9, Map.of()),
+                candidate(4, 0, 0, "test:cell", 16, Map.of(Port.ENERGY_OUTPUT, List.of(Direction.EAST)))));
 
         assertTrue(plan.isComplete());
-        assertEquals(List.of(compatible), plan.slots().getFirst().devices());
+        assertEquals(new BlockPos(2, 0, 0), plan.slots().getFirst().placement().pos());
+        assertEquals(Direction.DOWN, plan.slots().getFirst().placement().faces().get(Port.ITEM_OUTPUT));
+        assertEquals(Direction.NORTH, plan.slots().getFirst().placement().faces().get(Port.ENERGY_INPUT));
+        assertEquals(new BlockPos(3, 0, 0), plan.slots().get(2).placement().pos());
     }
 
     @Test
-    void doesNotReuseOnePhysicalCoordinateEvenWithDifferentMetadataAndSides() {
-        var near = item(1, 0, 0, "minecraft:barrel", 1, Side.NORTH);
-        var duplicate = new WorldDeviceCandidate(1, 0, 0, "example:battery", true, false, true, false, 1, Side.WEST);
-        var far = new WorldDeviceCandidate(2, 0, 0, "example:battery", false, false, true, false, 4);
-
-        var plan = match(List.of(new SlotRequirement("in", Role.SOURCE, 1, "minecraft:barrel"),
-                slot("out", Role.ENERGY_TARGET, 1)), List.of(duplicate, far, near));
+    void reservesExactCompatibleMatchesBeforeEarlierSlotsCanClaimFallbacks() {
+        var exact = candidate(4, 0, 0, "minecraft:barrel", 16, itemFaces(Direction.EAST));
+        var alternate = candidate(5, 0, 0, "minecraft:chest", 25, itemFaces(Direction.WEST));
+        var plan = match(List.of(item(1, null), item(2, "minecraft:barrel")), List.of(alternate, exact));
 
         assertTrue(plan.isComplete());
-        assertEquals(List.of(near), plan.slots().get(0).devices());
-        assertEquals(List.of(far), plan.slots().get(1).devices());
+        assertEquals(List.of(1, 2), plan.slots().stream().map(Slot::id).toList());
+        assertEquals(alternate.pos(), plan.slots().getFirst().placement().pos());
+        assertEquals(exact.pos(), plan.slots().getLast().placement().pos());
     }
 
     @Test
-    void picksByDistanceThenEveryCoordinateRegardlessOfInputOrder() {
-        var near = item(0, 0, 1, "minecraft:chest", 1, null);
-        var first = item(-2, 0, -1, "minecraft:chest", 5, Side.NORTH);
-        var duplicate = item(-2, 0, -1, "minecraft:chest", 5, Side.SOUTH);
-        var second = item(-2, 0, 1, "minecraft:chest", 5, null);
-        var third = item(-2, 1, 0, "minecraft:chest", 5, null);
-        var fourth = item(2, 0, -1, "minecraft:chest", 5, null);
-        var candidates = List.of(fourth, duplicate, third, second, first, near);
-        var requirements = List.of(slot("out", Role.TARGET, 5));
+    void fallbackRepairsConflictsEvenIfOnlyTheExactMatchCanServeAnotherPort() {
+        var shared = candidate(1, 0, 0, "test:battery", 1, Map.of(Port.ITEM_INPUT, List.of(Direction.NORTH),
+                Port.ITEM_OUTPUT, List.of(Direction.NORTH), Port.ENERGY_OUTPUT, List.of(Direction.EAST)));
+        var chest = candidate(2, 0, 0, "minecraft:chest", 4, itemFaces(Direction.NORTH));
+        var plan = match(List.of(item(1, "test:battery"), need(16, Port.ENERGY_OUTPUT)), List.of(shared, chest));
 
+        assertTrue(plan.isComplete());
+        assertEquals(chest.pos(), plan.slots().getFirst().placement().pos());
+        assertEquals(shared.pos(), plan.slots().getLast().placement().pos());
+    }
+
+    @Test
+    void exactHintCannotBypassTheRequiredSidedCapability() {
+        var receiver = candidate(1, 0, 0, "test:cell", 1, Map.of(Port.ENERGY_INPUT, List.of(Direction.WEST)));
+        var cellOnWrongFace = candidate(2, 0, 0, "test:cell", 4, Map.of(Port.ENERGY_OUTPUT, List.of(Direction.NORTH)));
+        var generator = candidate(3, 0, 0, "test:generator", 9, Map.of(Port.ENERGY_OUTPUT, List.of(Direction.EAST)));
+        var plan = match(List.of(new Requirement(16, id("test:cell"), List.of(new Need(Port.ENERGY_OUTPUT, Direction.EAST)))),
+                List.of(receiver, cellOnWrongFace, generator));
+        assertEquals(generator.pos(), plan.slots().getFirst().placement().pos());
+    }
+
+    @Test
+    void deterministicAmbiguityNeverAssignsTheSameCoordinateTwice() {
+        var near = candidate(0, 0, 1, "minecraft:chest", 1, itemFaces(Direction.NORTH));
+        var duplicate = candidate(0, 0, 1, "minecraft:chest", 1, itemFaces(Direction.SOUTH));
+        var west = candidate(-2, 0, 1, "minecraft:chest", 5, itemFaces(Direction.NORTH));
+        var east = candidate(2, 0, 1, "minecraft:barrel", 5, itemFaces(Direction.NORTH));
+        var candidates = List.of(east, duplicate, west, near);
+        var requirements = List.of(item(0, null), item(1, null), item(2, null), item(3, null), need(16, Port.FLUID_OUTPUT));
         var plan = match(requirements, candidates);
 
-        assertEquals(List.of(near, first, second, third, fourth), plan.slots().getFirst().devices());
+        assertEquals(List.of(near.pos(), west.pos(), east.pos()),
+                plan.slots().subList(0, 3).stream().map(s -> s.placement().pos()).toList());
+        assertEquals(COMPATIBLE_DEVICES_EXHAUSTED, plan.slots().get(3).missing());
+        assertEquals(NO_COMPATIBLE_DEVICE, plan.slots().get(4).missing());
         assertEquals(plan, match(requirements, candidates.reversed()));
     }
 
     @Test
-    void fillsAMachineArrayWithExactMatchesThenNearestCompatibleMachines() {
-        var required = new SlotRequirement("machines", Role.MACHINE, 3, "minecraft:furnace");
-        var exact = machine(6, "minecraft:furnace");
-        var closest = machine(2, "minecraft:smoker");
-        var next = machine(3, "minecraft:blast_furnace");
-        var extra = machine(4, "minecraft:smoker");
-        var container = item(0, 0, 0, "minecraft:barrel", 0, null);
-
-        var plan = match(List.of(required), List.of(extra, container, closest, exact, next));
-
-        assertTrue(plan.isComplete());
-        assertEquals(List.of(exact, closest, next), plan.slots().getFirst().devices());
-    }
-
-    @Test
-    void reportsMissingCountsAndDistinguishesAbsentCapabilitiesFromExhaustedDevices() {
-        var targets = slot("out", Role.TARGET, 2);
-        var fluid = slot("sink", Role.FLUID_TARGET, 1);
-        var container = item(1, 0, 0, "minecraft:barrel", 1, null);
-
-        var plan = match(List.of(targets, fluid), List.of(container));
-
-        assertFalse(plan.isComplete());
-        assertFalse(plan.truncated());
-        assertEquals(List.of(container), plan.slots().getFirst().devices());
-        assertEquals(List.of(
-                new MissingSlot(targets, 1, COMPATIBLE_DEVICES_EXHAUSTED),
-                new MissingSlot(fluid, 1, NO_COMPATIBLE_DEVICE)
-        ), plan.missing());
-    }
-
-    @Test
-    void considersTheLastInBudgetCandidateWithoutReadingTheTail() {
-        var lastInBudget = new WorldDeviceCandidate(255, 0, 0, "example:tank", false, false, false, true, 65_025);
-        var incompatible = item(0, 0, 0, "minecraft:barrel", 0, null);
-        var candidates = new AbstractList<WorldDeviceCandidate>() {
-            @Override
-            public WorldDeviceCandidate get(int index) {
-                assertTrue(index < 256, "Read a candidate beyond the scan budget");
-                return index == 255 ? lastInBudget : incompatible;
+    void respectsTheProbeBudgetAndDoesNotReturnMutablePlans() {
+        var tank = candidate(255, 0, 0, "test:tank", 65_025, Map.of(Port.FLUID_OUTPUT, List.of(Direction.EAST)));
+        var chest = candidate(0, 0, 0, "minecraft:chest", 0, itemFaces(Direction.NORTH));
+        var candidates = new AbstractList<Candidate>() {
+            @Override public Candidate get(int index) {
+                assertTrue(index < 256, "Read beyond the candidate budget");
+                return index == 255 ? tank : chest;
             }
 
-            @Override
-            public int size() {
-                return 257;
-            }
+            @Override public int size() { return 257; }
         };
-        var requirements = List.of(slot("tank", Role.FLUID_SOURCE, 1));
-
+        var requirements = new ArrayList<>(List.of(need(16, Port.FLUID_OUTPUT)));
         var plan = match(requirements, candidates);
-
         assertTrue(plan.truncated());
         assertTrue(plan.isComplete());
-        assertEquals(List.of(lastInBudget), plan.slots().getFirst().devices());
+        assertEquals(tank.pos(), plan.slots().getFirst().placement().pos());
         assertFalse(match(requirements, candidates.subList(0, 256)).truncated());
-    }
-
-    @Test
-    void returnedPlanAndItsDeviceListsAreImmutable() {
-        var device = item(1, 0, 0, "minecraft:barrel", 1, null);
-        var candidates = new ArrayList<>(List.of(device));
-        var plan = match(List.of(slot("in", Role.SOURCE, 2)), candidates);
-        candidates.clear();
-
-        assertEquals(List.of(device), plan.slots().getFirst().devices());
+        requirements.clear();
         assertThrows(UnsupportedOperationException.class, () -> plan.slots().clear());
-        assertThrows(UnsupportedOperationException.class, () -> plan.slots().getFirst().devices().clear());
-        assertThrows(UnsupportedOperationException.class, () -> plan.missing().clear());
+        assertThrows(UnsupportedOperationException.class, () -> plan.slots().getFirst().placement().faces().clear());
     }
 
-    private static SlotRequirement slot(String id, Role role, int count) {
-        return new SlotRequirement(id, role, count, null);
+    private static ResourceLocation id(String value) { return ResourceLocation.parse(value); }
+
+    private static Requirement item(int device, String block) {
+        return new Requirement(device, block == null ? null : id(block),
+                List.of(new Need(Port.ITEM_INPUT, null), new Need(Port.ITEM_OUTPUT, null)));
     }
 
-    private static WorldDeviceCandidate item(int x, int y, int z, String id, long distanceSqr, Side side) {
-        return new WorldDeviceCandidate(x, y, z, id, true, false, false, false, distanceSqr, side);
+    private static Requirement need(int id, Port port) { return new Requirement(id, null, List.of(new Need(port, null))); }
+
+    private static Candidate candidate(int x, int y, int z, String block, long distance, Map<Port, List<Direction>> faces) {
+        return new Candidate(new BlockPos(x, y, z), id(block), distance, faces);
     }
 
-    private static WorldDeviceCandidate machine(int x, String id) {
-        return new WorldDeviceCandidate(x, 0, 0, id, true, true, false, false, (long) x * x);
+    private static Map<Port, List<Direction>> itemFaces(Direction side) {
+        return Map.of(Port.ITEM_INPUT, List.of(side), Port.ITEM_OUTPUT, List.of(side));
     }
 }

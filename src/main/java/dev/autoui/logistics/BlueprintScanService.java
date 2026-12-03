@@ -1,25 +1,23 @@
 package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
-import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Role;
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher;
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Placement;
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Port;
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Slot;
+import dev.autoui.canvas.blueprint.WorkflowBlueprint;
 import dev.autoui.logistics.BlueprintDeviceScan.Identity;
 import dev.autoui.logistics.BlueprintScanNetwork.ConfirmRequest;
-import dev.autoui.logistics.BlueprintScanNetwork.Placement;
 import dev.autoui.logistics.BlueprintScanNetwork.Reply;
 import dev.autoui.logistics.BlueprintScanNetwork.ScanRequest;
-import dev.autoui.logistics.BlueprintScanNetwork.Slot;
 import dev.autoui.logistics.BlueprintScanNetwork.Status;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
-import dev.autoui.logistics.LiveLineNetwork.Devices;
-import dev.autoui.logistics.LiveLineNetwork.Route;
-import dev.autoui.logistics.LiveLineNetwork.Telemetry;
 import dev.autoui.logistics.media.BlueprintMediaBindings;
 import dev.autoui.logistics.media.MediaLinkSpec;
-import dev.autoui.logistics.model.Endpoint;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceKey;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -27,7 +25,6 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 
 import java.lang.ref.WeakReference;
-import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,9 +44,16 @@ public final class BlueprintScanService {
         Preview preview;
     }
 
+    private record Install(DagLineState dag, BlueprintMediaBindings.Prepared media) {}
+
     private record Preview(UUID token, int tick, ResourceKey<Level> dimension, BlockPos anchor,
                            WeakReference<FactoryController.Entity> controller, WeakReference<Line> line,
-                           DagLineState dag, List<Slot> slots, Map<BlockPos, Identity> identities) {}
+                           DagLineState oldDag, List<MediaLinkSpec> oldMedia, Install install,
+                           List<Slot> slots, Map<BlockPos, Identity> identities) {
+        boolean matches(Line current) {
+            return current.dag == oldDag && oldMedia.equals(BlueprintMediaBindings.configuration(current.media));
+        }
+    }
 
     static Reply scan(ServerPlayer player, ScanRequest request) {
         var id = request.requestId();
@@ -60,6 +64,11 @@ public final class BlueprintScanService {
         session.preview = null;
         if (!request.valid()) return status(id, Status.INVALID_REQUIREMENTS);
         if (!ControllerAccess.canAct(player)) return status(id, Status.UNAUTHORIZED);
+        var decoded = WorkflowBlueprint.decode(request.blueprintJson());
+        if (!decoded.isSuccess()) {
+            return status(id, decoded.errors().getFirst().code() == WorkflowBlueprint.ErrorCode.LEGACY_VERSION
+                    ? Status.LEGACY_VERSION : Status.INVALID_REQUIREMENTS);
+        }
         var level = player.serverLevel();
         var owned = LiveLineData.get(level).findLines(player.getUUID());
         var anchor = owned == null ? null : owned.controllerPos;
@@ -67,27 +76,31 @@ public final class BlueprintScanService {
             return status(id, Status.CONTROLLER_REQUIRED);
         }
         if (!current(owned, request.expectedLine())) return status(id, Status.STALE_LINE);
-        var issue = BlueprintScanPlanner.requirementsIssue(request.slots());
-        if (issue != null) return status(id, issue);
-
-        var roles = EnumSet.noneOf(Role.class);
-        for (var slot : request.slots()) roles.add(slot.role());
-        var candidates = BlueprintDeviceScan.collect(player, anchor, roles);
-        var slots = BlueprintScanPlanner.match(request.slots(), candidates.candidates());
-        issue = BlueprintScanPlanner.layoutIssue(slots);
         var line = owned.active();
-        if (issue == null && line.hasPendingItems()) issue = Status.PENDING_ITEMS;
-        if (issue != null) return new Reply(id, issue, null, candidates.truncated(), slots);
+        if (line.hasPendingItems()) return status(id, Status.PENDING_ITEMS);
+        var blueprint = decoded.blueprint();
+        var requirements = BlueprintWorldMatcher.requirementsFrom(blueprint);
+        var candidates = BlueprintDeviceScan.collect(player, anchor, requirements);
+        var plan = BlueprintWorldMatcher.match(requirements, candidates.candidates());
+        boolean truncated = candidates.truncated() || plan.truncated();
+        if (!plan.isComplete()) return new Reply(id, Status.INCOMPLETE, null, truncated, plan.slots());
 
+        Install install;
+        try {
+            install = prepare(blueprint, plan.slots());
+        } catch (IllegalArgumentException error) {
+            return new Reply(id, Status.INVALID_REQUIREMENTS, null, truncated, plan.slots());
+        }
         var token = UUID.randomUUID();
         var identities = new HashMap<BlockPos, Identity>();
-        for (var slot : slots) {
+        for (var slot : plan.slots()) {
             var pos = slot.placement().pos();
             identities.put(pos, candidates.identities().get(pos));
         }
-        session.preview = new Preview(token, now, level.dimension(), anchor, new WeakReference<>(FactoryController.loaded(level, anchor)),
-                new WeakReference<>(line), line.dag, slots, Map.copyOf(identities));
-        return new Reply(id, Status.READY, token, candidates.truncated(), slots);
+        session.preview = new Preview(token, now, level.dimension(), anchor,
+                new WeakReference<>(FactoryController.loaded(level, anchor)), new WeakReference<>(line),
+                line.dag, BlueprintMediaBindings.configuration(line.media), install, plan.slots(), Map.copyOf(identities));
+        return new Reply(id, Status.READY, token, truncated, plan.slots());
     }
 
     static Reply confirm(ServerPlayer player, ConfirmRequest request) {
@@ -115,7 +128,7 @@ public final class BlueprintScanService {
             return status(id, Status.STALE_PREVIEW);
         }
         var line = owned.active();
-        if (line.dag != preview.dag()) return status(id, Status.STALE_PREVIEW);
+        if (!preview.matches(line)) return status(id, Status.STALE_PREVIEW);
         if (line.hasPendingItems()) return status(id, Status.PENDING_ITEMS);
         var scope = ControllerAccess.world(level, player.getUUID(), anchor);
         for (var slot : preview.slots()) {
@@ -123,64 +136,29 @@ public final class BlueprintScanService {
                 return status(id, Status.DEVICE_CHANGED);
             }
         }
+        if (!preview.matches(line)) return status(id, Status.STALE_PREVIEW);
+        if (line.hasPendingItems()) return status(id, Status.PENDING_ITEMS);
 
-        install(line, preview.slots());
-        if (BlueprintDeviceScan.loaded(level, line.relay)) LiveLineService.stopRelay(level, line, player.getUUID());
-        else line.relay = null;
-        data.setDirty();
+        // Both replacements are already built and validated; no world lookup or fallible binding follows.
+        LiveLineService.replaceGraph(data, line, preview.install().dag());
+        preview.install().media().applyTo(line.media);
         return status(id, Status.APPLIED);
     }
 
-    private static void install(Line line, List<Slot> slots) {
-        // Every binding is replaced, including old members and roles absent from the blueprint.
-        line.stop();
-        line.dag = null;
-        line.source = line.target = null;
-        line.additionalSources.clear();
-        line.additionalTargets.clear();
-        line.setMachine(null, null);
-        MediaLinkSpec.Endpoint energySource = null, energyTarget = null, fluidSource = null, fluidTarget = null;
-        for (var slot : slots) {
-            var device = slot.placement();
-            switch (slot.role()) {
-                case SOURCE -> {
-                    var endpoint = new Endpoint(device.pos(), device.side());
-                    if (line.source == null) line.source = endpoint;
-                    else line.additionalSources.add(endpoint);
-                }
-                case TARGET -> {
-                    var endpoint = new Endpoint(device.pos(), device.side());
-                    if (line.target == null) line.target = endpoint;
-                    else line.additionalTargets.add(endpoint);
-                }
-                case MACHINE -> {
-                    if (line.machine == null) {
-                        line.setMachine(device.pos(), ResourceLocation.parse(device.blockId()));
-                        line.machineInputSide = device.side();
-                        line.machineOutputSide = device.outputSide();
-                    } else line.additionalMachines.add(device.pos());
-                }
-                case ENERGY_SOURCE -> energySource = mediaEndpoint(device);
-                case ENERGY_TARGET -> energyTarget = mediaEndpoint(device);
-                case FLUID_SOURCE -> fluidSource = mediaEndpoint(device);
-                case FLUID_TARGET -> fluidTarget = mediaEndpoint(device);
-            }
+    private static Install prepare(WorkflowBlueprint blueprint, List<Slot> slots) {
+        var placements = new HashMap<Integer, Placement>();
+        for (var slot : slots) placements.put(slot.id(), slot.placement());
+        var devices = new HashMap<Integer, DagLineState.Device>();
+        for (var node : blueprint.nodes()) {
+            var placement = placements.get(node.id());
+            var in = node.relay() ? relayFace(node.input()) : placement.faces().get(Port.ITEM_INPUT);
+            var out = node.relay() ? relayFace(node.output()) : placement.faces().get(Port.ITEM_OUTPUT);
+            devices.put(node.id(), new DagLineState.Device(placement.pos(), placement.block(), in, out));
         }
-        BlueprintMediaBindings.replace(line.media, energySource, energyTarget, fluidSource, fluidTarget);
-        line.route = line.machine == null ? Route.DIRECT : Route.FURNACE;
-        line.sourceBlockId = line.targetBlockId = null;
-        line.devices = Devices.UNKNOWN;
-        line.deviceTelemetry = Telemetry.UNKNOWN;
-        line.resetSourceObservations();
-        line.resetTargetObservations();
-        line.resetTransferHistory();
+        return new Install(new DagLineState(blueprint.graph(), devices), BlueprintMediaBindings.prepare(blueprint.media(), placements));
     }
 
-    private static MediaLinkSpec.Endpoint mediaEndpoint(Placement placement) {
-        var pos = placement.pos();
-        return new MediaLinkSpec.Endpoint(pos.getX(), pos.getY(), pos.getZ(),
-                MediaLinkSpec.Side.valueOf(placement.side().name()));
-    }
+    private static Direction relayFace(Direction side) { return side == null ? Direction.NORTH : side; }
 
     static boolean expired(int created, int now) { return now - created >= PREVIEW_TTL; }
 

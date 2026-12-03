@@ -1,254 +1,209 @@
 package dev.autoui.canvas.blueprint;
 
-import dev.autoui.canvas.CanvasModel;
-import dev.autoui.canvas.LiveCanvas;
-import dev.autoui.canvas.blueprint.WorkflowBlueprint.EdgeSpec;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.ErrorCode;
-import dev.autoui.canvas.blueprint.WorkflowBlueprint.NodeSpec;
-import dev.autoui.logistics.LiveLineNetwork.ControlSource;
-import dev.autoui.logistics.LiveLineNetwork.Route;
+import dev.autoui.logistics.DagNetwork.EdgeView;
+import dev.autoui.logistics.DagNetwork.NodeView;
+import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.media.MediaKind;
+import dev.autoui.logistics.media.MediaLinkSpec.Endpoint;
+import dev.autoui.logistics.media.MediaLinkSpec.FluidFilter;
+import dev.autoui.logistics.media.MediaLinkSpec.Side;
+import dev.autoui.logistics.media.MediaSnapshot;
+import dev.autoui.logistics.media.MediaSnapshot.Link;
+import dev.autoui.logistics.media.MediaSnapshot.Port;
+import dev.autoui.logistics.media.MediaTransferStatus;
+import dev.autoui.logistics.model.Availability;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class WorkflowBlueprintTest {
+    private static final String BRANCH = """
+            {"schemaVersion":2,"name":"Refinery","nodes":[
+              {"id":0,"block":"minecraft:chest","output":"north"},
+              {"id":2,"block":"minecraft:furnace","input":"up","output":"down"},
+              {"id":3,"block":"minecraft:barrel"},
+              {"id":4,"block":"autoui:stock_relay"}],
+             "edges":[
+              {"id":1,"from":0,"to":2,"allow":["minecraft:iron_ore"],"enabled":false,"relay":4},
+              {"id":7,"from":0,"to":3,"allow":[],"enabled":true}],
+             "media":[
+              {"kind":"fluid","source":{"device":0,"side":"west"},"target":{"device":16,"side":"east"},
+               "budget":750,"filter":"@minecraft"}]}
+            """;
 
     @Test
-    void decodesTheLiveCanvasTopologyWithoutBindingData() {
-        var live = new LiveCanvas();
-        live.sync(true, true, true, true, Route.FURNACE, ControlSource.SOURCE);
-        var copied = WorkflowBlueprint.fromCanvas("Line 1", live.graph()).toCompactJson();
-        var decoded = WorkflowBlueprint.decode(copied);
-        assertTrue(decoded.isSuccess(), () -> "Unexpected errors: " + decoded.errors());
-        assertEquals(4, decoded.blueprint().nodes().size());
-        assertTrue(decoded.blueprint().nodes().stream().allMatch(node -> node.params().isEmpty()));
-        var model = decoded.blueprint().toCanvas();
-        assertEquals(3, model.edges().size());
-        assertTrue(model.edges().stream().anyMatch(edge -> edge.from().portId().equals("level_out")
-                && model.node(edge.from().nodeId()).kind() == CanvasModel.Kind.SOURCE));
+    void oldSchemaIsExplicitlyRejectedBeforeInterpretingItsFields() {
+        assertError(ErrorCode.LEGACY_VERSION,
+                "{\"schemaVersion\":1,\"nodes\":[{\"kind\":\"SOURCE\",\"worldPos\":[1,2,3]}],\"edges\":[]}");
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("3", "[]", "[]", "[]"));
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("\"2\"", "[]", "[]", "[]"));
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("2.000000000000000000001", "[]", "[]", "[]"));
     }
 
     @Test
-    void roundTripsDemoCanvasWhileStrippingRuntimeAndSampleState() {
-        var demo = CanvasModel.demo();
-        var blueprint = WorkflowBlueprint.fromCanvas("Demo Factory Line", demo);
+    void acceptsBranchedV2DagWithRelayAndMediaBindings() {
+        var blueprint = decoded(BRANCH);
 
-        assertEquals(WorkflowBlueprint.SCHEMA_VERSION, blueprint.schemaVersion());
-        assertEquals("Demo Factory Line", blueprint.name());
-        assertEquals(5, blueprint.nodes().size());
-        assertEquals(4, blueprint.edges().size());
+        assertEquals(List.of(0, 2, 3, 4), blueprint.graph().nodes());
+        assertEquals(List.of(
+                new DagGraph.Edge(1, 0, 2, List.of("minecraft:iron_ore"), false, 4),
+                new DagGraph.Edge(7, 0, 3, List.of(), true, DagGraph.NO_RELAY)), blueprint.edges());
+        var fluid = blueprint.media().getFirst();
+        assertEquals(MediaKind.FLUID, fluid.kind());
+        assertEquals(0, fluid.source().device());
+        assertEquals(Direction.EAST, fluid.target().side());
+        assertEquals(750, fluid.budget());
+        assertEquals(new FluidFilter("@minecraft"), fluid.filter());
+        assertEquals(blueprint, decoded(blueprint.toCompactJson()));
+        assertEquals(blueprint, decoded(blueprint.toJson()));
+        assertEquals(blueprint, WorkflowBlueprint.fromGsonObject(blueprint.toGsonObject()).blueprint());
+    }
 
-        String json = blueprint.toJson();
-        assertFalse(json.contains("BLOCKED"));
-        assertFalse(json.contains("WORKING"));
-        assertFalse(json.contains("sample"));
-        assertFalse(json.contains("dimension"));
-        assertFalse(json.contains("uuid"));
+    @Test
+    void bundledExampleCanBeImportedAsADeviceGraph() throws IOException {
+        var example = decoded(Files.readString(Path.of("examples", "branched-workflow-v2.json")));
+        assertEquals(3, example.graph().depth());
+        assertEquals(5, example.edges().getFirst().relay());
+        assertEquals(List.of(MediaKind.ENERGY, MediaKind.FLUID), example.media().stream().map(link -> link.kind()).toList());
+        assertEquals(example, decoded(example.toCompactJson()));
+    }
+    @Test
+    void exportsSharedDevicesAndMediaSettingsWithoutWorldCoordinatesOrObservations() {
+        var source = new BlockPos(548213, 81, -537997);
+        var external = new BlockPos(548216, 82, -537991);
+        var nodes = List.of(
+                new NodeView(2, "Runtime node name", source, id("test:machine"), Direction.UP, Direction.DOWN),
+                new NodeView(5, "Chest", source.north(), id("minecraft:chest"), Direction.WEST, Direction.WEST));
+        var edges = List.of(new EdgeView(9, 2, 5, List.of("minecraft:coal"), true, -1, "blocked", 185));
+        var media = new MediaSnapshot(
+                new Link(MediaKind.ENERGY, port(source, Side.EAST, null), port(external, Side.WEST, "test:tank"),
+                        1612, null, true, MediaTransferStatus.MOVED, 22, 0, 124.5),
+                new Link(MediaKind.FLUID, port(external, Side.UP, "test:tank"), MediaSnapshot.EMPTY.fluid().target(),
+                        159, new FluidFilter("minecraft:water"), false, null, 0, 0, 0));
 
-        var decoded = WorkflowBlueprint.fromJson(json);
-        assertTrue(decoded.isSuccess(), () -> "Unexpected errors: " + decoded.errors());
-        assertEquals(blueprint, decoded.blueprint());
-
-        var restored = decoded.blueprint().toCanvas();
-        assertEquals(demo.nodes().size(), restored.nodes().size());
-        assertEquals(demo.edges().size(), restored.edges().size());
-        for (var node : restored.nodes()) {
-            assertEquals(CanvasModel.Status.IDLE, node.status());
-            assertEquals(0, node.level());
-            assertFalse(node.sample());
+        var exported = WorkflowBlueprint.fromViews("Factory", nodes, edges, media);
+        var roundTrip = decoded(exported.toCompactJson());
+        assertEquals(exported, roundTrip);
+        assertEquals(new DagGraph.Edge(9, 2, 5, List.of("minecraft:coal"), true, -1), roundTrip.edges().getFirst());
+        assertEquals(id("test:machine"), roundTrip.nodes().getFirst().block());
+        assertEquals(Direction.UP, roundTrip.nodes().getFirst().input());
+        var energy = roundTrip.media().getFirst();
+        var fluid = roundTrip.media().getLast();
+        assertEquals(2, energy.source().device());
+        assertNull(energy.source().block());
+        assertEquals(16, energy.target().device());
+        assertEquals(energy.target().device(), fluid.source().device());
+        assertEquals(1612, energy.budget());
+        assertEquals(159, fluid.budget());
+        assertNull(fluid.target(), "incomplete configured media is still portable");
+        assertEquals(new FluidFilter("minecraft:water"), fluid.filter());
+        for (var secret : List.of("548213", "548216", "-537997", "blocked", "124.5", "Runtime node name",
+                "\"running\"", "\"position\"", "\"amount\"", "\"moved\"")) {
+            assertFalse(exported.toCompactJson().contains(secret), secret);
         }
     }
 
     @Test
-    void preservesOptionalNodeParametersThroughJsonAndCanvasImport() {
-        var canvas = new CanvasModel();
-        var source = canvas.add(CanvasModel.Kind.SOURCE, 10, 20);
-        var foundry = canvas.add(CanvasModel.Kind.FOUNDRY, 250, 20);
-        var storage = canvas.add(CanvasModel.Kind.STORAGE, 490, 20);
-        var rule = canvas.add(CanvasModel.Kind.RULE, 490, 180);
-        canvas.connect(source.port("items_out"), foundry.port("items_in"));
-        canvas.connect(foundry.port("items_out"), storage.port("items_in"));
-        canvas.connect(storage.port("level_out"), rule.port("level_in"));
-
-        var params = Map.of(
-                source.id(), Map.of("filter_mode", "WHITELIST", "filter", "#c:ores,@mekanism"),
-                rule.id(), Map.of("threshold", "21", "compare_mode", "GTE", "owner_uuid", "should-be-stripped")
-        );
-        var blueprint = WorkflowBlueprint.fromCanvas("Ore Processing", canvas, params);
-        var decoded = WorkflowBlueprint.fromJson(blueprint.toCompactJson());
-        assertTrue(decoded.isSuccess(), () -> "Unexpected errors: " + decoded.errors());
-
-        var imported = decoded.blueprint().toCanvasWithMapping();
-        int importedSourceId = imported.logicalToCanvasId().get("n" + source.id());
-        int importedRuleId = imported.logicalToCanvasId().get("n" + rule.id());
-        assertEquals(Map.of("filter_mode", "WHITELIST", "filter", "#c:ores,@mekanism"),
-                imported.nodeParams().get(importedSourceId));
-        // Sensitive key 'owner_uuid' was stripped during export sanitization
-        assertEquals(Map.of("threshold", "21", "compare_mode", "GTE"),
-                imported.nodeParams().get(importedRuleId));
+    void strictJsonRejectsDuplicateFieldsTrailingDataAndUnboundedInput() {
+        assertError(ErrorCode.INVALID_JSON, "{schemaVersion:2,nodes:[],edges:[]}");
+        assertError(ErrorCode.INVALID_JSON, "{\"schemaVersion\":1,\"schemaVersion\":2,\"nodes\":[],\"edges\":[]}");
+        assertError(ErrorCode.INVALID_JSON, BRANCH + " trailing");
+        assertError(ErrorCode.INVALID_JSON, "[".repeat(40) + "0" + "]".repeat(40));
+        assertError(ErrorCode.INVALID_JSON, envelope("9".repeat(4096), "[]", "[]", "[]"));
+        assertError(ErrorCode.INVALID_JSON, "x".repeat(WorkflowBlueprint.MAX_JSON_LENGTH + 1));
+        assertError(ErrorCode.INVALID_JSON, "[]");
     }
 
     @Test
-    void rejectsMalformedOrUnsupportedVersionJsonWithoutThrowing() {
-        assertError(WorkflowBlueprint.fromJson(null), ErrorCode.INVALID_JSON);
-        assertError(WorkflowBlueprint.fromJson("   "), ErrorCode.INVALID_JSON);
-        assertError(WorkflowBlueprint.fromJson("{not json"), ErrorCode.INVALID_JSON);
-        assertError(WorkflowBlueprint.fromJson("[]"), ErrorCode.INVALID_JSON);
-        assertError(WorkflowBlueprint.fromJson("{\"schemaVersion\":1,\"nodes\":[],\"edges\":[]} trailing"),
-                ErrorCode.INVALID_JSON);
-        assertError(WorkflowBlueprint.fromJson("x".repeat(WorkflowBlueprint.MAX_JSON_LENGTH + 1)),
-                ErrorCode.INVALID_JSON);
-
-        assertError(WorkflowBlueprint.fromJson("{\"schemaVersion\":2,\"nodes\":[],\"edges\":[]}"),
-                ErrorCode.UNSUPPORTED_VERSION);
-        assertError(WorkflowBlueprint.fromJson("{\"schemaVersion\":0,\"nodes\":[],\"edges\":[]}"),
-                ErrorCode.UNSUPPORTED_VERSION);
-        assertError(WorkflowBlueprint.fromJson("{\"schemaVersion\":\"1\",\"nodes\":[],\"edges\":[]}"),
-                ErrorCode.UNSUPPORTED_VERSION);
-        assertError(WorkflowBlueprint.fromJson("{\"nodes\":[],\"edges\":[]}"),
-                ErrorCode.UNSUPPORTED_VERSION);
+    void noWorldOrRuntimeStateCanBeImportedAtAnyObjectLevel() {
+        assertError(ErrorCode.SENSITIVE_FIELD_FORBIDDEN, BRANCH.replace("\"name\":", "\"World_Pos\":[],\"name\":"));
+        assertError(ErrorCode.SENSITIVE_FIELD_FORBIDDEN, BRANCH.replace("\"block\":\"minecraft:chest\"",
+                "\"x\":15,\"block\":\"minecraft:chest\""));
+        assertError(ErrorCode.SENSITIVE_FIELD_FORBIDDEN, BRANCH.replace("\"from\":0", "\"pending\":5,\"from\":0"));
+        assertError(ErrorCode.SENSITIVE_FIELD_FORBIDDEN, BRANCH.replace("\"device\":16", "\"position\":7,\"device\":16"));
+        assertError(ErrorCode.UNKNOWN_FIELD, BRANCH.replace("\"budget\":750", "\"metadata\":{\"owner\":\"abc\"},\"budget\":750"));
     }
 
     @Test
-    void enforcesNodeAndEdgeLimits() {
-        var nodesJson = new StringBuilder("{\"schemaVersion\":1,\"nodes\":[");
-        for (int i = 0; i <= WorkflowBlueprint.MAX_NODES; i++) {
-            if (i > 0) nodesJson.append(',');
-            nodesJson.append("{\"id\":\"n").append(i).append("\",\"kind\":\"SOURCE\",\"x\":").append(i).append(",\"y\":0}");
+    void emptyGraphsArePortableButGraphSizeAndDepthAreBounded() {
+        assertTrue(decoded(envelope("2", "[]", "[]", "[]")).graph().nodes().isEmpty());
+        assertError(ErrorCode.TOO_MANY_NODES, envelope("2", repeated("{}", DagGraph.MAX_NODES + 1), "[]", "[]"));
+        assertError(ErrorCode.TOO_MANY_EDGES, envelope("2", "[]", repeated("{}", DagGraph.MAX_EDGES + 1), "[]"));
+        var nodes = new ArrayList<String>();
+        var edges = new ArrayList<String>();
+        for (int i = 0; i <= DagGraph.MAX_DEPTH; i++) {
+            nodes.add("{\"id\":" + i + "}");
+            if (i > 0) edges.add(edge(i - 1, i - 1, i));
         }
-        nodesJson.append("],\"edges\":[]}");
-        assertError(WorkflowBlueprint.fromJson(nodesJson.toString()), ErrorCode.TOO_MANY_NODES);
-
-        var edgesJson = new StringBuilder("{\"schemaVersion\":1,\"nodes\":[],\"edges\":[");
-        for (int i = 0; i <= WorkflowBlueprint.MAX_EDGES; i++) {
-            if (i > 0) edgesJson.append(',');
-            edgesJson.append("{\"fromNode\":\"a\",\"fromPort\":\"items_out\",\"toNode\":\"b\",\"toPort\":\"items_in\"}");
-        }
-        edgesJson.append("]}");
-        assertError(WorkflowBlueprint.fromJson(edgesJson.toString()), ErrorCode.TOO_MANY_EDGES);
+        assertError(ErrorCode.INVALID_GRAPH, envelope("2", array(nodes), array(edges), "[]"));
     }
 
     @Test
-    void rejectsInvalidNodesCoordinatesAndParams() {
-        String badNodeJson = """
-                {
-                  "schemaVersion": 1,
-                  "name": "Bad Nodes",
-                  "nodes": [
-                    { "id": "bad id!", "kind": "SOURCE", "x": 0, "y": 0 },
-                    { "id": "n1", "kind": "UNKNOWN_KIND", "x": 0, "y": 0 },
-                    { "id": "n2", "kind": "SOURCE", "x": 999999, "y": 0 },
-                    { "id": "n3", "kind": "SOURCE", "x": 0, "y": 0 },
-                    { "id": "n3", "kind": "STORAGE", "x": 100, "y": 0 }
-                  ],
-                  "edges": []
-                }
-                """;
-        var result = WorkflowBlueprint.fromJson(badNodeJson);
+    void rejectsCyclesDanglingReferencesAndWrongRelayUsage() {
+        var pair = "[{\"id\":0},{\"id\":1}]";
+        assertError(ErrorCode.INVALID_GRAPH, envelope("2", pair, array(List.of(edge(0, 0, 1), edge(1, 1, 0))), "[]"));
+        assertError(ErrorCode.INVALID_GRAPH, envelope("2", pair, array(List.of(edge(0, 1, 1))), "[]"));
+        assertError(ErrorCode.INVALID_GRAPH, envelope("2", pair, array(List.of(edge(0, 0, 2))), "[]"));
+        assertError(ErrorCode.INVALID_GRAPH, envelope("2", pair, array(List.of(edge(0, 0, 1), edge(1, 0, 1))), "[]"));
+        assertError(ErrorCode.INVALID_GRAPH, BRANCH.replace("\"relay\":4", "\"relay\":3"));
+        assertError(ErrorCode.INVALID_GRAPH, BRANCH.replace("\"from\":0", "\"from\":4"));
+        assertError(ErrorCode.INVALID_GRAPH, envelope("2", "[{\"id\":2},{\"id\":2}]", "[]", "[]"));
+    }
+
+    @Test
+    void cannotSilentlyWidenInvalidFiltersOrMediaBindings() {
+        assertError(ErrorCode.INVALID_EDGE, BRANCH.replace("minecraft:iron_ore", "iron_ore"));
+        assertError(ErrorCode.INVALID_EDGE, BRANCH.replace("\"minecraft:iron_ore\"",
+                String.join(",", java.util.Collections.nCopies(DagGraph.MAX_ALLOW + 1, "\"minecraft:coal\""))));
+        assertError(ErrorCode.INVALID_MEDIA, BRANCH.replace("\"device\":0", "\"device\":1"));
+        assertError(ErrorCode.INVALID_MEDIA, BRANCH.replace("\"device\":16", "\"device\":0"));
+        assertError(ErrorCode.INVALID_MEDIA, BRANCH.replace("\"device\":16", "\"device\":20"));
+        assertError(ErrorCode.INVALID_MEDIA, BRANCH.replace("\"budget\":750", "\"budget\":1001"));
+        assertError(ErrorCode.INVALID_MEDIA, BRANCH.replace("@minecraft", "minecraft:"));
+        assertError(ErrorCode.INVALID_MEDIA, BRANCH.replace("\"kind\":\"fluid\"", "\"kind\":\"energy\""));
+        assertError(ErrorCode.INVALID_NODE, BRANCH.replace("\"input\":\"up\"", "\"input\":\"front\""));
+    }
+
+    private static Port port(BlockPos pos, Side side, String block) {
+        return new Port(new Endpoint(pos.getX(), pos.getY(), pos.getZ(), side), block == null ? null : id(block),
+                Availability.AVAILABLE, 301, 3000);
+    }
+
+    private static ResourceLocation id(String value) { return ResourceLocation.parse(value); }
+
+    private static String envelope(String version, String nodes, String edges, String media) {
+        return "{\"schemaVersion\":" + version + ",\"nodes\":" + nodes + ",\"edges\":" + edges + ",\"media\":" + media + "}";
+    }
+
+    private static String array(List<String> elements) { return "[" + String.join(",", elements) + "]"; }
+
+    private static String repeated(String element, int count) { return array(java.util.Collections.nCopies(count, element)); }
+
+    private static String edge(int id, int from, int to) {
+        return """
+                {"id":%d,"from":%d,"to":%d,"allow":[],"enabled":true}
+                """.formatted(id, from, to);
+    }
+
+    private static WorkflowBlueprint decoded(String json) {
+        var result = WorkflowBlueprint.decode(json);
+        assertTrue(result.isSuccess(), () -> result.errors().toString());
+        return result.blueprint();
+    }
+
+    private static void assertError(ErrorCode code, String json) {
+        var result = WorkflowBlueprint.decode(json);
         assertFalse(result.isSuccess());
-        var codes = result.errors().stream().map(WorkflowBlueprint.ValidationError::code).toList();
-        assertTrue(codes.contains(ErrorCode.INVALID_NODE_ID));
-        assertTrue(codes.contains(ErrorCode.UNKNOWN_NODE_KIND));
-        assertTrue(codes.contains(ErrorCode.INVALID_COORDINATE));
-        assertTrue(codes.contains(ErrorCode.DUPLICATE_NODE_ID));
-    }
-
-    @Test
-    void rejectsSelfLoopsDuplicateEdgesWrongDirectionTypeMismatchAndOccupiedInputs() {
-        String badEdgesJson = """
-                {
-                  "schemaVersion": 1,
-                  "name": "Bad Edges",
-                  "nodes": [
-                    { "id": "s1", "kind": "SOURCE", "x": 0, "y": 0 },
-                    { "id": "s2", "kind": "SOURCE", "x": 0, "y": 100 },
-                    { "id": "m1", "kind": "MACHINE", "x": 200, "y": 0 },
-                    { "id": "r1", "kind": "RULE", "x": 200, "y": 150 }
-                  ],
-                  "edges": [
-                    { "fromNode": "m1", "fromPort": "items_out", "toNode": "m1", "toPort": "items_in" },
-                    { "fromNode": "s1", "fromPort": "nonexistent", "toNode": "m1", "toPort": "items_in" },
-                    { "fromNode": "m1", "fromPort": "items_in", "toNode": "s1", "toPort": "items_out" },
-                    { "fromNode": "s1", "fromPort": "items_out", "toNode": "r1", "toPort": "level_in" },
-                    { "fromNode": "missing", "fromPort": "items_out", "toNode": "m1", "toPort": "items_in" },
-                    { "fromNode": "s1", "fromPort": "items_out", "toNode": "m1", "toPort": "items_in" },
-                    { "fromNode": "s1", "fromPort": "items_out", "toNode": "m1", "toPort": "items_in" },
-                    { "fromNode": "s2", "fromPort": "items_out", "toNode": "m1", "toPort": "items_in" }
-                  ]
-                }
-                """;
-        var result = WorkflowBlueprint.fromJson(badEdgesJson);
-        assertFalse(result.isSuccess());
-        var codes = result.errors().stream().map(WorkflowBlueprint.ValidationError::code).toList();
-        assertTrue(codes.contains(ErrorCode.SELF_LOOP));
-        assertTrue(codes.contains(ErrorCode.INVALID_PORT));
-        assertTrue(codes.contains(ErrorCode.WRONG_PORT_DIRECTION));
-        assertTrue(codes.contains(ErrorCode.PORT_TYPE_MISMATCH));
-        assertTrue(codes.contains(ErrorCode.UNKNOWN_NODE_REF));
-        assertTrue(codes.contains(ErrorCode.DUPLICATE_EDGE));
-        assertTrue(codes.contains(ErrorCode.INPUT_PORT_OCCUPIED));
-    }
-
-    @Test
-    void rejectsSensitiveWorldDimensionUuidAndRuntimeFieldsOnImport() {
-        String sensitiveTopLevel = """
-                {
-                  "schemaVersion": 1,
-                  "name": "Leaked Blueprint",
-                  "dimension": "minecraft:overworld",
-                  "ownerUuid": "123e4567-e89b-12d3-a456-426614174000",
-                  "nodes": [
-                    {
-                      "id": "s1",
-                      "kind": "SOURCE",
-                      "x": 0,
-                      "y": 0,
-                      "blockPos": [100, 64, -200],
-                      "params": {
-                        "world_pos": "100,64,-200",
-                        "pending": "16"
-                      }
-                    }
-                  ],
-                  "edges": []
-                }
-                """;
-        var result = WorkflowBlueprint.fromJson(sensitiveTopLevel);
-        assertFalse(result.isSuccess());
-        long sensitiveCount = result.errors().stream()
-                .filter(e -> e.code() == ErrorCode.SENSITIVE_FIELD_FORBIDDEN)
-                .count();
-        assertEquals(5, sensitiveCount);
-    }
-
-    @Test
-    void validatesInMemoryConstructedBlueprints() {
-        var valid = new WorkflowBlueprint(
-                WorkflowBlueprint.SCHEMA_VERSION,
-                "Valid",
-                List.of(
-                        new NodeSpec("src", CanvasModel.Kind.SOURCE, 0, 0),
-                        new NodeSpec("dst", CanvasModel.Kind.STORAGE, 200, 0)
-                ),
-                List.of(new EdgeSpec("src", "items_out", "dst", "items_in"))
-        );
-        assertTrue(valid.validate().isEmpty());
-
-        var invalid = new WorkflowBlueprint(
-                WorkflowBlueprint.SCHEMA_VERSION,
-                "Invalid Self Loop",
-                List.of(new NodeSpec("m1", CanvasModel.Kind.FOUNDRY, 0, 0)),
-                List.of(new EdgeSpec("m1", "items_out", "m1", "items_in"))
-        );
-        assertEquals(ErrorCode.SELF_LOOP, invalid.validate().getFirst().code());
-    }
-
-    private static void assertError(WorkflowBlueprint.DecodeResult result, ErrorCode expected) {
-        assertFalse(result.isSuccess(), "Expected failure with " + expected);
-        assertTrue(result.errors().stream().anyMatch(e -> e.code() == expected),
-                () -> "Expected error " + expected + " but got " + result.errors());
+        assertEquals(code, result.errors().getFirst().code(), () -> result.errors().toString());
     }
 }
