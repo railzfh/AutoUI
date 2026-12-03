@@ -3,8 +3,8 @@
 ## 0.2.0：统一图
 
 - [x] Wave 15 定案 [ADR-026](./DECISIONS.md#adr-026跨画布共享缓冲接力与单节点并行机器阵列) 与[实施分工](./superpowers/plans/2026-12-04-wave15.md)。
-- [x] Wave 15 候选 `9c98c73` 集成 v21 / v5、三介质阵列及权限过滤的接力跳转。离线 `test --rerun-tasks build runGameTestServer`：JUnit **380/380**（无跳过，含 `ChineseFontTest`、零 Mixin 和独立内核守卫），专用服 GameTest **88/88**；中英文 **385** 个键及占位符一致。
-- [ ] Wave 15 独立交叉复核与 QA-28 实机：记录双画布守恒、点击对端后聚焦、阵列轮询与成员定位的实际结果。
+- [x] Wave 15 候选 `fe71483` 完成交叉复核返修。测试覆盖 512 个蓝图绑定的扫描与确认、阵列候选重排、同介质独立储槽的拒绝、双箱两半授权、跳转重试、双端轮询、全额退款后的后备接管及距离限制。离线 `test --rerun-tasks build runGameTestServer`：JUnit **389/389**（无跳过，含 `ChineseFontTest`、零 Mixin 和独立内核守卫），专用服 GameTest **100/100**；中英文 **385** 个键及占位符一致。
+- [ ] QA-28 实机：记录双画布守恒、点击对端后聚焦、阵列轮询与成员定位的实际结果。
 
 - [x] Wave 14 采用 [ADR-025](./DECISIONS.md#adr-025带缓冲回流与阈值仲裁)；[实施与验收](./superpowers/plans/2026-12-04-wave14-feedback.md)规定模块接口和测试范围。
 - [x] Wave 14 候选 `837754f` 通过离线 `test --rerun-tasks build runGameTestServer`：JUnit **340/340**（无跳过，含 `ChineseFontTest`、零 Mixin 和独立内核守卫），专用服 GameTest **77/77**，中英文 **352** 个键及占位符一致。覆盖回收优先、同轮跨面屏障、三介质阈值、溢流底仓、回流缓冲接收资格及 v4 蓝图暂停重载。
