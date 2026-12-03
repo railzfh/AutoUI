@@ -6,7 +6,6 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.neoforged.fml.loading.LoadingModList;
 import net.neoforged.neoforge.items.IItemHandler;
-import net.neoforged.neoforge.items.ItemHandlerHelper;
 import net.neoforged.neoforge.items.ItemStackHandler;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -29,7 +28,7 @@ class ItemHandlerAcceptanceTest {
     void emptySidedSlotRejectsAnUnprocessableItemWithoutExtractingIt() {
         var source = cobblestoneSource();
         var target = recipePort(1);
-        assertEquals(ItemTransfer.Status.REJECTED, transfer(source, target).status());
+        assertEquals("rejected", transfer(source, target).state);
         assertEquals(8, source.getStackInSlot(0).getCount());
         assertTrue(target.getStackInSlot(0).isEmpty());
     }
@@ -39,7 +38,7 @@ class ItemHandlerAcceptanceTest {
         var source = cobblestoneSource();
         var target = recipePort(1);
         target.setStackInSlot(0, new ItemStack(Items.RAW_IRON, 64));
-        assertEquals(ItemTransfer.Status.BLOCKED, transfer(source, target).status());
+        assertEquals("blocked", transfer(source, target).state);
         assertEquals(8, source.getStackInSlot(0).getCount());
         assertEquals(64, target.getStackInSlot(0).getCount());
     }
@@ -49,29 +48,91 @@ class ItemHandlerAcceptanceTest {
         var source = cobblestoneSource();
         var target = recipePort(2);
         var result = transfer(source, target);
-        assertEquals(ItemTransfer.Status.MOVED, result.status());
-        assertEquals(3, result.moved());
+        assertEquals("running", result.state);
+        assertEquals(3, result.moved);
         assertTrue(target.getStackInSlot(0).isEmpty());
         assertEquals(3, target.getStackInSlot(1).getCount());
         assertEquals(5, source.getStackInSlot(0).getCount());
     }
 
     @Test
-    void handlersWithoutUsableCapacityRemainBlocked() {
+    void aZeroLimitSlotRemainsBlockedWithoutExtraction() {
         var source = cobblestoneSource();
         var disabled = new ItemStackHandler(1) {
             @Override public int getSlotLimit(int slot) { return 0; }
         };
-        assertEquals(ItemTransfer.Status.BLOCKED, transfer(source, disabled).status());
-        assertEquals(ItemTransfer.Status.BLOCKED, transfer(source, new ItemStackHandler(0)).status());
-        assertFalse(LiveLineService.accepts(disabled, ItemStack.EMPTY));
+        assertEquals("blocked", transfer(source, disabled).state);
         assertEquals(8, source.getStackInSlot(0).getCount());
     }
 
-    private static ItemTransfer.Result<ItemStack> transfer(IItemHandler from, IItemHandler to) {
-        return ItemTransfer.step(from.getSlots(), from::extractItem,
-                (stack, simulate) -> ItemHandlerHelper.insertItemStacked(to, stack.copy(), simulate),
-                stack -> LiveLineService.accepts(to, stack), ItemStack::getCount, ItemStack.EMPTY, 4);
+    @Test
+    void aShortWriteIsDeliveredBeforeAnyNewExtractionAndConservesItems() {
+        var source = new ItemStackHandler(1);
+        source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 16));
+        var target = new ItemStackHandler(1) {
+            boolean shortWrite = true;
+
+            @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+                if (simulate || !shortWrite) return super.insertItem(slot, stack, simulate);
+                shortWrite = false;
+                super.insertItem(slot, stack.copyWithCount(2), false);
+                return stack.copyWithCount(stack.getCount() - 2);
+            }
+        };
+        var transit = new DagLineState.Transit();
+        var data = new LiveLineData();
+        step(data, transit, source, target, 8);
+        assertEquals(8, source.getStackInSlot(0).getCount());
+        assertEquals(2, target.getStackInSlot(0).getCount());
+        assertEquals(6, transit.pending.getCount());
+        assertTrue(data.isDirty());
+        step(data, transit, source, target, 8);
+        assertEquals(6, transit.moved);
+        assertTrue(transit.pending.isEmpty());
+        assertEquals(8, source.getStackInSlot(0).getCount());
+        assertEquals(8, target.getStackInSlot(0).getCount());
+    }
+
+    @Test
+    void boundedSlotWindowsEventuallyReachLateSourceAndTargetSlots() {
+        var source = new ItemStackHandler(32);
+        source.setStackInSlot(23, new ItemStack(Items.IRON_INGOT, 16));
+        var target = new ItemStackHandler(32) {
+            @Override public boolean isItemValid(int slot, ItemStack stack) { return slot == 31; }
+        };
+        var transit = new DagLineState.Transit();
+        var data = new LiveLineData();
+        step(data, transit, source, target, 8);
+        assertEquals(0, transit.moved, "the first step may not scan all 32 source slots");
+        for (int turn = 0; turn < 8 && transit.moved == 0; turn++) step(data, transit, source, target, 8);
+        assertEquals(8, target.getStackInSlot(31).getCount());
+        assertEquals(8, source.getStackInSlot(23).getCount());
+    }
+
+    @Test
+    void anEmptySourceAndALaterValidOfferAreDistinguishedFromRejection() {
+        var source = new ItemStackHandler(2);
+        var target = new ItemStackHandler(1);
+        var transit = new DagLineState.Transit();
+        var data = new LiveLineData();
+        step(data, transit, source, target, 8);
+        assertEquals("empty", transit.state);
+        source.setStackInSlot(0, new ItemStack(Items.COBBLESTONE, 8));
+        source.setStackInSlot(1, new ItemStack(Items.RAW_IRON, 16));
+        DagItemExecution.transfer(data, transit, source, target, stack -> true, stack -> stack.is(Items.RAW_IRON), 8);
+        assertEquals(8, source.getStackInSlot(0).getCount());
+        assertEquals(8, source.getStackInSlot(1).getCount());
+        assertEquals(8, target.getStackInSlot(0).getCount());
+    }
+
+    private static DagLineState.Transit transfer(IItemHandler from, IItemHandler to) {
+        var transit = new DagLineState.Transit();
+        step(new LiveLineData(), transit, from, to, 4);
+        return transit;
+    }
+
+    private static void step(LiveLineData data, DagLineState.Transit transit, IItemHandler from, IItemHandler to, int budget) {
+        DagItemExecution.transfer(data, transit, from, to, stack -> true, stack -> true, budget);
     }
 
     private static ItemStackHandler cobblestoneSource() {

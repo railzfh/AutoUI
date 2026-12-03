@@ -80,15 +80,16 @@ final class DagDeviceAccess {
                 : new Port(Availability.AVAILABLE, handler, null);
     }
 
-    static boolean isRelay(ProbeScope scope, Device device) {
-        return device.relay() && scope.check(device.pos()) == Availability.AVAILABLE
-                && scope.level().getBlockEntity(device.pos()) instanceof StockRelay.Entity;
+    static Availability relayAvailability(ProbeScope scope, Device device) {
+        var status = scope.check(device.pos());
+        if (status != Availability.AVAILABLE) return status;
+        return device.relay() && scope.level().getBlockEntity(device.pos()) instanceof StockRelay.Entity relay && !relay.isRemoved()
+                ? Availability.AVAILABLE : Availability.MISSING;
     }
 
     static String relayState(ProbeScope scope, Device device) {
-        var status = scope.check(device.pos());
+        var status = relayAvailability(scope, device);
         if (status != Availability.AVAILABLE) return diagnostic(status);
-        if (!isRelay(scope, device)) return "unavailable";
         var view = new ScopedBlocks(scope);
         for (var direction : Direction.values()) {
             var neighbor = device.pos().relative(direction);

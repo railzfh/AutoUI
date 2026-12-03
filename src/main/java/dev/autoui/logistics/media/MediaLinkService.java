@@ -2,7 +2,6 @@ package dev.autoui.logistics.media;
 
 import dev.autoui.logistics.ControllerAccess;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
-import dev.autoui.logistics.FactoryScheduler;
 import dev.autoui.logistics.LiveLineData;
 import dev.autoui.logistics.LiveLineNetwork.MediaAction;
 import dev.autoui.logistics.LiveLineNetwork.MediaRequest;
@@ -21,7 +20,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -30,7 +28,6 @@ import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.FluidUtil;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler;
 
-import java.util.List;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -111,10 +108,6 @@ public final class MediaLinkService {
         };
         link.configure(from, to, spec.budget(), spec.fluidFilter());
         return Edit.UPDATED;
-    }
-
-    public static void runScheduledLinks(MinecraftServer server, List<ServerPlayer> players) {
-        FactoryScheduler.runOnlineMedia(server, players);
     }
 
     public static void runCycle(ProbeScope scope, LiveLineData data, MediaLineSection section, MediaKind kind) {

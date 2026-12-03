@@ -18,6 +18,7 @@ import java.util.Set;
 import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LogisticsModelArchitectureTest {
@@ -27,6 +28,19 @@ class LogisticsModelArchitectureTest {
         var nestedCoreTypes = Arrays.stream(LiveLineNetwork.class.getDeclaredClasses())
                 .map(Class::getSimpleName).filter(coreTypes::contains).sorted().toList();
         assertEquals(List.of(), nestedCoreTypes, "Core logistics types belong in dev.autoui.logistics.model");
+    }
+
+    @Test
+    void noParallelItemLineModelOrExecutionServicesRemain() {
+        var retired = List.of("DagLineService", "LineItemTransfer", "ItemTransfer", "dag.DagLegacyAdapter",
+                "LiveLineData$Leg", "LiveLineNetwork$Route", "LiveLineNetwork$MemberDetails",
+                "adapter.DeviceTelemetry", "filter.ItemFilter");
+        for (var type : retired) {
+            assertThrows(ClassNotFoundException.class, () ->
+                    Class.forName("dev.autoui.logistics." + type, false, getClass().getClassLoader()), type);
+        }
+        assertEquals(List.of("dag"), Arrays.stream(LiveLineData.Line.class.getDeclaredFields())
+                .filter(field -> field.getType() == DagLineState.class).map(field -> field.getName()).toList());
     }
 
     @Test

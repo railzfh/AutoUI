@@ -12,12 +12,17 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /** Server-owned world bindings and edge observations; no capability handles survive a turn. */
 final class DagLineState {
+    private static final DagGraph EMPTY_GRAPH = new DagGraph(List.of(), List.of());
+
     record Device(BlockPos pos, ResourceLocation block, Direction input, Direction output) {
         Device {
             pos = pos.immutable();
+            Objects.requireNonNull(input);
+            Objects.requireNonNull(output);
             if (block.toString().length() > 256) throw new IllegalArgumentException("Block ID exceeds limit");
         }
 
@@ -25,12 +30,12 @@ final class DagLineState {
     }
 
     static final class Transit {
-        final TransferSlots.Cursor slots = new TransferSlots.Cursor(8);
-        final TransferSlots.Cursor delivery = new TransferSlots.Cursor(8);
+        final TransferSlots.Cursor slots = new TransferSlots.Cursor();
+        final TransferSlots.Cursor delivery = new TransferSlots.Cursor();
         ItemStack pending = ItemStack.EMPTY;
         String fault;
         int lost;
-        String state = "running";
+        String state = "waiting";
         int moved;
     }
 
@@ -41,6 +46,8 @@ final class DagLineState {
     final Tag invalidGraph;
     final Tag invalidTransit;
     int nextEdge;
+
+    static DagLineState empty() { return new DagLineState(EMPTY_GRAPH, Map.of()); }
 
     DagLineState(DagGraph graph, Map<Integer, Device> devices) {
         if (graph.nodes().size() != devices.size() || !devices.keySet().containsAll(graph.nodes())) {
@@ -58,7 +65,7 @@ final class DagLineState {
                 throw new IllegalArgumentException("Wrong device role");
             }
             if (!LiveLineService.inRange(from.pos(), to.pos()) || relay != null
-                    && !LiveLineService.inGroupRange(relay.pos(), from.pos(), to.pos(), null)) {
+                    && (!LiveLineService.inRange(relay.pos(), from.pos()) || !LiveLineService.inRange(relay.pos(), to.pos()))) {
                 throw new IllegalArgumentException("Link is out of range");
             }
             for (var item : edge.allow()) {
@@ -77,21 +84,24 @@ final class DagLineState {
     }
 
     DagLineState(Tag invalidGraph, Tag invalidTransit) {
-        graph = null;
+        graph = EMPTY_GRAPH;
         devices = Map.of();
         ordered = List.of();
         this.invalidGraph = invalidGraph.copy();
         this.invalidTransit = invalidTransit == null ? null : invalidTransit.copy();
     }
 
-    boolean runnable() { return graph != null && !ordered.isEmpty(); }
+    boolean valid() { return invalidGraph == null; }
     boolean hasFault() {
-        return graph == null || transit.values().stream().anyMatch(t -> t.fault != null || switch (t.state) {
+        return !valid() || transit.values().stream().anyMatch(t -> t.fault != null || switch (t.state) {
             case "blocked", "rejected", "unavailable", "denied" -> true;
             default -> false;
         });
     }
 
     Transit edge(int id) { return transit.computeIfAbsent(id, ignored -> new Transit()); }
-    int pendingCount() { return transit.values().stream().mapToInt(t -> t.pending.getCount()).sum(); }
+    int pendingCount() {
+        long held = transit.values().stream().mapToLong(t -> t.pending.getCount()).sum();
+        return (int) Math.min(Integer.MAX_VALUE, held);
+    }
 }

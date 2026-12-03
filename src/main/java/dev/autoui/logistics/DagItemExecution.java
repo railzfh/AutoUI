@@ -10,17 +10,19 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.items.IItemHandler;
 
+import java.util.function.Predicate;
+
 final class DagItemExecution {
-    private static final int EDGE_ATTEMPTS = 8, SLOT_WINDOW = 8;
+    private static final int EDGE_ATTEMPTS = 8, ITEMS_PER_CYCLE = 8;
 
     private DagItemExecution() {}
 
     static void run(ProbeScope scope, LiveLineData data, Line line) {
         var dag = line.dag;
-        if (!line.running || !dag.runnable()) return;
+        if (!line.running || dag.ordered.isEmpty()) return;
         dag.transit.values().forEach(transit -> transit.moved = 0);
         int count = dag.ordered.size(), windowSize = Math.min(count, EDGE_ATTEMPTS), visits = windowSize;
-        int start = dag.nextEdge, remaining = LineItemTransfer.ITEMS_PER_CYCLE;
+        int start = dag.nextEdge, remaining = ITEMS_PER_CYCLE;
         dag.nextEdge = (start + visits) % count;
         // Select a rotating bounded window, but always execute it in topological order.
         for (int i = 0; i < count && remaining > 0; i++) {
@@ -66,6 +68,11 @@ final class DagItemExecution {
             transit.state = "unavailable";
             return 0;
         }
+        return transfer(data, transit, source, target, stack -> routes(dag, edge, stack), stack -> to.accepts(scope, stack), budget);
+    }
+
+    static int transfer(LiveLineData data, Transit transit, IItemHandler source, IItemHandler target,
+                        Predicate<ItemStack> routed, Predicate<ItemStack> accepted, int budget) {
         if (!transit.pending.isEmpty()) {
             transit.delivery.prepare(0, target.getSlots());
             deliver(data, transit, window(target, transit.delivery.targetStart), budget);
@@ -79,8 +86,8 @@ final class DagItemExecution {
         var outcome = Status.EMPTY;
         for (int slot = 0; slot < inputs.getSlots(); slot++) {
             var offer = inputs.extractItem(slot, budget, true);
-            if (offer == null || offer.isEmpty() || offer.getCount() > budget || !routes(dag, edge, offer)) continue;
-            if (!to.accepts(scope, offer)) {
+            if (offer == null || offer.isEmpty() || offer.getCount() > budget || !routed.test(offer)) continue;
+            if (!accepted.test(offer)) {
                 if (outcome == Status.EMPTY) outcome = Status.REJECTED;
                 continue;
             }
@@ -118,12 +125,14 @@ final class DagItemExecution {
             cursor.advance(transit.moved > 0 ? Status.MOVED : Status.BLOCKED);
             return spent;
         }
-        transit.state = switch (outcome) {
+        var observed = cursor.advance(outcome);
+        if (observed == Status.SEARCHING && outcome != Status.EMPTY) observed = outcome;
+        transit.state = switch (observed) {
             case BLOCKED -> "blocked";
             case REJECTED -> "rejected";
-            default -> "running";
+            case SEARCHING -> "waiting";
+            default -> "empty";
         };
-        cursor.advance(outcome);
         return 0;
     }
 
@@ -133,7 +142,7 @@ final class DagItemExecution {
     }
 
     private static IItemHandler window(IItemHandler handler, int start) {
-        return new TransferSlots(handler, start, Math.min(SLOT_WINDOW, handler.getSlots() - start));
+        return new TransferSlots(handler, start, Math.min(TransferSlots.PER_STEP, handler.getSlots() - start));
     }
 
     private static void deliver(LiveLineData data, Transit transit, IItemHandler target, int budget) {
@@ -167,7 +176,6 @@ final class DagItemExecution {
             } catch (RuntimeException unavailableSlot) {
                 break;
             }
-            valid = true;
             ItemStack rest;
             try {
                 rest = target.insertItem(slot, stack.copyWithCount(remaining), simulate);
@@ -179,6 +187,9 @@ final class DagItemExecution {
                 // A mutating call may already have accepted these items. They cannot be retried safely.
                 return new Delivery(stack.getCount() - remaining, remaining, valid);
             }
+            // Some sided wrappers defer recipe validation to insertion even for an empty slot.
+            valid |= !simulate || rest.getCount() < remaining || !target.getStackInSlot(slot).isEmpty()
+                    || target.getSlotLimit(slot) <= 0;
             remaining = rest.getCount();
         }
         return new Delivery(stack.getCount() - remaining, 0, valid);

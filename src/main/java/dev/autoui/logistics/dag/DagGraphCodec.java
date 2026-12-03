@@ -9,7 +9,7 @@ import java.io.UncheckedIOException;
 import java.util.ArrayList;
 
 /**
- * Versioned binary form for logical graphs; world bindings and legacy data are stored separately.
+ * Versioned binary form for logical graphs; world bindings and transit are stored separately.
  * Version 1 stores a version byte, node count and IDs, then edge count and edges. Each edge stores
  * byte-sized ID/from/to/enabled/relay/allowlist count, followed by {@link DataOutputStream#writeUTF}
  * item IDs. Only the relay byte is signed.

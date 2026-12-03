@@ -4,19 +4,16 @@ import dev.autoui.AutoUi;
 import dev.autoui.logistics.FactoryControllerGameTests.Fixture;
 import dev.autoui.logistics.FactoryControllerGameTests.Owner;
 import dev.autoui.logistics.LiveLineNetwork.Action;
-import dev.autoui.logistics.LiveLineNetwork.ControlEdit;
 import dev.autoui.logistics.LiveLineNetwork.MediaAction;
-import dev.autoui.logistics.LiveLineNetwork.RouteEdit;
 import dev.autoui.logistics.media.MediaLinkService;
-import dev.autoui.logistics.model.Endpoint;
 import io.netty.buffer.Unpooled;
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import net.neoforged.neoforge.gametest.GameTestHolder;
@@ -35,59 +32,58 @@ public final class LineProfilerGameTests {
         try (var fixture = new Fixture(helper)) {
             var line = fixture.configure();
             fixture.enableResume(line);
-            helper.assertTrue(LiveLineService.start(line), "start the item route only");
+            helper.assertTrue(FactoryControllerGameTests.startItems(fixture.owner, fixture.data, line), "start the item graph only");
             fixture.owned.create();
             var selected = fixture.owned.active();
             var guest = new Owner(fixture.level);
-            var guestLine = fixture.data.edit(guest.getUUID());
+            var guestLine = fixture.data.editLines(guest.getUUID()).active();
             helper.assertValueEqual(guestLine.id, line.id, "owners can have the same line ID");
 
             var server = fixture.level.getServer();
             var now = fixture.level.getGameTime();
             FactoryScheduler.runInterval(server, List.of());
             fixture.assertStock(24, 0);
-            var sampled = line.snapshot(now).timing();
+            var sampled = line.timingSnapshot();
             helper.assertValueEqual(sampled.samples(), 1L, "only one actual item dispatch was sampled");
             helper.assertTrue(sampled.avgMicros() > 0, "time was measured around real item transfer");
-            helper.assertValueEqual(selected.snapshot(now).timing().samples(), 0L, "the selected but idle line was not sampled");
-            helper.assertValueEqual(guestLine.snapshot(now).timing().samples(), 0L, "another owner's line-1 was not sampled");
+            helper.assertValueEqual(selected.timingSnapshot().samples(), 0L, "the selected but idle line was not sampled");
+            helper.assertValueEqual(guestLine.timingSnapshot().samples(), 0L, "another owner's line-1 was not sampled");
 
-            var snapshot = selected.snapshot(now, null, RouteEdit.NONE, ControlEdit.NONE, fixture.owned.selection(),
-                    fixture.owned.overview(now));
+            var snapshot = LiveLineService.snapshot(fixture.owner, fixture.owned);
             var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), fixture.level.registryAccess());
             try {
                 LiveLineNetwork.Snapshot.CODEC.encode(buf, snapshot);
                 var decoded = LiveLineNetwork.Snapshot.CODEC.decode(buf);
                 helper.assertValueEqual(decoded.timing().samples(), 0L, "selected timing preserved as unmeasured");
                 helper.assertValueEqual(decoded.overview().getFirst().timing(), sampled, "background timing carried on its own row");
-                helper.assertValueEqual(buf.readableBytes(), 0, "v16 payload consumed exactly");
+                helper.assertValueEqual(buf.readableBytes(), 0, "v18 payload consumed exactly");
             } finally {
                 buf.release();
             }
 
             var registries = fixture.level.registryAccess();
             var saved = LiveLineData.load(fixture.data.save(new CompoundTag(), registries), registries);
-            helper.assertValueEqual(saved.find(fixture.owner.getUUID(), line.id).snapshot(now).timing().samples(), 0L,
+            helper.assertValueEqual(saved.find(fixture.owner.getUUID(), line.id).timingSnapshot().samples(), 0L,
                     "saved resume intent does not persist the samples");
 
             LiveLineService.selectLine(fixture.data, fixture.owned, line.id);
-            helper.assertValueEqual(line.snapshot(now).timing(), sampled, "selection does not reset timing");
-            helper.assertValueEqual(LiveLineService.changeRoute(fixture.owner, fixture.data, line, LiveLineNetwork.Route.DISCONNECTED),
-                    RouteEdit.APPLIED, "unbind the item route");
-            helper.assertValueEqual(line.snapshot(now).timing().samples(), 0L, "route unbind immediately drops the timing");
+            helper.assertValueEqual(line.timingSnapshot(), sampled, "selection does not reset timing");
+            helper.assertValueEqual(FactoryControllerGameTests.edit(fixture.owner, line, DagNetwork.Op.REMOVE_EDGE, 0, -1).diagnostic(),
+                    "ok", "unbind the item edge");
+            helper.assertValueEqual(line.timingSnapshot().samples(), 0L, "edge removal immediately drops the timing");
             FactoryScheduler.runInterval(server, List.of());
             fixture.assertStock(24, 0);
 
-            helper.assertValueEqual(LiveLineService.changeRoute(fixture.owner, fixture.data, line, LiveLineNetwork.Route.DIRECT),
-                    RouteEdit.APPLIED, "reconnect the route");
-            LiveLineService.start(line);
+            helper.assertValueEqual(FactoryControllerGameTests.edit(fixture.owner, line, DagNetwork.Op.ADD_EDGE, 0, 1).diagnostic(),
+                    "ok", "reconnect the edge");
+            helper.assertTrue(FactoryControllerGameTests.startItems(fixture.owner, fixture.data, line), "new edge is runnable");
             FactoryScheduler.runInterval(server, List.of());
             fixture.assertStock(16, 0);
-            line.stop();
-            helper.assertValueEqual(line.snapshot(now).timing().samples(), 1L, "reconnect starts fresh; manual stop preserves timing");
-            helper.assertValueEqual(LiveLineService.manageLine(fixture.owner, fixture.data, Action.DELETE_LINE),
+            LiveLineService.stop(fixture.data, line);
+            helper.assertValueEqual(line.timingSnapshot().samples(), 1L, "reconnect starts fresh; manual stop preserves timing");
+            helper.assertValueEqual(LiveLineService.manageLine(fixture.data, fixture.owned, Action.DELETE_LINE),
                     "line_deleted", "delete the paused line");
-            helper.assertValueEqual(line.snapshot(now).timing().samples(), 0L, "deletion releases even a retained line reference");
+            helper.assertValueEqual(line.timingSnapshot().samples(), 0L, "deletion releases even a retained line reference");
             helper.succeed();
         }
     }
@@ -98,32 +94,31 @@ public final class LineProfilerGameTests {
             var line = fixture.configure();
             fixture.enableResume(line);
             var server = fixture.level.getServer();
-            var now = fixture.level.getGameTime();
             fixture.media(line, ENERGY, MediaAction.START);
             FactoryScheduler.runInterval(server, List.of());
             fixture.assertStock(32, 4096);
-            helper.assertValueEqual(line.snapshot(now).timing().samples(), 1L, "actual FE-only turn is sampled");
+            helper.assertValueEqual(line.timingSnapshot().samples(), 1L, "actual FE-only turn is sampled");
 
             fixture.media(line, FLUID, MediaAction.START);
             fixture.owned.create();
             FactoryScheduler.runInterval(server, List.of());
             fixture.assertStock(32, 8192);
             helper.assertValueEqual(fixture.to.fluid().getFluidAmount(), 1000, "the nonselected fluid link actually transferred");
-            helper.assertValueEqual(line.snapshot(now).timing().samples(), 3L, "FE and fluid each add one sample to the same line");
-            helper.assertValueEqual(fixture.owned.active().snapshot(now).timing().samples(), 0L, "the selected line is untouched");
+            helper.assertValueEqual(line.timingSnapshot().samples(), 3L, "FE and fluid each add one sample to the same line");
+            helper.assertValueEqual(fixture.owned.active().timingSnapshot().samples(), 0L, "the selected line is untouched");
 
             LiveLineService.selectLine(fixture.data, fixture.owned, line.id);
             fixture.media(line, ENERGY, MediaAction.CLEAR);
-            helper.assertValueEqual(line.snapshot(now).timing().samples(), 0L, "unbinding FE invalidates the old combined window");
+            helper.assertValueEqual(line.timingSnapshot().samples(), 0L, "unbinding FE invalidates the old combined window");
             FactoryScheduler.runInterval(server, List.of());
             fixture.assertStock(32, 8192);
             helper.assertValueEqual(fixture.to.fluid().getFluidAmount(), 2000, "fluid continues without FE");
-            helper.assertValueEqual(line.snapshot(now).timing().samples(), 1L, "fluid alone creates a fresh sample");
+            helper.assertValueEqual(line.timingSnapshot().samples(), 1L, "fluid alone creates a fresh sample");
 
             fixture.media(line, FLUID, MediaAction.CLEAR);
             MediaLinkService.inspectPaused(ControllerAccess.player(fixture.level, fixture.owner), line.media);
             FactoryScheduler.runInterval(server, List.of());
-            helper.assertValueEqual(line.snapshot(now).timing().samples(), 0L, "neither observation nor cleared ports creates a sample");
+            helper.assertValueEqual(line.timingSnapshot().samples(), 0L, "neither observation nor cleared ports creates a sample");
             helper.succeed();
         }
     }
@@ -133,27 +128,40 @@ public final class LineProfilerGameTests {
         try (var fixture = new Fixture(helper)) {
             var original = fixture.configure();
             fixture.enableResume(original);
-            LiveLineService.start(original);
+            helper.assertTrue(FactoryControllerGameTests.startItems(fixture.owner, fixture.data, original), "start overworld item graph");
             var server = fixture.level.getServer();
             var nether = server.getLevel(Level.NETHER);
             var traveler = new Owner(nether, fixture.owner.getGameProfile());
             traveler.permission = 2;
-            var visiting = LiveLineData.get(nether).edit(traveler.getUUID());
-            var unloaded = new BlockPos(28_000_000, 64, 28_000_000);
-            visiting.source = new Endpoint(unloaded, Direction.UP);
-            visiting.target = new Endpoint(unloaded.east(), Direction.UP);
-            LiveLineService.start(visiting);
+            var data = LiveLineData.get(nether);
+            var visiting = data.editLines(traveler.getUUID()).active();
+            var from = nether.getSharedSpawnPos().atY(120);
+            var to = from.east();
+            traveler.setPos(from.getX() + 0.5, from.getY() + 1, from.getZ() + 0.5);
+            var oldFrom = nether.getBlockState(from);
+            var oldTo = nether.getBlockState(to);
+            nether.setBlockAndUpdate(from, Blocks.BARREL.defaultBlockState());
+            nether.setBlockAndUpdate(to, Blocks.BARREL.defaultBlockState());
             try {
+                helper.assertValueEqual(FactoryControllerGameTests.add(traveler, visiting, from, Direction.NORTH),
+                        "ok", "bind visiting input");
+                helper.assertValueEqual(FactoryControllerGameTests.add(traveler, visiting, to, Direction.NORTH),
+                        "ok", "bind visiting output");
+                helper.assertValueEqual(FactoryControllerGameTests.edit(traveler, visiting, DagNetwork.Op.ADD_EDGE, 0, 1).diagnostic(),
+                        "ok", "bind visiting edge");
+                helper.assertTrue(FactoryControllerGameTests.startItems(traveler, data, visiting), "start visiting item graph");
                 FactoryScheduler.runInterval(server, List.of(traveler));
-                helper.assertValueEqual(original.snapshot(0).timing().samples(), 1L, "online in the Nether did not stop the old anchor");
-                helper.assertValueEqual(visiting.snapshot(0).timing().samples(), 1L, "unavailable devices still cost a real scheduling turn");
+                helper.assertValueEqual(original.timingSnapshot().samples(), 1L, "online in the Nether did not stop the old anchor");
+                helper.assertValueEqual(visiting.timingSnapshot().samples(), 1L, "an empty but usable device still costs a scheduling turn");
                 FactoryScheduler.onLevelUnload(new LevelEvent.Unload(nether));
-                helper.assertValueEqual(visiting.snapshot(0).timing().samples(), 0L, "unload clears only the departing dimension");
-                helper.assertValueEqual(original.snapshot(0).timing().samples(), 1L, "the other dimension retains its own sample");
+                helper.assertValueEqual(visiting.timingSnapshot().samples(), 0L, "unload clears only the departing dimension");
+                helper.assertValueEqual(original.timingSnapshot().samples(), 1L, "the other dimension retains its own sample");
                 FactoryScheduler.onServerStopped(new ServerStoppedEvent(server));
-                helper.assertValueEqual(original.snapshot(0).timing().samples(), 0L, "shutdown drops all remaining timing");
+                helper.assertValueEqual(original.timingSnapshot().samples(), 0L, "shutdown drops all remaining timing");
             } finally {
-                visiting.stop();
+                LiveLineService.stop(data, visiting);
+                nether.setBlockAndUpdate(from, oldFrom);
+                nether.setBlockAndUpdate(to, oldTo);
             }
             helper.succeed();
         }

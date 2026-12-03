@@ -68,7 +68,7 @@ public final class FactoryScheduler {
     }
 
     static void runInterval(MinecraftServer server, List<ServerPlayer> players) {
-        var candidates = online(players, false);
+        var candidates = online(players);
         var onlineLevels = new HashMap<UUID, ServerLevel>();
         for (var player : players) onlineLevels.put(player.getUUID(), player.serverLevel());
         for (var level : server.getAllLevels()) {
@@ -92,21 +92,6 @@ public final class FactoryScheduler {
         rotation.nextMedia = runMedia(candidates, rotation.nextMedia);
     }
 
-    static void runAdmittedItems(List<ServerPlayer> players) {
-        if (players.isEmpty()) return;
-        var rotation = ROTATIONS.computeIfAbsent(players.getFirst().serverLevel().getServer(), ignored -> new Rotation());
-        var candidates = online(players, true);
-        prepareTimings(candidates, rotation.timings);
-        runItems(candidates, null);
-    }
-
-    public static void runOnlineMedia(MinecraftServer server, List<ServerPlayer> players) {
-        var rotation = ROTATIONS.computeIfAbsent(server, ignored -> new Rotation());
-        var candidates = online(players, false);
-        prepareTimings(candidates, rotation.timings);
-        rotation.nextMedia = runMedia(candidates, rotation.nextMedia);
-    }
-
     // Admit bindings before dispatch so neither timed path allocates or looks up a sampler.
     private static void prepareTimings(List<Candidate> candidates, LineTimingRegistry timings) {
         for (int i = 0; i < candidates.size() && !timings.full(); i++) {
@@ -123,7 +108,7 @@ public final class FactoryScheduler {
         }
     }
 
-    private static ArrayList<Candidate> online(List<ServerPlayer> players, boolean admitted) {
+    private static ArrayList<Candidate> online(List<ServerPlayer> players) {
         var candidates = new ArrayList<Candidate>(players.size());
         for (var player : players) {
             var level = player.serverLevel();
@@ -132,14 +117,13 @@ public final class FactoryScheduler {
             var owned = data.findLines(id);
             if (owned == null) continue;
             var anchor = owned.controllerPos;
-            if (!admitted && ControllerAccess.denial(player, anchor) != null) {
+            if (ControllerAccess.denial(player, anchor) != null) {
                 boolean awaitingChunk = ControllerAccess.canAct(player) && anchor != null && !level.hasChunkAt(anchor);
-                ControllerLifecycle.pause(level, data, id, owned, awaitingChunk);
+                LiveLineService.pause(data, owned, awaitingChunk);
                 continue;
             }
-            var scope = ControllerAccess.anchored(level, player, anchor);
-            var anchored = scope.anchorAvailable() ? scope : null;
-            var graph = anchor != null ? anchored : ControllerAccess.graph(player, null);
+            var graph = ControllerAccess.graph(player, anchor);
+            var anchored = graph != null && graph.anchored() ? graph : null;
             candidates.add(new Candidate(new Key(level.dimension(), id), data, owned, ControllerAccess.player(level, player),
                     anchored, graph));
         }
@@ -153,11 +137,9 @@ public final class FactoryScheduler {
                     && (item.running || item.autoResume && item.desiredRunning));
             if (line == null) return false;
             attempted.add(line);
-            if (line.running || (line.dag == null ? LiveLineService.start(line) : DagLineService.start(line))) {
+            // A missing chunk or device may return; do not erase saved run intent on a refused resume.
+            if (line.running || LiveLineService.start(candidate.itemScope(line), candidate.data(), line).runnable()) {
                 dispatch(candidate, line, null);
-            } else {
-                line.stop();
-                candidate.data().setDirty();
             }
             return true;
         });
@@ -179,8 +161,7 @@ public final class FactoryScheduler {
         var profiler = line.timing == null ? null : line.timing.profiler();
         long start = profiler == null ? 0 : System.nanoTime();
         try {
-            if (kind == null && line.dag != null) DagItemExecution.run(scope, candidate.data(), line);
-            else if (kind == null) LiveLineService.runCycle(scope, candidate.data(), line);
+            if (kind == null) DagItemExecution.run(scope, candidate.data(), line);
             else MediaLinkService.runCycle(scope, candidate.data(), line.media, kind);
         } finally {
             if (profiler != null) profiler.recordNanos(System.nanoTime() - start);
@@ -214,7 +195,7 @@ public final class FactoryScheduler {
 
     private record Candidate(Key key, LiveLineData data, PlayerLines owned, ProbeScope live, ProbeScope anchored, ProbeScope graph) {
         ProbeScope scope(Line line) { return line.autoResume ? anchored : live; }
-        ProbeScope itemScope(Line line) { return line.dag == null ? scope(line) : line.autoResume ? anchored : graph; }
+        ProbeScope itemScope(Line line) { return line.autoResume ? anchored : graph; }
 
         MediaTurn nextMedia(Set<MediaTurn> attempted) {
             int size = owned.size() * MEDIA.length;

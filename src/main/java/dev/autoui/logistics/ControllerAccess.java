@@ -56,16 +56,12 @@ public final class ControllerAccess {
         return partner != null && !inRange(anchor, partner) ? "controller_range" : null;
     }
 
-    static boolean canStart(ServerPlayer player, LiveLineData.Line line) {
-        return !line.autoResume || available(player.serverLevel(), player, position(player));
-    }
-
     public static boolean canStartMedia(ServerPlayer player, String expectedLine) {
         var line = LiveLineData.get(player.serverLevel()).find(player.getUUID(), expectedLine);
-        return line != null && canStart(player, line);
+        return line != null && (!line.autoResume || available(player.serverLevel(), player, position(player)));
     }
 
-    /** Device policy for an admitted foreground operation; legacy free-mode probes have no anchor. */
+    /** Device policy for media and other admitted foreground probes. */
     public static ProbeScope player(ServerLevel level, ServerPlayer player) {
         var anchor = player == null || free(player) || player.serverLevel() != level ? null : position(player);
         return new ProbeScope(level, player, null, anchor, anchor != null);

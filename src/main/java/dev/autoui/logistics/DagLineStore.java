@@ -22,7 +22,6 @@ final class DagLineStore {
 
     static DagLineState read(CompoundTag line, HolderLookup.Provider registries) {
         Tag graph = line.get(GRAPH), transit = line.get(TRANSIT);
-        if (graph == null && transit == null) return null;
         if (graph == null) graph = new CompoundTag();
         Map<Integer, DagLineState.Transit> buffers;
         try {
@@ -105,8 +104,7 @@ final class DagLineStore {
     }
 
     static void write(CompoundTag line, DagLineState state, HolderLookup.Provider registries) {
-        if (state == null) return;
-        if (state.graph == null) line.put(GRAPH, state.invalidGraph.copy());
+        if (!state.valid()) line.put(GRAPH, state.invalidGraph.copy());
         else {
             var graph = new CompoundTag();
             graph.putByteArray("logical", DagGraphCodec.encode(state.graph));
