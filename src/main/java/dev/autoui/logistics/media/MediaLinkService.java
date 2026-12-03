@@ -166,7 +166,14 @@ public final class MediaLinkService {
 
     private record Observation<T>(Endpoint endpoint, Availability availability, ResourceLocation blockId, T handle) {
         Port reading(Function<T, AmountPair> storage) {
-            var totals = handle == null ? null : storage.apply(handle);
+            AmountPair totals = null;
+            if (handle != null) {
+                try {
+                    totals = storage.apply(handle);
+                } catch (RuntimeException unreadable) {
+                    // A mod may expose a valid port but be unable to provide telemetry this tick.
+                }
+            }
             return new Port(endpoint, blockId, availability, totals == null ? -1 : totals.current(), totals == null ? -1 : totals.capacity());
         }
     }

@@ -68,10 +68,12 @@ public final class FactoryController extends BaseEntityBlock {
                 var controller = loaded(serverLevel, pos);
                 if (controller == null) return InteractionResult.PASS;
                 if (controller.owner == null) controller.setOwner(actor.getUUID());
-                if (!controller.ownedBy(actor.getUUID()) && !actor.hasPermissions(2)) {
-                    actor.displayClientMessage(Component.translatable("autoui.controller.not_owner"), true);
-                } else {
+                if (controller.ownedBy(actor.getUUID())) {
                     ControllerLifecycle.activate(actor, pos);
+                } else if (actor.hasPermissions(2)) {
+                    ControllerLifecycle.openConsole(actor, LiveLineData.get(serverLevel).editLines(actor.getUUID()));
+                } else {
+                    actor.displayClientMessage(Component.translatable("autoui.controller.not_owner"), true);
                 }
             }
         }

@@ -82,6 +82,21 @@ public final class MediaTransportGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void failedMediaReadingCannotHideTheSelectedGraph(GameTestHelper helper) {
+        var bad = new EnergyStorage(10000) {
+            @Override public int getEnergyStored() { throw new IllegalStateException("device is restarting"); }
+        };
+        try (var fixture = new Fixture(helper, bad, new EnergyStorage(10000), null, null)) {
+            fixture.bind(MediaKind.ENERGY);
+            var snapshot = LiveLineService.snapshot(fixture.player, fixture.data.findLines(fixture.player.getUUID()));
+            helper.assertValueEqual(snapshot.lineId(), fixture.line().id, "graph snapshot delivered");
+            helper.assertFalse(snapshot.media().energy().source().hasStorage(), "unreadable source has unknown amounts");
+            helper.assertTrue(snapshot.media().energy().target().hasStorage(), "healthy target reading survives");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void savedV2MediaReloadsPausedWithoutRuntimeObservations(GameTestHelper helper) {
         try (var fixture = new Fixture(helper, new EnergyStorage(10000, 10000, 10000, 5000), new EnergyStorage(10000),
                 tank(4000, Fluids.WATER, 2000), new FluidTank(4000))) {

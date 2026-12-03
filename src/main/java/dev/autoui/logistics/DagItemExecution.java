@@ -81,11 +81,11 @@ final class DagItemExecution {
         }
         var cursor = transit.slots;
         cursor.prepare(source.getSlots(), target.getSlots());
-        var inputs = window(source, cursor.sourceStart);
         var outputs = window(target, cursor.targetStart);
         var outcome = Status.EMPTY;
-        for (int slot = 0; slot < inputs.getSlots(); slot++) {
-            var offer = inputs.extractItem(slot, budget, true);
+        for (int attempt = 0; attempt < cursor.attempts(); attempt++) {
+            int slot = cursor.sourceSlot(attempt);
+            var offer = source.extractItem(slot, budget, true);
             if (offer == null || offer.isEmpty() || offer.getCount() > budget || !routed.test(offer)) continue;
             if (!accepted.test(offer)) {
                 if (outcome == Status.EMPTY) outcome = Status.REJECTED;
@@ -101,7 +101,7 @@ final class DagItemExecution {
             var expected = offer.copy();
             ItemStack extracted;
             try {
-                extracted = inputs.extractItem(slot, room, false);
+                extracted = source.extractItem(slot, room, false);
             } catch (RuntimeException unknownCommit) {
                 extracted = null;
             }
@@ -122,7 +122,7 @@ final class DagItemExecution {
             }
             int spent = extracted.getCount();
             deliver(data, transit, outputs, spent);
-            cursor.advance(transit.moved > 0 ? Status.MOVED : Status.BLOCKED);
+            cursor.afterExtraction(slot, attempt);
             return spent;
         }
         var observed = cursor.advance(outcome);

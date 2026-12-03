@@ -22,11 +22,13 @@ record TransferSlots(IItemHandler backing, int start, int size) implements IItem
     static final class Cursor {
         int sourceStart, targetStart;
         private int sourceSlots = -1, targetSlots = -1;
+        private int lastProductive = -1;
         private Status outcome = Status.EMPTY;
 
         void prepare(int sources, int targets) {
             if (sources == sourceSlots && targets == targetSlots) return;
             sourceStart = targetStart = 0;
+            lastProductive = -1;
             sourceSlots = sources;
             targetSlots = targets;
             outcome = Status.EMPTY;
@@ -45,12 +47,31 @@ record TransferSlots(IItemHandler backing, int start, int size) implements IItem
                 if (targetStart < targetSlots) return Status.SEARCHING;
             }
             targetStart = 0;
-            sourceStart += Math.min(PER_STEP, sourceSlots - sourceStart);
+            sourceStart += scanWidth();
             if (sourceStart < sourceSlots) return Status.SEARCHING;
             sourceStart = 0;
             var completed = outcome;
             outcome = Status.EMPTY;
             return completed;
+        }
+
+        private int scanWidth() {
+            return Math.min(lastProductive < 0 ? PER_STEP : PER_STEP - 1, sourceSlots - sourceStart);
+        }
+
+        int attempts() {
+            int width = scanWidth();
+            return width + (lastProductive >= 0 && (lastProductive < sourceStart || lastProductive >= sourceStart + width) ? 1 : 0);
+        }
+
+        int sourceSlot(int attempt) { return attempt < scanWidth() ? sourceStart + attempt : lastProductive; }
+
+        void afterExtraction(int slot, int attempt) {
+            // Reserve one probe for the last productive slot after exploring fresh slots.
+            sourceStart += Math.min(attempt + 1, scanWidth());
+            if (sourceStart == sourceSlots) sourceStart = 0;
+            lastProductive = slot;
+            outcome = Status.EMPTY;
         }
     }
 }

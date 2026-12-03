@@ -94,6 +94,23 @@ class ItemHandlerAcceptanceTest {
     }
 
     @Test
+    void refillingAnEarlySlotDoesNotStarveLaterSlotsOnTheSameEdge() {
+        var source = new ItemStackHandler(10);
+        var target = new ItemStackHandler(2);
+        source.setStackInSlot(8, new ItemStack(Items.GOLD_INGOT, 8));
+        var transit = new DagLineState.Transit();
+        var data = new LiveLineData();
+        for (int turn = 0; turn < 4; turn++) {
+            source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 8));
+            step(data, transit, source, target, 8);
+            assertTrue(transit.moved <= 8);
+        }
+        assertTrue(source.getStackInSlot(8).isEmpty());
+        assertEquals(8, target.getStackInSlot(1).getCount());
+        assertTrue(target.getStackInSlot(1).is(Items.GOLD_INGOT));
+    }
+
+    @Test
     void boundedSlotWindowsEventuallyReachLateSourceAndTargetSlots() {
         var source = new ItemStackHandler(32);
         source.setStackInSlot(23, new ItemStack(Items.IRON_INGOT, 16));

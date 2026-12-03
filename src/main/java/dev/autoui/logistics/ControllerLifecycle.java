@@ -27,6 +27,10 @@ final class ControllerLifecycle {
             owned.controllerPos = pos.immutable();
             data.setDirty();
         }
+        openConsole(player, owned);
+    }
+
+    static void openConsole(ServerPlayer player, LiveLineData.PlayerLines owned) {
         if (player.connection != null && NetworkRegistry.hasChannel(player.connection, Snapshot.ID.id())) {
             LiveLineService.sendSnapshot(player, owned);
             if (NetworkRegistry.hasChannel(player.connection, OpenConsolePayload.ID.id())) {

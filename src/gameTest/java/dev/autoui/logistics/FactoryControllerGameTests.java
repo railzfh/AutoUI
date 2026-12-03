@@ -143,10 +143,23 @@ public final class FactoryControllerGameTests {
             helper.assertValueEqual(guest.message, Component.translatable("autoui.controller.not_owner"), "ownership feedback");
             helper.assertTrue(LiveLineService.allowed(owner), "the original owner can activate it");
             guest.permission = 2;
+            var data = LiveLineData.get(level);
+            var guestLines = data.editLines(guest.getUUID());
+            var guestLine = guestLines.active();
+            helper.setBlock(ANCHOR.west(), Blocks.BARREL);
+            helper.setBlock(ANCHOR.east(), Blocks.BARREL);
+            helper.assertValueEqual(add(guest, guestLine, anchor.west(), Direction.NORTH), "ok", "direct source");
+            helper.assertValueEqual(add(guest, guestLine, anchor.east(), Direction.NORTH), "ok", "direct target");
+            helper.assertValueEqual(edit(guest, guestLine, DagNetwork.Op.ADD_EDGE, 0, 1).diagnostic(), "ok", "direct edge");
+            guestLine.dag.edge(0).pending = new ItemStack(Items.IRON_INGOT, 3);
             click(guest, anchor);
             helper.assertTrue(LiveLineService.allowed(guest), "an OP keeps direct access");
+            helper.assertTrue(guestLines.controllerPos == null, "opening a foreign console must preserve direct access");
             helper.assertValueEqual(LiveLineService.toggleAutoResume(guest, LiveLineData.get(level), "line-1"),
                     "controller_required", "an OP cannot resume through another owner's controller");
+            level.removeBlock(anchor, false);
+            helper.assertTrue(LiveLineService.recover(guest, data, guestLine) && !guestLine.hasPendingItems(),
+                    "the OP can still retrieve held stock after the foreign console is removed");
             helper.succeed();
         } finally {
             level.removeBlock(anchor, false);
