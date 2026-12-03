@@ -27,19 +27,17 @@ public final class UiPainter {
 
     void round(int x, int y, int width, int height, int radius, int color) {
         if (width <= 0 || height <= 0) return;
-        radius = Math.min(radius, Math.min(width, height) / 2);
-        rect(x, y + radius, width, height - 2 * radius, color);
-        for (int row = 0; row < radius; row++) {
-            double edge = radius - row - 0.5;
-            int inset = (int) Math.floor(radius - Math.sqrt(radius * radius - edge * edge));
-            rect(x + inset, y + row, width - 2 * inset, 1, color);
-            rect(x + inset, y + height - 1 - row, width - 2 * inset, 1, color);
+        if (!UiShaders.round(graphics, x, y, width, height, radius, color)) {
+            UiShapes.rasterRound(this::rect, x, y, width, height, radius, color);
         }
     }
 
     public void frame(int x, int y, int width, int height, int radius, int border, int background) {
-        round(x, y, width, height, radius, border);
-        round(x + 1, y + 1, width - 2, height - 2, radius - 1, background);
+        if (width <= 0 || height <= 0) return;
+        if (!UiShaders.frame(graphics, x, y, width, height, radius, border, background)) {
+            UiShapes.rasterRound(this::rect, x, y, width, height, radius, border);
+            UiShapes.rasterRound(this::rect, x + 1, y + 1, width - 2, height - 2, Math.max(0, radius) - 1, background);
+        }
     }
 
     void text(Component value, int x, int y, int color, boolean bold) {
@@ -73,16 +71,23 @@ public final class UiPainter {
     }
 
     void dot(int x, int y, int radius, int color) {
-        round(x - radius, y - radius, 2 * radius + 1, 2 * radius + 1, radius, color);
+        if (radius < 0) return;
+        if (!UiShaders.dot(graphics, x, y, radius, color)) {
+            UiShapes.rasterRound(this::rect, x - radius, y - radius, 2 * radius + 1, 2 * radius + 1, radius, color);
+        }
     }
 
     public void pulse(Point position, int glow, int core) {
+        if (UiShaders.pulse(graphics, position.x(), position.y(), glow, core)) return;
         var poses = graphics.pose();
         poses.pushPose();
-        poses.translate(position.x(), position.y(), 0);
-        dot(0, 0, 4, glow);
-        dot(0, 0, 2, core);
-        poses.popPose();
+        try {
+            poses.translate(position.x(), position.y(), 0);
+            UiShapes.rasterRound(this::rect, -4, -4, 9, 9, 4, glow);
+            UiShapes.rasterRound(this::rect, -2, -2, 5, 5, 2, core);
+        } finally {
+            poses.popPose();
+        }
     }
 
     public void path(List<Point> points, double width, int color, boolean dashed) {
