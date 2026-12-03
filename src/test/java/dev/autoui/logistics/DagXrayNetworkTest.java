@@ -9,6 +9,7 @@ import dev.autoui.logistics.EdgeDiagnostic.Cause;
 import dev.autoui.logistics.EdgeDiagnostic.Handoff;
 import dev.autoui.logistics.dag.DagGraph.Port;
 import dev.autoui.logistics.dag.ExecutionProfile;
+import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ParallelDispatchMode;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.DecoderException;
@@ -24,6 +25,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 import static dev.autoui.logistics.EdgeDiagnostic.State.*;
+import static dev.autoui.logistics.dag.MediaType.FLUID;
 import static dev.autoui.logistics.dag.MediaType.ITEM;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -43,6 +45,38 @@ class DagXrayNetworkTest {
     }
 
     @Test
+    void roundTripsExactLocalAndPeerMemberIdsButRejectsUnknownLocalBindings() {
+        var base = reply(Map.of());
+        var primary = base.nodes().getLast();
+        var array = new NodeView(primary.id(), primary.name(), primary.pos(), primary.block(), primary.input(),
+                primary.output(), primary.ports(), primary.handoff(), primary.mode(),
+                List.of(primary.members().getFirst(), new MemberView(15, primary.pos().above(), "fault")), primary.peers());
+        for (int member : new int[] {-1, 0, 15, 9}) {
+            var evidence = Map.of(7, new EdgeDiagnostic(FAULTED, 0, new Cause(FAULTED, 7, 1, null, member)));
+            var reply = new Reply(base.lineId(), true, List.of(base.nodes().getFirst(), array), base.edges(),
+                    "ok", base.profile(), -1, -1, -1, evidence);
+            checkBuffer(buf -> {
+                if (member == 9) assertThrows(IllegalArgumentException.class, () -> Reply.CODEC.encode(buf, reply));
+                else {
+                    Reply.CODEC.encode(buf, reply);
+                    assertEquals(reply, Reply.CODEC.decode(buf));
+                }
+            });
+        }
+        var handoff = new Handoff(1, "line-2", 8, new BlockPos(-4, 65, 19));
+        var remote = reply(Map.of(7, new EdgeDiagnostic(BACKPRESSURED, 0, new Cause(FAULTED, 47, 31, handoff, 15))));
+        checkBuffer(buf -> {
+            Reply.CODEC.encode(buf, remote);
+            assertEquals(remote, Reply.CODEC.decode(buf));
+            buf.clear();
+            Reply.CODEC.encode(buf, base);
+            buf.writerIndex(buf.writerIndex() - 1);
+            DagXrayCodec.write(buf, Map.of(7, new EdgeDiagnostic(FAULTED, 0, new Cause(FAULTED, 7, 1, null, 16))));
+            assertThrows(DecoderException.class, () -> Reply.CODEC.decode(buf));
+        });
+    }
+
+    @Test
     void rejectsTelemetryForMissingEdgesAndUnadvertisedPeers() {
         checkBuffer(buf -> {
             assertThrows(IllegalArgumentException.class,
@@ -53,6 +87,62 @@ class DagXrayNetworkTest {
             assertThrows(IllegalArgumentException.class, () -> Reply.CODEC.encode(buf, reply(Map.of(7,
                     new EdgeDiagnostic(STARVED, 0, new Cause(FAULTED, 1, 2,
                             new Handoff(1, "line-2", 8, BlockPos.ZERO)))))));
+        });
+    }
+
+    @Test
+    void rejectsLocalRootsAcrossUnrelatedEdgesTheWrongDirectionOrAnotherMedium() {
+        var nodes = List.of(node(0, List.of()), node(1, List.of()), node(2, List.of()), node(3, List.of()),
+                node(4, List.of()), node(5, List.of()));
+        for (var edges : List.of(List.of(edge(0, 0, 1, ITEM), edge(1, 2, 3, ITEM)),
+                List.of(edge(0, 0, 1, ITEM), edge(1, 2, 0, ITEM)),
+                List.of(edge(0, 0, 1, ITEM), edge(2, 1, 2, FLUID), edge(1, 2, 3, ITEM)))) {
+            int end = edges.getLast().to();
+            var diagnostics = Map.of(0, new EdgeDiagnostic(BACKPRESSURED, 0, new Cause(FAULTED, 1, end, null)),
+                    1, new EdgeDiagnostic(FAULTED, 0, new Cause(FAULTED, 1, end, null)));
+            var base = new Reply("line-1", true, nodes, edges, "ok");
+            checkBuffer(buf -> {
+                Reply.CODEC.encode(buf, base);
+                buf.writerIndex(buf.writerIndex() - 1);
+                DagXrayCodec.write(buf, diagnostics);
+                assertThrows(DecoderException.class, () -> Reply.CODEC.decode(buf));
+            });
+        }
+    }
+
+    @Test
+    void allowsADirectedSameMediumPathToALocalRootInEitherDirection() {
+        var nodes = List.of(node(0, List.of()), node(1, List.of()), node(2, List.of()), node(3, List.of()));
+        var edges = List.of(edge(0, 0, 1, ITEM), edge(1, 1, 2, ITEM), edge(2, 2, 3, ITEM));
+        for (var upstream : List.of(false, true)) {
+            int symptom = upstream ? 2 : 0, root = upstream ? 0 : 2, node = upstream ? 0 : 3;
+            var cause = new Cause(FAULTED, root, node, null);
+            var evidence = Map.of(symptom, new EdgeDiagnostic(upstream ? STARVED : BACKPRESSURED, 0, cause),
+                    root, new EdgeDiagnostic(FAULTED, 0, cause));
+            var reply = new Reply("line-1", true, nodes, edges, "ok", ExecutionProfile.DEFAULT, -1, -1, -1, evidence);
+            checkBuffer(buf -> {
+                Reply.CODEC.encode(buf, reply);
+                assertEquals(reply, Reply.CODEC.decode(buf));
+            });
+        }
+    }
+
+    @Test
+    void anAdvertisedPeerCannotBeReachedThroughAnUnrelatedOrWrongWayGateway() {
+        var peer = new PeerView("line-2", "Downstream", 8, "DOWNSTREAM", "BLOCKED", "MISSING");
+        var nodes = List.of(node(0, List.of()), node(1, List.of()), node(2, List.of(peer)), node(3, List.of()));
+        var evidence = Map.of(0, new EdgeDiagnostic(BACKPRESSURED, 0,
+                new Cause(FAULTED, 1, 2, new Handoff(2, "line-2", 8, BlockPos.ZERO))));
+        for (var connector : List.of(edge(1, 3, 2, ITEM), edge(1, 2, 1, ITEM), edge(1, 1, 2, FLUID))) {
+            var reply = new Reply("line-1", true, nodes, List.of(edge(0, 0, 1, ITEM), connector), "ok",
+                    ExecutionProfile.DEFAULT, -1, -1, -1, evidence);
+            checkBuffer(buf -> assertThrows(IllegalArgumentException.class, () -> Reply.CODEC.encode(buf, reply)));
+        }
+        var reachable = new Reply("line-1", true, nodes, List.of(edge(0, 0, 1, ITEM), edge(1, 1, 2, ITEM)), "ok",
+                ExecutionProfile.DEFAULT, -1, -1, -1, evidence);
+        checkBuffer(buf -> {
+            Reply.CODEC.encode(buf, reachable);
+            assertEquals(reachable, Reply.CODEC.decode(buf));
         });
     }
 
@@ -97,8 +187,12 @@ class DagXrayNetworkTest {
     private static NodeView node(int id, List<PeerView> peers) {
         var pos = new BlockPos(id, 64, 0);
         return new NodeView(id, "Barrel", pos, ResourceLocation.withDefaultNamespace("barrel"),
-                Direction.DOWN, Direction.DOWN, List.of(new Port(id, ITEM, 0)),
+                Direction.DOWN, Direction.DOWN, List.of(new Port(id, ITEM, 0), new Port(id, FLUID, 0)),
                 !peers.isEmpty(), ParallelDispatchMode.ROUND_ROBIN, List.of(new MemberView(0, pos, "healthy")), peers);
+    }
+
+    private static EdgeView edge(int id, int from, int to, MediaType medium) {
+        return new EdgeView(id, from, to, List.of(), true, -1, "blocked", 0, medium, 0, 0);
     }
 
     private static void writePrefix(FriendlyByteBuf buf) {

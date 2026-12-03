@@ -62,7 +62,6 @@ public final class DagScreen extends Screen {
     private DagPolicyWidgets policyWidgets;
     private DagCanvasTools canvas;
     private DagNodeInspector nodeInspector;
-    private MediaType sampleTooltip;
     private Op editAction;
     private boolean reading;
     private DagJump jump;
@@ -224,6 +223,7 @@ public final class DagScreen extends Screen {
     void send(Request operation) {
         if (operation == null) return;
         if (operation.op() == Op.READ) {
+            xray.beginRead();
             reading = true;
             responseAt = ticks + RESPONSE_TICKS;
             PacketDistributor.sendToServer(operation);
@@ -289,6 +289,7 @@ public final class DagScreen extends Screen {
         if (jump != null) {
             receiveJump(DagNetwork.takeJumpReply());
         } else if (!currentLine()) {
+            xray.cancelLocate();
             if (editor.snapshot() != null) {
                 editor.invalidate("stale");
                 canvas.reset();
@@ -308,6 +309,7 @@ public final class DagScreen extends Screen {
                     history.observe(reply.lineId(), reply.revision());
                 }
                 receive(reply);
+                if (!"throttled".equals(reply.diagnostic())) xray.confirmRead(reply);
             } else if (ticks >= responseAt) timeout();
         }
         if (ticks >= nextRead && !reading && canRequest()) send(editor.request(Op.READ));
@@ -315,6 +317,7 @@ public final class DagScreen extends Screen {
     }
 
     private void timeout() {
+        xray.cancelLocate();
         showNotice("timeout");
         abandonEdit();
         nextRead = ticks + READ_INTERVAL;
@@ -488,7 +491,7 @@ public final class DagScreen extends Screen {
         canvas.update(ready);
         recordType.visible = !canvas.searching();
         for (var tab : layerTabs.values()) tab.visible = !canvas.searching();
-        xray.update(freshSnapshot(), live != null && jump == null);
+        xray.update(freshSnapshot(), live != null && ready);
     }
 
     private void refreshQuickTooltip() {

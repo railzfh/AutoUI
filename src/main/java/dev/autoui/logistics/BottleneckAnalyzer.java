@@ -1,5 +1,7 @@
 package dev.autoui.logistics;
 
+import dev.autoui.logistics.ControllerAccess.ProbeScope;
+import dev.autoui.logistics.DagHandoffIndex.PortUse;
 import dev.autoui.logistics.EdgeDiagnostic.Cause;
 import dev.autoui.logistics.EdgeDiagnostic.Handoff;
 import dev.autoui.logistics.EdgeDiagnostic.State;
@@ -7,6 +9,8 @@ import dev.autoui.logistics.EdgeTelemetry.Sample;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
+import dev.autoui.logistics.model.Availability;
+import net.minecraft.core.registries.BuiltInRegistries;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -20,19 +24,26 @@ import static dev.autoui.logistics.EdgeDiagnostic.State.*;
 
 /** Finds plausible roots in recent same-medium evidence, only while producing a viewer's reply. */
 final class BottleneckAnalyzer {
-    private static final int MAX_HOPS = 8, MAX_VISITS = 64;
+    static final int MAX_HOPS = 8;
+    private static final int MAX_VISITS = 64;
+    private final ProbeScope scope;
     private final long tick;
     private final BiFunction<Line, Integer, List<DagHandoffIndex.Link>> peers;
     private final BiPredicate<Line, Edge> canViewPeerEdge;
     private final Map<Line, Sample[]> samples = new HashMap<>();
     private final Map<Visit, Boolean> visible = new HashMap<>();
+    private final Map<Binding, Boolean> locatable = new HashMap<>();
+    private final Map<BufferFace, DagHandoffBuffer.Storage> backing = new HashMap<>();
 
     private record Visit(Line line, int edge) {}
+    private record Binding(Line line, int node, int member) {}
+    private record BufferFace(Line line, int node, PortUse use) {}
     private record Gateway(int viaNode, int peerNode) {}
     private record Step(Line line, Edge edge, Sample sample, Gateway gateway, int hops) {}
 
-    private BottleneckAnalyzer(long tick, BiFunction<Line, Integer, List<DagHandoffIndex.Link>> peers,
+    private BottleneckAnalyzer(ProbeScope scope, long tick, BiFunction<Line, Integer, List<DagHandoffIndex.Link>> peers,
                                BiPredicate<Line, Edge> canViewPeerEdge) {
+        this.scope = scope;
         this.tick = tick;
         this.peers = peers;
         this.canViewPeerEdge = canViewPeerEdge;
@@ -40,7 +51,13 @@ final class BottleneckAnalyzer {
 
     static Map<Integer, EdgeDiagnostic> analyze(Line line, long tick, BiFunction<Line, Integer, List<DagHandoffIndex.Link>> peers,
                                                 BiPredicate<Line, Edge> canViewPeerEdge) {
-        var analyzer = new BottleneckAnalyzer(tick, peers, canViewPeerEdge);
+        return analyze(line, null, tick, peers, canViewPeerEdge);
+    }
+
+    static Map<Integer, EdgeDiagnostic> analyze(Line line, ProbeScope scope, long tick,
+                                                BiFunction<Line, Integer, List<DagHandoffIndex.Link>> peers,
+                                                BiPredicate<Line, Edge> canViewPeerEdge) {
+        var analyzer = new BottleneckAnalyzer(scope, tick, peers, canViewPeerEdge);
         var result = new HashMap<Integer, EdgeDiagnostic>();
         for (var edge : line.dag.graph.edges()) {
             var sample = analyzer.sample(line, edge);
@@ -58,7 +75,7 @@ final class BottleneckAnalyzer {
         var transit = line.dag.transit.get(edge.id());
         if (transit != null && transit.fault != null) {
             sample = new Sample(FAULTED, sample.windowUnits(),
-                    transit.telemetryFaultNode >= 0 ? transit.telemetryFaultNode : edge.to());
+                    transit.telemetryFaultNode >= 0 ? transit.telemetryFaultNode : edge.to(), transit.telemetryFaultMember);
         } else if (!line.running || !edge.enabled() || line.profile.maxEdgeAttempts() == 0
                 || DagDispatch.budget(line.profile, edge.type()) == 0) {
             sample = new Sample(GATED_OFF, sample.windowUnits(), edge.from());
@@ -82,25 +99,31 @@ final class BottleneckAnalyzer {
         for (int i = 0; i < queue.size(); i++) {
             var step = queue.get(i);
             boolean continued = false;
-            if (step.sample().state() == direction) {
-                if (step.hops() == MAX_HOPS) continue;
+            if (step.sample().state() == direction && step.hops() < MAX_HOPS) {
+                var line = step.line();
                 int node = upstream ? step.edge().from() : step.edge().to();
-                for (var edge : step.line().dag.graph.edges()) {
-                    if ((upstream ? edge.to() : edge.from()) != node) continue;
-                    continued |= consider(step, step.line(), edge, step.gateway(), direction, queue, seen);
-                }
-                // Only directly advertised peers can supply remote evidence. An ambiguous local
-                // face cannot prove that this particular edge uses the advertised storage.
-                var links = step.gateway() == null ? peers.apply(step.line(), node) : List.<DagHandoffIndex.Link>of();
-                if (!links.isEmpty() && singleHandoffFace(step, node, upstream)) {
-                    for (var link : links) {
-                        long mask = upstream ? link.upstream() : link.downstream();
-                        if (mask == 0) continue;
-                        var endpoint = link.endpoint();
-                        var gateway = new Gateway(node, endpoint.node());
-                        for (var edge : endpoint.edges()) {
-                            if ((mask & (1L << edge.id())) != 0 && (upstream ? edge.to() : edge.from()) == endpoint.node()) {
-                                continued |= consider(step, endpoint.line(), edge, gateway, direction, queue, seen);
+                // Two array edges can use different physical machines even on the same face.
+                if (!line.dag.members.containsKey(node) && visibleBuffer(line, node)) {
+                    var device = line.dag.devices.get(node);
+                    var port = new PortUse(step.edge().type(), DagDeviceAccess.side(device, step.edge(), upstream), upstream);
+                    for (var edge : line.dag.graph.edges()) {
+                        if ((upstream ? edge.to() : edge.from()) != node || edge.type() != port.type()) continue;
+                        var other = new PortUse(edge.type(), DagDeviceAccess.side(device, edge, !upstream), !upstream);
+                        if (sharesBuffer(line, node, step.edge(), port, edge, other)) {
+                            continued |= consider(step, line, edge, step.gateway(), direction, queue, seen);
+                        }
+                    }
+                    // Only directly advertised peers and the matching port can supply remote evidence.
+                    if (step.gateway() == null) {
+                        for (var link : peers.apply(line, node)) {
+                            long mask = link.matchesBySource().getOrDefault(port, 0L);
+                            var endpoint = link.endpoint();
+                            if (mask == 0 || endpoint.line().dag.members.containsKey(endpoint.node())) continue;
+                            var gateway = new Gateway(node, endpoint.node());
+                            for (var edge : endpoint.edges()) {
+                                if ((mask & (1L << edge.id())) != 0) {
+                                    continued |= consider(step, endpoint.line(), edge, gateway, direction, queue, seen);
+                                }
                             }
                         }
                     }
@@ -119,29 +142,57 @@ final class BottleneckAnalyzer {
         var sample = sample(line, edge);
         var state = sample.state();
         if (state != direction && state != FAULTED && state != GATED_OFF && state != THRESHOLD_IDLE) return false;
+        if (gateway != null && !mayLocate(line, rootNode(edge, sample), sample.member())) return false;
         if (queue.size() < MAX_VISITS && seen.add(visit)) {
             queue.add(new Step(line, edge, sample, gateway, previous.hops() + 1));
         }
         return true;
     }
 
-    private static boolean singleHandoffFace(Step step, int node, boolean output) {
-        var dag = step.line().dag;
-        var device = dag.devices.get(node);
-        var side = DagDeviceAccess.side(device, step.edge(), output);
-        for (var edge : dag.graph.edges()) {
-            if (edge.type() == step.edge().type() && (output ? edge.from() : edge.to()) == node
-                    && DagDeviceAccess.side(device, edge, output) != side) return false;
-        }
-        return true;
+    private boolean sharesBuffer(Line line, int node, Edge first, PortUse a, Edge second, PortUse b) {
+        if (a.face() == b.face()) return true;
+        if (scope == null) return false;
+        var left = backing(line, node, first, a);
+        var right = left == null ? null : backing(line, node, second, b);
+        return right != null && left.sharesBacking(right);
     }
 
-    private static Cause cause(Step step) {
-        int node = step.sample().node() >= 0 ? step.sample().node() : step.edge().to();
+    private DagHandoffBuffer.Storage backing(Line line, int node, Edge edge, PortUse port) {
+        var key = new BufferFace(line, node, port);
+        if (!backing.containsKey(key)) backing.put(key, DagHandoffBuffer.backing(scope, line.dag, edge, port.output()));
+        return backing.get(key);
+    }
+
+    private boolean visibleBuffer(Line line, int node) {
+        if (!mayLocate(line, node, 0)) return false;
+        var device = line.dag.devices.get(node);
+        return scope == null || device.block().equals(BuiltInRegistries.BLOCK.getKey(
+                scope.level().getBlockState(device.pos()).getBlock()));
+    }
+
+    private boolean mayLocate(Line line, int node, int member) {
+        if (member < 0) return false;
+        if (scope == null) return true;
+        return locatable.computeIfAbsent(new Binding(line, node, member), unused -> {
+            var device = line.dag.device(node, member);
+            try {
+                return device != null && DagDeviceAccess.access(scope, device.pos(), line.dag) == Availability.AVAILABLE;
+            } catch (RuntimeException invalidDevice) {
+                return false;
+            }
+        });
+    }
+
+    private static int rootNode(Edge edge, Sample sample) { return sample.node() >= 0 ? sample.node() : edge.to(); }
+
+    private Cause cause(Step step) {
+        int node = rootNode(step.edge(), step.sample());
+        int member = step.sample().member();
+        if (!mayLocate(step.line(), node, member)) member = -1;
         var gateway = step.gateway();
         var handoff = gateway == null ? null : new Handoff(gateway.viaNode(), step.line().id,
-                gateway.peerNode(), step.line().dag.devices.get(node).pos());
-        return new Cause(step.sample().state(), step.edge().id(), node, handoff);
+                gateway.peerNode(), step.line().dag.device(node, member).pos());
+        return new Cause(step.sample().state(), step.edge().id(), node, handoff, member);
     }
 
     private static boolean better(Step candidate, Step best) {

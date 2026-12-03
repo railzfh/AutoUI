@@ -15,6 +15,7 @@ import dev.autoui.logistics.EdgeDiagnostic.Cause;
 import dev.autoui.logistics.EdgeDiagnostic.State;
 import dev.autoui.logistics.dag.MediaType;
 import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 
 import java.util.Comparator;
@@ -38,6 +39,8 @@ final class DagXray {
     private DagLayer lastLayer;
     private List<Integer> entries = List.of();
     private int rowEdge = -1;
+    private LocateRequest requestedLocation;
+    private LocateRequest inFlightLocation;
 
     DagXray(DagEditor editor) { this.editor = editor; }
 
@@ -112,7 +115,7 @@ final class DagXray {
             reveal.run();
         }, null);
         next = screen.control(boxes.next(), Component.literal(">"), () -> page(1), "next_edge");
-        locate = screen.control(boxes.locate(), x("locate"), this::locate, "xray.locate");
+        locate = screen.control(boxes.locate(), x("locate"), () -> locate(screen), "xray.locate");
         locate.crosshair = true;
     }
 
@@ -142,7 +145,7 @@ final class DagXray {
         row.active = sample != null && editor.mode() == DagEditor.Mode.SELECT;
         row.selected = row.active && editor.edge() != null && (sample.cause() == null ? editor.edge().id() == rowEdge
                 : sample.cause().handoff() == null && editor.edge().id() == sample.cause().edge());
-        locate.active = row.active && canLocate && sample.cause() != null;
+        locate.active = row.active && canLocate && sample.cause() != null && sample.cause().member() >= 0;
     }
 
     private void cycleFilter() {
@@ -259,17 +262,59 @@ final class DagXray {
         return x("root_peer", stateName(cause.state()), name, cause.edge(), cause.node());
     }
 
-    private void locate() {
+    private void locate(DagScreen screen) {
         if (!locate.active) return;
         var sample = sample(rowEdge, fresh);
         var cause = sample == null ? null : sample.cause();
-        if (cause == null) return;
-        if (cause.handoff() == null) {
-            var node = editor.node(cause.node());
-            if (node != null) AutoUiClient.locateGraphNode(editor.expectedLine(), node, cause.state() == FAULTED);
-        } else {
-            AutoUiClient.locateGraphMember(editor.expectedLine(), new MemberView(0, cause.handoff().pos(), "fault"), rootText(cause));
+        var member = worldMember(editor.snapshot(), cause);
+        if (member != null && member.pos() != null && screen.ready()) {
+            requestedLocation = new LocateRequest(editor.expectedLine(), rowEdge, cause, member.pos());
         }
+    }
+
+    void beginRead() { inFlightLocation = requestedLocation; }
+
+    void confirmRead(Reply reply) {
+        if (inFlightLocation != null && inFlightLocation == requestedLocation) confirmLocate(reply);
+        inFlightLocation = null;
+    }
+
+    void cancelLocate() { requestedLocation = inFlightLocation = null; }
+
+    void confirmLocate(Reply reply) {
+        var pending = requestedLocation;
+        cancelLocate();
+        if (pending == null) return;
+        var member = pending.confirm(reply);
+        if (member == null) return;
+        var cause = pending.cause();
+        if (cause.handoff() == null && member.id() == 0) {
+            var node = editor.node(cause.node());
+            if (node != null) AutoUiClient.locateGraphNode(pending.lineId(), node, cause.state() == FAULTED);
+        } else {
+            AutoUiClient.locateGraphMember(pending.lineId(), new MemberView(member.id(), member.pos(), "fault"), rootText(cause));
+        }
+    }
+
+    record LocateRequest(String lineId, int edge, Cause cause, BlockPos pos) {
+        MemberView confirm(Reply reply) {
+            if (!lineId.equals(reply.lineId()) || !"ok".equals(reply.diagnostic())) return null;
+            var evidence = reply.xray().get(edge);
+            if (evidence == null || !cause.equals(evidence.cause())) return null;
+            var target = worldMember(reply, cause);
+            return target != null && pos.equals(target.pos()) ? target : null;
+        }
+    }
+
+    private static MemberView worldMember(Reply reply, Cause cause) {
+        if (cause == null || cause.member() < 0) return null;
+        return cause.handoff() == null ? localMember(reply, cause.node(), cause.member())
+                : new MemberView(cause.member(), cause.handoff().pos(), "fault");
+    }
+
+    static MemberView localMember(Reply reply, int nodeId, int memberId) {
+        return reply.nodes().stream().filter(node -> node.id() == nodeId).flatMap(node -> node.members().stream())
+                .filter(member -> member.id() == memberId).findFirst().orElse(null);
     }
 
     private static int order(State state) {

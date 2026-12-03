@@ -25,11 +25,13 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
 import net.minecraft.world.level.block.state.properties.ChestType;
+import net.minecraft.world.level.material.Fluids;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent;
 import net.neoforged.neoforge.energy.EnergyStorage;
+import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.capability.templates.FluidTank;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
@@ -39,6 +41,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static dev.autoui.logistics.EdgeDiagnostic.State.BACKPRESSURED;
+import static dev.autoui.logistics.EdgeDiagnostic.State.STARVED;
+import static dev.autoui.logistics.dag.MediaType.FLUID;
 import static dev.autoui.logistics.dag.MediaType.ITEM;
 import static net.minecraft.core.Direction.NORTH;
 import static net.minecraft.core.Direction.SOUTH;
@@ -87,6 +92,86 @@ public final class DagHandoffStorageGameTests {
                 assertHidden(f, f.owner, downstream, 0, upstream, 1);
                 LiveLineService.selectLine(f.data, f.owned, upstream.id);
                 assertHidden(f, f.owner, upstream, 1, downstream, 0);
+                helper.succeed();
+            } finally {
+                removeStorage(f, buffer);
+            }
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void xrayStopsAtSeparateTanksAndFollowsAProvenSharedTankInBothDirections(GameTestHelper helper) {
+        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var buffer = f.anchor.above(2);
+            var north = new Compartments();
+            var south = new Compartments();
+            putStorage(f, buffer, north, south);
+            try {
+                var line = f.owned.active();
+                bind(f, line, f.source, NORTH, buffer, NORTH, FLUID);
+                helper.assertValueEqual(FactoryControllerGameTests.add(f.owner, line, buffer, SOUTH, FLUID), "ok", "output face");
+                helper.assertValueEqual(FactoryControllerGameTests.add(f.owner, line, f.target, NORTH, FLUID), "ok", "receiver");
+                helper.assertValueEqual(FactoryControllerGameTests.connect(f.owner, line, 1, 2, FLUID, SOUTH, NORTH)
+                        .diagnostic(), "ok", "second edge");
+                f.start(line);
+                for (boolean shared : List.of(false, true)) {
+                    if (shared) STORAGE.put(buffer, Map.of(NORTH, north, SOUTH, north));
+                    for (var tank : List.of(f.from.fluid(), north.fluid(), south.fluid(), f.to.fluid())) {
+                        tank.setFluid(new FluidStack(Fluids.WATER, tank.getCapacity()));
+                    }
+                    var loaded = xrayTurn(f, line);
+                    helper.assertValueEqual(loaded.get(0).state(), BACKPRESSURED, "the buffer's input is full");
+                    helper.assertValueEqual(loaded.get(1).state(), BACKPRESSURED, "the receiver is also full");
+                    helper.assertValueEqual(loaded.get(0).cause().edge(), shared ? 1 : 0, "downstream uses the exact tank");
+                    for (var tank : List.of(f.from.fluid(), north.fluid(), south.fluid(), f.to.fluid())) {
+                        tank.setFluid(FluidStack.EMPTY);
+                    }
+                    var empty = xrayTurn(f, line);
+                    helper.assertValueEqual(empty.get(0).state(), STARVED, "the producer has no water");
+                    helper.assertValueEqual(empty.get(1).state(), STARVED, "the buffer's output has no water");
+                    helper.assertValueEqual(empty.get(1).cause().edge(), shared ? 0 : 1, "upstream uses the exact tank");
+                }
+                helper.succeed();
+            } finally {
+                removeStorage(f, buffer);
+            }
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void xrayKeepsTheExactHandoffFaceEvenWhenTheCanvasUsesTwoCompartments(GameTestHelper helper) {
+        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var buffer = f.anchor.above(2);
+            var north = new Compartments();
+            var south = new Compartments();
+            putStorage(f, buffer, north, south);
+            try {
+                var first = f.owned.active();
+                bind(f, first, f.source, NORTH, buffer, NORTH, FLUID);
+                helper.assertValueEqual(FactoryControllerGameTests.add(f.owner, first, buffer, SOUTH, FLUID), "ok", "other tank");
+                helper.assertValueEqual(FactoryControllerGameTests.connect(f.owner, first, 0, 1, FLUID, NORTH, SOUTH)
+                        .diagnostic(), "ok", "separate input edge");
+                expect(f, first, Op.TOGGLE_HANDOFF, 1);
+                helper.assertTrue(f.owned.create(), "peer canvas created");
+                var second = f.owned.active();
+                bind(f, second, buffer, NORTH, f.target, NORTH, FLUID);
+                expect(f, second, Op.TOGGLE_HANDOFF, 0);
+                f.start(first);
+                f.start(second);
+                for (var tank : List.of(north.fluid(), south.fluid(), f.to.fluid())) {
+                    tank.setFluid(new FluidStack(Fluids.WATER, tank.getCapacity()));
+                }
+                xrayTurn(f, second);
+                var loaded = xrayTurn(f, first);
+                helper.assertTrue(loaded.get(0).cause().handoff() != null, "the north tank has a verified downstream peer");
+                helper.assertTrue(loaded.get(1).cause().handoff() == null, "the south tank does not share that peer");
+                for (var tank : List.of(f.from.fluid(), north.fluid(), south.fluid(), f.to.fluid())) {
+                    tank.setFluid(FluidStack.EMPTY);
+                }
+                xrayTurn(f, first);
+                var empty = xrayTurn(f, second).get(0).cause();
+                helper.assertTrue(empty.handoff() != null && first.id.equals(empty.handoff().lineId()), "the peer can trace up");
+                helper.assertValueEqual(empty.edge(), 0, "only the north tank's upstream edge matches");
                 helper.succeed();
             } finally {
                 removeStorage(f, buffer);
@@ -270,6 +355,12 @@ public final class DagHandoffStorageGameTests {
     private static Compartments compartments(BlockPos pos, Direction face) {
         var faces = STORAGE.get(pos);
         return faces == null || face == null ? null : faces.get(face);
+    }
+
+    private static Map<Integer, EdgeDiagnostic> xrayTurn(FactoryControllerGameTests.Fixture f, LiveLineData.Line line) {
+        LiveLineService.selectLine(f.data, f.owned, line.id);
+        DagDispatch.run(ControllerAccess.graph(f.owner, f.anchor), f.data, line);
+        return LiveLineService.applyGraph(f.owner, new Request(line.id, Op.READ, -1, -1)).xray();
     }
 
     private static void putStorage(FactoryControllerGameTests.Fixture f, BlockPos pos, Compartments north, Compartments south) {

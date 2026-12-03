@@ -568,7 +568,9 @@ public final class MediaTransportGameTests {
             fixture.sample(0, new ItemStack(Items.LAVA_BUCKET));
             fixture.start();
             fixture.cycle();
-            helper.assertValueEqual(fixture.edge(0).state(), "rejected", "held lava filters source water");
+            helper.assertValueEqual(fixture.edge(0).state(), "empty", "the source has no fluid owned by this edge");
+            helper.assertValueEqual(fixture.apply(READ, -1, -1).xray().get(0).state(), EdgeDiagnostic.State.STARVED,
+                    "a source-side filter does not diagnose pressure on the target");
             helper.assertTrue(fixture.player.getMainHandItem().is(Items.LAVA_BUCKET), "sampling does not empty held item");
             helper.assertValueEqual(from.getFluidAmount(), 4000, "filter never drains source water");
             fixture.edit(CLEAR_FILTER, 0, -1);
@@ -577,6 +579,8 @@ public final class MediaTransportGameTests {
             fixture.start();
             fixture.cycle();
             helper.assertValueEqual(fixture.edge(0).state(), "rejected", "empty tank rejects this variant");
+            helper.assertValueEqual(fixture.apply(READ, -1, -1).xray().get(0).state(), EdgeDiagnostic.State.BACKPRESSURED,
+                    "the same route now has a real target refusal");
             fixture.port(fixture.target(), SOUTH, null, tank(2000, Fluids.LAVA, 500), null);
             fixture.cycle();
             helper.assertValueEqual(fixture.edge(0).state(), "blocked", "occupied tank refuses incompatible fluid");

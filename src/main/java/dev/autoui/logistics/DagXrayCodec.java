@@ -1,9 +1,11 @@
 package dev.autoui.logistics;
 
+import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.EdgeDiagnostic.Cause;
 import dev.autoui.logistics.EdgeDiagnostic.Handoff;
 import dev.autoui.logistics.EdgeDiagnostic.State;
+import dev.autoui.logistics.dag.NodePolicy;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
@@ -17,6 +19,7 @@ import static dev.autoui.logistics.EdgeDiagnostic.State.*;
 final class DagXrayCodec {
     private static final State[] STATES = State.values();
     private static final long MAX_WINDOW_UNITS = (long) EdgeDiagnostic.WINDOW_TICKS * Integer.MAX_VALUE;
+    private static final int NODE_MASK = DagNetwork.MAX_NODES - 1, NO_LOCATION = 0x40, EXTRA_MEMBER = 0x80;
 
     private DagXrayCodec() {}
 
@@ -27,7 +30,9 @@ final class DagXrayCodec {
             buf.writeVarLong(sample.windowUnits() + 1).writeBoolean(sample.cause() != null);
             var cause = sample.cause();
             if (cause == null) return;
-            buf.writeByte(encodeState(cause.state())).writeByte(cause.edge()).writeByte(cause.node());
+            int location = cause.member() < 0 ? NO_LOCATION : cause.member() > 0 ? EXTRA_MEMBER : 0;
+            buf.writeByte(encodeState(cause.state())).writeByte(cause.edge()).writeByte(cause.node() | location);
+            if (location == EXTRA_MEMBER) buf.writeByte(cause.member());
             var handoff = cause.handoff();
             buf.writeBoolean(handoff != null);
             if (handoff != null) {
@@ -58,11 +63,22 @@ final class DagXrayCodec {
 
     private static Cause readCause(FriendlyByteBuf buf) {
         State state = decodeState(buf);
-        int edge = buf.readUnsignedByte(), node = buf.readUnsignedByte();
+        int edge = buf.readUnsignedByte(), location = buf.readUnsignedByte();
+        // Primary-member roots retain their original encoding.
+        int member = switch (location & ~NODE_MASK) {
+            case 0 -> 0;
+            case NO_LOCATION -> -1;
+            case EXTRA_MEMBER -> {
+                int id = buf.readUnsignedByte();
+                if (id < 1 || id > NodePolicy.MAX_MEMBER_ID) throw new DecoderException("Invalid DAG X-ray member");
+                yield id;
+            }
+            default -> throw new DecoderException("Invalid DAG X-ray location");
+        };
         var handoff = DagNetwork.readFlag(buf, "X-ray handoff")
                 ? new Handoff(buf.readUnsignedByte(), LiveLineNetwork.readLineId(buf), buf.readUnsignedByte(), buf.readBlockPos())
                 : null;
-        return new Cause(state, edge, node, handoff);
+        return new Cause(state, edge, location & NODE_MASK, handoff, member);
     }
 
     static void validate(Reply reply) {
@@ -80,28 +96,41 @@ final class DagXrayCodec {
             }
             if (cause == null) return;
             if (cause.state() == null || cause.state() == FLOWING || cause.edge() < 0 || cause.edge() >= DagNetwork.MAX_EDGES
-                    || cause.node() < 0 || cause.node() >= DagNetwork.MAX_NODES) {
+                    || cause.node() < 0 || cause.node() >= DagNetwork.MAX_NODES
+                    || cause.member() < -1 || cause.member() > NodePolicy.MAX_MEMBER_ID
+                    || !compatibleRoot(state, cause.state())) {
                 throw new IllegalArgumentException("Invalid DAG X-ray root");
             }
             var handoff = cause.handoff();
             if (handoff == null) {
                 var root = reply.xray().get(cause.edge());
                 DagNetwork.validateLocation(reply.nodes(), reply.edges(), cause.node(), cause.edge());
+                if (cause.member() >= 0 && reply.nodes().stream().noneMatch(node -> node.id() == cause.node()
+                        && node.members().stream().anyMatch(member -> member.id() == cause.member()))) {
+                    throw new IllegalArgumentException("Missing DAG X-ray root member");
+                }
                 if (root == null || root.state() != cause.state()
-                        || reply.edges().stream().noneMatch(view -> view.id() == cause.edge() && view.type() == edge.type())) {
+                        || cause.edge() != id && !reachable(reply, edge, state, cause.edge(), -1)) {
                     throw new IllegalArgumentException("DAG X-ray root lacks local evidence");
                 }
             } else {
-                validateHandoff(reply, state, handoff);
+                if (cause.member() < 0) throw new IllegalArgumentException("Missing DAG X-ray peer location");
+                validateHandoff(reply, edge, state, handoff);
             }
         });
     }
 
-    private static void validateHandoff(Reply reply, State state, Handoff handoff) {
+    private static boolean compatibleRoot(State direction, State root) {
+        return root == direction || (direction == STARVED || direction == BACKPRESSURED)
+                && (root == FAULTED || root == THRESHOLD_IDLE || root == GATED_OFF);
+    }
+
+    private static void validateHandoff(Reply reply, EdgeView source, State state, Handoff handoff) {
         String direction = state == STARVED ? "UPSTREAM" : state == BACKPRESSURED ? "DOWNSTREAM" : null;
         var pos = handoff.pos();
         if (direction == null || pos == null || !pos.equals(BlockPos.of(pos.asLong()))
                 || !LiveLineNetwork.validLineId(handoff.lineId()) || handoff.lineId().equals(reply.lineId())
+                || !reachable(reply, source, state, -1, handoff.viaNode())
                 || reply.nodes().stream().filter(node -> node.id() == handoff.viaNode() && node.handoff())
                 .flatMap(node -> node.peers().stream()).noneMatch(peer -> handoff.lineId().equals(peer.lineId())
                         && handoff.peerNode() == peer.nodeId()
@@ -109,6 +138,28 @@ final class DagXrayCodec {
             throw new IllegalArgumentException("DAG X-ray root lacks a visible handoff");
         }
     }
+
+    /** The reply can prove direction and medium locally; only the server can prove shared backing. */
+    private static boolean reachable(Reply reply, EdgeView source, State state, int rootEdge, int gateway) {
+        if (state != STARVED && state != BACKPRESSURED) return false;
+        boolean upstream = state == STARVED;
+        long frontier = nodeBit(upstream ? source.from() : source.to()), seen = 0;
+        for (int hop = 0; frontier != 0 && hop < BottleneckAnalyzer.MAX_HOPS; hop++) {
+            // A gateway must still leave one hop for the corresponding edge in the peer.
+            if ((frontier & nodeBit(gateway)) != 0) return true;
+            long next = 0;
+            for (var edge : reply.edges()) {
+                if (edge.type() != source.type() || (frontier & nodeBit(upstream ? edge.to() : edge.from())) == 0) continue;
+                if (edge.id() == rootEdge) return true;
+                next |= nodeBit(upstream ? edge.from() : edge.to());
+            }
+            seen |= frontier;
+            frontier = next & ~seen;
+        }
+        return false;
+    }
+
+    private static long nodeBit(int node) { return node >= 0 && node < DagNetwork.MAX_NODES ? 1L << node : 0; }
 
     private static int encodeState(State state) { return state == null ? 0 : state.ordinal() + 1; }
 

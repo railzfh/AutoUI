@@ -160,6 +160,11 @@ final class DagGraphEditing {
             var retained = next.edge(edge.id());
             retained.fault = before.fault;
             retained.lost = before.lost;
+            int node = before.telemetryFaultNode, member = before.telemetryFaultMember;
+            if (node == edge.from() || node == edge.to() || node == edge.relay()) {
+                var binding = current.device(node, member);
+                if (binding != null && binding.equals(next.device(node, member))) retained.faultLocation(node, member);
+            }
         }
     }
 

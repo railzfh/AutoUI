@@ -27,10 +27,9 @@ public final class EnergyTransfer {
                               Receive returnToSource) {
         if (budget <= 0) return new Result(EMPTY, 0, 0, 0);
         if (!canExtract) return new Result(UNAVAILABLE, 0, 0, 0);
-        if (!canReceive) return new Result(BLOCKED, 0, 0, 0);
-
         int offered = Math.clamp(extract.extract(budget, true), 0, budget);
         if (offered == 0) return new Result(EMPTY, 0, 0, 0);
+        if (!canReceive) return new Result(BLOCKED, 0, 0, 0);
         int fit = Math.clamp(receive.receive(offered, true), 0, offered);
         if (fit == 0) return new Result(BLOCKED, 0, 0, 0);
 

@@ -17,11 +17,16 @@ final class DagJump {
     }
 
     int rootEdge(Reply reply) {
-        if (root == null || root.handoff() == null || !target.lineId().equals(reply.lineId())
-                || target.nodeId() != reply.focusedNode()) return -1;
+        if (root == null || root.handoff() == null || root.member() < 0
+                || !target.lineId().equals(root.handoff().lineId()) || target.nodeId() != root.handoff().peerNode()
+                || !target.lineId().equals(reply.lineId()) || target.nodeId() != reply.focusedNode()
+                || !"ok".equals(reply.diagnostic())) return -1;
         var edge = reply.xray().get(root.edge());
-        if (edge == null || edge.state() != root.state() || reply.nodes().stream().noneMatch(
-                node -> node.id() == root.node() && root.handoff().pos().equals(node.pos()))) return -1;
+        var current = edge == null ? null : edge.cause();
+        if (current == null || edge.state() != root.state() || current.handoff() != null || current.edge() != root.edge()
+                || current.node() != root.node() || current.member() != root.member()) return -1;
+        var member = DagXray.localMember(reply, root.node(), root.member());
+        if (member == null || !root.handoff().pos().equals(member.pos())) return -1;
         return reply.edges().stream().anyMatch(e -> e.id() == root.edge()
                 && (e.from() == root.node() || e.to() == root.node() || e.relay() == root.node())) ? root.edge() : -1;
     }

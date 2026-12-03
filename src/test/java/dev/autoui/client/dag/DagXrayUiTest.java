@@ -2,8 +2,14 @@ package dev.autoui.client.dag;
 
 import com.google.gson.JsonParser;
 import dev.autoui.logistics.DagNetwork.EdgeView;
+import dev.autoui.logistics.DagNetwork.MemberView;
+import dev.autoui.logistics.DagNetwork.NodeView;
+import dev.autoui.logistics.DagNetwork.PeerView;
 import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.EdgeDiagnostic;
+import dev.autoui.logistics.dag.ExecutionProfile;
+import dev.autoui.logistics.dag.ParallelDispatchMode;
+import net.minecraft.core.BlockPos;
 import org.junit.jupiter.api.Test;
 
 import java.io.InputStreamReader;
@@ -85,6 +91,48 @@ class DagXrayUiTest {
         assertEquals(3, jump.rootEdge(fresh));
         assertEquals(-1, jump.rootEdge(new Reply("line-2", true, List.of(end), List.of(edge), "ok",
                 fresh.profile(), -1, -1, 0, Map.of(3, new EdgeDiagnostic(FLOWING, 4, null)))));
+    }
+
+    @Test
+    void aPeerFaultOnTheSameEdgeCannotConfirmAFormerFaultAtTheOtherEndpoint() {
+        var pos = new net.minecraft.core.BlockPos(8, 20, 1);
+        var peer = new dev.autoui.logistics.DagNetwork.PeerView("line-2", "Peer", 0, "DOWNSTREAM", "BLOCKED", "NONE");
+        var root = new EdgeDiagnostic.Cause(FAULTED, 3, 2, new EdgeDiagnostic.Handoff(1, "line-2", 0, pos));
+        var end = new dev.autoui.logistics.DagNetwork.NodeView(2, "Sink", pos, null, null, null);
+        var edge = new EdgeView(3, 0, 2, List.of(), true, -1, "lost", 0);
+        var fresh = new Reply("line-2", true, List.of(end), List.of(edge), "ok",
+                dev.autoui.logistics.dag.ExecutionProfile.DEFAULT, -1, -1, 0, Map.of(3,
+                new EdgeDiagnostic(FAULTED, 0, new EdgeDiagnostic.Cause(FAULTED, 3, 0, null))));
+        assertEquals(-1, new DagJump(peer, root).rootEdge(fresh));
+    }
+
+    @Test
+    void worldLocateAndPeerJumpConfirmTheMemberAndNeverFallBackToThePrimary() {
+        var main = new BlockPos(8, 20, 1);
+        var member = new MemberView(7, main.above(), "fault");
+        var fault = new EdgeDiagnostic.Cause(FAULTED, 3, 2, null, member.id());
+        var locator = new DagXray.LocateRequest("line-2", 3, fault, member.pos());
+        var peer = new PeerView("line-2", "Peer", 0, "DOWNSTREAM", "BLOCKED", "NONE");
+        var handoff = new EdgeDiagnostic.Handoff(1, peer.lineId(), peer.nodeId(), member.pos());
+        var jump = new DagJump(peer, new EdgeDiagnostic.Cause(FAULTED, 3, 2, handoff, member.id()));
+        var refreshed = memberFaultReply(main, member, member.id());
+        assertEquals(member, locator.confirm(refreshed));
+        assertEquals(3, jump.rootEdge(refreshed));
+
+        for (var changed : List.of(memberFaultReply(main, member, -1), memberFaultReply(main, member, 0),
+                memberFaultReply(main, new MemberView(member.id(), main.above(2), "fault"), member.id()))) {
+            assertNull(locator.confirm(changed));
+            assertEquals(-1, jump.rootEdge(changed));
+        }
+    }
+
+    private static Reply memberFaultReply(BlockPos main, MemberView member, int faultMember) {
+        var node = new NodeView(2, "Sink", main, null, null, null, List.of(), false,
+                ParallelDispatchMode.ROUND_ROBIN, List.of(new MemberView(0, main, "healthy"), member), List.of());
+        var edge = new EdgeView(3, 0, 2, List.of(), true, -1, "lost", 0);
+        var fault = new EdgeDiagnostic.Cause(FAULTED, 3, 2, null, faultMember);
+        return new Reply("line-2", true, List.of(node), List.of(edge), "ok", ExecutionProfile.DEFAULT, -1, -1, 0,
+                Map.of(3, new EdgeDiagnostic(FAULTED, 0, fault)));
     }
 
     @Test

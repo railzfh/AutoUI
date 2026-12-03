@@ -46,7 +46,12 @@ final class DagLineState {
         int lost;
         String state = "waiting";
         int moved;
-        int telemetryFaultNode = -1;
+        int telemetryFaultNode = -1, telemetryFaultMember = -1;
+
+        void faultLocation(int node, int member) {
+            telemetryFaultNode = node;
+            telemetryFaultMember = member;
+        }
 
         SourceCursor source(int member) {
             if (member == 0) return mainSource;

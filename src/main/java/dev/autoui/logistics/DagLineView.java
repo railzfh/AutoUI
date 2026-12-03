@@ -24,7 +24,7 @@ final class DagLineView {
         var links = new HashMap<Integer, List<DagHandoffIndex.Link>>();
         var nodes = nodes(scope, line, node -> links.computeIfAbsent(node, id -> DagHandoffView.links(scope, owner, line, id)));
         var xray = scope == null ? Map.<Integer, EdgeDiagnostic>of()
-                : BottleneckAnalyzer.analyze(line, scope.level().getGameTime(),
+                : BottleneckAnalyzer.analyze(line, scope, scope.level().getGameTime(),
                         (canvas, node) -> links.getOrDefault(node, List.of()),
                         (canvas, edge) -> visiblePeerEdge(scope, canvas.dag, edge));
         return new Reply(line.id, line.running, nodes, edges(line), diagnostic,

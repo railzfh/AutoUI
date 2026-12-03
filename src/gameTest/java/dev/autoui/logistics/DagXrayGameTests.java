@@ -1,17 +1,25 @@
 package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
+import dev.autoui.logistics.DagNetwork.JumpRequest;
 import dev.autoui.logistics.DagNetwork.Request;
 import dev.autoui.logistics.LiveLineData.Line;
+import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.NodePolicy;
+import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.level.ClientInformation;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.LockCode;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -23,6 +31,7 @@ import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static dev.autoui.logistics.DagNetwork.Op.*;
@@ -203,6 +212,80 @@ public final class DagXrayGameTests {
                 helper.succeed();
             } finally {
                 f.level.removeBlock(buffer, false);
+            }
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void anUncertainWriteLocatesTheActualNonPrimaryReceiverAndRechecksVisibility(GameTestHelper helper) {
+        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var primary = f.anchor.above(3);
+            var member = f.anchor.above(4);
+            var full = new EnergyStorage(8000, 8000, 8000, 8000);
+            var faulty = new EnergyStorage(8000) {
+                @Override public int receiveEnergy(int amount, boolean simulate) {
+                    if (!simulate) throw new IllegalStateException("Receiver cannot report the chosen write");
+                    return super.receiveEnergy(amount, true);
+                }
+            };
+            RECEIVERS.put(primary, full);
+            RECEIVERS.put(member, faulty);
+            for (var pos : List.of(primary, member)) f.level.setBlockAndUpdate(pos, Blocks.COPPER_BLOCK.defaultBlockState());
+            try {
+                var upstream = f.owned.active();
+                f.bindMedia(upstream, MediaType.ENERGY);
+                helper.assertValueEqual(edit(f.owner, upstream, TOGGLE_HANDOFF, 1, -1).diagnostic(), "ok", "producer gateway");
+                helper.assertTrue(f.owned.create(), "consumer canvas created");
+                var downstream = f.owned.active();
+                helper.assertValueEqual(add(f.owner, downstream, f.target, NORTH, MediaType.ENERGY), "ok", "shared input");
+                helper.assertValueEqual(add(f.owner, downstream, primary, NORTH, MediaType.ENERGY), "ok", "primary receiver");
+                helper.assertValueEqual(connect(f.owner, downstream, 0, 1, MediaType.ENERGY, NORTH, NORTH)
+                        .diagnostic(), "ok", "consumer edge");
+                helper.assertValueEqual(edit(f.owner, downstream, TOGGLE_HANDOFF, 0, -1).diagnostic(), "ok", "consumer gateway");
+                var dag = downstream.dag;
+                var policies = new HashMap<>(dag.graph.policies());
+                policies.put(1, new NodePolicy(false, ParallelDispatchMode.ROUND_ROBIN, List.of(7)));
+                var graph = new DagGraph(dag.graph.nodes(), dag.graph.edges(), dag.graph.ports(), policies, downstream.profile);
+                var device = new DagLineState.Device(member, dag.devices.get(1).block(), NORTH, NORTH);
+                LiveLineService.replaceGraph(f.data, downstream, new DagLineState(graph, dag.devices, Map.of(1, Map.of(7, device))));
+                f.start(upstream);
+                f.start(downstream);
+                f.to.energy().receiveEnergy(20_000, false);
+                turn(f, downstream);
+                helper.assertFalse(downstream.running || downstream.desiredRunning, "uncertain write stops the line");
+                helper.assertValueEqual(downstream.dag.edge(0).lost, 4096, "only the known extraction was charged");
+                var local = view(f, downstream).xray().get(0).cause();
+                helper.assertValueEqual(local.node(), 1, "receiver's logical node");
+                helper.assertValueEqual(local.member(), 7, "the local locator uses the extra receiver");
+                var saved = new CompoundTag();
+                DagLineStore.write(saved, downstream.dag, f.level.registryAccess());
+                LiveLineService.replaceGraph(f.data, downstream, DagLineStore.read(saved, f.level.registryAccess()));
+                helper.assertValueEqual(view(f, downstream).xray().get(0).cause().member(), 7,
+                        "saved recovery fault retains its binding without retaining telemetry");
+
+                f.to.energy().receiveEnergy(20_000, false);
+                turn(f, upstream);
+                LiveLineService.selectLine(f.data, f.owned, upstream.id);
+                var root = view(f, upstream).xray().get(0).cause();
+                helper.assertValueEqual(root.handoff().pos(), member, "the actual receiver, not the full primary");
+                helper.assertValueEqual(root.member(), 7, "the peer forwards the same member ID");
+
+                var denied = new ServerPlayer(f.level.getServer(), f.level, f.owner.getGameProfile(), ClientInformation.createDefault()) {
+                    @Override public boolean mayInteract(Level level, BlockPos pos) {
+                        return !member.equals(pos) && super.mayInteract(level, pos);
+                    }
+                };
+                var hidden = LiveLineService.applyGraph(denied, new Request(upstream.id, READ, -1, -1)).xray().get(0).cause();
+                helper.assertTrue(hidden.handoff() == null, "the same owner can no longer receive that peer root");
+                var jumped = LiveLineService.applyJump(denied, new JumpRequest(upstream.id, 1, downstream.id, 0));
+                helper.assertValueEqual(jumped.diagnostic(), "ok", "the independent gateway can still be opened");
+                helper.assertValueEqual(jumped.xray().get(0).cause().member(), -1, "revoked access suppresses the location");
+                helper.succeed();
+            } finally {
+                for (var pos : List.of(primary, member)) {
+                    RECEIVERS.remove(pos);
+                    f.level.removeBlock(pos, false);
+                }
             }
         }
     }

@@ -54,6 +54,9 @@ final class DagLineStore {
                         && (!observation.pending.isEmpty() || !"lost".equals(observation.fault))) {
                     return new DagLineState(graph, transit);
                 }
+                int faultNode = observation.telemetryFaultNode, member = observation.telemetryFaultMember;
+                if ((faultNode != edge.from() && faultNode != edge.to() && faultNode != edge.relay())
+                        || state.device(faultNode, member) == null) observation.faultLocation(-1, -1);
             }
         }
         state.transit.putAll(buffers);
@@ -119,6 +122,9 @@ final class DagLineStore {
                 if (!("lost".equals(state.fault) && state.lost > 0 || "rejected".equals(state.fault) && state.lost == 0)) {
                     throw new IllegalArgumentException("Invalid edge fault");
                 }
+                if (entry.contains("fault_node", Tag.TAG_INT) && entry.contains("fault_member", Tag.TAG_INT)) {
+                    state.faultLocation(entry.getInt("fault_node"), entry.getInt("fault_member"));
+                }
             }
             if (buffers.putIfAbsent(id, state) != null) throw new IllegalArgumentException("Duplicate recovery entry");
         }
@@ -168,6 +174,10 @@ final class DagLineStore {
             if (buffer.fault != null) {
                 entry.putString("fault", buffer.fault);
                 if (buffer.lost > 0) entry.putInt("lost", buffer.lost);
+                if (buffer.telemetryFaultNode >= 0 && buffer.telemetryFaultMember >= 0) {
+                    entry.putInt("fault_node", buffer.telemetryFaultNode);
+                    entry.putInt("fault_member", buffer.telemetryFaultMember);
+                }
             }
             buffers.add(entry);
         }

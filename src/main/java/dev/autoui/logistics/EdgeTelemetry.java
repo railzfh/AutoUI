@@ -12,15 +12,20 @@ final class EdgeTelemetry {
     private long clock, lastAttempt;
     private boolean observed;
     private State state;
-    private int node;
+    private int node, member;
 
     void record(long tick, State state, int delivered, int node) {
+        record(tick, state, delivered, node, 0);
+    }
+
+    void record(long tick, State state, int delivered, int node, int member) {
         advanceClock(tick);
         tracker.record(tick, delivered);
         observed = true;
         lastAttempt = tick;
         this.state = state;
         this.node = node;
+        this.member = member;
     }
 
     Sample sample(long tick) {
@@ -28,7 +33,8 @@ final class EdgeTelemetry {
         if (!observed) return new Sample(null, -1, -1);
         long age = tick - lastAttempt;
         boolean recent = age >= 0 && age < WINDOW_TICKS;
-        return new Sample(recent ? state : null, tracker.totalMovedInWindow(tick), recent ? node : -1);
+        return new Sample(recent ? state : null, tracker.totalMovedInWindow(tick), recent ? node : -1,
+                recent ? member : 0);
     }
 
     private void advanceClock(long tick) {
@@ -51,5 +57,7 @@ final class EdgeTelemetry {
         };
     }
 
-    record Sample(State state, long windowUnits, int node) {}
+    record Sample(State state, long windowUnits, int node, int member) {
+        Sample(State state, long windowUnits, int node) { this(state, windowUnits, node, 0); }
+    }
 }

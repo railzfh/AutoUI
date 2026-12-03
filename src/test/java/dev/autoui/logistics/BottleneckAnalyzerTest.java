@@ -5,6 +5,8 @@ import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.EdgeRole;
+import dev.autoui.logistics.dag.NodePolicy;
+import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -53,6 +55,31 @@ class BottleneckAnalyzerTest {
     }
 
     @Test
+    void aDifferentFaceWithoutSharedBackingEvidenceStopsBothDirections() {
+        var line = line(1, 3,
+                new Edge(0, 0, 1, List.of(), true, -1, ITEM, 2, 2),
+                new Edge(1, 1, 2, List.of(), true, -1, ITEM, 3, 2));
+        assertBothDirectionsStayAtTheBuffer(line);
+    }
+
+    @Test
+    void matchingFacesOnAnArrayDoNotProveThatBothEdgesUsedTheSameMember() {
+        var line = line(1, 3, Map.of(1, new NodePolicy(false, ParallelDispatchMode.ROUND_ROBIN, List.of(4))),
+                edge(0, 0, 1), edge(1, 1, 2));
+        assertBothDirectionsStayAtTheBuffer(line);
+    }
+
+    private static void assertBothDirectionsStayAtTheBuffer(Line line) {
+        sample(line, 0, BACKPRESSURED, 1);
+        sample(line, 1, BACKPRESSURED, 2);
+        assertEquals(0, analyze(line).get(0).cause().edge(), "downstream continuity needs storage evidence");
+
+        sample(line, 0, STARVED, 0);
+        sample(line, 1, STARVED, 1);
+        assertEquals(1, analyze(line).get(1).cause().edge(), "upstream continuity needs storage evidence");
+    }
+
+    @Test
     void feedbackCycleDoesNotInventAnEndpointAndDoesNotHideARealExit() {
         var feedback = new Edge(2, 2, 0, List.of(), true, -1, ITEM, -1, -1,
                 EdgeRole.FEEDBACK, 0, ThresholdRule.NONE);
@@ -74,7 +101,8 @@ class BottleneckAnalyzerTest {
         sample(peer, 1, BACKPRESSURED, 2);
         var endpoint = new DagHandoffIndex.Endpoint(peer, 0, peer.dag.devices.get(0),
                 peer.dag.graph.edges(), Map.of(), 0, 0);
-        var link = new DagHandoffIndex.Link(endpoint, 1L << 1, 1);
+        var link = new DagHandoffIndex.Link(endpoint, 1L << 1, 1,
+                Map.of(new DagHandoffIndex.PortUse(ITEM, Direction.NORTH, false), 1L << 1));
         var visible = BottleneckAnalyzer.analyze(main, 10, (line, node) -> node == 1 ? List.of(link) : List.of(),
                 (line, edge) -> true).get(0).cause();
         assertEquals(1, visible.edge());
@@ -113,15 +141,28 @@ class BottleneckAnalyzerTest {
     }
 
     private static Line line(int id, int size, Edge... edges) {
+        return line(id, size, Map.of(), edges);
+    }
+
+    private static Line line(int id, int size, Map<Integer, NodePolicy> policies, Edge... edges) {
         var line = new Line(id, "");
         var nodes = IntStream.range(0, size).boxed().toList();
         var devices = new HashMap<Integer, Device>();
         for (int node : nodes) devices.put(node, new Device(new BlockPos(node, 64, 0),
                 ResourceLocation.withDefaultNamespace("barrel"), Direction.NORTH, Direction.NORTH));
+        var members = new HashMap<Integer, Map<Integer, Device>>();
+        policies.forEach((node, policy) -> {
+            var primary = devices.get(node);
+            var extra = new HashMap<Integer, Device>();
+            for (int member : policy.members()) {
+                extra.put(member, new Device(primary.pos().above(member), primary.block(), primary.input(), primary.output()));
+            }
+            members.put(node, extra);
+        });
         var ports = Stream.of(edges).filter(edge -> edge.fromFace() >= 0).flatMap(edge -> Stream.of(
                 new DagGraph.Port(edge.from(), edge.type(), edge.fromFace()),
                 new DagGraph.Port(edge.to(), edge.type(), edge.toFace()))).distinct().toList();
-        line.installGraph(new DagLineState(new DagGraph(nodes, List.of(edges), ports), devices));
+        line.installGraph(new DagLineState(new DagGraph(nodes, List.of(edges), ports, policies, line.profile), devices, members));
         line.running = true;
         return line;
     }

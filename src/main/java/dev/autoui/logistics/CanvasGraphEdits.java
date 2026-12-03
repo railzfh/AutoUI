@@ -117,6 +117,10 @@ final class CanvasGraphEdits {
             var restored = next.edge(edge.id());
             restored.fault = transit.fault;
             restored.lost = transit.lost;
+            int node = transit.telemetryFaultNode, member = transit.telemetryFaultMember;
+            if (node >= 0 && member >= 0 && Objects.equals(current.device(node, member), next.device(node, member))) {
+                restored.faultLocation(node, member);
+            }
         }
     }
 }

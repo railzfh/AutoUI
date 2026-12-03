@@ -112,10 +112,7 @@ final class DagItemExecution {
                     fault(data, transit, "lost", room);
                     break;
                 }
-                if (extracted.isEmpty()) {
-                    outcome = Status.BLOCKED;
-                    continue;
-                }
+                if (extracted.isEmpty()) continue;
                 transit.pending = extracted.copy();
                 data.setDirty();
                 if (!ItemStack.isSameItemSameComponents(expected, extracted) || extracted.getCount() > room) {
