@@ -219,7 +219,8 @@ public final class DagNetwork {
     }
 
     public record Reply(String lineId, boolean running, List<NodeView> nodes, List<EdgeView> edges,
-                        String diagnostic, ExecutionProfile profile, int blockedNode, int blockedEdge, int focusedNode)
+                        String diagnostic, ExecutionProfile profile, int blockedNode, int blockedEdge, int focusedNode,
+                        Map<Integer, EdgeDiagnostic> xray)
             implements CustomPacketPayload {
         public static final Type<Reply> ID = new Type<>(LiveLineNetwork.channel("dag_reply"));
         public static final StreamCodec<FriendlyByteBuf, Reply> CODEC = StreamCodec.of(Reply::write,
@@ -228,6 +229,12 @@ public final class DagNetwork {
         public Reply {
             nodes = List.copyOf(nodes);
             edges = List.copyOf(edges);
+            xray = Map.copyOf(xray);
+        }
+
+        public Reply(String lineId, boolean running, List<NodeView> nodes, List<EdgeView> edges, String diagnostic,
+                     ExecutionProfile profile, int blockedNode, int blockedEdge, int focusedNode) {
+            this(lineId, running, nodes, edges, diagnostic, profile, blockedNode, blockedEdge, focusedNode, Map.of());
         }
 
         public Reply(String lineId, boolean running, List<NodeView> nodes, List<EdgeView> edges, String diagnostic) {
@@ -254,6 +261,7 @@ public final class DagNetwork {
             writeTopology(buf, reply.nodes(), reply.edges(), reply.profile());
             buf.writeUtf(reply.diagnostic(), MAX_KEY).writeVarInt(reply.blockedNode()).writeVarInt(reply.blockedEdge())
                     .writeVarInt(reply.focusedNode());
+            DagXrayCodec.write(buf, reply.xray());
         }
 
         private static Reply read(FriendlyByteBuf buf) {
@@ -262,7 +270,7 @@ public final class DagNetwork {
             var profile = PROFILE_CODEC.decode(buf);
             var topology = readTopology(buf, profile);
             var reply = new Reply(line, running, topology.nodes(), topology.edges(), buf.readUtf(MAX_KEY),
-                    profile, buf.readVarInt(), buf.readVarInt(), buf.readVarInt());
+                    profile, buf.readVarInt(), buf.readVarInt(), buf.readVarInt(), DagXrayCodec.read(buf, topology.edges().size()));
             reply.validateEnvelope();
             return reply;
         }
@@ -276,6 +284,7 @@ public final class DagNetwork {
                 throw new IllegalArgumentException("Invalid DAG focused node");
             }
             validatePeerLines(nodes, lineId);
+            DagXrayCodec.validate(this);
         }
 
         public DagGraph graph() {

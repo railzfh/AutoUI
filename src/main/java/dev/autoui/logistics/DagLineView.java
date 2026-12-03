@@ -8,20 +8,34 @@ import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
 import dev.autoui.logistics.LiveLineService.Readiness;
+import dev.autoui.logistics.dag.DagGraph.Edge;
+import dev.autoui.logistics.model.Availability;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.IntFunction;
 
 final class DagLineView {
     private DagLineView() {}
 
     static Reply reply(ProbeScope scope, PlayerLines owner, Line line, String diagnostic, Readiness readiness, int focusedNode) {
-        return new Reply(line.id, line.running, nodes(scope, owner, line), edges(line), diagnostic,
-                line.profile, readiness.node(), readiness.edge(), focusedNode);
+        var links = new HashMap<Integer, List<DagHandoffIndex.Link>>();
+        var nodes = nodes(scope, line, node -> links.computeIfAbsent(node, id -> DagHandoffView.links(scope, owner, line, id)));
+        var xray = scope == null ? Map.<Integer, EdgeDiagnostic>of()
+                : BottleneckAnalyzer.analyze(line, scope.level().getGameTime(),
+                        (canvas, node) -> links.getOrDefault(node, List.of()),
+                        (canvas, edge) -> visiblePeerEdge(scope, canvas.dag, edge));
+        return new Reply(line.id, line.running, nodes, edges(line), diagnostic,
+                line.profile, readiness.node(), readiness.edge(), focusedNode, xray);
     }
 
     static List<NodeView> nodes(ProbeScope scope, PlayerLines owner, Line line) {
+        return nodes(scope, line, node -> DagHandoffView.links(scope, owner, line, node));
+    }
+
+    private static List<NodeView> nodes(ProbeScope scope, Line line, IntFunction<List<DagHandoffIndex.Link>> links) {
         var dag = line.dag;
         return dag.graph.nodes().stream().map(id -> {
             var device = dag.devices.get(id);
@@ -33,11 +47,27 @@ final class DagLineView {
                 members.add(new MemberView(member, bindings.get(member).pos(), dag.memberStatus(id, member)));
             }
             var peers = policy.handoff()
-                    ? DagHandoffView.links(scope, owner, line, id).stream().map(link -> DagHandoffView.peer(scope, link)).toList()
+                    ? links.apply(id).stream().map(link -> DagHandoffView.peer(scope, link)).toList()
                     : List.<DagNetwork.PeerView>of();
             return new NodeView(id, device.block().toString(), device.pos(), device.block(), device.input(), device.output(),
                     dag.ports.getOrDefault(id, List.of()), policy.handoff(), policy.mode(), members, peers);
         }).toList();
+    }
+
+    private static boolean visiblePeerEdge(ProbeScope scope, DagLineState dag, Edge edge) {
+        try {
+            return visibleMembers(scope, dag, edge.from()) && visibleMembers(scope, dag, edge.to())
+                    && (edge.relay() < 0 || scope.check(dag.devices.get(edge.relay()).pos()) == Availability.AVAILABLE);
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    private static boolean visibleMembers(ProbeScope scope, DagLineState dag, int node) {
+        for (int member : dag.memberIds(node)) {
+            if (DagDeviceAccess.access(scope, dag.device(node, member).pos(), dag) != Availability.AVAILABLE) return false;
+        }
+        return true;
     }
 
     static List<EdgeView> edges(Line line) {

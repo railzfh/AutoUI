@@ -46,6 +46,7 @@ final class DagLineState {
         int lost;
         String state = "waiting";
         int moved;
+        int telemetryFaultNode = -1;
 
         SourceCursor source(int member) {
             if (member == 0) return mainSource;
@@ -83,6 +84,7 @@ final class DagLineState {
     final DagDispatch.WorldStep worldStep = new DagDispatch.WorldStep();
     private final long itemOutputs;
     final Map<Integer, Transit> transit = new HashMap<>();
+    private final EdgeTelemetry[] edgeTelemetry;
     final Tag invalidGraph;
     final Tag invalidTransit;
     long quietEdges;
@@ -151,6 +153,8 @@ final class DagLineState {
         this.members = Map.copyOf(bindings);
         this.positions = Set.copyOf(positions);
         ordered = graph.orderedEdges();
+        edgeTelemetry = new EdgeTelemetry[ordered.stream().mapToInt(DagGraph.Edge::id).max().orElse(-1) + 1];
+        for (var edge : ordered) edgeTelemetry[edge.id()] = new EdgeTelemetry();
         var portsByNode = new HashMap<Integer, List<DagGraph.Port>>();
         for (var port : graph.ports()) {
             if (devices.get(port.node()).relay()) throw new IllegalArgumentException("Relay cannot carry a media port");
@@ -175,6 +179,7 @@ final class DagLineState {
         members = Map.of();
         positions = Set.of();
         ordered = List.of();
+        edgeTelemetry = new EdgeTelemetry[0];
         ports = Map.of();
         itemOutputs = 0;
         this.invalidGraph = invalidGraph.copy();
@@ -257,6 +262,7 @@ final class DagLineState {
     }
 
     Transit edge(int id) { return transit.computeIfAbsent(id, ignored -> new Transit()); }
+    EdgeTelemetry edgeTelemetry(int id) { return edgeTelemetry[id]; }
     int pendingCount() {
         long held = transit.values().stream().mapToLong(t -> t.pending.getCount()).sum();
         return (int) Math.min(Integer.MAX_VALUE, held);

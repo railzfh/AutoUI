@@ -1,0 +1,256 @@
+package dev.autoui.client.dag;
+
+import dev.autoui.canvas.CanvasCable;
+import dev.autoui.client.AutoUiClient;
+import dev.autoui.client.UiPainter;
+import dev.autoui.client.UiTheme.Color;
+import dev.autoui.client.dag.DagLayout.Frame;
+import dev.autoui.client.dag.DagLayout.Rect;
+import dev.autoui.logistics.DagNetwork.EdgeView;
+import dev.autoui.logistics.DagNetwork.MemberView;
+import dev.autoui.logistics.DagNetwork.PeerView;
+import dev.autoui.logistics.DagNetwork.Reply;
+import dev.autoui.logistics.EdgeDiagnostic;
+import dev.autoui.logistics.EdgeDiagnostic.Cause;
+import dev.autoui.logistics.EdgeDiagnostic.State;
+import dev.autoui.logistics.dag.MediaType;
+import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.network.chat.Component;
+
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+
+import static dev.autoui.client.UiTheme.Color.*;
+import static dev.autoui.client.dag.DagText.*;
+import static dev.autoui.logistics.EdgeDiagnostic.State.*;
+
+/** Read-only canvas overlay backed by the exact same evidence as the tooltip and locator. */
+final class DagXray {
+    private static final int STRIP_HEIGHT = 19, TOGGLE_WIDTH = 44, GAP = 2;
+    private static final int LIMIT_FILTER_LABELS = 2;
+    private static final State[] STATES = State.values();
+    private final DagEditor editor;
+    private DagScreen.Control toggle, filterButton, previous, row, next, locate;
+    private boolean enabled, available, fresh, canLocate;
+    private State filter;
+    private Reply last;
+    private DagLayer lastLayer;
+    private List<Integer> entries = List.of();
+    private int rowEdge = -1;
+
+    DagXray(DagEditor editor) { this.editor = editor; }
+
+    record Controls(Rect toggle, Rect filter, Rect previous, Rect row, Rect next, Rect locate) {}
+
+    static Controls controls(Frame frame, int width) {
+        var board = frame.board();
+        int y = board.bottom() - STRIP_HEIGHT + GAP;
+        int filterWidth = Math.clamp(board.width() / 4, 32, 52);
+        var filter = new Rect(board.x(), y, filterWidth, 16);
+        var previous = new Rect(filter.right() + GAP, y, 14, 16);
+        var locate = new Rect(board.right() - 16, y, 16, 16);
+        var next = new Rect(locate.x() - GAP - 14, y, 14, 16);
+        var row = new Rect(previous.right() + GAP, y, Math.max(1, next.x() - previous.right() - 2 * GAP), 16);
+        return new Controls(new Rect(width - TOGGLE_WIDTH - 8, 5, TOGGLE_WIDTH, 16), filter, previous, row, next, locate);
+    }
+
+    private static boolean fits(Frame frame) { return frame.board().width() >= 92 && frame.graph().height() >= 48; }
+
+    static Frame fit(Frame frame) {
+        if (!fits(frame)) return frame;
+        var board = frame.board();
+        var graph = frame.graph();
+        return new Frame(frame.toolbar(), frame.layers(), frame.recordType(),
+                new Rect(board.x(), board.y(), board.width(), board.height() - STRIP_HEIGHT),
+                new Rect(graph.x(), graph.y(), graph.width(), graph.height() - STRIP_HEIGHT),
+                frame.inspector(), frame.footer());
+    }
+
+    Frame frame(Frame original) { return enabled ? fit(original) : original; }
+    boolean active() { return enabled && available; }
+
+    void init(DagScreen screen, Frame original, int width, Runnable reflow, Runnable reveal) {
+        available = fits(original);
+        var boxes = controls(original, width);
+        toggle = screen.control(boxes.toggle(), x("toggle"), () -> {
+            enabled = !enabled;
+            reflow.run();
+        }, "xray.title");
+        toggle.active = available;
+        filterButton = screen.control(boxes.filter(), Component.empty(), this::cycleFilter, null);
+        previous = screen.control(boxes.previous(), Component.literal("<"), () -> page(-1), "previous_edge");
+        row = screen.control(boxes.row(), Component.empty(), () -> {
+            if (!row.active) return;
+            editor.selectEdge(rowEdge);
+            reveal.run();
+        }, null);
+        next = screen.control(boxes.next(), Component.literal(">"), () -> page(1), "next_edge");
+        locate = screen.control(boxes.locate(), x("locate"), this::locate, "xray.locate");
+        locate.crosshair = true;
+    }
+
+    void update(boolean fresh, boolean canLocate) {
+        this.fresh = fresh;
+        this.canLocate = canLocate;
+        toggle.selected = active();
+        filterButton.visible = previous.visible = row.visible = next.visible = locate.visible = active();
+        if (!active()) return;
+        var snapshot = editor.snapshot();
+        if (last != snapshot || lastLayer != editor.layer()) {
+            last = snapshot;
+            lastLayer = editor.layer();
+            entries = rows(snapshot, lastLayer, filter);
+            if (!entries.contains(rowEdge)) rowEdge = entries.isEmpty() ? -1 : entries.getFirst();
+        }
+        filterButton.setMessage(filter == null ? x("all") : shortState(filter));
+        filterButton.setTooltip(Tooltip.create(x("filter_state", filter == null ? x("all") : stateName(filter))));
+        filterButton.selected = filter != null;
+        previous.active = next.active = fresh && entries.size() > 1;
+        var edge = fresh ? editor.edge(rowEdge) : null;
+        var sample = edge == null ? null : sample(edge.id(), true);
+        row.setMessage(sample != null ? x("entry", edge.id(), shortState(sample.state()))
+                : x(!fresh || snapshot == null || snapshot.xray().isEmpty() ? "no_data" : "no_matches"));
+        row.setTooltip(sample == null ? null : Tooltip.create(tooltip(edge, true)));
+        row.active = sample != null && editor.mode() == DagEditor.Mode.SELECT;
+        row.selected = row.active && editor.edge() != null && editor.edge().id() == rowEdge;
+        locate.active = row.active && canLocate && sample.cause() != null;
+    }
+
+    private void cycleFilter() {
+        filter = filter == null ? STATES[0] : filter.ordinal() + 1 == STATES.length ? null : STATES[filter.ordinal() + 1];
+        last = null;
+        rowEdge = -1;
+        update(fresh, canLocate);
+    }
+
+    private void page(int step) {
+        if (entries.isEmpty()) return;
+        rowEdge = entries.get(Math.floorMod(entries.indexOf(rowEdge) + step, entries.size()));
+        update(fresh, canLocate);
+    }
+
+    static List<Integer> rows(Reply snapshot, DagLayer layer, State filter) {
+        if (snapshot == null) return List.of();
+        return snapshot.edges().stream().filter(edge -> layer.includes(edge.type())).filter(edge -> {
+            State state = state(snapshot.xray().get(edge.id()));
+            return filter != null ? filter == state : state != null && state != FLOWING;
+        }).sorted(Comparator.<EdgeView>comparingInt(edge -> order(state(snapshot.xray().get(edge.id()))))
+                .thenComparingInt(EdgeView::id)).map(EdgeView::id).toList();
+    }
+
+    EdgeDiagnostic sample(int edge, boolean fresh) {
+        return fresh && editor.snapshot() != null ? editor.snapshot().xray().get(edge) : null;
+    }
+
+    boolean matches(EdgeDiagnostic sample) { return filter == null || filter == state(sample); }
+
+    static Color color(EdgeDiagnostic sample) {
+        var state = state(sample);
+        return state == null ? TRACK : switch (state) {
+            case FLOWING -> ACCENT;
+            case STARVED -> NUMBER;
+            case BACKPRESSURED -> ENERGY;
+            case THRESHOLD_IDLE -> SIGNAL;
+            case GATED_OFF -> MUTED;
+            case FAULTED -> ALERT;
+        };
+    }
+
+    double thickness(EdgeView edge, EdgeDiagnostic sample) {
+        if (sample == null || sample.windowUnits() <= 0) return 1.5;
+        var profile = editor.snapshot().profile();
+        int budget = switch (edge.type()) {
+            case ITEM -> profile.maxItems();
+            case FLUID -> profile.maxFluid();
+            case ENERGY -> profile.maxEnergy();
+        };
+        double expected = Math.max(1, budget * (double) EdgeDiagnostic.WINDOW_TICKS / profile.intervalTicks());
+        return 1.5 + 1.7 * Math.sqrt(Math.min(1, sample.windowUnits() / expected));
+    }
+
+    static void mark(UiPainter painter, DagLayout.Wire wire, int color) {
+        var point = CanvasCable.pointAt(wire.path(), .56);
+        int x = (int) Math.round(point.x()), y = (int) Math.round(point.y()) - 7;
+        for (int half = 0; half < 4; half++) {
+            painter.rect(x - half, y + half, 1, 1, color);
+            if (half > 0) painter.rect(x + half, y + half, 1, 1, color);
+        }
+        painter.rect(x - 3, y + 4, 7, 1, color);
+    }
+
+    Component tooltip(EdgeView edge, boolean fresh) {
+        var sample = sample(edge.id(), fresh);
+        var tip = edgeTitle(edge).append("\n").append(stateName(state(sample)))
+                .append("\n").append(sample == null || sample.windowUnits() < 0 ? x("rate.unobserved")
+                        : x("rate." + DagText.key(edge.type()), rateNumber(edge.type(), sample.windowUnits())))
+                .append("\n").append(edgeFaces(edge)).append("\n").append(filterSummary(edge))
+                .append("\n").append(thresholdSummary(edge));
+        return sample == null || sample.cause() == null ? tip : tip.append("\n").append(rootText(sample.cause()));
+    }
+
+    static String rateNumber(MediaType type, long units) {
+        double perTick = (double) units / EdgeDiagnostic.WINDOW_TICKS;
+        return String.format(Locale.ROOT, "%.2f", type == MediaType.ITEM ? 20 * perTick : perTick);
+    }
+
+    private static Component filterSummary(EdgeView edge) {
+        if (edge.type() == MediaType.ENERGY) return x("filter.none");
+        var rules = edge.allow();
+        if (rules.isEmpty()) return x("filter.fallback");
+        var labels = rules.stream().limit(LIMIT_FILTER_LABELS).map(rule -> filterResource(edge.type(), rule, false)).toList();
+        boolean exact = rules.stream().anyMatch(rule -> rule.indexOf('#') > 0);
+        return formatFilter(x("filter.allowlist"), x(exact ? "filter.exact" : "filter.ignore"), labels, rules.size());
+    }
+
+    static Component formatFilter(Component mode, Component components, List<Component> labels, int total) {
+        var list = Component.empty();
+        int shown = Math.min(labels.size(), LIMIT_FILTER_LABELS);
+        for (int i = 0; i < shown; i++) {
+            if (i != 0) list.append(", ");
+            list.append(labels.get(i));
+        }
+        if (total > shown) list.append(x("filter.more", total - shown));
+        return x("filter.summary", mode, components, list);
+    }
+
+    private Component rootText(Cause cause) {
+        if (cause.handoff() == null) return x("root_local", stateName(cause.state()), cause.edge(), cause.node());
+        var handoff = cause.handoff();
+        var gateway = editor.node(handoff.viaNode());
+        String name = gateway == null ? handoff.lineId() : gateway.peers().stream()
+                .filter(peer -> peer.lineId().equals(handoff.lineId()) && peer.nodeId() == handoff.peerNode())
+                .map(PeerView::name).findFirst().orElse(handoff.lineId());
+        return x("root_peer", stateName(cause.state()), name, cause.edge(), cause.node());
+    }
+
+    private void locate() {
+        if (!locate.active) return;
+        var sample = sample(rowEdge, fresh);
+        var cause = sample == null ? null : sample.cause();
+        if (cause == null) return;
+        if (cause.handoff() == null) {
+            var node = editor.node(cause.node());
+            if (node != null) AutoUiClient.locateGraphNode(editor.expectedLine(), node, cause.state() == FAULTED);
+        } else {
+            AutoUiClient.locateGraphMember(editor.expectedLine(), new MemberView(0, cause.handoff().pos(), "fault"), rootText(cause));
+        }
+    }
+
+    private static int order(State state) {
+        return switch (state) {
+            case FAULTED -> 0;
+            case BACKPRESSURED -> 1;
+            case STARVED -> 2;
+            case THRESHOLD_IDLE -> 3;
+            case GATED_OFF -> 4;
+            case FLOWING -> 5;
+        };
+    }
+
+    private static State state(EdgeDiagnostic sample) { return sample == null ? null : sample.state(); }
+    private static String key(State state) { return state.name().toLowerCase(Locale.ROOT); }
+    private static Component shortState(State state) { return x("short." + key(state)); }
+    private static Component stateName(State state) { return x("state." + (state == null ? "unknown" : key(state))); }
+    private static Component x(String key, Object... args) { return t("xray." + key, args); }
+}

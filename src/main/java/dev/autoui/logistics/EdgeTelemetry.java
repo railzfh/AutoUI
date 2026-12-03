@@ -1,0 +1,55 @@
+package dev.autoui.logistics;
+
+import dev.autoui.logistics.EdgeDiagnostic.State;
+import dev.autoui.logistics.telemetry.ThroughputTracker;
+
+import static dev.autoui.logistics.EdgeDiagnostic.WINDOW_TICKS;
+import static dev.autoui.logistics.EdgeDiagnostic.State.*;
+
+/** Prepared with the graph; recording only touches the primitive ring and the last attempt. */
+final class EdgeTelemetry {
+    private final ThroughputTracker tracker = new ThroughputTracker(WINDOW_TICKS);
+    private long clock, lastAttempt;
+    private boolean observed;
+    private State state;
+    private int node;
+
+    void record(long tick, State state, int delivered, int node) {
+        advanceClock(tick);
+        tracker.record(tick, delivered);
+        observed = true;
+        lastAttempt = tick;
+        this.state = state;
+        this.node = node;
+    }
+
+    Sample sample(long tick) {
+        advanceClock(tick);
+        if (!observed) return new Sample(null, -1, -1);
+        long age = tick - lastAttempt;
+        boolean recent = age >= 0 && age < WINDOW_TICKS;
+        return new Sample(recent ? state : null, tracker.totalMovedInWindow(tick), recent ? node : -1);
+    }
+
+    private void advanceClock(long tick) {
+        if (observed && tick < clock) {
+            observed = false;
+            tracker.reset();
+        }
+        clock = tick;
+    }
+
+    static State classify(String state, int moved, boolean fault) {
+        if (fault || "unavailable".equals(state) || "denied".equals(state)) return FAULTED;
+        if (moved > 0) return FLOWING;
+        return switch (state) {
+            case "empty" -> STARVED;
+            case "blocked", "rejected", "held" -> BACKPRESSURED;
+            case "threshold_met" -> THRESHOLD_IDLE;
+            case "gated" -> GATED_OFF;
+            default -> null;
+        };
+    }
+
+    record Sample(State state, long windowUnits, int node) {}
+}

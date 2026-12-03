@@ -46,6 +46,7 @@ public final class DagScreen extends Screen {
     private final Screen parent;
     private Component lineName;
     private final DagEditor editor;
+    private final DagXray xray;
     private final KeyMapping opener;
     private final Consumer<DagScreen> worldAim;
     private final EnumMap<Op, Control> edits = new EnumMap<>(Op.class);
@@ -72,6 +73,7 @@ public final class DagScreen extends Screen {
         this.parent = parent;
         this.lineName = Component.literal(line.name());
         this.editor = new DagEditor(line.id());
+        this.xray = new DagXray(editor);
         this.editor.layer(DagLayer.of(initialLayer));
         this.opener = opener;
         this.worldAim = worldAim;
@@ -97,7 +99,8 @@ public final class DagScreen extends Screen {
         themes = UiTheme.available(minecraft.getResourceManager());
         String preferred = UiTheme.preferred();
         theme = themes.stream().filter(option -> option.id().equals(preferred)).findFirst().orElse(themes.getFirst());
-        layout = DagLayout.create(DagLayout.frame(width, height), editor.snapshot());
+        var baseFrame = DagLayout.frame(width, height);
+        layout = DagLayout.create(xray.frame(baseFrame), editor.snapshot());
         scroll = Math.min(scroll, layout.maxScroll());
         edits.clear();
         var top = layout.frame().toolbarControls();
@@ -130,6 +133,13 @@ public final class DagScreen extends Screen {
             updateControls();
         }, "record_type_tooltip");
         initInspector();
+        xray.init(this, baseFrame, width, () -> {
+            refreshLayout();
+            updateControls();
+        }, () -> {
+            revealEdge();
+            updateControls();
+        });
         updateControls();
     }
 
@@ -295,7 +305,7 @@ public final class DagScreen extends Screen {
     }
 
     private void refreshLayout() {
-        layout = DagLayout.create(layout.frame(), editor.snapshot());
+        layout = DagLayout.create(xray.frame(DagLayout.frame(width, height)), editor.snapshot());
         scroll = Math.min(scroll, layout.maxScroll());
     }
 
@@ -342,6 +352,7 @@ public final class DagScreen extends Screen {
         policyToggle.setMessage(t(policyOpen ? "policy.details" : "policy.open"));
         policyToggle.setTooltip(edgeDetails ? Tooltip.create(policySummary(edge).append("\n").append(thresholdSummary(edge))) : null);
         policyWidgets.update(ready, ready || pending == Op.READ && !awaitingSnapshot && AutoUiClient.hasDag() && currentLine());
+        xray.update(freshSnapshot(), live != null && jump == null);
     }
 
     private void refreshQuickTooltip() {
@@ -449,10 +460,12 @@ public final class DagScreen extends Screen {
         var p = new UiPainter(g, font);
         p.rect(0, 0, width, height, c(BACKGROUND));
         p.textLine(getTitle(), 8, 9, 103, c(ACCENT), true);
-        p.textLine(lineName, 115, 9, width - 123, c(TEXT), true);
-        var graph = new DagGraphView(g, p, theme, layout, editor, scroll);
+        int nameWidth = width - 173;
+        p.textLine(lineName, 115, 9, nameWidth, c(TEXT), true);
+        var graph = new DagGraphView(g, p, theme, layout, editor, scroll, xray);
         var hit = DagGraphView.hit(layout, editor.layer(), x, y, scroll);
-        graph.draw(hit, blockedNode(), blockedEdge(), !awaitingSnapshot && ticks - lastSnapshotTick <= 2 * READ_INTERVAL + 8);
+        boolean fresh = freshSnapshot();
+        graph.draw(hit, blockedNode(), blockedEdge(), fresh);
         var aim = minecraft.hitResult instanceof BlockHitResult block && block.getType() == HitResult.Type.BLOCK ? block : null;
         var tip = new CanvasInspector(p, font, theme, layout.frame().inspector(), editor, nodeInspector)
                 .draw(x, y, minecraft.level, aim, blockedNode(), blockedEdge());
@@ -462,16 +475,20 @@ public final class DagScreen extends Screen {
         var label = blocker != null ? blocker : status(phase);
         p.textLine(label, footer.x(), footer.y(), footer.width(), c(blocker != null ? ALERT : statusColor(phase)), false);
         super.render(g, x, y, delta);
-        if (tip == null && x >= 115 && y >= 8 && y < 22 && p.width(lineName, true) > width - 123) tip = lineName;
+        if (tip == null && x >= 115 && x < 115 + nameWidth && y >= 8 && y < 22 && p.width(lineName, true) > nameWidth) tip = lineName;
         if (tip == null && blocker != null && footer.contains(x, y)) tip = blocker;
         if (tip != null) {
             g.renderTooltip(font, font.split(tip, Math.min(width - 20, 220)), x, y);
-        } else if ((tip = graph.tooltip(hit)) != null) {
+        } else if ((tip = graph.tooltip(hit, fresh)) != null) {
             var board = layout.frame().board();
             g.renderTooltip(font, font.split(tip, board.width() - 12), (sw, sh, mx, my, w, h) ->
                     new org.joml.Vector2i(Math.clamp(mx + 8, board.x() + 4, Math.max(board.x() + 4, board.right() - w - 5)),
                             Math.clamp(my - h - 8, 5, Math.max(5, sh - h - 5))), x, y);
         }
+    }
+
+    private boolean freshSnapshot() {
+        return !awaitingSnapshot && jump == null && currentLine() && ticks - lastSnapshotTick <= 2 * READ_INTERVAL + 8;
     }
 
     private String phase() {

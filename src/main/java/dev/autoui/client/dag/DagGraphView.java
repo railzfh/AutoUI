@@ -13,7 +13,7 @@ import net.minecraft.world.item.ItemStack;
 import static dev.autoui.client.UiTheme.Color.*;
 import static dev.autoui.client.dag.DagText.*;
 
-record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout, DagEditor editor, int scroll) {
+record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout, DagEditor editor, int scroll, DagXray xray) {
     record Hit(PortGroup port, int node, int edge, DagBadge badge) {}
 
     static Hit hit(DagLayout layout, DagLayer layer, double x, double y, int scroll) {
@@ -80,6 +80,19 @@ record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout,
         int medium = c(mediaColor(wire.type()));
         boolean blocked = blockedEdge == edge.id() || "lost".equals(edge.state());
         boolean emphasized = selected || hovered || blocked;
+        if (xray.active()) {
+            var sample = xray.sample(edge.id(), fresh);
+            boolean matches = xray.matches(sample);
+            int color = c(matches ? DagXray.color(sample) : TRACK);
+            double width = matches ? xray.thickness(edge, sample) : 1.1;
+            if (selected || hovered || blocked && matches) {
+                p.path(wire.path(), width + 1.8, c(blocked ? ALERT : TEXT), wire.dashed());
+            }
+            p.path(wire.path(), width, color, wire.dashed());
+            p.path(wire.arrow(), 1.5, color, false);
+            if (matches && sample != null && sample.cause() != null) DagXray.mark(p, wire, color);
+            return;
+        }
         if (emphasized) p.path(wire.path(), 3.8, c(blocked ? ALERT : TEXT), wire.dashed());
         int color = edge.enabled() || emphasized ? medium : (medium & 0xffffff) | 0xa0000000;
         p.path(wire.path(), emphasized ? 1.9 : edge.enabled() ? 1.5 : 1.1, color, wire.dashed());
@@ -164,7 +177,7 @@ record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout,
         p.frame(cx - 1, cy - 2, 3, h, 1, color, port.output() ? color : c(CANVAS));
     }
 
-    Component tooltip(Hit hit) {
+    Component tooltip(Hit hit, boolean fresh) {
         var node = editor.visibleNode(hit.node());
         if (node != null) {
             if (hit.badge() != null) {
@@ -182,6 +195,7 @@ record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout,
                     media(port.type()), sides(port.faces())));
         }
         var edge = editor.edge(hit.edge());
+        if (edge != null && xray.active()) return xray.tooltip(edge, fresh);
         return edge == null ? null : edgeTitle(edge).append("\n").append(movement(edge))
                 .append("\n").append(edgeFaces(edge)).append("\n").append(policySummary(edge))
                 .append("\n").append(thresholdSummary(edge)).append("\n").append(status(edge.state()));
