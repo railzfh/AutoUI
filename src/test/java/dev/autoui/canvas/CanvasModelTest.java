@@ -8,6 +8,25 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class CanvasModelTest {
     @Test
+    void mediaOutputsConnectOnlyToInputsOfTheirOwnResource() {
+        var graph = new CanvasModel();
+        var energy = graph.add(ENERGY_SOURCE, 0, 0).port("energy_out");
+        var fluid = graph.add(FLUID_SOURCE, 0, 200).port("fluid_out");
+        var battery = graph.add(ENERGY_TARGET, 235, 0).port("energy_in");
+        var tank = graph.add(FLUID_TARGET, 235, 200).port("fluid_in");
+        var chest = graph.add(STORAGE, 470, 0).port("items_in");
+        var rule = graph.add(RULE, 470, 200);
+        var machine = graph.add(MACHINE, 470, 400);
+        assertEquals(TYPE_MISMATCH, graph.canConnect(fluid, battery));
+        assertEquals(TYPE_MISMATCH, graph.canConnect(energy, tank));
+        assertEquals(TYPE_MISMATCH, graph.canConnect(fluid, chest));
+        assertEquals(TYPE_MISMATCH, graph.canConnect(energy, rule.port("level_in")));
+        assertEquals(TYPE_MISMATCH, graph.canConnect(energy, machine.port("enable_in")));
+        assertEquals(CONNECTED, graph.connect(energy, battery));
+        assertEquals(CONNECTED, graph.connect(fluid, tank));
+    }
+
+    @Test
     void resourceAndControlPortsOnlyAcceptTheirOwnTypeAndDirection() {
         var graph = new CanvasModel();
         var source = graph.add(SOURCE, 0, 0);
@@ -15,6 +34,10 @@ class CanvasModelTest {
         var rule = graph.add(RULE, 150, 150);
         assertEquals(CONNECTED, graph.connect(source.port("items_out"), receiver.port("items_in")));
         assertEquals(TYPE_MISMATCH, graph.connect(source.port("items_out"), rule.port("level_in")));
+        assertEquals(TYPE_MISMATCH, graph.connect(source.port("level_out"), receiver.port("items_in")));
+        assertEquals(CONNECTED, graph.connect(source.port("level_out"), rule.port("level_in")));
+        assertEquals(INPUT_OCCUPIED, graph.connect(receiver.port("level_out"), rule.port("level_in")));
+        graph.disconnect(graph.edges().getLast());
         assertEquals(CONNECTED, graph.connect(receiver.port("level_out"), rule.port("level_in")));
         assertEquals(WRONG_DIRECTION, graph.connect(receiver.port("items_in"), source.port("items_out")));
     }

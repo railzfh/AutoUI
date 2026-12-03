@@ -1,0 +1,167 @@
+package dev.autoui.logistics.media;
+
+import org.junit.jupiter.api.Test;
+
+import static dev.autoui.logistics.media.MediaTransferStatus.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.fail;
+
+class EnergyTransferTest {
+    @Test
+    void sendsOnlyTheBudgetToAReadyTarget() {
+        var source = new Battery(7000, 7000);
+        var target = new Battery(7, 5000);
+
+        assertEquals(new EnergyTransfer.Result(MOVED, 4096, 0, 0), transfer(source, target, 4096));
+        assertEquals(2904, source.stored);
+        assertEquals(4103, target.stored);
+    }
+
+    @Test
+    void extractsOnlyTheCapacityTheTargetSimulated() {
+        var source = new Battery(900, 900);
+        var target = new Battery(90, 100);
+
+        assertEquals(new EnergyTransfer.Result(MOVED, 10, 0, 0), transfer(source, target, 500));
+        assertEquals(890, source.stored);
+        assertEquals(100, target.stored);
+    }
+
+    @Test
+    void emptySourceDoesNotProbeTheTarget() {
+        var source = new Battery(0, 100);
+
+        assertEquals(new EnergyTransfer.Result(EMPTY, 0, 0, 0), EnergyTransfer.step(
+                100, true, true, source::extract, (amount, simulate) -> fail("Target was probed"), source::receive));
+    }
+
+    @Test
+    void fullTargetDoesNotTriggerExtraction() {
+        var source = new Battery(80, 100);
+        var target = new Battery(100, 100);
+
+        assertEquals(new EnergyTransfer.Result(BLOCKED, 0, 0, 0), transfer(source, target, 100));
+        assertEquals(80, source.stored);
+    }
+
+    @Test
+    void zeroOrNegativeBudgetDoesNotCallStorage() {
+        for (int budget : new int[]{0, -1}) {
+            assertStopped(EMPTY, budget, true, true);
+        }
+    }
+
+    @Test
+    void nonExtractingSourceIsUnavailable() {
+        assertStopped(UNAVAILABLE, 100, false, true);
+    }
+
+    @Test
+    void nonReceivingTargetIsBlockedBeforeExtraction() {
+        assertStopped(BLOCKED, 100, true, false);
+    }
+
+    @Test
+    void emptyActualExtractionDoesNotWriteToTarget() {
+        var target = new Battery(0, 100);
+
+        assertEquals(new EnergyTransfer.Result(EMPTY, 0, 0, 0), EnergyTransfer.step(
+                100, true, true, (amount, simulate) -> simulate ? amount : 0, target::receive,
+                (amount, simulate) -> fail("Nothing was extracted")));
+        assertEquals(0, target.stored);
+    }
+
+    @Test
+    void refundsTheDifferenceWhenActualAcceptanceIsShort() {
+        var source = new Battery(100, 100);
+        var target = new Battery(0, 100);
+        target.actualReceiveLimit = 40;
+
+        assertEquals(new EnergyTransfer.Result(MOVED, 40, 60, 0), transfer(source, target, 100));
+        assertEquals(60, source.stored);
+        assertEquals(40, target.stored);
+    }
+
+    @Test
+    void separatesRefundedAndUnrecoverableEnergy() {
+        var source = new Battery(100, 100);
+        var target = new Battery(0, 100);
+        target.actualReceiveLimit = 30;
+        source.actualReceiveLimit = 20;
+
+        assertEquals(new EnergyTransfer.Result(MOVED, 30, 20, 50), transfer(source, target, 100));
+        assertEquals(20, source.stored);
+        assertEquals(30, target.stored);
+    }
+
+    @Test
+    void zeroActualAcceptanceRefundsEverythingAndReportsBlocked() {
+        var source = new Battery(100, 100);
+        var target = new Battery(0, 100);
+        target.actualReceiveLimit = 0;
+
+        assertEquals(new EnergyTransfer.Result(BLOCKED, 0, 100, 0), transfer(source, target, 100));
+        assertEquals(100, source.stored);
+        assertEquals(0, target.stored);
+    }
+
+    @Test
+    void refundsAnOverExtractionWithoutSendingAboveTheApprovedAmount() {
+        var source = new Battery(100, 100);
+        var target = new Battery(0, 100);
+
+        assertEquals(new EnergyTransfer.Result(MOVED, 20, 80, 0), EnergyTransfer.step(
+                20, true, true, (amount, simulate) -> source.extract(simulate ? amount : 100, simulate),
+                target::receive, source::receive));
+        assertEquals(80, source.stored);
+        assertEquals(20, target.stored);
+    }
+
+    @Test
+    void maximumIntTransferCanRefundWithoutOverflow() {
+        var source = new Battery(Integer.MAX_VALUE, Integer.MAX_VALUE);
+        var target = new Battery(0, Integer.MAX_VALUE);
+        target.actualReceiveLimit = 1;
+
+        assertEquals(new EnergyTransfer.Result(MOVED, 1, 2_147_483_646, 0),
+                transfer(source, target, Integer.MAX_VALUE));
+        assertEquals(2_147_483_646, source.stored);
+        assertEquals(1, target.stored);
+    }
+
+    private static void assertStopped(MediaTransferStatus status, int budget, boolean canExtract, boolean canReceive) {
+        assertEquals(new EnergyTransfer.Result(status, 0, 0, 0), EnergyTransfer.step(
+                budget, canExtract, canReceive, (amount, simulate) -> fail("Source was called"),
+                (amount, simulate) -> fail("Target was called"), (amount, simulate) -> fail("Unexpected refund")));
+    }
+
+    private static EnergyTransfer.Result transfer(Battery source, Battery target, int budget) {
+        return EnergyTransfer.step(budget, true, true, source::extract, target::receive, source::receive);
+    }
+
+    private static final class Battery {
+        private final int capacity;
+        private int stored;
+        private int actualReceiveLimit = Integer.MAX_VALUE;
+
+        private Battery(int stored, int capacity) {
+            this.stored = stored;
+            this.capacity = capacity;
+        }
+
+        private int extract(int max, boolean simulate) {
+            int extracted = Math.min(max, stored);
+            if (!simulate) stored -= extracted;
+            return extracted;
+        }
+
+        private int receive(int max, boolean simulate) {
+            int received = Math.min(max, capacity - stored);
+            if (!simulate) {
+                received = Math.min(received, actualReceiveLimit);
+                stored += received;
+            }
+            return received;
+        }
+    }
+}

@@ -20,14 +20,34 @@
 - [ ] 确认建议的 MVP 范围与必须兼容的整合包（[PRD](./PRD.md)）
 - [x] 为候选平台建立 Gradle 构建与单元测试基线
 - [x] 配置版本管理、CI 工作流和[公开协作规则](./GOVERNANCE.md)
-- [ ] 验证首轮平台、画布和换肤路线（[验证清单](./RESEARCH.md#首轮验证清单)、[ADR-004](./DECISIONS.md#adr-004首轮验证平台与节点画布路线提议)、[ADR-005](./DECISIONS.md#adr-005客户端皮肤与生产线逻辑分离提议)）
-- [ ] 根据验证结果确定技术栈与总体架构（[系统架构](./ARCHITECTURE.md)）
+- [x] 验证本预览版的平台、原生画布和换肤路线（[QA-23](./DAG-EXECUTION-GRAPH.md#qa-23-实机记录)）。
+- [x] 根据验证结果记录预览版[技术栈与总体架构](./ARCHITECTURE.md)。
 
-## Phase 1：首轮产线验证（候选）
+## Phase 1：产线验证
 
 - [x] 实现原生[游戏内画布原型](./UI-PROTOTYPE.md)，已在单人测试世界验证示例产线、连线编辑与换肤
-- [ ] 对照薄端口与区域控制器的绑定和扩建体验（[ADR-006](./DECISIONS.md#adr-006产线调度与实体锚点边界提议)）
-- [ ] 测通远程送料、独立机器启停和画布排错（[验收场景](./PRD.md#里程碑验收标准)）
-- [ ] 验证标签组扩容与故障定位，记录服务端负载与实际吞吐（[性能验证](./ARCHITECTURE.md#构建测试与质量保障基线)）
+- [x] 验证[真实单箱物品产线](./LIVE-LINE.md)的绑定、送料、堵塞和持久化
+- [x] 接入[原版熔炉](./LIVE-LINE.md#熔炉接入)，验证加工、分段诊断和燃料槽隔离
+- [x] 用[库存红石继电器](./STOCK-RELAY.md)验证独立设备控制
+- [x] 让[实时节点画布](./LIVE-LINE.md#实时节点总览)展示服务端数据和异常
+- [x] 验证[真实物品连线编辑](./LIVE-LINE.md#连线编辑)能改变服务端运输并保存，覆盖断开、换线暂停和拒绝
+- [x] 定案生存锚点为区域工厂中控台（[ADR-018](./DECISIONS.md#adr-018采用区域工厂中控台方块定案生存锚点与后台恢复)）
+- [x] 在[富集机实测](./MEKANISM-TEST.md)及 [QA-23](./DAG-EXECUTION-GRAPH.md#qa-23-实机记录)范围内测通远程送料、独立红石控制和画布排错；整合包规模性能另行验收。
+- [x] 验证[输入组原型](./SOURCE-GROUP.md)的轮询与故障定位
+- [x] 验证[输入组成员检查器](./SOURCE-GROUP.md)：分页、异常筛选、服务端安全解绑
+- [x] 验证[富集机适配](./MEKANISM-TEST.md)：真实送料、侧面约束、反压与独立红石控制
+- [x] 实现 [Alpha.16](./PRD.md#alpha16-验收切片)：多产线、通用能力适配、输入过滤及蓝图剪贴板。自动化验收见[实施记录](./superpowers/plans/2026-12-03-alpha16-live-line.md#verification)。
+- [x] 实现 Alpha.17 [实时画布增强](./LIVE-LINE.md#实时节点总览)：v11 吞吐速率与继电器位置、3D 设备定位、流动脉冲、卡片绕线与一键自动整理。已通过 76 项 JUnit、离线构建与 21 项专用服 GameTest 门禁。
+- [x] 实现 Alpha.18 [输出组](./SOURCE-GROUP.md#alpha18-输出组)：优先填充、轮询分流、成员检查器、动态容器图标、机器拒收诊断和八条线的服务端调度基线。离线构建、77 项 JUnit 与 28 项专用服 GameTest 通过。
+- [x] 实现 Alpha.19 [并行机器组](./SOURCE-GROUP.md#alpha19-机器组)、[产线命名与健康总览](./LIVE-LINE.md#产线命名与总览)及 [Mekanism 空槽拒收修复](./DECISIONS.md#adr-016区分空槽拒收与容量堵塞)。v13 离线构建、84 项 JUnit（含 `ChineseFontTest`）和 37 项专用服 GameTest 全部通过；[验证命令](./superpowers/plans/2026-12-03-alpha19-machine-arrays.md#验证)。
+- [x] 实现 Alpha.20 [独立 FE 与流体链路](./MEDIA-TRANSPORT.md)，通过 v14 离线门禁；[实施与验证记录](./superpowers/plans/2026-12-03-alpha20-fluid-energy.md#phase-b接入-alpha19-之后的真实产线)。
+- [x] 实现 Alpha.21 [工厂中控台](./FACTORY-CONTROLLER.md)、生存权限与受控自动恢复，通过 v15 离线门禁；[实施与验证记录](./superpowers/plans/2026-12-03-alpha21-factory-controller.md#验证记录)。
+- [x] Alpha.22 [产线耗时与蓝图预览绑定](./PROFILER-AND-BLUEPRINT-MATCH.md)完成 v16 离线验收。
+- [x] [QA-22 实机验收](./PROFILER-AND-BLUEPRINT-MATCH.md#qa-22-实机验收)：中控台、Laboratory / Terminal、耗时与扫描确认后暂停。
+- [x] Alpha.23 [有界 DAG 执行图](./DAG-EXECUTION-GRAPH.md)：v17 离线门禁 JUnit 220/220（含 `ChineseFontTest`）、GameTest 76/76，其中新增 DAG 世界用例 14 项。原协议通道用例随版本从 v16 更新为 v17。
+- [x] [QA-23 实机验收](./DAG-EXECUTION-GRAPH.md#qa-23-实机记录)：服务端库存守恒、双继电器独立门控、旧线快捷键及双语画布复拍通过，已清场。
+- [x] Wave 10：整理[首个公开预览候选说明](../CHANGELOG.md)、升级边界及本地 PR 草案。推送、PR、合并和预发布由维护者确认后按[发布流程](./GOVERNANCE.md#发布流程)执行。
+- [ ] 在隔离 Mekanism 实例完成 [Phase C 实机验收](./MEDIA-TRANSPORT.md#mekanism-实机适配)。
+- [ ] 验证标签组扩容、成员展开与定位，记录服务端负载与实际吞吐（[性能验证](./ARCHITECTURE.md#构建测试与质量保障基线)）
 
 后续生态集成和工作流复用能力见 [PRD 候选分期](./PRD.md#功能范围)。

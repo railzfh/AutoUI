@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, 'feat/**']
   push:
     branches: [main]
   workflow_dispatch:
@@ -29,7 +29,7 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@4d9f0ba0025fe599b4ebab900eb7f3a1d93ef4c2 # v5.0.0
-      - run: ./gradlew --no-daemon build --stacktrace
+      - run: ./gradlew --no-daemon build runGameTestServer --stacktrace
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:

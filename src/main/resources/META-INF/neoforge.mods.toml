@@ -6,7 +6,8 @@ license="All Rights Reserved"
 modId="autoui"
 version="${file.jarVersion}"
 displayName="AutoUI"
-description='''A node-based factory console. This prototype runs a local demonstration graph.'''
+authors="railzfh"
+description='''Build and monitor factory lines with a bounded item execution graph, filtered branches and redstone relay controls. Manage item, energy and fluid transfers from an in-game factory controller.'''
 
 [[dependencies.autoui]]
 modId="neoforge"

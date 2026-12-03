@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "Laboratory",
+  "background": "#E9EEF2",
+  "canvas": "#F5F8FA",
+  "panel": "#EDF1F4",
+  "surface": "#DEE7ED",
+  "hover": "#D9E4EC",
+  "line": "#A8B8C6",
+  "grid": "#CCD7DF",
+  "text": "#202B39",
+  "muted": "#45596C",
+  "accent": "#0F633E",
+  "item": "#9B4B1B",
+  "number": "#205BA0",
+  "signal": "#7041A2",
+  "alert": "#A32C38",
+  "track": "#BDC9D2",
+  "energy": "#785F06",
+  "fluid": "#09657B"
+}

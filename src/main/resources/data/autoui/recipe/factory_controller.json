@@ -1,0 +1,11 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": ["IRI", "PCP", "IRI"],
+  "key": {
+    "I": { "item": "minecraft:iron_ingot" },
+    "R": { "item": "minecraft:redstone" },
+    "P": { "item": "minecraft:copper_ingot" },
+    "C": { "item": "minecraft:comparator" }
+  },
+  "result": { "id": "autoui:factory_controller", "count": 1 }
+}

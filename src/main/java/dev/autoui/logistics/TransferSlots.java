@@ -1,0 +1,60 @@
+package dev.autoui.logistics;
+
+import dev.autoui.logistics.LiveLineNetwork.Status;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.neoforge.items.IItemHandler;
+
+/** A bounded view of a handler for one transfer attempt. */
+record TransferSlots(IItemHandler backing, int start, int size) implements IItemHandler {
+    static final int PER_STEP = 64;
+
+    @Override public int getSlots() { return size; }
+    @Override public ItemStack getStackInSlot(int slot) { return backing.getStackInSlot(start + slot); }
+    @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+        return backing.insertItem(start + slot, stack, simulate);
+    }
+    @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+        return backing.extractItem(start + slot, amount, simulate);
+    }
+    @Override public int getSlotLimit(int slot) { return backing.getSlotLimit(start + slot); }
+    @Override public boolean isItemValid(int slot, ItemStack stack) { return backing.isItemValid(start + slot, stack); }
+
+    static final class Cursor {
+        private final int width;
+        int sourceStart, targetStart;
+        private int sourceSlots = -1, targetSlots = -1;
+        private Status outcome = Status.EMPTY;
+
+        Cursor() { this(PER_STEP); }
+        Cursor(int width) { this.width = width; }
+
+        void prepare(int sources, int targets) {
+            if (sources == sourceSlots && targets == targetSlots) return;
+            sourceStart = targetStart = 0;
+            sourceSlots = sources;
+            targetSlots = targets;
+            outcome = Status.EMPTY;
+        }
+
+        Status advance(Status status) {
+            if (status == Status.MOVED) {
+                outcome = Status.EMPTY;
+                return status;
+            }
+            if (status == Status.BLOCKED || status == Status.REJECTED) {
+                // A slot in another window could accept this item. Keep the source slice until
+                // the last window and remember valid-but-full slots separately from rejection.
+                if (status == Status.BLOCKED || outcome != Status.BLOCKED) outcome = status;
+                targetStart += Math.min(width, targetSlots - targetStart);
+                if (targetStart < targetSlots) return Status.SEARCHING;
+            }
+            targetStart = 0;
+            sourceStart += Math.min(width, sourceSlots - sourceStart);
+            if (sourceStart < sourceSlots) return Status.SEARCHING;
+            sourceStart = 0;
+            var completed = outcome;
+            outcome = Status.EMPTY;
+            return completed;
+        }
+    }
+}

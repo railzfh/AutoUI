@@ -10,21 +10,20 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
 import net.minecraft.resources.ResourceLocation;
 
-import java.util.ArrayList;
 import java.util.List;
 
-final class UiPainter {
+public final class UiPainter {
     private static final Style BODY = Style.EMPTY.withFont(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "ui"));
     private static final Style EMPHASIS = Style.EMPTY.withFont(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "ui_bold"));
     private final GuiGraphics graphics;
     private final Font font;
 
-    UiPainter(GuiGraphics graphics, Font font) {
+    public UiPainter(GuiGraphics graphics, Font font) {
         this.graphics = graphics;
         this.font = font;
     }
 
-    void rect(int x, int y, int width, int height, int color) {
+    public void rect(int x, int y, int width, int height, int color) {
         if (width > 0 && height > 0) graphics.fill(x, y, x + width, y + height, color);
     }
 
@@ -40,7 +39,7 @@ final class UiPainter {
         }
     }
 
-    void frame(int x, int y, int width, int height, int radius, int border, int background) {
+    public void frame(int x, int y, int width, int height, int radius, int border, int background) {
         round(x, y, width, height, radius, border);
         round(x + 1, y + 1, width - 2, height - 2, radius - 1, background);
     }
@@ -49,22 +48,46 @@ final class UiPainter {
         graphics.drawString(font, value.copy().withStyle(bold ? EMPHASIS : BODY), x, y, color, false);
     }
 
-    int width(Component value, boolean bold) {
+    public void textLine(Component value, int x, int y, int maxWidth, int color, boolean bold) {
+        if (maxWidth <= 0) return;
+        var style = bold ? EMPHASIS : BODY;
+        var styled = value.copy().withStyle(style);
+        if (font.width(styled) <= maxWidth) {
+            graphics.drawString(font, styled, x, y, color, false);
+            return;
+        }
+        var ellipsis = Component.literal("...").withStyle(style);
+        int room = Math.max(0, maxWidth - font.width(ellipsis));
+        var clipped = net.minecraft.network.chat.FormattedText.composite(font.substrByWidth(styled, room), ellipsis);
+        graphics.drawString(font, net.minecraft.locale.Language.getInstance().getVisualOrder(clipped), x, y, color, false);
+    }
+
+    public int width(Component value, boolean bold) {
         return font.width(value.copy().withStyle(bold ? EMPHASIS : BODY));
     }
 
-    void paragraph(Component value, int x, int y, int maxWidth, int color) {
+    int paragraph(Component value, int x, int y, int maxWidth, int color) {
         for (var line : font.split(value.copy().withStyle(BODY), maxWidth)) {
             graphics.drawString(font, line, x, y, color, false);
             y += 15;
         }
+        return y;
     }
 
     void dot(int x, int y, int radius, int color) {
         round(x - radius, y - radius, 2 * radius + 1, 2 * radius + 1, radius, color);
     }
 
-    void path(List<Point> points, double width, int color, boolean dashed) {
+    public void pulse(Point position, int glow, int core) {
+        var poses = graphics.pose();
+        poses.pushPose();
+        poses.translate(position.x(), position.y(), 0);
+        dot(0, 0, 4, glow);
+        dot(0, 0, 2, core);
+        poses.popPose();
+    }
+
+    public void path(List<Point> points, double width, int color, boolean dashed) {
         if (points.size() < 2) return;
         var vertices = graphics.bufferSource().getBuffer(RenderType.gui());
         double distance = 0;
@@ -89,50 +112,4 @@ final class UiPainter {
         vertices.addVertex(matrix, (float) a.x() - x, (float) a.y() - y, 0).setColor(color);
     }
 
-    static List<Point> curve(Point a, Point b, double scale) {
-        var points = new ArrayList<Point>(49);
-        double reach = Math.min(92 * scale, Math.max(20 * scale, Math.abs(a.x() - b.x()) * 0.5));
-        if (b.x() > a.x() || Math.abs(a.y() - b.y()) < 48 * scale) {
-            for (int i = 0; i <= 32; i++) {
-                double t = i / 32.0, u = 1 - t;
-                points.add(new Point(a.x() * u * u * u + 3 * (a.x() + reach) * u * u * t
-                        + 3 * (b.x() - reach) * u * t * t + b.x() * t * t * t,
-                        a.y() * (u * u * u + 3 * u * u * t) + b.y() * (3 * u * t * t + t * t * t)));
-            }
-        } else {
-            double bend = 24 * scale;
-            double y = b.y() + (a.y() - b.y()) * .49;
-            Point[] knots = { a, new Point(a.x() + bend, a.y()), new Point(a.x() + bend, y),
-                    new Point(b.x() - bend, y), new Point(b.x() - bend, b.y()), b };
-            points.add(a);
-            for (int i = 1; i < knots.length - 1; i++) {
-                Point corner = knots[i];
-                Point before = toward(corner, knots[i - 1], 10 * scale);
-                Point after = toward(corner, knots[i + 1], 10 * scale);
-                subdivide(points, before);
-                for (int j = 1; j <= 5; j++) {
-                    double t = j / 5.0, u = 1 - t;
-                    points.add(new Point(u * u * before.x() + 2 * t * u * corner.x() + t * t * after.x(),
-                            u * u * before.y() + 2 * t * u * corner.y() + t * t * after.y()));
-                }
-            }
-            subdivide(points, b);
-        }
-        return points;
-    }
-
-    private static Point toward(Point a, Point b, double distance) {
-        double length = Math.hypot(b.x() - a.x(), b.y() - a.y());
-        double t = length == 0 ? 0 : Math.min(.49, distance / length);
-        return new Point(a.x() + (b.x() - a.x()) * t, a.y() + (b.y() - a.y()) * t);
-    }
-
-    private static void subdivide(List<Point> points, Point end) {
-        var start = points.getLast();
-        int count = Math.max(1, (int) Math.ceil(Math.hypot(end.x() - start.x(), end.y() - start.y()) / 4));
-        for (int i = 1; i <= count; i++) {
-            double t = i / (double) count;
-            points.add(new Point(start.x() + (end.x() - start.x()) * t, start.y() + (end.y() - start.y()) * t));
-        }
-    }
 }

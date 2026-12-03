@@ -1,0 +1,314 @@
+package dev.autoui.logistics.media;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.function.Predicate;
+
+import static dev.autoui.logistics.media.MediaTransferStatus.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+class FluidTransferTest {
+    private static final Fluid EMPTY_STACK = new Fluid("", "", 0);
+    private static final Fluid WATER = new Fluid("minecraft:water", "", 100);
+    private static final Fluid SALT_WATER = new Fluid("minecraft:water", "salt", 100);
+    private static final Fluid LAVA = new Fluid("minecraft:lava", "", 100);
+
+    @Test
+    void advancesPastEmptyAndRejectedTanksToAnAcceptableFluid() {
+        var from = new Tanks(3, 100).put(1, WATER).put(2, LAVA);
+        var to = new Tanks(1, 100);
+        to.accepts = fluid -> fluid.sameFluid(LAVA);
+
+        assertEquals(new FluidTransfer.Result(MOVED, 50, 0, 0, 0), transfer(from, to, 50));
+        assertEquals(WATER, from.contents.get(1));
+        assertEquals(LAVA.withAmount(50), from.contents.get(2));
+        assertEquals(LAVA.withAmount(50), to.contents.getFirst());
+    }
+
+    @Test
+    void drainsTheExactFluidAndComponentsSelectedByTheCursor() {
+        var from = new Tanks(2, 100).put(0, WATER).put(1, SALT_WATER);
+        var to = new Tanks(1, 100);
+
+        assertEquals(new FluidTransfer.Result(MOVED, 60, 0, 0, 0), step(from, to, 60, null, 1));
+        assertEquals(WATER, from.contents.getFirst());
+        assertEquals(SALT_WATER.withAmount(40), from.contents.get(1));
+        assertEquals(SALT_WATER.withAmount(60), to.contents.getFirst());
+    }
+
+    @Test
+    void partialSimulatedFillDrainsOnlyTheSpaceInTheTarget() {
+        var from = new Tanks(1, 100).put(0, WATER);
+        var to = new Tanks(1, 100).put(0, WATER.withAmount(75));
+
+        assertEquals(new FluidTransfer.Result(MOVED, 25, 0, 0, 0), transfer(from, to, 100));
+        assertEquals(WATER.withAmount(75), from.contents.getFirst());
+        assertEquals(WATER, to.contents.getFirst());
+    }
+
+    @Test
+    void filterSkipsUnmatchedTanksWithoutDrainingThem() {
+        var from = new Tanks(2, 100).put(0, LAVA).put(1, WATER);
+        var to = new Tanks(1, 100);
+        var filter = new MediaLinkSpec.FluidFilter("minecraft:water");
+
+        assertEquals(new FluidTransfer.Result(MOVED, 100, 0, 0, 0),
+                step(from, to, 100, fluid -> filter.matches(fluid.id()), 0));
+        assertEquals(LAVA, from.contents.getFirst());
+        assertEquals(WATER, to.contents.getFirst());
+    }
+
+    @Test
+    void excludedFluidIsRejectedAndStaysInTheSource() {
+        var from = new Tanks(1, 100).put(0, WATER);
+        var to = new Tanks(1, 100);
+        var filter = new MediaLinkSpec.FluidFilter("@mekanism");
+
+        assertEquals(new FluidTransfer.Result(REJECTED, 0, 0, 0, 0),
+                step(from, to, 100, fluid -> filter.matches(fluid.id()), 0));
+        assertEquals(WATER, from.contents.getFirst());
+        assertEquals(EMPTY_STACK, to.contents.getFirst());
+    }
+
+    @Test
+    void nonExtractableContentsAreEmptyForThisTransfer() {
+        var from = new Tanks(1, 100).put(0, WATER);
+        from.canDrain = false;
+        var to = new Tanks(1, 100);
+
+        assertEquals(new FluidTransfer.Result(EMPTY, 0, 0, 0, 0), transfer(from, to, 100));
+        assertEquals(WATER, from.contents.getFirst());
+    }
+
+    @Test
+    void zeroBudgetLeavesTheScanCursorAndBothHandlersAlone() {
+        var from = new Tanks(2, 100).put(1, WATER);
+        var to = new Tanks(1, 100);
+
+        assertEquals(new FluidTransfer.Result(EMPTY, 0, 0, 0, 1), step(from, to, 0, null, 1));
+        assertEquals(0, from.reads);
+        assertEquals(0, to.reads);
+        assertEquals(WATER, from.contents.get(1));
+    }
+
+    @Test
+    void aRejectingEmptyTargetIsRejected() {
+        var from = new Tanks(1, 100).put(0, WATER);
+        var to = new Tanks(1, 100);
+        to.accepts = fluid -> false;
+
+        assertEquals(new FluidTransfer.Result(REJECTED, 0, 0, 0, 0), transfer(from, to, 100));
+        assertEquals(WATER, from.contents.getFirst());
+    }
+
+    @Test
+    void fullOrIncompatibleOccupiedTargetIsBlocked() {
+        for (var existing : List.of(WATER, LAVA.withAmount(25), SALT_WATER.withAmount(25))) {
+            var from = new Tanks(1, 100).put(0, WATER);
+            var to = new Tanks(1, 100).put(0, existing);
+
+            assertEquals(new FluidTransfer.Result(BLOCKED, 0, 0, 0, 0), transfer(from, to, 100));
+            assertEquals(WATER, from.contents.getFirst());
+            assertEquals(existing, to.contents.getFirst());
+        }
+    }
+
+    @Test
+    void emptyZeroCapacityTankIsNotEvidenceOfRejection() {
+        assertEquals(new FluidTransfer.Result(BLOCKED, 0, 0, 0, 0),
+                transfer(new Tanks(1, 100).put(0, WATER), new Tanks(1, 0), 100));
+    }
+
+    @Test
+    void blockedCandidateTakesPrecedenceOverAFilteredCandidate() {
+        var from = new Tanks(2, 100).put(0, LAVA).put(1, WATER);
+        var to = new Tanks(1, 100).put(0, WATER);
+
+        assertEquals(new FluidTransfer.Result(BLOCKED, 0, 0, 0, 0),
+                step(from, to, 100, fluid -> fluid.id().equals("minecraft:water"), 0));
+    }
+
+    @Test
+    void resumesAfterTheBoundedWindowAndWrapsAfterDelivery() {
+        var from = new Tanks(66, 100).put(65, WATER);
+        var to = new Tanks(1, 100);
+
+        var first = transfer(from, to, 100);
+        assertEquals(new FluidTransfer.Result(EMPTY, 0, 0, 0, 64), first);
+        assertEquals(64, from.reads);
+        assertEquals(new FluidTransfer.Result(MOVED, 100, 0, 0, 0),
+                step(from, to, 100, null, first.nextSourceTank()));
+        assertEquals(66, from.reads);
+        assertEquals(WATER, to.contents.getFirst());
+    }
+
+    @Test
+    void scansAtMostOneBoundedTargetWindowEvenForMultipleFailures() {
+        var from = new Tanks(2, 100).put(0, WATER).put(1, LAVA);
+        var to = new Tanks(65, 100);
+        for (int tank = 0; tank < 64; tank++) to.put(tank, WATER);
+        to.accepts = fluid -> false;
+
+        assertEquals(new FluidTransfer.Result(BLOCKED, 0, 0, 0, 0), transfer(from, to, 100));
+        assertEquals(64, to.reads);
+    }
+
+    @Test
+    void shortActualFillReturnsTheExactRemainingFluid() {
+        var from = new Tanks(1, 100).put(0, SALT_WATER);
+        var to = new Tanks(1, 100);
+        to.actualFillLimit = 30;
+
+        assertEquals(new FluidTransfer.Result(MOVED, 30, 70, 0, 0), transfer(from, to, 100));
+        assertEquals(SALT_WATER.withAmount(70), from.contents.getFirst());
+        assertEquals(SALT_WATER.withAmount(30), to.contents.getFirst());
+    }
+
+    @Test
+    void tracksUnrecoverableFluidWhenSourceDoesNotTakeAFullRefund() {
+        var from = new Tanks(1, 100).put(0, WATER);
+        var to = new Tanks(1, 100);
+        from.actualFillLimit = 20;
+        to.actualFillLimit = 30;
+
+        assertEquals(new FluidTransfer.Result(MOVED, 30, 20, 50, 0), transfer(from, to, 100));
+        assertEquals(WATER.withAmount(20), from.contents.getFirst());
+        assertEquals(WATER.withAmount(30), to.contents.getFirst());
+    }
+
+    @Test
+    void actualRefusalRefundsEverythingAndDoesNotTryAnotherCommit() {
+        var from = new Tanks(2, 100).put(0, WATER).put(1, LAVA);
+        var to = new Tanks(1, 100);
+        to.actualFillLimit = 0;
+
+        assertEquals(new FluidTransfer.Result(BLOCKED, 0, 100, 0, 1), transfer(from, to, 100));
+        assertEquals(List.of(WATER, LAVA), from.contents);
+        assertEquals(EMPTY_STACK, to.contents.getFirst());
+    }
+
+    @Test
+    void anEmptyActualDrainStopsTheCommitAndAdvancesTheCursor() {
+        Tanks from = new Tanks(2, 100) {
+            @Override
+            public Fluid drain(Fluid request, boolean simulate) {
+                return !simulate && request.sameFluid(WATER) ? EMPTY_STACK : super.drain(request, simulate);
+            }
+        };
+        from.put(0, WATER).put(1, LAVA);
+        var to = new Tanks(1, 100);
+
+        assertEquals(new FluidTransfer.Result(EMPTY, 0, 0, 0, 1), transfer(from, to, 100));
+        assertEquals(List.of(WATER, LAVA), from.contents);
+        assertEquals(EMPTY_STACK, to.contents.getFirst());
+    }
+
+    @Test
+    void actualDrainWithDifferentComponentsIsRefundedInsteadOfDelivered() {
+        Tanks from = new Tanks(2, 100) {
+            @Override
+            public Fluid drain(Fluid request, boolean simulate) {
+                return super.drain(simulate ? request : SALT_WATER.withAmount(request.amount()), simulate);
+            }
+        };
+        from.put(0, WATER).put(1, SALT_WATER);
+        var to = new Tanks(1, 100);
+
+        assertEquals(new FluidTransfer.Result(UNAVAILABLE, 0, 100, 0, 1), transfer(from, to, 100));
+        assertEquals(List.of(WATER, SALT_WATER), from.contents);
+        assertEquals(EMPTY_STACK, to.contents.getFirst());
+    }
+
+    @Test
+    void aHandlerCannotTransferToItself() {
+        var tanks = new Tanks(1, 100).put(0, WATER);
+
+        assertEquals(new FluidTransfer.Result(UNAVAILABLE, 0, 0, 0, 0), transfer(tanks, tanks, 100));
+        assertEquals(0, tanks.reads);
+        assertEquals(WATER, tanks.contents.getFirst());
+    }
+
+    private static FluidTransfer.Result transfer(Tanks source, Tanks target, int budget) {
+        return step(source, target, budget, null, 0);
+    }
+
+    private static FluidTransfer.Result step(Tanks source, Tanks target, int budget, Predicate<Fluid> filter, int start) {
+        return FluidTransfer.step(source, target, STACKS, budget, filter, start);
+    }
+
+    private record Fluid(String id, String components, int amount) {
+        Fluid withAmount(int amount) {
+            return amount <= 0 ? EMPTY_STACK : new Fluid(id, components, amount);
+        }
+
+        boolean sameFluid(Fluid other) {
+            return id.equals(other.id) && components.equals(other.components);
+        }
+    }
+
+    private static final FluidTransfer.StackOps<Fluid> STACKS = new FluidTransfer.StackOps<>() {
+        @Override public int amount(Fluid stack) { return stack.amount(); }
+        @Override public Fluid withAmount(Fluid stack, int amount) { return stack.withAmount(amount); }
+        @Override public boolean sameFluid(Fluid a, Fluid b) { return a.sameFluid(b); }
+    };
+
+    private static class Tanks implements FluidTransfer.Handler<Fluid> {
+        private final List<Fluid> contents;
+        private final int capacity;
+        private int reads;
+        private int actualFillLimit = Integer.MAX_VALUE;
+        private boolean canDrain = true;
+        private Predicate<Fluid> accepts = fluid -> true;
+
+        private Tanks(int size, int capacity) {
+            contents = new ArrayList<>(Collections.nCopies(size, EMPTY_STACK));
+            this.capacity = capacity;
+        }
+
+        private Tanks put(int tank, Fluid stack) {
+            contents.set(tank, stack);
+            return this;
+        }
+
+        @Override public int tanks() { return contents.size(); }
+        @Override public int tankCapacity(int tank) { return capacity; }
+
+        @Override
+        public Fluid fluidInTank(int tank) {
+            reads++;
+            return contents.get(tank);
+        }
+
+        @Override
+        public Fluid drain(Fluid request, boolean simulate) {
+            if (!canDrain) return EMPTY_STACK;
+            int drained = 0;
+            for (int tank = 0; tank < contents.size() && drained < request.amount(); tank++) {
+                var fluid = contents.get(tank);
+                if (!fluid.sameFluid(request)) continue;
+                int amount = Math.min(fluid.amount(), request.amount() - drained);
+                drained += amount;
+                if (!simulate) contents.set(tank, fluid.withAmount(fluid.amount() - amount));
+            }
+            return request.withAmount(drained);
+        }
+
+        @Override
+        public int fill(Fluid stack, boolean simulate) {
+            if (!accepts.test(stack)) return 0;
+            int limit = simulate ? stack.amount() : Math.min(stack.amount(), actualFillLimit);
+            int filled = 0;
+            for (int tank = 0; tank < contents.size() && filled < limit; tank++) {
+                var fluid = contents.get(tank);
+                if (fluid.amount() > 0 && !fluid.sameFluid(stack)) continue;
+                int amount = Math.min(capacity - fluid.amount(), limit - filled);
+                filled += amount;
+                if (!simulate) contents.set(tank, stack.withAmount(fluid.amount() + amount));
+            }
+            return filled;
+        }
+    }
+}

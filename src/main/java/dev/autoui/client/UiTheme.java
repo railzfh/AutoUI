@@ -17,15 +17,16 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-final class UiTheme {
+public final class UiTheme {
     static final String INDUSTRIAL = "industrial", CONTRAST = "contrast";
 
-    enum Color {
+    public enum Color {
         BACKGROUND(0xff0b1219, 0xff070a10), CANVAS(0xff101922, 0xff0e121b), PANEL(0xff141e28, 0xff10141d),
         SURFACE(0xff1a2733, 0xff1c2330), HOVER(0xff223646, 0xff2d374b), LINE(0xff2b3b49, 0xff51627c),
         GRID(0xff26384a, 0xff34425a), TEXT(0xffedf3f7, 0xffffffff), MUTED(0xff9aafbf, 0xffc9d5ea),
         ACCENT(0xff68e1cc, 0xff7fffe1), ITEM(0xffedb077, 0xffffc078), NUMBER(0xff8eadf2, 0xffb8c8ff),
-        SIGNAL(0xffbc9cfc, 0xffddb6ff), ALERT(0xffff897f, 0xffff917f), TRACK(0xff2b3b49, 0xff4b5873);
+        SIGNAL(0xffbc9cfc, 0xffddb6ff), ALERT(0xffff897f, 0xffff917f), TRACK(0xff2b3b49, 0xff4b5873),
+        ENERGY(0xfff2c14e, 0xfff2c14e), FLUID(0xff39c6d8, 0xff39c6d8);
 
         final int industrial;
         final int contrast;
@@ -46,7 +47,7 @@ final class UiTheme {
         }
     }
 
-    static List<UiTheme> available(ResourceManager resources) {
+    public static List<UiTheme> available(ResourceManager resources) {
         var themes = new ArrayList<UiTheme>();
         themes.add(load(resources, INDUSTRIAL));
         themes.add(load(resources, CONTRAST));
@@ -85,11 +86,11 @@ final class UiTheme {
         return theme;
     }
 
-    String id() { return id; }
-    Component name() { return name; }
-    int get(Color color) { return values[color.ordinal()]; }
+    public String id() { return id; }
+    public Component name() { return name; }
+    public int get(Color color) { return values[color.ordinal()]; }
 
-    static String preferred() {
+    public static String preferred() {
         try {
             var path = preferencePath();
             return Files.isRegularFile(path) ? Files.readString(path).strip() : INDUSTRIAL;
@@ -99,7 +100,7 @@ final class UiTheme {
         }
     }
 
-    static void savePreference(String id) {
+    public static void savePreference(String id) {
         try {
             var path = preferencePath();
             Files.createDirectories(path.getParent());

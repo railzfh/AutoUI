@@ -13,19 +13,41 @@ repositories {
     maven { url = 'https://maven.neoforged.net/releases' }
 }
 
+sourceSets {
+    gameTest {
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += sourceSets.main.output
+    }
+}
+
 neoForge {
     version = neoforge_version
+    addModdingDependenciesTo(sourceSets.gameTest)
+    addModdingDependenciesTo(sourceSets.test)
     runs {
         client {
             client()
+        }
+        gameTestServer {
+            type = 'gameTestServer'
+            gameDirectory = project.file('run/gametest')
+            sourceSet = sourceSets.gameTest
+            systemProperty 'neoforge.enabledGameTestNamespaces', 'autoui'
         }
     }
     mods {
         autoui {
             sourceSet sourceSets.main
         }
+        autouiGameTest {
+            sourceSet sourceSets.main
+            sourceSet sourceSets.gameTest
+        }
     }
 }
+
+neoForge.runs.client.loadedMods = [neoForge.mods.autoui]
+neoForge.runs.gameTestServer.loadedMods = [neoForge.mods.autouiGameTest]
 
 dependencies {
     testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
