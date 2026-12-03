@@ -17,5 +17,6 @@
   "alert": "#A32C38",
   "track": "#BDC9D2",
   "energy": "#785F06",
-  "fluid": "#09657B"
+  "fluid": "#09657B",
+  "chemical": "#8A1969"
 }

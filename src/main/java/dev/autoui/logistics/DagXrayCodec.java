@@ -27,7 +27,7 @@ final class DagXrayCodec {
         buf.writeByte(xray.size());
         xray.forEach((edge, sample) -> {
             buf.writeByte(edge).writeByte(encodeState(sample.state()));
-            buf.writeVarLong(sample.windowUnits() + 1).writeBoolean(sample.cause() != null);
+            buf.writeVarLong(sample.windowUnits() + 1).writeByte(sample.backoffMultiplier()).writeBoolean(sample.cause() != null);
             var cause = sample.cause();
             if (cause == null) return;
             int location = cause.member() < 0 ? NO_LOCATION : cause.member() > 0 ? EXTRA_MEMBER : 0;
@@ -53,8 +53,10 @@ final class DagXrayCodec {
             State state = decodeState(buf);
             long encoded = buf.readVarLong();
             if (encoded < 0 || encoded > MAX_WINDOW_UNITS + 1) throw new DecoderException("Invalid DAG X-ray volume");
+            int backoff = buf.readUnsignedByte();
+            if (!validBackoff(backoff)) throw new DecoderException("Invalid DAG X-ray backoff");
             var cause = DagNetwork.readFlag(buf, "X-ray cause") ? readCause(buf) : null;
-            if (xray.put(edge, new EdgeDiagnostic(state, encoded - 1, cause)) != null) {
+            if (xray.put(edge, new EdgeDiagnostic(state, encoded - 1, cause, backoff)) != null) {
                 throw new DecoderException("Duplicate DAG X-ray edge");
             }
         }
@@ -89,8 +91,12 @@ final class DagXrayCodec {
             var state = sample.state();
             var cause = sample.cause();
             long units = sample.windowUnits();
+            int backoff = sample.backoffMultiplier();
+            if (!validBackoff(backoff) || backoff > reply.profile().maxBackoffMultiplier()) {
+                throw new IllegalArgumentException("Invalid DAG X-ray backoff");
+            }
             boolean needsCause = state != null && state != FLOWING;
-            if (units < -1 || units > MAX_WINDOW_UNITS || state == null && units < 0
+            if (units < -1 || units > MAX_WINDOW_UNITS || state == null && units < 0 && backoff == 1
                     || state == FLOWING && units <= 0 || needsCause != (cause != null)) {
                 throw new IllegalArgumentException("Invalid DAG X-ray sample");
             }
@@ -118,6 +124,10 @@ final class DagXrayCodec {
                 validateHandoff(reply, edge, state, handoff);
             }
         });
+    }
+
+    private static boolean validBackoff(int multiplier) {
+        return multiplier == 1 || multiplier == 2 || multiplier == 4 || multiplier == 8;
     }
 
     private static boolean compatibleRoot(State direction, State root) {

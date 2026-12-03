@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
+import static dev.autoui.logistics.dag.MediaType.CHEMICAL;
 import static dev.autoui.logistics.dag.MediaType.ENERGY;
 import static dev.autoui.logistics.dag.MediaType.FLUID;
 import static dev.autoui.logistics.dag.MediaType.ITEM;
@@ -52,12 +53,12 @@ class DagNetworkTest {
     }
 
     @Test
-    void allDagOperationsRoundTripOnDistinctV22Channels() {
-        assertEquals("autoui:dag_request_v22", Request.ID.id().toString());
-        assertEquals("autoui:dag_reply_v22", Reply.ID.id().toString());
+    void allDagOperationsRoundTripOnDistinctV23Channels() {
+        assertEquals("autoui:dag_request_v23", Request.ID.id().toString());
+        assertEquals("autoui:dag_reply_v23", Reply.ID.id().toString());
         for (var op : Op.values()) {
             var request = switch (op) {
-                case ADD_NODE -> new Request("line-42", op, -1, -1, ENERGY, -1, -1);
+                case ADD_NODE -> new Request("line-42", op, -1, -1, CHEMICAL, -1, -1);
                 case READ, TOGGLE_LINE, QUICK_CONNECT -> new Request("line-42", op, -1, -1);
                 case REMOVE_NODE, TOGGLE_HANDOFF, ADD_MEMBER -> new Request("line-42", op, 31, -1);
                 case REMOVE_MEMBER -> new Request("line-42", op, 31, 15);
@@ -79,7 +80,7 @@ class DagNetworkTest {
 
     @Test
     void jumpHasABoundedDedicatedPacketWithTwoDistinctLinesAndNodeIds() {
-        assertEquals("autoui:dag_jump_v22", JumpRequest.ID.id().toString());
+        assertEquals("autoui:dag_jump_v23", JumpRequest.ID.id().toString());
         var jump = new JumpRequest("line-9223372036854775807", 31, "line-9223372036854775806", 30);
         withBuffer(buf -> {
             JumpRequest.CODEC.encode(buf, jump);
@@ -181,7 +182,8 @@ class DagNetworkTest {
             assertThrows(DecoderException.class, () -> Request.CODEC.decode(buf));
         });
         withBuffer(buf -> {
-            buf.writeUtf("line-1").writeEnum(Op.ADD_NODE).writeVarInt(-1).writeVarInt(-1).writeVarInt(3);
+            buf.writeUtf("line-1").writeEnum(Op.ADD_NODE).writeVarInt(-1).writeVarInt(-1).writeVarInt(4)
+                    .writeVarInt(-1).writeVarInt(-1).writeZero(8);
             assertThrows(DecoderException.class, () -> Request.CODEC.decode(buf));
         });
     }
@@ -243,7 +245,7 @@ class DagNetworkTest {
             assertTrue(buf.readableBytes() > 192 * 1024 && buf.readableBytes() <= 256 * 1024);
             var decoded = Reply.CODEC.decode(buf);
             assertEquals(32, decoded.nodes().size());
-            assertEquals(18, decoded.nodes().getLast().ports().size());
+            assertEquals(24, decoded.nodes().getLast().ports().size());
             assertEquals(16, decoded.nodes().getLast().members().size());
             assertEquals(8, decoded.nodes().getLast().peers().size());
             assertEquals(15, decoded.graph().policy(31).members().size());
@@ -455,12 +457,12 @@ class DagNetworkTest {
     }
 
     static ExecutionProfile widestProfileInterval() {
-        return new ExecutionProfile(32, 48, 8, Set.of(ITEM, FLUID, ENERGY),
+        return new ExecutionProfile(32, 48, 8, Set.of(ITEM, FLUID, ENERGY, CHEMICAL),
                 false, false, 8, 8, 1000, 4096, Integer.MAX_VALUE, 64, 128);
     }
 
     static ExecutionProfile widestHandoffProfile() {
-        return new ExecutionProfile(32, 48, 8, Set.of(ITEM, FLUID, ENERGY),
+        return new ExecutionProfile(32, 48, 8, Set.of(ITEM, FLUID, ENERGY, CHEMICAL),
                 false, true, 8, 8, 1000, 4096, Integer.MAX_VALUE, 64, 128, 16, 8);
     }
 

@@ -162,6 +162,49 @@ class DagXrayNetworkTest {
     }
 
     @Test
+    void replyRoundTripsAnIdleTierAndRejectsNonexistentTiers() {
+        checkBuffer(buf -> {
+            for (int tier : new int[] {4, 0, 3, 16, 255}) {
+                writePrefix(buf);
+                buf.writeByte(1).writeByte(7).writeByte(2).writeVarLong(1).writeByte(tier)
+                        .writeBoolean(true).writeByte(2).writeByte(7).writeByte(0).writeBoolean(false);
+                if (tier != 4) {
+                    assertThrows(DecoderException.class, () -> Reply.CODEC.decode(buf));
+                    continue;
+                }
+                var encoded = buf.copy();
+                try {
+                    var decoded = Reply.CODEC.decode(buf);
+                    assertEquals(STARVED, decoded.xray().get(7).state());
+                    assertEquals(4, decoded.xray().get(7).backoffMultiplier());
+                    buf.clear();
+                    Reply.CODEC.encode(buf, decoded);
+                    assertEquals(encoded, buf, "the idle interval is carried alongside the sample");
+                } finally {
+                    encoded.release();
+                }
+            }
+        });
+    }
+
+    @Test
+    void backoffAboveTheConfiguredCapIsRejectedOnEncodeAndDecode() {
+        var base = reply(Map.of());
+        var profile = new ExecutionProfile(32, 48, 8, ExecutionProfile.DEFAULT.allowedMedia(), true, true,
+                8, 8, 1000, 4096, 20, 64, 128, 16, 8, 1000, 2);
+        var limited = new Reply(base.lineId(), true, base.nodes(), base.edges(), "ok", profile);
+        var evidence = Map.of(7, new EdgeDiagnostic(STARVED, 0, new Cause(STARVED, 7, 0, null), 4));
+        var invalid = new Reply(base.lineId(), true, base.nodes(), base.edges(), "ok", profile, -1, -1, -1, evidence);
+        checkBuffer(buf -> {
+            assertThrows(IllegalArgumentException.class, () -> Reply.CODEC.encode(buf, invalid));
+            Reply.CODEC.encode(buf, limited);
+            buf.writerIndex(buf.writerIndex() - 1);
+            DagXrayCodec.write(buf, evidence);
+            assertThrows(DecoderException.class, () -> Reply.CODEC.decode(buf));
+        });
+    }
+
+    @Test
     void rejectsDuplicateEdgeEvidenceRatherThanKeepingTheLastValue() {
         checkBuffer(buf -> {
             var original = reply(Map.of());
@@ -171,8 +214,8 @@ class DagXrayNetworkTest {
                     List.of(original.edges().getFirst(), second), "ok"));
             buf.writerIndex(buf.writerIndex() - 1);
             buf.writeByte(2);
-            buf.writeByte(7).writeByte(1).writeVarLong(9).writeBoolean(false);
-            buf.writeByte(7).writeByte(1).writeVarLong(12).writeBoolean(false);
+            buf.writeByte(7).writeByte(1).writeVarLong(9).writeByte(1).writeBoolean(false);
+            buf.writeByte(7).writeByte(1).writeVarLong(12).writeByte(1).writeBoolean(false);
             assertThrows(DecoderException.class, () -> Reply.CODEC.decode(buf));
         });
     }

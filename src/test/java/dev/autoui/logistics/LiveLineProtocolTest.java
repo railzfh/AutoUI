@@ -34,11 +34,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LiveLineProtocolTest {
     @Test
-    void v22ReplacesEveryLiveLineChannelSoOldPeersCannotPartlyNegotiateIt() {
+    void v23ReplacesEveryLiveLineChannelSoOldPeersCannotPartlyNegotiateIt() {
         var channels = List.of(LiveLineNetwork.Request.ID, LiveLineNetwork.Snapshot.ID, LiveLineNetwork.OpenConsolePayload.ID,
                 LiveLineNetwork.RenameLineRequest.ID, LiveLineNetwork.SelectLineRequest.ID);
-        assertEquals(List.of("autoui:line_request_v22", "autoui:line_snapshot_v22", "autoui:open_console_v22",
-                        "autoui:rename_line_v22", "autoui:select_line_v22"),
+        assertEquals(List.of("autoui:line_request_v23", "autoui:line_snapshot_v23", "autoui:open_console_v23",
+                        "autoui:rename_line_v23", "autoui:select_line_v23"),
                 channels.stream().map(CustomPacketPayload.Type::id).map(Object::toString).toList());
     }
 
@@ -197,8 +197,8 @@ class LiveLineProtocolTest {
             buf.writeEnum(BlockingReason.CONTROLLER_REQUIRED).writeVarInt(-1).writeVarInt(-1);
             int profile = buf.writerIndex();
             DagNetwork.PROFILE_CODEC.encode(buf, ExecutionProfile.DEFAULT);
-            int newLimits = buf.writerIndex() - profile - 2;
-            for (int[] forged : List.of(new int[] {0, 33}, new int[] {3, 8}, new int[] {4, 2}, new int[] {5, 2},
+            int newLimits = buf.writerIndex() - profile - 5;
+            for (int[] forged : List.of(new int[] {0, 33}, new int[] {3, 16}, new int[] {4, 2}, new int[] {5, 2},
                     new int[] {6, 9}, new int[] {newLimits, 17}, new int[] {newLimits + 1, 9})) {
                 buf.readerIndex(0);
                 int index = profile + forged[0];
@@ -207,6 +207,37 @@ class LiveLineProtocolTest {
                 var failure = assertThrows(DecoderException.class, () -> Snapshot.CODEC.decode(buf));
                 assertTrue(failure.getMessage().contains("execution profile"));
                 buf.setByte(index, original);
+            }
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    void sharedProfileCodecConsumesChemicalAndBackoffLimitsAndRejectsMalformedValues() {
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            for (int[] limits : new int[][] {{321, 4}, {1001, 4}, {-1, 4}, {321, 0}, {321, 9}, {321, 16}}) {
+                buf.clear();
+                buf.writeVarInt(32).writeVarInt(48).writeVarInt(8).writeVarInt(7)
+                        .writeBoolean(true).writeBoolean(true)
+                        .writeVarInt(8).writeVarInt(8).writeVarInt(1000).writeVarInt(4096)
+                        .writeVarInt(20).writeVarInt(64).writeVarInt(128).writeVarInt(16).writeVarInt(8)
+                        .writeVarInt(limits[0]).writeVarInt(limits[1]);
+                var encoded = buf.copy();
+                try {
+                    if (limits[0] == 321 && limits[1] == 4) {
+                        var decoded = DagNetwork.PROFILE_CODEC.decode(buf);
+                        assertFalse(buf.isReadable(), "both execution limits are part of the profile");
+                        assertEquals(321, decoded.chemicalBudgetPerTurn());
+                        assertEquals(4, decoded.maxBackoffMultiplier());
+                        buf.clear();
+                        DagNetwork.PROFILE_CODEC.encode(buf, decoded);
+                        assertEquals(encoded, buf, "both settings survive on the wire");
+                    } else assertThrows(DecoderException.class, () -> DagNetwork.PROFILE_CODEC.decode(buf));
+                } finally {
+                    encoded.release();
+                }
             }
         } finally {
             buf.release();

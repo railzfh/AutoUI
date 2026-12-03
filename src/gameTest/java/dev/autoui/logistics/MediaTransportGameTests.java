@@ -444,7 +444,7 @@ public final class MediaTransportGameTests {
 
             var registries = helper.getLevel().registryAccess();
             var tag = fixture.data.save(new CompoundTag(), registries);
-            helper.assertValueEqual(tag.getInt("version"), 6, "saved port graph uses v6");
+            helper.assertValueEqual(tag.getInt("version"), 7, "saved port graph uses v7");
             var loaded = LiveLineData.load(tag, registries).find(fixture.player.getUUID());
             helper.assertValueEqual(loaded.dag.graph, fixture.line().dag.graph, "both ports and the exact filter persisted");
             helper.assertValueEqual(loaded.dag.devices, fixture.line().dag.devices, "world positions, block identity and faces persisted");
@@ -453,7 +453,7 @@ public final class MediaTransportGameTests {
             helper.assertFalse(loaded.running || loaded.desiredRunning, "a non-resuming graph reloads paused");
             helper.assertTrue(loaded.dag.transit.isEmpty(), "transient movement is not reloaded");
             helper.assertValueEqual(loaded.timingSnapshot().samples(), 0L, "profiler history is not persisted");
-            tag.putInt("version", 3);
+            tag.putInt("version", 6);
             helper.assertTrue(LiveLineData.load(tag, registries).find(fixture.player.getUUID()) == null, "reject the old sidecar table");
             helper.succeed();
         }
@@ -878,7 +878,7 @@ public final class MediaTransportGameTests {
             f.start();
             f.cycle();
             int firstDelivery = reserved.getFluidAmount();
-            helper.assertTrue(firstDelivery > 0, "a non-empty legacy patch still routes after loading v6 data");
+            helper.assertTrue(firstDelivery > 0, "a non-empty legacy patch still routes after loading v7 data");
             helper.assertValueEqual(legacyPatchEncodes, 1, "each edge on the port shares the same resolution");
             f.cycle();
             int selected = reserved.getFluidAmount();

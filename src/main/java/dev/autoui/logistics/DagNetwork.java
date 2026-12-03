@@ -343,7 +343,8 @@ public final class DagNetwork {
                         .writeVarInt(profile.maxEdgeAttempts()).writeVarInt(profile.maxItems()).writeVarInt(profile.maxFluid())
                         .writeVarInt(profile.maxEnergy()).writeVarInt(profile.intervalTicks())
                         .writeVarInt(profile.controllerRadius()).writeVarInt(profile.directRadius())
-                        .writeVarInt(profile.maxParallelMembersPerNode()).writeVarInt(profile.maxHandoffPeersPerBuffer());
+                        .writeVarInt(profile.maxParallelMembersPerNode()).writeVarInt(profile.maxHandoffPeersPerBuffer())
+                        .writeVarInt(profile.chemicalBudgetPerTurn()).writeVarInt(profile.maxBackoffMultiplier());
             }, buf -> {
                 int nodes = buf.readVarInt(), edges = buf.readVarInt(), depth = buf.readVarInt(), mask = buf.readVarInt();
                 if ((mask & ~((1 << MEDIA.length) - 1)) != 0) throw new DecoderException("Invalid execution profile media");
@@ -353,7 +354,8 @@ public final class DagNetwork {
                     return new ExecutionProfile(nodes, edges, depth, allowed, readFlag(buf, "execution profile feedback"),
                             readFlag(buf, "execution profile handoff"),
                             buf.readVarInt(), buf.readVarInt(), buf.readVarInt(), buf.readVarInt(), buf.readVarInt(),
-                            buf.readVarInt(), buf.readVarInt(), buf.readVarInt(), buf.readVarInt());
+                            buf.readVarInt(), buf.readVarInt(), buf.readVarInt(), buf.readVarInt(),
+                            buf.readVarInt(), buf.readVarInt());
                 } catch (IllegalArgumentException invalid) {
                     throw new DecoderException("Invalid execution profile", invalid);
                 }

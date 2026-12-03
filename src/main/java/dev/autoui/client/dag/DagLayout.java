@@ -25,9 +25,11 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
         boolean contains(double px, double py) { return px >= x && px < right() && py >= y && py < bottom(); }
         Rect shiftX(int n) { return new Rect(x + n, y, width, height); }
 
-        List<Rect> split(int... weights) {
+        List<Rect> split(int... weights) { return splitWithGap(4, weights); }
+
+        private List<Rect> splitWithGap(int gap, int... weights) {
             var result = new ArrayList<Rect>(weights.length);
-            int gap = 4, free = width - gap * (weights.length - 1), sum = Arrays.stream(weights).sum(), used = 0;
+            int free = width - gap * (weights.length - 1), sum = Arrays.stream(weights).sum(), used = 0;
             for (int i = 0; i < weights.length; i++) {
                 int left = free * used / sum;
                 used += weights[i];
@@ -39,7 +41,7 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
 
     record Frame(Rect toolbar, Rect layers, Rect recordType, Rect board, Rect graph, Rect inspector, Rect footer) {
         List<Rect> toolbarControls() { return toolbar.split(21, 32, 32, 64, 36, 62, 33); }
-        List<Rect> layerControls() { return layers.split(5, 6, 6, 7); }
+        List<Rect> layerControls() { return layers.splitWithGap(2, 28, 39, 34, 44, 39); }
         Rect inspectorControl(int y) {
             return new Rect(inspector.x() + 6, inspector.y() + y, inspector.width() - 12, 16);
         }
@@ -99,8 +101,11 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
         var graph = new Rect(board.x() + 1, board.y() + 19, board.width() - 2, board.height() - 20);
         var inspector = new Rect(board.right() + 8, board.y(), inspectorWidth, board.height());
         var footer = new Rect(8, height - 17, width - 16, 13);
-        return new Frame(toolbar, new Rect(board.x(), 51, board.width(), 17),
-                new Rect(inspector.x(), 51, inspector.width(), 17), board, graph, inspector, footer);
+        // In the compact canvas, let the five translated tabs use the gutter and part of the recording control.
+        int extension = Math.clamp(192 - board.width(), 0, 12), recordingInset = Math.max(0, extension - 6);
+        return new Frame(toolbar, new Rect(board.x(), 51, board.width() + extension, 17),
+                new Rect(inspector.x() + recordingInset, 51, inspector.width() - recordingInset, 17),
+                board, graph, inspector, footer);
     }
 
     static DagLayout create(Frame frame, Reply reply) {
@@ -298,7 +303,7 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
     }
 
     private static Point portCenter(Rect box, MediaType type, boolean output) {
-        return new Point(output ? box.right() + 1 : box.x() - 1, box.y() + 6 + 6 * type.ordinal());
+        return new Point(output ? box.right() + 1 : box.x() - 1, box.y() + 3 + 6 * type.ordinal());
     }
 
     private static Point anchor(Node node, MediaType type, boolean output, int face) {

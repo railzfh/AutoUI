@@ -199,6 +199,7 @@ final class DagXray {
             case ITEM -> profile.maxItems();
             case FLUID -> profile.maxFluid();
             case ENERGY -> profile.maxEnergy();
+            case CHEMICAL -> profile.chemicalBudgetPerTurn();
         };
         double expected = Math.max(1, budget * (double) EdgeDiagnostic.WINDOW_TICKS / profile.intervalTicks());
         return 1.5 + 1.7 * Math.sqrt(Math.min(1, sample.windowUnits() / expected));
@@ -220,6 +221,9 @@ final class DagXray {
                 .append("\n").append(sample == null || sample.windowUnits() < 0 ? x("rate.unobserved")
                         : x("rate." + DagText.key(edge.type()), rateNumber(edge.type(), sample.windowUnits())));
         if (sample != null && sample.cause() != null) tip.append("\n").append(rootText(sample.cause()));
+        if (sample != null && sample.backoffMultiplier() > 1) {
+            tip.append("\n").append(x("backoff", sample.backoffMultiplier()));
+        }
         return tip.append("\n").append(edgeFaces(edge)).append("\n").append(filterSummary(edge))
                 .append("\n").append(thresholdSummary(edge));
     }

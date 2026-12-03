@@ -30,7 +30,11 @@ public final class EdgeFilterCodec {
         if (media == MediaType.ENERGY) throw new IllegalArgumentException("FE cannot filter material");
         var selection = readSelection(input);
         if (selection.isEmpty()) throw new IllegalArgumentException("Missing advanced filter selectors");
+        if (media == MediaType.CHEMICAL && selection.isExact()) {
+            throw new IllegalArgumentException("Chemical filters cannot match components");
+        }
         int length = input.readUnsignedShort();
+        if (media == MediaType.CHEMICAL && length != 0) throw new IllegalArgumentException("Chemical filters cannot store a patch");
         if (length > EdgeFilter.MAX_PATCH_BYTES) throw new IllegalArgumentException("Component patch exceeds size limit");
         var bytes = new byte[length];
         input.readFully(bytes);

@@ -37,7 +37,8 @@ final class WorkflowBlueprintJson {
     private static final Set<String> SENSITIVE = Set.of(
             "pos", "position", "blockpos", "worldpos", "worldx", "worldy", "worldz", "x", "y", "z",
             "dimension", "dim", "world", "chunk", "chunkpos", "uuid", "owner", "owneruuid", "player", "playeruuid",
-            "status", "state", "level", "running", "pending", "sample", "availability", "machinestate", "telemetry", "moved");
+            "status", "state", "level", "running", "pending", "sample", "availability", "machinestate", "telemetry", "moved",
+            "xray", "backoff", "backoffmultiplier");
 
     private WorkflowBlueprintJson() {}
 

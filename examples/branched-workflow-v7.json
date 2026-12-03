@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 7,
+  "name": "Parallel ore processing",
+  "nodes": [
+    { "id": 0, "block": "minecraft:hopper", "ports": [{ "type": "item", "face": 2 }], "layout": [480, 1830] },
+    { "id": 2, "block": "minecraft:furnace", "ports": [{ "type": "item", "face": 1 }, { "type": "item", "face": 0 }],
+      "mode": "priority_fill", "members": [{ "id": 1, "offset": [0, 0, 2] }], "layout": [2048, 1230] },
+    { "id": 3, "block": "minecraft:barrel", "ports": [{ "type": "item", "face": 2 }], "handoff": true, "layout": [3800, 1830] },
+    { "id": 5, "block": "autoui:stock_relay", "ports": [], "layout": [620, 3300] }
+  ],
+  "edges": [
+    { "id": 1, "from": 0, "to": 2, "type": "item", "fromFace": 2, "toFace": 1, "allow": [], "enabled": true, "relay": 5,
+      "filter": { "mode": "allowlist", "components": "exact_components", "selectors": ["#minecraft:iron_ores"], "patch": "CgAAAA==" },
+      "role": "normal", "priority": 1, "threshold": { "mode": "target_below", "unit": "absolute", "value": 16 } },
+    { "id": 3, "from": 0, "to": 3, "type": "item", "fromFace": 2, "toFace": 2, "allow": [], "enabled": true,
+      "role": "overflow", "priority": 0, "threshold": { "mode": "source_above", "unit": "percent", "value": 80 } },
+    { "id": 5, "from": 2, "to": 3, "type": "item", "fromFace": 0, "toFace": 2, "allow": [], "enabled": true,
+      "role": "normal", "priority": 0, "threshold": { "mode": "none", "unit": "absolute", "value": 0 } },
+    { "id": 7, "from": 3, "to": 0, "type": "item", "fromFace": 2, "toFace": 2, "allow": ["minecraft:iron_ore"], "enabled": true,
+      "role": "feedback", "priority": 2, "threshold": { "mode": "target_below", "unit": "percent", "value": 50 } }
+  ]
+}

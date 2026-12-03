@@ -61,9 +61,10 @@ final class BottleneckAnalyzer {
         var result = new HashMap<Integer, EdgeDiagnostic>();
         for (var edge : line.dag.graph.edges()) {
             var sample = analyzer.sample(line, edge);
-            if (sample.state() == null && sample.windowUnits() < 0) continue;
+            int backoff = line.dag.backoffMultiplier(edge.id());
+            if (sample.state() == null && sample.windowUnits() < 0 && backoff == 1) continue;
             var root = analyzer.root(new Step(line, edge, sample, null, 0));
-            result.put(edge.id(), new EdgeDiagnostic(sample.state(), sample.windowUnits(), root));
+            result.put(edge.id(), new EdgeDiagnostic(sample.state(), sample.windowUnits(), root, backoff));
         }
         return result;
     }

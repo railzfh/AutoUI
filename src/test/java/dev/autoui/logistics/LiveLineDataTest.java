@@ -1,12 +1,19 @@
 package dev.autoui.logistics;
 
+import dev.autoui.canvas.blueprint.WorkflowBlueprint;
+import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
+import dev.autoui.logistics.LiveLineNetwork.Snapshot;
+import dev.autoui.logistics.dag.CanvasPosition;
 import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.EdgeFilter;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.NodePolicy;
 import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
+import dev.autoui.logistics.telemetry.LineTelemetry.RateSnapshot;
+import io.netty.buffer.Unpooled;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -14,6 +21,7 @@ import net.minecraft.core.RegistryAccess;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.item.ItemStack;
@@ -22,6 +30,7 @@ import net.neoforged.fml.loading.LoadingModList;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -50,7 +59,7 @@ class LiveLineDataTest {
         var original = new LiveLineData();
         assertNotNull(original.editLines(OWNER).active().dag, "new lines must have a graph");
         var tag = original.save(new CompoundTag(), RegistryAccess.EMPTY);
-        assertEquals(6, tag.getInt("version"));
+        assertEquals(7, tag.getInt("version"));
         var reloaded = LiveLineData.load(tag, RegistryAccess.EMPTY);
         var line = reloaded.find(OWNER);
         assertEquals("line-1", line.id);
@@ -61,7 +70,7 @@ class LiveLineDataTest {
 
     @Test
     void unsupportedTablesResetInsteadOfImportingSavedOwnersOrResumeIntent() {
-        for (int version : new int[] {0, 1, 2, 3, 4, 5, 7}) {
+        for (int version : new int[] {0, 1, 2, 3, 4, 5, 6, 8}) {
             var root = new CompoundTag();
             if (version != 0) root.putInt("version", version);
             var player = new CompoundTag();
@@ -82,6 +91,64 @@ class LiveLineDataTest {
             assertNull(reset.findLines(OWNER));
             assertTrue(reset.isDirty(), "reset table must be rewritten on the next save");
             assertTrue(reset.save(new CompoundTag(), RegistryAccess.EMPTY).getList("players", Tag.TAG_COMPOUND).isEmpty());
+        }
+    }
+
+    @Test
+    void fourMediaGraphPreservesChemicalSelectorsAndLayoutAcrossSaveWireAndBlueprint() {
+        var data = new LiveLineData();
+        var owned = data.editLines(OWNER);
+        var line = owned.active();
+        var ports = new ArrayList<DagGraph.Port>();
+        var edges = new ArrayList<DagGraph.Edge>();
+        var types = List.of(MediaType.ITEM, MediaType.FLUID, MediaType.ENERGY, MediaType.CHEMICAL);
+        var selectors = List.of("test:feedstock", "#test:byproducts");
+        var chemical = EdgeFilter.decode(MediaType.CHEMICAL, new EdgeFilter.Selection(EdgeFilter.Mode.ALLOWLIST,
+                EdgeFilter.ComponentMode.IGNORE_COMPONENTS, selectors), "", RegistryAccess.EMPTY);
+        var threshold = new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.PERCENT, 75);
+        for (int node = 0; node < 2; node++) {
+            for (var type : types) {
+                for (int face = 0; face < 6; face++) ports.add(new DagGraph.Port(node, type, face));
+            }
+        }
+        for (var type : types) {
+            boolean isChemical = type == MediaType.CHEMICAL;
+            edges.add(new DagGraph.Edge(edges.size(), 0, 1, List.of(), true, -1, type, 2, 3,
+                    isChemical ? EdgeRole.OVERFLOW : EdgeRole.NORMAL, 0, isChemical ? threshold : ThresholdRule.NONE,
+                    isChemical ? chemical : EdgeFilter.NONE));
+        }
+        var graph = new DagGraph(List.of(0, 1), edges, ports, Map.of(),
+                Map.of(1, new CanvasPosition(2048, 800)), line.profile);
+        var barrel = ResourceLocation.withDefaultNamespace("barrel");
+        line.installGraph(new DagLineState(graph, Map.of(
+                0, new DagLineState.Device(BlockPos.ZERO, barrel, Direction.NORTH, Direction.NORTH),
+                1, new DagLineState.Device(BlockPos.ZERO.east(), barrel, Direction.SOUTH, Direction.SOUTH))));
+        var tag = data.save(new CompoundTag(), RegistryAccess.EMPTY);
+        assertEquals(7, savedLine(tag).getCompound("dag").getByteArray("logical")[0]);
+        var restored = LiveLineData.load(tag, RegistryAccess.EMPTY).find(OWNER);
+        assertEquals(graph, restored.dag.graph);
+        assertFalse(restored.running);
+
+        var snapshot = new Snapshot(owned.selection(), false, true, BlockingReason.NONE, -1, -1,
+                DagLineView.nodes(null, owned, line), DagLineView.edges(line), 0, RateSnapshot.EMPTY,
+                owned.overview(0), line.profile, null, false, false, false);
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            Snapshot.CODEC.encode(buf, snapshot);
+            var decoded = Snapshot.CODEC.decode(buf);
+            assertEquals(snapshot, decoded);
+            assertEquals(24, decoded.nodes().getFirst().ports().size());
+            assertEquals(types, decoded.edges().stream().map(DagNetwork.EdgeView::type).toList());
+            var exported = WorkflowBlueprint.fromSnapshot("Four media", decoded);
+            var imported = WorkflowBlueprint.decode(exported.toCompactJson());
+            assertTrue(imported.isSuccess(), () -> imported.errors().toString());
+            assertEquals(graph, imported.blueprint().graph());
+            var paused = imported.blueprint().pausedGraph().edges().getLast();
+            assertFalse(paused.enabled());
+            assertEquals(selectors, paused.filter().selection().selectors());
+            assertEquals(threshold, paused.threshold());
+        } finally {
+            buf.release();
         }
     }
 
@@ -197,7 +264,7 @@ class LiveLineDataTest {
     }
 
     @Test
-    void malformedV6PolicyCannotRestartALineAndIsQuarantined() {
+    void malformedSavedPolicyCannotRestartALineAndIsQuarantined() {
         var original = new LiveLineData();
         var line = original.editLines(OWNER).active();
         line.dag = feedbackLoop();

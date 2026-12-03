@@ -64,9 +64,9 @@ class ThemeResourcesTest {
     void textAndSemanticLabelsHaveContrastOnTheirBackgrounds() throws IOException, URISyntaxException {
         loadThemes().forEach((id, theme) -> {
             boolean legacy = LEGACY_THEMES.contains(id);
-            var foregrounds = legacy ? List.of(Color.TEXT, Color.MUTED)
+            var foregrounds = legacy ? List.of(Color.TEXT, Color.MUTED, Color.CHEMICAL)
                     : List.of(Color.TEXT, Color.MUTED, Color.ACCENT, Color.ITEM, Color.NUMBER, Color.SIGNAL,
-                            Color.ENERGY, Color.FLUID, Color.ALERT);
+                            Color.ENERGY, Color.FLUID, Color.CHEMICAL, Color.ALERT);
             var backgrounds = legacy ? List.of(Color.CANVAS, Color.PANEL)
                     : List.of(Color.BACKGROUND, Color.CANVAS, Color.PANEL, Color.SURFACE, Color.HOVER);
             for (var background : backgrounds) {
@@ -77,6 +77,16 @@ class ThemeResourcesTest {
                     assertTrue(ratio >= 4.5, () -> id + " " + foreground + " on " + background + ": " + ratio);
                 }
             }
+        });
+    }
+
+    @Test
+    void chemicalWiresHaveADistinctMagentaAccentInEachTheme() throws IOException, URISyntaxException {
+        loadThemes().forEach((id, theme) -> {
+            int rgb = colorValue(id, theme, Color.CHEMICAL);
+            int red = (rgb >> 16) & 0xff, green = (rgb >> 8) & 0xff, blue = rgb & 0xff;
+            assertTrue(red > green && blue > green, id + " chemical");
+            assertTrue(rgb != colorValue(id, theme, Color.SIGNAL), id + " chemical differs from relay signal");
         });
     }
 

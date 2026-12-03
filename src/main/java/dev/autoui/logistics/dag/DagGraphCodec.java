@@ -15,10 +15,10 @@ import java.util.HashMap;
 
 /**
  * Versioned binary form for logical graphs; world bindings and transit are stored separately.
- * Version 6 adds a sparse table of canvas coordinates after the node policies.
+ * Version 7 admits chemical ports and filter selectors, without storing runtime samples.
  */
 public final class DagGraphCodec {
-    private static final int VERSION = 6;
+    private static final int VERSION = 7;
     private static final MediaType[] MEDIA = MediaType.values();
     private static final EdgeRole[] ROLES = EdgeRole.values();
     private static final ThresholdRule.Mode[] MODES = ThresholdRule.Mode.values();

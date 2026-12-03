@@ -31,11 +31,14 @@ class DagLanguageTest {
     void bothLanguagesNameEachLayerAndDistinguishFilterSamplingAndTransferUnits() throws Exception {
         for (var locale : List.of("en_us", "zh_cn")) {
             var catalog = catalog(locale);
-            for (var key : List.of("layer.all", "layer.item", "layer.fluid", "layer.energy",
+            for (var key : List.of("layer.all", "layer.item", "layer.fluid", "layer.energy", "layer.chemical",
                     "record_type", "source_face", "target_face", "confirm_edge",
-                    "set_held_tooltip.item", "set_held_tooltip.fluid", "unit.item", "unit.fluid", "unit.energy")) {
+                    "set_held_tooltip.item", "set_held_tooltip.fluid", "unit.item", "unit.fluid", "unit.energy",
+                    "unit.chemical", "advanced_filter.held_chemical", "advanced_filter.held_chemical_tip",
+                    "advanced_filter.cancel_sample", "status.hold_chemical", "xray.backoff")) {
                 label(catalog, key);
             }
+            assertTrue(label(catalog, "xray.rate.chemical").contains("mB/t"));
         }
     }
 
@@ -159,6 +162,10 @@ class DagLanguageTest {
                 assertFits(catalog, locale, latin, metrics, tabs.get(1).width(), "layer.item");
                 assertFits(catalog, locale, latin, metrics, tabs.get(2).width(), "layer.fluid");
                 assertFits(catalog, locale, latin, metrics, tabs.get(3).width(), "layer.energy");
+                assertTrue(tabs.size() == 5, "all media need their own layer tab");
+                assertFits(catalog, locale, latin, metrics, tabs.get(4).width(), "layer.chemical.short");
+                assertTextFits(locale, latin, metrics, frame.recordType().width() - 6,
+                        label(catalog, "record_type").formatted(label(catalog, "layer.chemical")));
                 assertFits(catalog, locale, latin, metrics, frame.inspector().width() - 12, "confirm_edge", "remove_node");
                 int cell = frame.inspectorRow(91).getFirst().width();
                 assertFits(catalog, locale, latin, metrics, cell, "set_held", "clear_filter", "bind_relay",

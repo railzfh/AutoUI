@@ -25,7 +25,8 @@ public final class WorldPortCapture {
     private final Map<MediaType, KeyMapping> keys = Map.of(
             MediaType.ITEM, binding(MediaType.ITEM, GLFW.GLFW_KEY_I),
             MediaType.FLUID, binding(MediaType.FLUID, GLFW.GLFW_KEY_K),
-            MediaType.ENERGY, binding(MediaType.ENERGY, GLFW.GLFW_KEY_J));
+            MediaType.ENERGY, binding(MediaType.ENERGY, GLFW.GLFW_KEY_J),
+            MediaType.CHEMICAL, binding(MediaType.CHEMICAL, GLFW.GLFW_KEY_O));
     private UUID requestId;
     private DagScreen canvas;
     private int timeout;

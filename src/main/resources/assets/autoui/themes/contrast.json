@@ -14,5 +14,6 @@
   "number": "#B8C8FF",
   "signal": "#DDB6FF",
   "alert": "#FF917F",
-  "track": "#4B5873"
+  "track": "#4B5873",
+  "chemical": "#FF9BE0"
 }

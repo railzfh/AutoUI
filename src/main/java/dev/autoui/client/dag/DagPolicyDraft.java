@@ -61,7 +61,7 @@ final class DagPolicyDraft {
         if (unit == Unit.PERCENT) return List.of(25, 50, 75);
         return switch (type) {
             case ITEM -> List.of(16, 32, 64);
-            case FLUID -> List.of(250, 500, 1000);
+            case FLUID, CHEMICAL -> List.of(250, 500, 1000);
             case ENERGY -> List.of(256, 1024, 4096);
         };
     }

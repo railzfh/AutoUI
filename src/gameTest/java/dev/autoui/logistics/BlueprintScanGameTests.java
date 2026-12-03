@@ -211,10 +211,13 @@ public final class BlueprintScanGameTests {
             var v5 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
                     {"schemaVersion":5,"name":"Previous release","nodes":[],"edges":[]}
                     """);
-            var forged = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
-                    {"schemaVersion":6,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
+            var v6 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+                    {"schemaVersion":6,"name":"Previous release","nodes":[],"edges":[]}
                     """);
-            for (var legacy : List.of(v1, v2, v3, v4, v5)) {
+            var forged = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+                    {"schemaVersion":7,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
+                    """);
+            for (var legacy : List.of(v1, v2, v3, v4, v5, v6)) {
                 var connection = fixture.otherConnection();
                 var result = BlueprintScanService.scan(connection, legacy);
                 helper.assertValueEqual(result.status(), Status.LEGACY_VERSION, "legacy format has a distinct rejection");
@@ -529,7 +532,7 @@ public final class BlueprintScanGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void v6BlueprintHandoffAndArrayStayPausedThenResumeThroughTheFactoryScheduler(GameTestHelper helper) {
+    public static void blueprintHandoffAndArrayStayPausedThenResumeThroughTheFactoryScheduler(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var primary = fixture.put(fixture.anchor.west(4), Blocks.BEACON);
             var member = fixture.put(primary.south(2), Blocks.BEACON);
@@ -549,7 +552,7 @@ public final class BlueprintScanGameTests {
                     new Edge(5, 0, 2, List.of("minecraft:gold_ingot"), true, -1, ITEM, NORTH.ordinal(), NORTH.ordinal())));
             fixture.line.autoResume = true;
             var preview = fixture.scan(producer);
-            helper.assertValueEqual(preview.status(), Status.READY, "v6 producer has a physical match for every member");
+            helper.assertValueEqual(preview.status(), Status.READY, "producer has a physical match for every member");
             helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "producer confirmed");
             helper.assertTrue(fixture.line.dag.graph.policy(1).handoff(), "shared buffer marking was applied");
             helper.assertValueEqual(fixture.line.dag.members.get(0).get(7).pos(), member, "extra physical binding was applied");
@@ -580,10 +583,10 @@ public final class BlueprintScanGameTests {
                 var restoredConsumer = lines.byId(receiverLine.id);
                 for (var line : List.of(restoredProducer, restoredConsumer)) {
                     helper.assertTrue(line.autoResume && !line.running && !line.desiredRunning
-                            && line.dag.graph.edges().stream().noneMatch(Edge::enabled), "confirmed v6 bindings survived in a fully paused state");
+                            && line.dag.graph.edges().stream().noneMatch(Edge::enabled), "confirmed bindings survived in a fully paused state");
                 }
                 FactoryScheduler.runInterval(level.getServer(), List.of());
-                helper.assertValueEqual(iron.getStackInSlot(0).getCount(), 8, "paused v6 import does not transfer offline");
+                helper.assertValueEqual(iron.getStackInSlot(0).getCount(), 8, "paused import does not transfer offline");
 
                 lines.select(restoredProducer.id);
                 LiveLineService.applyGraph(fixture.owner, new Request(restoredProducer.id, Op.TOGGLE_EDGE, 3, -1));
@@ -974,7 +977,7 @@ public final class BlueprintScanGameTests {
             helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "explicit confirm binds the plan");
             var graph = fixture.line.dag.graph;
             helper.assertValueEqual(graph.ports(), blueprint.graph().ports(), "all declared ports are installed");
-            helper.assertValueEqual(graph.layout(), Map.of(3, new CanvasPosition(3300, 777)), "v6 canvas layout is installed");
+            helper.assertValueEqual(graph.layout(), Map.of(3, new CanvasPosition(3300, 777)), "canvas layout is installed");
             helper.assertValueEqual(graph.edges(), List.of(
                     new Edge(1, 0, 1, List.of("minecraft:iron_ore"), false, 5, ITEM, 2, 3, EdgeRole.NORMAL, 1, refill),
                     new Edge(3, 0, 2, List.of("minecraft:water"), false, DagGraph.NO_RELAY, FLUID, 4, 4,
@@ -992,7 +995,7 @@ public final class BlueprintScanGameTests {
             helper.assertFalse(json.contains(fixture.owner.getUUID().toString()) || json.contains("\"pos\""),
                     "export omits the owner and coordinates");
             var decoded = WorkflowBlueprint.decode(json);
-            helper.assertTrue(decoded.isSuccess(), "the actual line exports portable v6 JSON");
+            helper.assertTrue(decoded.isSuccess(), "the actual line exports portable v7 JSON");
             helper.assertValueEqual(decoded.blueprint().graph(), graph, "re-export keeps the paused routes and ports");
 
             var registries = fixture.level.registryAccess();

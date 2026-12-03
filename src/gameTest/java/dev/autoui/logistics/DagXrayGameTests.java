@@ -167,8 +167,15 @@ public final class DagXrayGameTests {
                 var empty = view(f, line).xray().get(0);
                 helper.assertValueEqual(empty.state(), STARVED, "the empty source was scanned");
                 helper.assertValueEqual(empty.cause().node(), 0, "trace starts at the source");
+                helper.assertValueEqual(empty.backoffMultiplier(), 2, "the live snapshot exposes the current idle tier");
+                var saved = f.data.save(new CompoundTag(), f.level.registryAccess());
+                var restored = LiveLineData.load(saved, f.level.registryAccess()).find(f.owner.getUUID(), line.id);
+                helper.assertValueEqual(restored.dag.backoffMultiplier(0), 1, "the SavedData does not restore a runtime tier");
 
                 container(f, f.source).lockKey = new LockCode("xray_test_key");
+                turn(f, line);
+                helper.assertValueEqual(view(f, line).xray().get(0).state(), STARVED, "a sleeping edge does not probe permission");
+                line.dag.resetBackoff();
                 turn(f, line);
                 var fault = view(f, line).xray().get(0);
                 helper.assertValueEqual(fault.state(), FAULTED, "denied access is not a stock shortage");

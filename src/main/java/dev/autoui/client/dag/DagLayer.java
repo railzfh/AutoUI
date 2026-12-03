@@ -4,7 +4,7 @@ import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.dag.MediaType;
 
 enum DagLayer {
-    ALL(null), ITEM(MediaType.ITEM), FLUID(MediaType.FLUID), ENERGY(MediaType.ENERGY);
+    ALL(null), ITEM(MediaType.ITEM), FLUID(MediaType.FLUID), ENERGY(MediaType.ENERGY), CHEMICAL(MediaType.CHEMICAL);
 
     private final MediaType type;
 
@@ -18,6 +18,7 @@ enum DagLayer {
             case ITEM -> ITEM;
             case FLUID -> FLUID;
             case ENERGY -> ENERGY;
+            case CHEMICAL -> CHEMICAL;
         };
     }
 

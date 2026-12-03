@@ -39,6 +39,7 @@ public final class DagText {
             case ITEM -> ITEM;
             case FLUID -> FLUID;
             case ENERGY -> ENERGY;
+            case CHEMICAL -> CHEMICAL;
         };
     }
 
@@ -128,6 +129,7 @@ public final class DagText {
     }
 
     static Component filterResource(MediaType type, String rule, boolean details) {
+        if (rule.startsWith("#")) return Component.literal(rule);
         int hash = rule.indexOf('#');
         var name = hash < 0 ? rule : rule.substring(0, hash);
         var id = ResourceLocation.tryParse(name);
