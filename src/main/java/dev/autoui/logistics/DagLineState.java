@@ -39,15 +39,14 @@ final class DagLineState {
 
     static final class Transit {
         final ParallelDispatch dispatch = new ParallelDispatch();
-        private final SourceCursor mainSource = new SourceCursor();
         private final TransferSlots.TargetCursor mainTarget = new TransferSlots.TargetCursor();
-        private SourceCursor[] extraSources;
         private TransferSlots.TargetCursor[] extraTargets;
         ItemStack pending = ItemStack.EMPTY;
         String fault;
         int lost;
         String state = "waiting";
         int moved;
+        boolean partialScan;
         long lastAttemptNanos = -1;
         int telemetryFaultNode = -1, telemetryFaultMember = -1;
 
@@ -56,24 +55,12 @@ final class DagLineState {
             telemetryFaultMember = member;
         }
 
-        SourceCursor source(int member) {
-            if (member == 0) return mainSource;
-            if (extraSources == null) extraSources = new SourceCursor[NodePolicy.MAX_MEMBER_ID + 1];
-            if (extraSources[member] == null) extraSources[member] = new SourceCursor();
-            return extraSources[member];
-        }
-
         TransferSlots.TargetCursor target(int member) {
             if (member == 0) return mainTarget;
             if (extraTargets == null) extraTargets = new TransferSlots.TargetCursor[NodePolicy.MAX_MEMBER_ID + 1];
             if (extraTargets[member] == null) extraTargets[member] = new TransferSlots.TargetCursor();
             return extraTargets[member];
         }
-    }
-
-    static final class SourceCursor {
-        final TransferSlots.Cursor slots = new TransferSlots.Cursor();
-        int nextFluidTank;
     }
 
     final DagGraph graph;

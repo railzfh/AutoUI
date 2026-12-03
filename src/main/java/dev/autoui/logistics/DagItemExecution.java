@@ -38,7 +38,7 @@ final class DagItemExecution {
             var cursor = destination.slots();
             int slots = target.getSlots();
             if (slots <= 0) return waitForThreshold(transit, -1);
-            cursor.prepare(slots);
+            cursor.prepareDelivery(slots);
             int start = cursor.deliveryStart;
             var outputs = TransferSlots.contiguous(slots, start);
             var delivered = deliver(data, transit, target, outputs, budget, destination);
@@ -56,6 +56,7 @@ final class DagItemExecution {
     static int transfer(LiveLineData data, Transit transit, IItemHandler source, Destination destination,
                         Predicate<ItemStack> routed, int budget, ThresholdRule rule, TransferSlots.Cursor cursor) {
         transit.moved = 0;
+        transit.partialScan = false;
         if (budget <= 0) return 0;
         destination.accessing(true);
         try {
@@ -102,7 +103,7 @@ final class DagItemExecution {
                     destination.accessing(false);
                     int slots = target.getSlots();
                     if (slots <= 0) return waitForThreshold(transit, -1);
-                    cursor.prepareTarget(destination.slots(), slots);
+                    cursor.prepareTarget(slots);
                     outputs = cursor.targets();
                 }
                 if (offer.getCount() > remaining) offer = offer.copyWithCount(remaining);
@@ -165,6 +166,7 @@ final class DagItemExecution {
         var observed = cursor.advance(inspected, probedTarget, retryTarget, spent > 0 ? Status.MOVED : outcome);
         if (outcome == Status.UNAVAILABLE) transit.state = "unavailable";
         else if (spent == 0) {
+            transit.partialScan = observed == Status.SEARCHING;
             transit.state = switch (observed) {
                 case BLOCKED -> "blocked";
                 case REJECTED -> "rejected";

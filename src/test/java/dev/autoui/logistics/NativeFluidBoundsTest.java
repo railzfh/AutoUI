@@ -3,6 +3,8 @@ package dev.autoui.logistics;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.media.MediaCapabilityAdapter;
 import dev.autoui.logistics.model.Availability;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.material.Fluids;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.capability.templates.FluidTank;
@@ -36,6 +38,65 @@ class NativeFluidBoundsTest {
         assertEquals(0, result.moved());
         assertEquals(calls + 1, receiver.aggregateCalls, "one aggregate simulation covers the entire receiver");
         assertEquals(400, source.getFluidAmount());
+    }
+
+    @Test
+    void aReusedSimulationStackCannotPassAnExactComponentRouteAfterMutation() {
+        var routed = Component.literal("routed");
+        var substituted = Component.literal("substituted");
+        var source = new FluidTank(100) {
+            private FluidStack reply;
+
+            @Override public FluidStack drain(FluidStack request, FluidAction action) {
+                var drained = super.drain(request, action);
+                if (action.simulate()) return reply = drained;
+                reply.setAmount(drained.getAmount());
+                reply.set(DataComponents.CUSTOM_NAME, substituted);
+                return reply;
+            }
+        };
+        var water = new FluidStack(Fluids.WATER, 50);
+        water.set(DataComponents.CUSTOM_NAME, routed);
+        source.setFluid(water);
+        var target = new FluidTank(100);
+
+        var result = MediaCapabilityAdapter.transferFluid(source, 50,
+                stack -> stack.is(Fluids.WATER) && routed.equals(stack.get(DataComponents.CUSTOM_NAME)), 0, () -> target);
+
+        assertEquals(UNAVAILABLE, result.status());
+        assertEquals(0, target.getFluidAmount());
+        assertEquals(50, result.returned());
+        assertEquals(0, result.lost());
+        assertEquals(50, source.getFluidAmount());
+        assertEquals(substituted, source.getFluid().get(DataComponents.CUSTOM_NAME));
+    }
+
+    @Test
+    void aggregateTypedDrainUsesTheBudgetAcrossBothTanks() {
+        var source = new FluidTank(50) {
+            private final FluidTank second = new FluidTank(50);
+
+            {
+                setFluid(new FluidStack(Fluids.WATER, 50));
+                second.setFluid(new FluidStack(Fluids.WATER, 50));
+            }
+
+            @Override public int getTanks() { return 2; }
+            @Override public FluidStack getFluidInTank(int tank) { return tank == 0 ? getFluid() : second.getFluid(); }
+            @Override public FluidStack drain(FluidStack request, FluidAction action) {
+                int first = super.drain(request, action).getAmount();
+                int rest = second.drain(request.copyWithAmount(request.getAmount() - first), action).getAmount();
+                return request.copyWithAmount(first + rest);
+            }
+        };
+        var target = new FluidTank(200);
+
+        var result = MediaCapabilityAdapter.transferFluid(source, 100, stack -> stack.is(Fluids.WATER), 0, () -> target);
+
+        assertEquals(100, result.moved());
+        assertEquals(100, target.getFluidAmount());
+        assertEquals(0, source.getFluidInTank(0).getAmount());
+        assertEquals(0, source.getFluidInTank(1).getAmount());
     }
 
     @Test

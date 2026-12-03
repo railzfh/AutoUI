@@ -22,13 +22,44 @@ public final class ChemicalTransfer {
 
     /** A pair of rotating endpoints, without capability or world references. */
     public static final class Cursor {
-        private int source, target, sourceTank = -1, targetCount, remaining;
+        private int sources = -1, source, sourceLeft;
+        private int target, targetCount, remaining;
+        private MediaTransferStatus outcome = EMPTY;
         private ResourceLocation chemical;
         private boolean rejected;
 
-        private void beginTarget(int candidate, ResourceLocation id, int count) {
-            if (remaining == 0 || sourceTank != candidate || !id.equals(chemical) || targetCount != count) {
-                sourceTank = candidate;
+        private void prepareSource(int count) {
+            if (sources != count) {
+                sources = count;
+                source = 0;
+                restartSource();
+            }
+            if (sourceLeft == 0) {
+                sourceLeft = count;
+                outcome = EMPTY;
+            }
+        }
+
+        private void completeSource(MediaTransferStatus status) {
+            source = next(source, sources);
+            sourceLeft--;
+            outcome = MediaTransferStatus.merge(outcome, status);
+            remaining = 0;
+        }
+
+        private void restartSource() {
+            sourceLeft = remaining = 0;
+        }
+
+        private Result observed() { return idle(outcome, sourceLeft > 0); }
+
+        private void beginTarget(ResourceLocation id, int count) {
+            if (targetCount != count && outcome != EMPTY) {
+                // Receiver observations for earlier source tanks no longer establish refusal.
+                sourceLeft = sources;
+                outcome = EMPTY;
+            }
+            if (remaining == 0 || !id.equals(chemical) || targetCount != count) {
                 chemical = id;
                 targetCount = remaining = count;
                 rejected = false;
@@ -41,50 +72,73 @@ public final class ChemicalTransfer {
     public static Result step(ChemicalPort from, Supplier<ChemicalPort> destination, long budget,
                               Predicate<ChemicalStack> route, Cursor cursor, ThresholdRule rule,
                               Consumer<Boolean> accessingSource) {
-        if (from == null) return idle(UNAVAILABLE, false);
+        if (from == null) {
+            cursor.restartSource();
+            return idle(UNAVAILABLE, false);
+        }
         if (budget <= 0) return idle(EMPTY, false);
         accessingSource.accept(true);
         int tanks = ChemicalStorage.tanks(from);
+        cursor.prepareSource(tanks);
         if (tanks == 0) return idle(EMPTY, false);
         ChemicalStorage.Snapshot sourceSnapshot = null;
         if (rule.mode() == Mode.SOURCE_ABOVE) {
             sourceSnapshot = ChemicalStorage.snapshot(from, tanks, rule);
             budget = sourceSnapshot == null ? -1 : sourceSnapshot.clip(rule, budget);
-            if (budget <= 0) return idle(budget == 0 ? THRESHOLD_MET : UNAVAILABLE, false);
+            if (budget <= 0) {
+                cursor.restartSource();
+                return idle(budget == 0 ? THRESHOLD_MET : UNAVAILABLE, false);
+            }
         }
 
-        cursor.source = Math.floorMod(cursor.source, tanks);
-        for (int checked = 0; checked < Math.min(tanks, TANKS_PER_STEP); checked++) {
+        int sourceLimit = Math.min(cursor.sourceLeft, TANKS_PER_STEP);
+        for (int checked = 0; checked < sourceLimit; checked++) {
             int tank = cursor.source;
-            cursor.source = next(tank, tanks);
             var stock = sourceSnapshot == null ? ChemicalStorage.contents(from, tank) : sourceSnapshot.stacks()[tank];
-            if (stock.isEmpty() || !route.test(stock)) continue;
+            if (stock.isEmpty() || !route.test(stock)) {
+                cursor.completeSource(EMPTY);
+                continue;
+            }
             long requested = Math.min(stock.amount(), budget);
             var offered = from.extract(tank, requested, true);
             if (!validReply(stock, requested, offered)) throw new IllegalStateException("Invalid simulated chemical extract");
-            if (offered.isEmpty()) continue;
-            var to = destination.get();
-            if (to == null || from.backingIdentity() == to.backingIdentity()) return idle(UNAVAILABLE, false);
-            accessingSource.accept(false);
-            int targetTanks = ChemicalStorage.tanks(to);
-            if (targetTanks == 0) return idle(UNAVAILABLE, false);
-            ChemicalStorage.Snapshot targetSnapshot = null;
-            if (rule.mode() == Mode.TARGET_BELOW) {
-                targetSnapshot = ChemicalStorage.snapshot(to, targetTanks, rule);
-                long allowed = targetSnapshot == null ? -1 : targetSnapshot.clip(rule, offered.amount());
-                if (allowed <= 0) return idle(allowed == 0 ? THRESHOLD_MET : UNAVAILABLE, false);
-                if (allowed < offered.amount()) offered = offered.withAmount(allowed);
+            if (offered.isEmpty()) {
+                cursor.completeSource(EMPTY);
+                continue;
             }
-            return offer(from, tank, to, targetTanks, targetSnapshot, offered, cursor, accessingSource);
+            var result = offerToDestination(from, tank, destination.get(), offered, cursor, rule, accessingSource);
+            if (result.unobserved()) return result;
+            cursor.completeSource(result.status());
+            if (result.moved() != 0 || result.returned() != 0 || result.lost() != 0
+                    || result.status() == UNAVAILABLE || result.status() == THRESHOLD_MET) {
+                cursor.restartSource();
+                return result;
+            }
+            return cursor.observed();
         }
-        cursor.remaining = 0;
-        return idle(EMPTY, tanks > TANKS_PER_STEP);
+        return cursor.observed();
+    }
+
+    private static Result offerToDestination(ChemicalPort from, int sourceTank, ChemicalPort to, ChemicalStack offered,
+                                             Cursor cursor, ThresholdRule rule, Consumer<Boolean> accessingSource) {
+        if (to == null || from.backingIdentity() == to.backingIdentity()) return idle(UNAVAILABLE, false);
+        accessingSource.accept(false);
+        int tanks = ChemicalStorage.tanks(to);
+        if (tanks == 0) return idle(UNAVAILABLE, false);
+        ChemicalStorage.Snapshot snapshot = null;
+        if (rule.mode() == Mode.TARGET_BELOW) {
+            snapshot = ChemicalStorage.snapshot(to, tanks, rule);
+            long allowed = snapshot == null ? -1 : snapshot.clip(rule, offered.amount());
+            if (allowed <= 0) return idle(allowed == 0 ? THRESHOLD_MET : UNAVAILABLE, false);
+            if (allowed < offered.amount()) offered = offered.withAmount(allowed);
+        }
+        return offer(from, sourceTank, to, tanks, snapshot, offered, cursor, accessingSource);
     }
 
     private static Result offer(ChemicalPort from, int sourceTank, ChemicalPort to, int tanks,
                                 ChemicalStorage.Snapshot snapshot, ChemicalStack offer, Cursor cursor,
                                 Consumer<Boolean> accessingSource) {
-        cursor.beginTarget(sourceTank, offer.id(), tanks);
+        cursor.beginTarget(offer.id(), tanks);
         for (int checked = 0; checked < TANKS_PER_STEP && cursor.remaining > 0; checked++, cursor.remaining--) {
             int tank = cursor.target;
             cursor.target = next(tank, tanks);
@@ -102,8 +156,7 @@ public final class ChemicalTransfer {
             cursor.remaining = 0;
             return commit(from, sourceTank, to, tank, request, fit, accessingSource);
         }
-        // Continue searching for this material first; rotating both windows independently can skip compatible pairs forever.
-        if (cursor.remaining > 0) cursor.source = sourceTank;
+        // The source tank only advances after its receiver sweep completes.
         return idle(cursor.rejected ? REJECTED : BLOCKED, cursor.remaining > 0);
     }
 

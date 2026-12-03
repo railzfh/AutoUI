@@ -239,6 +239,7 @@ class ItemHandlerAcceptanceTest {
             assertTrue(extracts.get() <= 16);
             assertTrue(insertions.get() <= 128);
             assertTrue(validations.get() <= 128);
+            if (transit.moved == 0) assertEquals("waiting", transit.state, "unseen slots cannot prove refusal");
         }
         assertEquals(8, target.getStackInSlot(4095).getCount());
         assertTrue(source.getStackInSlot(4095).isEmpty());
@@ -277,7 +278,7 @@ class ItemHandlerAcceptanceTest {
         source.setStackInSlot(0, new ItemStack(Items.COBBLESTONE, 8));
         source.setStackInSlot(1, new ItemStack(Items.RAW_IRON, 16));
         DagItemExecution.transfer(data, transit, source, destination(transit, target, stack -> stack.is(Items.RAW_IRON)),
-                stack -> true, 8, ThresholdRule.NONE, transit.source(0).slots);
+                stack -> true, 8, ThresholdRule.NONE, transit.target(0).pair(0));
         assertEquals(8, source.getStackInSlot(0).getCount());
         assertEquals(8, source.getStackInSlot(1).getCount());
         assertEquals(8, target.getStackInSlot(0).getCount());
@@ -293,7 +294,7 @@ class ItemHandlerAcceptanceTest {
             @Override public TransferSlots.TargetCursor slots() { return fail("No destination should be open"); }
         };
         int spent = DagItemExecution.transfer(new LiveLineData(), transit, source, destination, s -> false, 8,
-                new ThresholdRule(TARGET_BELOW, ABSOLUTE, 1), transit.source(0).slots);
+                new ThresholdRule(TARGET_BELOW, ABSOLUTE, 1), transit.target(0).pair(0));
         assertEquals(0, spent);
         assertEquals(8, source.getStackInSlot(0).getCount());
     }
@@ -404,7 +405,7 @@ class ItemHandlerAcceptanceTest {
                                 int budget, ThresholdRule rule) {
         var destination = destination(transit, to, stack -> true);
         return transit.pending.isEmpty()
-                ? DagItemExecution.transfer(data, transit, from, destination, stack -> true, budget, rule, transit.source(0).slots)
+                ? DagItemExecution.transfer(data, transit, from, destination, stack -> true, budget, rule, transit.target(0).pair(0))
                 : DagItemExecution.deliverPending(data, transit, destination, budget, rule);
     }
 

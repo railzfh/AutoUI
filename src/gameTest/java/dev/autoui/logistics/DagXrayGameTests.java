@@ -146,7 +146,7 @@ public final class DagXrayGameTests {
                 helper.assertValueEqual(edit(f.owner, line, BIND_RELAY, 1, 3).diagnostic(), "ok", "gated branch");
                 fill(f, f.target);
                 f.start(line);
-                turn(f, line);
+                scanBlockedChest(f, line);
                 var loaded = view(f, line).xray();
                 helper.assertValueEqual(loaded.get(0).state(), BACKPRESSURED, "full receiver refuses the offered stock");
                 helper.assertValueEqual(loaded.get(1).state(), GATED_OFF, "relay gate is not a full receiver");
@@ -210,8 +210,8 @@ public final class DagXrayGameTests {
                 f.start(downstream);
                 fill(f, buffer);
                 fill(f, f.target);
-                turn(f, downstream);
-                turn(f, upstream);
+                scanBlockedChest(f, downstream);
+                scanBlockedChest(f, upstream);
                 LiveLineService.selectLine(f.data, f.owned, upstream.id);
 
                 var visible = view(f, upstream).xray().get(0);
@@ -304,6 +304,11 @@ public final class DagXrayGameTests {
 
     private static void turn(FactoryControllerGameTests.Fixture f, Line line) {
         DagDispatch.run(ControllerAccess.graph(f.owner, f.anchor), f.data, line);
+    }
+
+    private static void scanBlockedChest(FactoryControllerGameTests.Fixture f, Line line) {
+        for (int probe = 0; probe < 16 && !"blocked".equals(line.dag.edge(0).state); probe++) turn(f, line);
+        f.helper.assertValueEqual(line.dag.edge(0).state, "blocked", "completed the bounded chest scan");
     }
 
     private static DagNetwork.Reply view(FactoryControllerGameTests.Fixture f, Line line) {

@@ -6,12 +6,14 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
 import static dev.autoui.logistics.dag.ThresholdRule.Mode.*;
 import static dev.autoui.logistics.dag.ThresholdRule.Unit.*;
 import static dev.autoui.logistics.media.MediaTransferStatus.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -220,6 +222,94 @@ class FluidTransferTest {
     }
 
     @Test
+    void aFullLargeSourceSweepCanProveStarvationOrBackpressure() {
+        for (var expected : List.of(EMPTY, BLOCKED)) {
+            var from = new Tanks(4096, 100);
+            if (expected == BLOCKED) from.put(0, WATER);
+            var to = new Tanks(1, 100).put(0, WATER);
+            var cursor = new FluidTransfer.TargetCursor<Fluid>();
+            int start = 0;
+            for (int turn = 1; turn <= 64; turn++) {
+                var result = FluidTransfer.step(from, to, STACKS, 100, null, start, ThresholdRule.NONE, cursor);
+                assertEquals(turn < 64, cursor.searching(), "source sweep at turn " + turn);
+                assertEquals(turn * 64, from.reads, "one bounded window per turn");
+                assertEquals(0, result.moved());
+                if (turn == 64) assertEquals(expected, result.status());
+                start = result.nextSourceTank();
+            }
+            assertEquals(0, start);
+            assertEquals(WATER, to.contents.getFirst());
+        }
+    }
+
+    @Test
+    void aChangedFluidVariantRestartsAReceiverSweep() {
+        var from = new Tanks(1, 100).put(0, WATER);
+        Tanks to = new Tanks(65, 100) {
+            @Override public int fillTank(int tank, Fluid stack, boolean simulate) {
+                return tank == 0 ? super.fillTank(tank, stack, simulate) : 0;
+            }
+        };
+        to.accepts = stack -> stack.sameFluid(SALT_WATER);
+        var cursor = new FluidTransfer.TargetCursor<Fluid>();
+        var first = FluidTransfer.step(from, to, STACKS, 50, null, 0, ThresholdRule.NONE, cursor);
+        assertTrue(cursor.searching());
+        assertEquals(0, first.moved());
+
+        from.put(0, SALT_WATER);
+        var next = FluidTransfer.step(from, to, STACKS, 50, null, first.nextSourceTank(), ThresholdRule.NONE, cursor);
+        assertEquals(50, next.moved());
+        assertFalse(cursor.searching(), "a committed delivery is observable");
+        assertEquals(SALT_WATER.withAmount(50), to.contents.getFirst());
+    }
+
+    @Test
+    void openingAnotherReceiverTankInvalidatesEarlierBackpressure() {
+        var from = new Tanks(65, 100).put(0, WATER).put(64, LAVA);
+        var to = new Tanks(1, 100).put(0, WATER);
+        to.accepts = stack -> stack.sameFluid(WATER);
+        var cursor = new FluidTransfer.TargetCursor<Fluid>();
+        var first = FluidTransfer.step(from, to, STACKS, 50, null, 0, ThresholdRule.NONE, cursor);
+        assertEquals(0, first.moved());
+        assertTrue(cursor.searching());
+
+        to.contents.add(EMPTY_STACK);
+        var second = FluidTransfer.step(from, to, STACKS, 50, null, first.nextSourceTank(), ThresholdRule.NONE, cursor);
+        assertEquals(0, second.moved());
+        assertTrue(cursor.searching(), "the early water tank was only checked against the old receiver shape");
+        var third = FluidTransfer.step(from, to, STACKS, 50, null, second.nextSourceTank(), ThresholdRule.NONE, cursor);
+        assertEquals(50, third.moved());
+        assertEquals(WATER.withAmount(50), to.contents.getLast());
+    }
+
+    @Test
+    void reusingTheSimulatedStackCannotRouteLavaUnderTheWaterRule() {
+        var from = new MutableTank(WATER) {
+            private final AtomicReference<Fluid> shared = new AtomicReference<>();
+
+            @Override public AtomicReference<Fluid> drain(AtomicReference<Fluid> request, boolean simulate) {
+                var extracted = super.drain(request, simulate).get();
+                shared.set(simulate ? extracted : LAVA.withAmount(extracted.amount()));
+                return shared;
+            }
+        };
+        var to = new MutableTank(EMPTY_STACK);
+        var ops = new FluidTransfer.StackOps<AtomicReference<Fluid>>() {
+            @Override public int amount(AtomicReference<Fluid> stack) { return stack.get().amount(); }
+            @Override public AtomicReference<Fluid> withAmount(AtomicReference<Fluid> stack, int amount) {
+                return new AtomicReference<>(stack.get().withAmount(amount));
+            }
+            @Override public boolean sameFluid(AtomicReference<Fluid> first, AtomicReference<Fluid> second) {
+                return first.get().sameFluid(second.get());
+            }
+        };
+        assertEquals(new FluidTransfer.Result(UNAVAILABLE, 0, 100, 0, 0),
+                FluidTransfer.step(from, to, ops, 100, stack -> stack.get().sameFluid(WATER), 0));
+        assertEquals(EMPTY_STACK, to.stored);
+        assertEquals(LAVA, from.stored);
+    }
+
+    @Test
     void shortActualFillReturnsTheExactRemainingFluid() {
         var from = new Tanks(1, 100).put(0, SALT_WATER);
         var to = new Tanks(1, 100);
@@ -340,7 +430,7 @@ class FluidTransferTest {
                 return tank == 0 || tank == 4095 ? super.fillTank(tank, stack, simulate) : 0;
             }
         };
-        var cursor = new FluidTransfer.TargetCursor();
+        var cursor = new FluidTransfer.TargetCursor<Fluid>();
         int sourceTank = 0;
         for (int turn = 0; turn < 66 && to.contents.getLast().amount() == 0; turn++) {
             from.put(0, WATER);
@@ -427,6 +517,27 @@ class FluidTransferTest {
         @Override public Fluid withAmount(Fluid stack, int amount) { return stack.withAmount(amount); }
         @Override public boolean sameFluid(Fluid a, Fluid b) { return a.sameFluid(b); }
     };
+
+    private static class MutableTank implements FluidTransfer.Handler<AtomicReference<Fluid>> {
+        Fluid stored;
+
+        MutableTank(Fluid stored) { this.stored = stored; }
+        @Override public int tanks() { return 1; }
+        @Override public int tankCapacity(int tank) { return 100; }
+        @Override public AtomicReference<Fluid> fluidInTank(int tank) { return new AtomicReference<>(stored); }
+        @Override public AtomicReference<Fluid> drain(AtomicReference<Fluid> request, boolean simulate) {
+            int taken = stored.sameFluid(request.get()) ? Math.min(stored.amount(), request.get().amount()) : 0;
+            var result = stored.withAmount(taken);
+            if (!simulate) stored = stored.withAmount(stored.amount() - taken);
+            return new AtomicReference<>(result);
+        }
+        @Override public int fill(AtomicReference<Fluid> stack, boolean simulate) {
+            if (stored.amount() != 0 && !stored.sameFluid(stack.get())) return 0;
+            int accepted = Math.min(100 - stored.amount(), stack.get().amount());
+            if (!simulate) stored = stack.get().withAmount(stored.amount() + accepted);
+            return accepted;
+        }
+    }
 
     private static class Tanks implements FluidTransfer.Handler<Fluid> {
         private final List<Fluid> contents;

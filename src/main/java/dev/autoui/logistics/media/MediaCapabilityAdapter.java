@@ -122,12 +122,12 @@ public final class MediaCapabilityAdapter {
                                                      int sourceStart, Supplier<IFluidHandler> destination, ThresholdRule rule,
                                                      Consumer<Boolean> accessingSource) {
         return transferFluid(from, budgetMb, filter, sourceStart, destination, rule, accessingSource,
-                new FluidTransfer.TargetCursor());
+                new FluidTransfer.TargetCursor<>());
     }
 
     public static FluidTransfer.Result transferFluid(IFluidHandler from, int budgetMb, Predicate<FluidStack> filter,
                                                      int sourceStart, Supplier<IFluidHandler> destination, ThresholdRule rule,
-                                                     Consumer<Boolean> accessingSource, FluidTransfer.TargetCursor cursor) {
+                                                     Consumer<Boolean> accessingSource, FluidTransfer.TargetCursor<FluidStack> cursor) {
         var source = from == null ? null : new FluidPort(from, accessingSource, true);
         return FluidTransfer.step(source, FLUID_STACKS, budgetMb, filter, sourceStart, () -> {
             if (accessingSource != null) accessingSource.accept(false);

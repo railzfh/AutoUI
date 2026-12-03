@@ -21,24 +21,45 @@ public final class FluidTransfer {
     /** Actual drain is the sum of moved, returned and lost. */
     public record Result(MediaTransferStatus status, int moved, int returned, int lost, int nextSourceTank) {}
 
-    /** Receiver rotation and an incomplete search, scoped to one pair of endpoints. */
-    public static final class TargetCursor {
-        private int tanks = -1, next, remaining, sourceTank = -1;
-        private boolean searching;
+    /** Both scan windows, scoped to one pair of endpoints. */
+    public static final class TargetCursor<F> {
+        private int sourceCount = -1, sourceNext, sourceLeft;
+        private int tanks = -1, next, remaining;
+        private F targetVariant;
+        private MediaTransferStatus outcome = EMPTY;
+        private boolean searching, rejected;
 
         public boolean searching() { return searching; }
+        public int nextSourceTank() { return sourceNext; }
 
-        private void prepare(int count) {
-            if (count == tanks) return;
-            tanks = count;
-            next = 0;
-            clearSearch();
+        private void prepareSource(int count, int start) {
+            if (count != sourceCount || start != sourceNext) {
+                sourceCount = count;
+                restartSource(start);
+            }
+            if (sourceLeft == 0) {
+                sourceLeft = count;
+                outcome = EMPTY;
+            }
         }
 
-        private void begin(int source) {
-            if (sourceTank == source) return;
-            sourceTank = source;
+        private void prepareTarget(int count) {
+            if (count == tanks) return;
+            if (outcome != EMPTY) {
+                // Receiver observations for earlier source tanks no longer establish refusal.
+                sourceLeft = sourceCount;
+                outcome = EMPTY;
+            }
+            tanks = count;
+            next = 0;
+            clearTarget();
+        }
+
+        private void beginTarget(F variant, StackOps<F> stacks) {
+            if (remaining > 0 && stacks.sameFluid(targetVariant, variant)) return;
+            targetVariant = variant;
             remaining = tanks;
+            rejected = false;
         }
 
         private int nextTank() {
@@ -48,9 +69,34 @@ public final class FluidTransfer {
             return tank;
         }
 
-        private void clearSearch() {
-            sourceTank = -1;
+        private void clearTarget() {
+            targetVariant = null;
             remaining = 0;
+            rejected = false;
+        }
+
+        private void completeSource(int nextSource, MediaTransferStatus status) {
+            sourceNext = nextSource;
+            sourceLeft--;
+            outcome = MediaTransferStatus.merge(outcome, status);
+            clearTarget();
+        }
+
+        private void restartSource(int nextSource) {
+            sourceNext = nextSource;
+            sourceLeft = 0;
+            searching = false;
+            clearTarget();
+        }
+
+        private Result observed(MediaTransferStatus current) {
+            searching = sourceLeft > 0;
+            return new Result(MediaTransferStatus.merge(outcome, current), 0, 0, 0, sourceNext);
+        }
+
+        private Result stop(MediaTransferStatus status, int nextSource) {
+            restartSource(nextSource);
+            return new Result(status, 0, 0, 0, nextSource);
         }
     }
 
@@ -83,120 +129,113 @@ public final class FluidTransfer {
 
     public static <F> Result step(Handler<F> from, Handler<F> to, StackOps<F> stacks, int budget,
                                   Predicate<F> filter, int sourceStart, ThresholdRule rule) {
-        return step(from, to, stacks, budget, filter, sourceStart, rule, new TargetCursor());
+        return step(from, to, stacks, budget, filter, sourceStart, rule, new TargetCursor<>());
     }
 
     public static <F> Result step(Handler<F> from, Handler<F> to, StackOps<F> stacks, int budget,
-                                  Predicate<F> filter, int sourceStart, ThresholdRule rule, TargetCursor cursor) {
-        if (to == null || from == to) {
-            cursor.searching = false;
-            return new Result(UNAVAILABLE, 0, 0, 0, sourceStart);
-        }
+                                  Predicate<F> filter, int sourceStart, ThresholdRule rule, TargetCursor<F> cursor) {
+        if (to == null || from == to) return cursor.stop(UNAVAILABLE, sourceStart);
         return step(from, stacks, budget, filter, sourceStart, () -> to, rule, cursor);
     }
 
     /** Resolves the gated destination only after a concrete source sample belongs to this edge. */
     static <F> Result step(Handler<F> from, StackOps<F> stacks, int budget, Predicate<F> filter,
                            int sourceStart, Supplier<Handler<F>> destination, ThresholdRule rule) {
-        return step(from, stacks, budget, filter, sourceStart, destination, rule, new TargetCursor());
+        return step(from, stacks, budget, filter, sourceStart, destination, rule, new TargetCursor<>());
     }
 
     static <F> Result step(Handler<F> from, StackOps<F> stacks, int budget, Predicate<F> filter, int sourceStart,
-                           Supplier<Handler<F>> destination, ThresholdRule rule, TargetCursor cursor) {
+                           Supplier<Handler<F>> destination, ThresholdRule rule, TargetCursor<F> cursor) {
         cursor.searching = false;
-        if (from == null) return new Result(UNAVAILABLE, 0, 0, 0, sourceStart);
+        if (from == null) return cursor.stop(UNAVAILABLE, sourceStart);
         if (budget <= 0) return new Result(EMPTY, 0, 0, 0, sourceStart);
         int tankCount = from.tanks();
-        if (tankCount == 0) return new Result(EMPTY, 0, 0, 0, 0);
+        if (tankCount == 0) return cursor.stop(EMPTY, 0);
         boolean indexedSource = from.indexed();
-        if (tankCount < 0 || tankCount > TANKS_PER_STEP && !indexedSource) return new Result(UNAVAILABLE, 0, 0, 0, sourceStart);
+        if (tankCount < 0 || tankCount > TANKS_PER_STEP && !indexedSource) return cursor.stop(UNAVAILABLE, sourceStart);
 
-        var outcome = EMPTY;
+        cursor.prepareSource(tankCount, Math.floorMod(sourceStart, tankCount));
         Handler<F> to = null;
         boolean indexedTarget = false;
-        if (cursor.sourceTank >= tankCount) cursor.clearSearch();
-        int next = cursor.sourceTank >= 0 ? cursor.sourceTank : Math.floorMod(sourceStart, tankCount);
-        int sourceLimit = Math.min(tankCount, TANKS_PER_STEP), targetLeft = TANKS_PER_STEP;
+        boolean aggregateSource = !indexedSource && tankCount > 1;
+        int sourceLimit = Math.min(cursor.sourceLeft, TANKS_PER_STEP), targetLeft = TANKS_PER_STEP;
         for (int checked = 0; checked < sourceLimit; checked++) {
-            int source = next;
-            next = after(source, tankCount);
+            int source = cursor.sourceNext;
+            int next = after(source, tankCount);
             F sample = from.fluidInTank(source);
             int sampledAmount = amount(stacks, sample);
             if (sampledAmount == 0) {
-                cursor.clearSearch();
+                cursor.completeSource(next, EMPTY);
                 continue;
             }
+            // Keep this routed identity private, even if a provider reuses its simulated reply on execute.
             F identity = stacks.withAmount(sample, sampledAmount);
             if (filter != null && !filter.test(identity)) {
-                cursor.clearSearch();
+                cursor.completeSource(next, EMPTY);
                 continue;
             }
             if (to == null) {
                 to = destination.get();
-                if (to == null || to == from) return new Result(UNAVAILABLE, 0, 0, 0, next);
+                if (to == null || to == from) return cursor.stop(UNAVAILABLE, next);
                 int targetCount = to.tanks();
                 indexedTarget = to.indexed();
                 if (targetCount <= 0 || targetCount > TANKS_PER_STEP && !indexedTarget) {
-                    return new Result(UNAVAILABLE, 0, 0, 0, next);
+                    return cursor.stop(UNAVAILABLE, next);
                 }
-                cursor.prepare(targetCount);
+                cursor.prepareTarget(targetCount);
                 if (rule.mode() != ThresholdRule.Mode.NONE) {
                     boolean reserve = rule.mode() == ThresholdRule.Mode.SOURCE_ABOVE;
                     budget = clip(reserve ? from : to, stacks, rule, budget, reserve ? tankCount : targetCount);
-                    if (budget <= 0) return new Result(budget == 0 ? THRESHOLD_MET : UNAVAILABLE, 0, 0, 0, next);
+                    if (budget <= 0) return cursor.stop(budget == 0 ? THRESHOLD_MET : UNAVAILABLE, next);
                 }
             }
-            int request = Math.min(sampledAmount, budget);
+            int request = aggregateSource ? budget : Math.min(sampledAmount, budget);
             F drained = drain(from, indexedSource, source, stacks.withAmount(identity, request), true);
             int offered = amount(stacks, drained);
             if (offered == 0) {
-                cursor.clearSearch();
-                if (!indexedSource && tankCount > 1) return new Result(outcome, 0, 0, 0, next);
+                cursor.completeSource(next, EMPTY);
+                if (aggregateSource) break;
                 continue;
             }
             if (offered > request || !stacks.sameFluid(identity, drained)) {
                 throw new IllegalStateException("Invalid simulated fluid extraction");
             }
-            cursor.begin(source);
-            var refusal = BLOCKED;
+            cursor.beginTarget(identity, stacks);
+            boolean aggregateTarget = !indexedTarget && cursor.tanks > 1;
             while (cursor.remaining > 0 && targetLeft > 0) {
                 int target = cursor.nextTank();
                 targetLeft--;
-                int fit = fill(to, indexedTarget, target, stacks.withAmount(drained, offered), true);
+                int fit = fill(to, indexedTarget, target, stacks.withAmount(identity, offered), true);
                 if (fit < 0 || fit > offered) throw new IllegalStateException("Invalid simulated fluid insertion");
                 if (fit > 0) {
-                    cursor.clearSearch();
-                    return commit(from, indexedSource, source, to, indexedTarget, target, stacks, drained, fit, next, outcome);
+                    var result = commit(from, indexedSource, source, to, indexedTarget, target, stacks, identity, fit, next);
+                    if (result.status() == EMPTY) {
+                        cursor.completeSource(next, EMPTY);
+                        return cursor.observed(EMPTY);
+                    }
+                    cursor.restartSource(next);
+                    return result;
                 }
-                if (!indexedTarget && cursor.tanks > 1) {
+                if (aggregateTarget) {
                     // This typed simulation covered the whole face. Do not repeat it for each tank.
                     for (int i = 0; i < cursor.tanks; i++) {
                         if (amount(stacks, to.fluidInTank(i)) == 0 && to.tankCapacity(i) > 0) {
-                            refusal = REJECTED;
+                            cursor.rejected = true;
                             break;
                         }
                     }
-                    cursor.clearSearch();
-                    return new Result(MediaTransferStatus.merge(outcome, refusal), 0, 0, 0, next);
+                    cursor.remaining = 0;
+                } else if (amount(stacks, to.fluidInTank(target)) == 0 && to.tankCapacity(target) > 0) {
+                    cursor.rejected = true;
                 }
-                if (amount(stacks, to.fluidInTank(target)) == 0 && to.tankCapacity(target) > 0) refusal = REJECTED;
             }
-            outcome = MediaTransferStatus.merge(outcome, refusal);
-            if (cursor.remaining > 0) {
-                // Finish this source tank's receiver sweep before trying a different source tank.
-                // Advancing both in lockstep could repeatedly miss the only compatible pair.
-                cursor.searching = true;
-                return new Result(outcome, 0, 0, 0, source);
-            }
-            cursor.clearSearch();
-            if (!indexedSource && tankCount > 1) return new Result(outcome, 0, 0, 0, next);
-            if (targetLeft == 0 && checked + 1 < sourceLimit) {
-                cursor.searching = true;
-                return new Result(outcome, 0, 0, 0, next);
-            }
+            var refusal = cursor.rejected ? REJECTED : BLOCKED;
+            // Keep the candidate pinned until its receiver sweep is complete.
+            if (cursor.remaining > 0) return cursor.observed(refusal);
+            cursor.completeSource(next, refusal);
+            if (aggregateSource || aggregateTarget || targetLeft == 0) break;
         }
-        cursor.searching = tankCount > sourceLimit;
-        return new Result(outcome, 0, 0, 0, next);
+        return cursor.observed(EMPTY);
     }
 
     private static <F> int clip(Handler<F> buffer, StackOps<F> stacks, ThresholdRule rule, int budget, int tanks) {
@@ -217,20 +256,20 @@ public final class FluidTransfer {
     }
 
     private static <F> Result commit(Handler<F> from, boolean indexedSource, int source,
-                                    Handler<F> to, boolean indexedTarget, int target, StackOps<F> stacks, F offer, int fit,
-                                    int next, MediaTransferStatus outcome) {
+                                    Handler<F> to, boolean indexedTarget, int target, StackOps<F> stacks, F identity,
+                                    int fit, int next) {
         F actual;
         int extracted;
         try {
-            actual = drain(from, indexedSource, source, stacks.withAmount(offer, fit), false);
+            actual = drain(from, indexedSource, source, stacks.withAmount(identity, fit), false);
             extracted = amount(stacks, actual);
         } catch (RuntimeException uncertainDrain) {
             return new Result(UNAVAILABLE, 0, 0, fit, next);
         }
-        if (extracted == 0) return new Result(outcome, 0, 0, 0, next);
+        if (extracted == 0) return new Result(EMPTY, 0, 0, 0, next);
         boolean matches;
         try {
-            matches = extracted <= fit && stacks.sameFluid(offer, actual);
+            matches = extracted <= fit && stacks.sameFluid(identity, actual);
         } catch (RuntimeException unreadableVariant) {
             matches = false; // The amount is known, so only the original tank may receive a refund.
         }

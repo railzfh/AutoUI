@@ -3,6 +3,7 @@ package dev.autoui.logistics;
 import dev.autoui.logistics.dag.NodePolicy;
 import dev.autoui.logistics.media.FluidTransfer;
 import dev.autoui.logistics.model.Status;
+import net.neoforged.neoforge.fluids.FluidStack;
 
 /** A bounded range of slot indices with room for one productive slot outside it. */
 record TransferSlots(int start, int width, int extra) {
@@ -35,93 +36,115 @@ record TransferSlots(int start, int width, int extra) {
     }
 
     static final class TargetCursor {
-        private int slots = -1, start, productive = -1;
-        private boolean retry;
-        private FluidTransfer.TargetCursor primaryFluid;
-        private FluidTransfer.TargetCursor[] memberFluids;
+        private int deliverySlots = -1;
+        private Cursor primary;
+        private Cursor[] members;
         int deliveryStart;
 
-        FluidTransfer.TargetCursor fluid(int sourceMember) {
+        Cursor pair(int sourceMember) {
             if (sourceMember == 0) {
-                if (primaryFluid == null) primaryFluid = new FluidTransfer.TargetCursor();
-                return primaryFluid;
+                if (primary == null) primary = new Cursor();
+                return primary;
             }
-            if (memberFluids == null) memberFluids = new FluidTransfer.TargetCursor[NodePolicy.MAX_MEMBER_ID + 1];
-            if (memberFluids[sourceMember] == null) memberFluids[sourceMember] = new FluidTransfer.TargetCursor();
-            return memberFluids[sourceMember];
+            if (members == null) members = new Cursor[NodePolicy.MAX_MEMBER_ID + 1];
+            if (members[sourceMember] == null) members[sourceMember] = new Cursor();
+            return members[sourceMember];
         }
 
-        boolean prepare(int count) {
-            if (slots == count) return false;
-            slots = count;
-            start = deliveryStart = 0;
-            productive = -1;
-            retry = false;
-            return true;
-        }
-
-        private boolean advance() {
-            int next = start + scanWidth(slots, start);
-            start = retry && next < slots ? next : 0;
-            retry = false;
-            return start != 0;
+        void prepareDelivery(int count) {
+            if (deliverySlots == count) return;
+            deliverySlots = count;
+            deliveryStart = 0;
         }
     }
 
     static final class Cursor {
         private int sourceSlots = -1;
-        private int sourceStart, sourceOffset;
-        private int productiveSource = -1;
-        private TargetCursor target;
-        private Status outcome = Status.EMPTY;
+        private int sourceStart, sourceOffset, productiveSource = -1;
+        private int targetSlots = -1, targetStart, productiveTarget = -1;
+        private boolean retry, restartSource;
+        private Status outcome = Status.EMPTY, rangeOutcome = Status.EMPTY;
+        private FluidTransfer.TargetCursor<FluidStack> fluid;
+
+        FluidTransfer.TargetCursor<FluidStack> fluid() {
+            if (fluid == null) fluid = new FluidTransfer.TargetCursor<>();
+            return fluid;
+        }
 
         void prepareSource(int sources) {
             if (sources == sourceSlots) return;
-            sourceStart = sourceOffset = 0;
-            productiveSource = -1;
             sourceSlots = sources;
-            outcome = Status.EMPTY;
+            productiveSource = -1;
+            resetSearch();
         }
 
-        void prepareTarget(TargetCursor selected, int targets) {
-            if (!selected.prepare(targets) && target == selected) return;
-            target = selected;
-            outcome = Status.EMPTY;
+        void prepareTarget(int targets) {
+            if (targetSlots == targets) return;
+            restartSource = targetSlots >= 0;
+            targetSlots = targets;
+            productiveTarget = -1;
+            targetStart = 0;
+            retry = false;
         }
 
         TransferSlots sources() { return scanning(sourceSlots, sourceStart, productiveSource); }
-        TransferSlots targets() { return scanning(target.slots, target.start, target.productive); }
+        TransferSlots targets() { return scanning(targetSlots, targetStart, productiveTarget); }
         int sourceOffset() { return sourceOffset; }
         int productiveSource() { return productiveSource; }
 
         void remember(int source, int target) {
             productiveSource = source;
-            this.target.productive = target;
+            productiveTarget = target;
         }
 
         Status advance(int inspected, boolean probedTarget, boolean retryTarget, Status status) {
-            if (status == Status.MOVED) outcome = Status.EMPTY;
-            else if (status == Status.BLOCKED || (status == Status.REJECTED && outcome != Status.BLOCKED)) outcome = status;
+            if (restartSource) {
+                // Earlier source ranges were observed against a different receiver shape.
+                resetSearch();
+                return searching(status);
+            }
+            if (status == Status.MOVED || status == Status.UNAVAILABLE) outcome = rangeOutcome = Status.EMPTY;
 
             // The next turn starts at the first unprobed source in this range. Older or pinned
             // slots may spend leftovers, but cannot prevent this prefix from advancing.
-            if (probedTarget) target.retry |= retryTarget;
             int width = scanWidth(sourceSlots, sourceStart);
+            if (targetStart != 0 && sourceOffset == 0 && !probedTarget) rangeOutcome = Status.EMPTY;
+            rangeOutcome = merge(rangeOutcome, status);
+            retry |= retryTarget;
             sourceOffset += inspected;
             if (sourceOffset < width) return searching(status);
 
-            // Only a receiver whose slots were probed can advance its own window.
-            boolean nextWindow = probedTarget && target.advance();
             sourceOffset = 0;
-            if (nextWindow) return searching(status);
+            int nextTarget = retry ? targetStart + scanWidth(targetSlots, targetStart) : targetSlots;
+            retry = false;
+            if (nextTarget < targetSlots) {
+                targetStart = nextTarget;
+                return searching(status);
+            }
+            targetStart = 0;
+            outcome = merge(outcome, rangeOutcome);
+            rangeOutcome = Status.EMPTY;
             sourceStart += width;
             if (sourceStart < sourceSlots) return searching(status);
             sourceStart = 0;
             var completed = outcome;
             outcome = Status.EMPTY;
-            return completed;
+            return status == Status.MOVED || status == Status.UNAVAILABLE ? status : completed;
         }
 
-        private static Status searching(Status status) { return status == Status.EMPTY ? Status.SEARCHING : status; }
+        private void resetSearch() {
+            sourceStart = sourceOffset = targetStart = 0;
+            outcome = rangeOutcome = Status.EMPTY;
+            retry = restartSource = false;
+        }
+
+        private static Status merge(Status observed, Status candidate) {
+            return candidate == Status.BLOCKED || candidate == Status.REJECTED && observed != Status.BLOCKED
+                    ? candidate : observed;
+        }
+
+        private static Status searching(Status status) {
+            return status == Status.MOVED || status == Status.UNAVAILABLE ? status : Status.SEARCHING;
+        }
     }
 }

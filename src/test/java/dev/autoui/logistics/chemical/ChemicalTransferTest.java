@@ -134,6 +134,50 @@ class ChemicalTransferTest {
     }
 
     @Test
+    void aFullLargeSourceSweepCanProveStarvationOrBackpressure() {
+        for (var expected : new MediaTransferStatus[]{MediaTransferStatus.EMPTY, MediaTransferStatus.BLOCKED}) {
+            var from = new Tanks(4096, 100);
+            if (expected == MediaTransferStatus.BLOCKED) from.set(0, OXYGEN, 100);
+            var to = new Tanks(1, 100);
+            to.set(0, OXYGEN, 100);
+            var cursor = new ChemicalTransfer.Cursor();
+            boolean completed = false;
+            for (int turn = 0; turn < 65 && !completed; turn++) {
+                int reads = from.contentReads;
+                var result = step(from, to, 50, cursor, ThresholdRule.NONE);
+                assertTrue(from.contentReads - reads <= 64, "source probe budget");
+                assertEquals(from.contentReads < 4096, result.unobserved(), "source sweep at turn " + (turn + 1));
+                assertEquals(0, result.moved());
+                completed = !result.unobserved();
+                if (completed) assertEquals(expected, result.status());
+            }
+            assertTrue(completed);
+            assertEquals(4096, from.contentReads);
+            assertEquals(100, to.amount(0));
+        }
+    }
+
+    @Test
+    void openingAnotherReceiverTankInvalidatesEarlierBackpressure() {
+        var from = new Tanks(65, 100);
+        from.set(0, OXYGEN, 100);
+        from.set(64, HYDROGEN, 100);
+        var full = new Tanks(1, 100);
+        full.set(0, OXYGEN, 100);
+        var cursor = new ChemicalTransfer.Cursor();
+        assertTrue(step(from, full, 50, cursor, ThresholdRule.NONE).unobserved());
+
+        var expanded = new Tanks(2, 100);
+        expanded.set(0, OXYGEN, 100);
+        expanded.set(1, OXYGEN, 25);
+        var next = ChemicalTransfer.step(from, () -> expanded, 50, stack -> true, cursor, ThresholdRule.NONE, source -> {});
+        assertTrue(next.unobserved(), "the early oxygen tank was only checked against the old receiver shape");
+        assertEquals(0, next.moved());
+        assertEquals(50, step(from, expanded, 50, cursor, ThresholdRule.NONE).moved());
+        assertEquals(75, expanded.amount(1));
+    }
+
+    @Test
     void provedPercentReserveRoundsUpWithLongCapacity() {
         var from = new Tanks(1, 6_000_000_001L);
         var to = new Tanks(1, 1_000);

@@ -176,6 +176,33 @@ public final class ChemicalTransportGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void anEmptyChemicalArrayWaitsForTheLargeSourceThenBacksOff(GameTestHelper helper) {
+        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var extra = f.anchor.west(2);
+            f.level.setBlockAndUpdate(extra, Blocks.CHEST.defaultBlockState());
+            var large = new Tank(5000) {
+                @Override public int tanks() { return 4096; }
+            };
+            ChemicalCapabilities.withBridge(new Bridge(Map.of(f.source, large, f.target, new Tank(5000),
+                    extra, new Tank(5000)), null), () -> {
+                var line = f.owned.active();
+                f.bindMedia(line, CHEMICAL);
+                f.owner.aimed = new BlockHitResult(Vec3.atCenterOf(extra), NORTH, extra, false);
+                expect(f, FactoryControllerGameTests.edit(f.owner, line, Op.ADD_MEMBER, 0, -1));
+                f.start(line);
+                for (int round = 1; round <= 128; round++) {
+                    turn(f);
+                    helper.assertValueEqual(line.dag.edge(0).state, round % 64 == 0 ? "empty" : "waiting",
+                            "an empty member cannot make the large member's incomplete scan conclusive");
+                    helper.assertValueEqual(line.dag.backoffMultiplier(0), round == 128 ? 2 : 1,
+                            "only completed source sweeps contribute to adaptive backoff");
+                }
+            });
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void feedbackChemicalReturnsIntoARealBufferWithoutSameTurnReextraction(GameTestHelper helper) {
         try (var f = new FactoryControllerGameTests.Fixture(helper)) {
             var upstream = new Tank(5000);
@@ -299,7 +326,7 @@ public final class ChemicalTransportGameTests {
         }
     }
 
-    private static final class Tank implements ChemicalPort {
+    private static class Tank implements ChemicalPort {
         private final long capacity;
         private ChemicalStack stack = ChemicalStack.EMPTY;
         private boolean reject, throwAfterInsert;
