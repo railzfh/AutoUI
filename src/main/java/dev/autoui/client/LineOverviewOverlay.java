@@ -71,8 +71,8 @@ final class LineOverviewOverlay {
         g.pose().pushPose();
         g.pose().translate(0, 0, 200);
         try {
-            p.round(x + 3, y + 4, width, height, 7, theme.get(BACKGROUND) & 0xffffff | 190 << 24);
-            p.frame(x, y, width, height, 7, theme.get(LINE), theme.get(PANEL));
+            p.frame(x, y, width, height, 7, theme.get(LINE), theme.get(PANEL),
+                    3, 4, theme.get(BACKGROUND) & 0xffffff | 190 << 24);
             p.textLine(Component.translatable("autoui.live.overview.title"), x + 12, y + 7, width - 24, theme.get(MUTED), true);
             for (int i = 0; i < panel.rows(); i++) {
                 var line = lines.get(panel.first() + i);

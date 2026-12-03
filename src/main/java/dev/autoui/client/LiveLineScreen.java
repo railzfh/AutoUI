@@ -93,8 +93,19 @@ abstract class LiveLineScreen extends Screen {
     private int right() { return left + panelWidth - MARGIN; }
 
     private Button button(Component label, int x, int y, int width, Runnable action) {
-        return addRenderableWidget(Button.builder(label, b -> action.run())
-                .bounds(x, top + y, width, BUTTON_HEIGHT).build());
+        return addRenderableWidget(new Button(x, top + y, width, BUTTON_HEIGHT, label, b -> action.run(),
+                java.util.function.Supplier::get) {
+            @Override
+            protected void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+                boolean highlighted = active && isHoveredOrFocused();
+                var p = new UiPainter(graphics, font);
+                p.frame(getX(), getY(), getWidth(), getHeight(), 4, theme.get(highlighted ? ACCENT : LINE),
+                        theme.get(active ? (highlighted ? HOVER : SURFACE) : PANEL));
+                int inset = Math.max(3, (getWidth() - p.width(getMessage(), true)) / 2);
+                p.textLine(getMessage(), getX() + inset, getY() + (getHeight() - font.lineHeight) / 2 + 1,
+                        getWidth() - inset - 3, theme.get(active ? TEXT : MUTED), true);
+            }
+        });
     }
 
     private Button lineButton(String label, String hint, int x, Action action) {
