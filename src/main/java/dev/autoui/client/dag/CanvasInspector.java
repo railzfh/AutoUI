@@ -14,7 +14,7 @@ import net.minecraft.world.phys.BlockHitResult;
 import static dev.autoui.client.UiTheme.Color.*;
 import static dev.autoui.client.dag.DagText.*;
 
-record CanvasInspector(UiPainter p, Font font, UiTheme theme, Rect box, DagEditor editor) {
+record CanvasInspector(UiPainter p, Font font, UiTheme theme, Rect box, DagEditor editor, DagNodeInspector nodes) {
     Component draw(int mouseX, int mouseY, ClientLevel level, BlockHitResult aim, int blockedNode, int blockedEdge) {
         p.frame(box.x(), box.y(), box.width(), box.height(), 4, theme.get(LINE), theme.get(PANEL));
         var edge = editor.edge();
@@ -25,7 +25,8 @@ record CanvasInspector(UiPainter p, Font font, UiTheme theme, Rect box, DagEdito
         if (editor.policy() != null) return drawPolicy(edge, mouseX, mouseY);
         if (edge != null) return drawEdge(edge, mouseX, mouseY, edge.id() == blockedEdge);
         var node = editor.node();
-        if (node != null) return drawNode(node, mouseX, mouseY, node.id() == blockedNode);
+        if (node != null) return nodes.details() ? drawNode(node, mouseX, mouseY, node.id() == blockedNode)
+                : nodes.draw(p, theme, mouseX, mouseY);
         line(t("no_selection"), 23, MUTED, false);
         if (level != null && aim != null && level.hasChunkAt(aim.getBlockPos())) {
             line(t("world_target"), 47, MUTED, false);
@@ -78,14 +79,15 @@ record CanvasInspector(UiPainter p, Font font, UiTheme theme, Rect box, DagEdito
     }
 
     private Component drawNode(NodeView node, int x, int y, boolean blocked) {
-        line(t("node_title", node.id()), 23, blocked ? ALERT : DagEditor.isRelay(node) ? SIGNAL : NUMBER, true);
-        line(nodeName(node), 35, TEXT, false);
+        int top = nodes.hasTabs() ? 38 : 23;
+        line(t("node_title", node.id()), top, blocked ? ALERT : DagEditor.isRelay(node) ? SIGNAL : NUMBER, true);
+        line(nodeName(node), top + 10, TEXT, false);
         var edges = editor.snapshot().edges().stream().filter(edge -> editor.layer().includes(edge.type())).toList();
         line(t("node_links", edges.stream().filter(e -> e.to() == node.id()).count(),
-                edges.stream().filter(e -> e.from() == node.id()).count()), 47, MUTED, false);
+                edges.stream().filter(e -> e.from() == node.id()).count()), top + 20, MUTED, false);
         var pos = node.pos();
         if (pos != null) {
-            line(Component.translatable("autoui.live.machine_position", pos.getX(), pos.getY(), pos.getZ()), 59, MUTED, false);
+            line(Component.translatable("autoui.live.machine_position", pos.getX(), pos.getY(), pos.getZ()), top + 30, MUTED, false);
         }
         var ports = Component.empty();
         int count = 0;
@@ -95,11 +97,11 @@ record CanvasInspector(UiPainter p, Font font, UiTheme theme, Rect box, DagEdito
             if (count++ > 0) ports.append("\n");
             ports.append(t("port_faces", media(type), sides(faces)));
         }
-        if (count == 0) return over(x, y, 34, 12) ? nodeName(node) : null;
+        if (count == 0) return over(x, y, top + 10, 10) ? nodeName(node) : null;
         var typedFaces = DagEditor.faces(node, editor.activeMedia());
         line(typedFaces.isEmpty() ? t("port_count", count) : t("port_faces", media(editor.activeMedia()), sides(typedFaces)),
-                71, typedFaces.isEmpty() ? MUTED : mediaColor(editor.activeMedia()), false);
-        return over(x, y, 69, 13) ? ports : over(x, y, 34, 12) ? nodeName(node) : null;
+                top + 40, typedFaces.isEmpty() ? MUTED : mediaColor(editor.activeMedia()), false);
+        return over(x, y, top + 40, 11) ? ports : over(x, y, top + 10, 10) ? nodeName(node) : null;
     }
 
     private void line(Component label, int y, UiTheme.Color color, boolean bold) {

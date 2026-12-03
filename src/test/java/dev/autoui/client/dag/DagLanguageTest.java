@@ -40,6 +40,44 @@ class DagLanguageTest {
     }
 
     @Test
+    void bothLanguagesNamePeerDirectionsStatesAndMemberHealth() throws Exception {
+        for (var locale : List.of("en_us", "zh_cn")) {
+            var catalog = catalog(locale);
+            for (var key : List.of("node.tab", "handoff.tab", "array.tab", "handoff.enable", "handoff.disable",
+                    "handoff.empty", "handoff.off", "handoff.visible", "handoff.jump",
+                    "handoff.direction.upstream", "handoff.direction.downstream", "handoff.direction.bidirectional",
+                    "handoff.state.running", "handoff.state.paused", "handoff.state.blocked",
+                    "array.round_robin", "array.priority_fill", "array.add", "array.aiming", "array.primary",
+                    "array.locate", "array.remove", "array.summary", "array.member.healthy", "array.member.missing",
+                    "array.member.unloaded", "array.member.inaccessible", "array.member.fault", "status.member_added")) {
+                label(catalog, key);
+            }
+        }
+    }
+
+    @Test
+    void handoffAndArrayControlsFitScaleThreeInBothLanguages() throws Exception {
+        Font latin;
+        try (var file = asset("font/noto_sans_semibold.ttf")) {
+            latin = Font.createFont(Font.TRUETYPE_FONT, file).deriveFont(10.5f);
+        }
+        var metrics = new FontRenderContext(null, true, true);
+        for (var locale : List.of("en_us", "zh_cn")) {
+            var catalog = catalog(locale);
+            for (int width : new int[] {320, 427, 640}) {
+                var panel = DagLayout.frame(width, 240).nodeControls();
+                assertFits(catalog, locale, latin, metrics, panel.tabs().get(0).width(), "node.tab");
+                assertFits(catalog, locale, latin, metrics, panel.tabs().get(1).width(), "handoff.tab");
+                assertFits(catalog, locale, latin, metrics, panel.tabs().get(2).width(), "array.tab");
+                assertFits(catalog, locale, latin, metrics, panel.dispatch().getFirst().width(), "array.rotate");
+                assertFits(catalog, locale, latin, metrics, panel.dispatch().getLast().width(), "array.priority");
+                assertFits(catalog, locale, latin, metrics, panel.action().width(),
+                        "array.add", "handoff.enable", "handoff.disable");
+            }
+        }
+    }
+
+    @Test
     void policyControlsFitAtScaleThreeInBothLanguages() throws Exception {
         Font latin;
         try (var file = asset("font/noto_sans_semibold.ttf")) {

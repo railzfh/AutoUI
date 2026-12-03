@@ -47,10 +47,36 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
                     inspectorControl(69).split(3, 2), inspectorControl(86).split(1, 5, 1),
                     inspectorControl(103).split(1, 1, 1), inspectorControl(125));
         }
+
+        NodeControls nodeControls() {
+            return new NodeControls(inspectorControl(21).split(1, 1, 1), inspectorRow(38),
+                    new PagedRows(inspectorControl(38).split(1, 4, 1),
+                            List.of(nodeRow(55, 33, 1), nodeRow(89, 33, 1))),
+                    new PagedRows(inspectorControl(55).split(1, 4, 1),
+                            List.of(nodeRow(72, 24, 2), nodeRow(98, 24, 2))), inspectorControl(125));
+        }
+
+        private NodeRow nodeRow(int y, int height, int actions) {
+            var bounds = inspectorControl(y);
+            int actionX = bounds.right() - 20 * actions;
+            var cells = new ArrayList<Rect>(actions);
+            for (int i = 0; i < actions; i++) cells.add(new Rect(actionX + 20 * i, bounds.y() + (height - 16) / 2, 18, 16));
+            return new NodeRow(new Rect(bounds.x() + 2, bounds.y(), actionX - bounds.x() - 6, height), List.copyOf(cells));
+        }
     }
     record PolicyControls(List<Rect> faces, List<Rect> role, List<Rect> mode, List<Rect> amount,
                           List<Rect> presets, Rect apply) {}
-    record Node(NodeView view, int layer, Rect box, List<PortGroup> ports) {
+    record NodeControls(List<Rect> tabs, List<Rect> dispatch, PagedRows peers, PagedRows members, Rect action) {}
+    record NodeRow(Rect text, List<Rect> actions) {}
+    record PagedRows(List<Rect> pager, List<NodeRow> rows) {
+        int pageCount(int size) { return Math.max(1, Math.ceilDiv(size, rows.size())); }
+
+        <T> List<T> slice(List<T> entries, int page) {
+            int first = Math.clamp(page, 0, pageCount(entries.size()) - 1) * rows.size();
+            return entries.subList(first, Math.min(entries.size(), first + rows.size()));
+        }
+    }
+    record Node(NodeView view, int layer, Rect box, List<PortGroup> ports, List<DagBadge> badges) {
         int id() { return view.id(); }
     }
     record PortGroup(int node, MediaType type, boolean output, List<Integer> faces, Point center) {
@@ -83,12 +109,13 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
         var layersById = new int[DagNetwork.MAX_NODES];
         for (int layer = 0; layer < layers; layer++) for (int id : groups.get(layer)) layersById[id] = layer;
         int rows = groups.stream().mapToInt(List::size).max().orElse(1);
+        int rowHeight = ROW + DagBadge.STEP * reply.nodes().stream().mapToInt(DagBadge::rows).max().orElse(0);
         int bypassCount = (int) edges.stream().filter(e -> e.role() != EdgeRole.FEEDBACK
                 && layersById[e.to()] - layersById[e.from()] > 1).count();
         int returns = (int) edges.stream().filter(e -> e.role() == EdgeRole.FEEDBACK).count();
         int upperBand = feedbackBand((returns + 1) / 2), lowerBand = feedbackBand(returns / 2);
         int topBand = upperBand + (bypassCount == 0 ? 0 : 16);
-        int contentHeight = Math.max(graph.height(), topBand + rows * ROW + 8 + lowerBand);
+        int contentHeight = Math.max(graph.height(), topBand + rows * rowHeight + 8 + lowerBand);
         int columnWidth = (graph.width() - 2 * SIDE) / layers;
         int nodeWidth = Math.max(1, Math.min(88, columnWidth - Math.clamp(columnWidth / 3, 8, 16)));
         var nodes = new ArrayList<Node>(reply.nodes().size());
@@ -98,12 +125,12 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
         for (int layer = 0; layer < layers; layer++) {
             var group = groups.get(layer);
             int center = columnX(graph, layers, layer);
-            int top = graph.y() + topBand + (contentHeight - topBand - lowerBand - group.size() * ROW) / 2
+            int top = graph.y() + topBand + (contentHeight - topBand - lowerBand - group.size() * rowHeight) / 2
                     + (ROW - NODE_H) / 2;
             for (int row = 0; row < group.size(); row++) {
                 int id = group.get(row);
-                var box = new Rect(center - nodeWidth / 2, top + row * ROW, nodeWidth, NODE_H);
-                var node = new Node(views[id], layer, box, ports(views[id], box));
+                var box = new Rect(center - nodeWidth / 2, top + row * rowHeight, nodeWidth, NODE_H);
+                var node = new Node(views[id], layer, box, ports(views[id], box), DagBadge.layout(views[id], box, columnWidth));
                 byId[id] = node;
                 nodes.add(node);
             }
@@ -207,6 +234,32 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
             if (port.type() == type && port.output() == output) return port.anchor(face);
         }
         return portCenter(node.box(), type, output);
+    }
+
+    int revealNode(int id, int scroll) {
+        for (var node : nodes) {
+            if (node.id() != id) continue;
+            var body = node.box();
+            int bottom = node.badges().isEmpty() ? body.bottom() : node.badges().getLast().box().bottom();
+            return reveal(body.y(), bottom, scroll);
+        }
+        return scroll;
+    }
+
+    int revealEdge(int id, int scroll) {
+        for (var wire : wires) {
+            if (wire.id() != id) continue;
+            double y = (wire.role() == EdgeRole.FEEDBACK ? wire.arrow().get(1) : CanvasCable.pointAt(wire.path(), .5)).y();
+            return reveal(y, y + 1, scroll);
+        }
+        return scroll;
+    }
+
+    private int reveal(double top, double bottom, int scroll) {
+        var graph = frame.graph();
+        return top - scroll < graph.y() || bottom - scroll > graph.bottom()
+                ? Math.clamp((int) Math.round((top + bottom - graph.height()) / 2 - graph.y()), 0, maxScroll)
+                : scroll;
     }
 
     int nodeAt(double x, double y, int scroll, DagLayer layer) {

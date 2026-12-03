@@ -9,6 +9,7 @@ import dev.autoui.logistics.DagNetwork.Request;
 import dev.autoui.logistics.dag.DagGraph.Port;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.resources.ResourceLocation;
 
@@ -19,7 +20,7 @@ final class DagEditor {
     private static final ResourceLocation STOCK_RELAY = ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "stock_relay");
     enum Mode { SELECT, EDGE_TARGET, EDGE_CONFIRM, EDGE_POLICY, RELAY_TARGET }
 
-    private final String expectedLine;
+    private String expectedLine;
     private Reply snapshot;
     private String diagnostic = "connecting";
     private int selectedNode = -1, selectedEdge = -1, targetNode = -1, sourceFace = -1, targetFace = -1;
@@ -29,6 +30,18 @@ final class DagEditor {
     private DagPolicyDraft policy;
 
     DagEditor(String expectedLine) { this.expectedLine = expectedLine; }
+
+    boolean focus(Reply reply) {
+        if (reply.lineId() == null || reply.focusedNode() < 0 || !"ok".equals(reply.diagnostic())) return false;
+        var target = reply.nodes().stream().filter(node -> node.id() == reply.focusedNode()).findFirst().orElse(null);
+        if (target == null) return false;
+        deselect();
+        expectedLine = reply.lineId();
+        if (!layer.includes(target)) layer = DagLayer.ALL;
+        receive(reply);
+        pickNode(target.id());
+        return true;
+    }
 
     void receive(Reply reply) {
         if (!expectedLine.equals(reply.lineId())) {
@@ -310,6 +323,7 @@ final class DagEditor {
                     && snapshot.nodes().stream().allMatch(node -> !faces(node, MediaType.ITEM).isEmpty())
                     ? send(op, -1, -1) : null;
             case REMOVE_NODE -> selectedNode >= 0 && layer == DagLayer.ALL ? send(op, selectedNode, -1) : null;
+            case TOGGLE_HANDOFF, ADD_MEMBER -> nodeRequest(op, -1);
             case TOGGLE_LINE -> snapshot.running() || snapshot.edges().stream().anyMatch(EdgeView::enabled)
                     ? send(op, -1, -1) : null;
             case REMOVE_EDGE, TOGGLE_EDGE -> selectedEdge >= 0 ? send(op, selectedEdge, -1) : null;
@@ -319,6 +333,21 @@ final class DagEditor {
             case CLEAR_RELAY -> selectedEdge >= 0 && edge().relay() >= 0 ? send(op, selectedEdge, -1) : null;
             default -> null;
         };
+    }
+
+    Request nodeRequest(Op op, int argument) {
+        var node = node();
+        if (!editable() || mode != Mode.SELECT || node == null || node.pos() == null || isRelay(node)) return null;
+        var profile = snapshot.profile();
+        boolean allowed = switch (op) {
+            case TOGGLE_HANDOFF -> profile.allowCrossCanvasHandoff();
+            case ADD_MEMBER -> profile.maxParallelMembersPerNode() > node.members().size() && !node.members().isEmpty();
+            case REMOVE_MEMBER -> argument > 0 && node.members().stream().anyMatch(member -> member.id() == argument);
+            case SET_DISPATCH -> profile.maxParallelMembersPerNode() > 1 && argument >= 0
+                    && argument < ParallelDispatchMode.values().length && argument != node.mode().ordinal();
+            default -> false;
+        };
+        return allowed ? send(op, node.id(), argument) : null;
     }
 
     private boolean editable() { return snapshot != null && !"throttled".equals(diagnostic); }
