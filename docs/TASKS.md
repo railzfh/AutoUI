@@ -42,6 +42,8 @@
 - [x] 实现 Alpha.19 [并行机器组](./SOURCE-GROUP.md#alpha19-机器组)、[产线命名与健康总览](./LIVE-LINE.md#产线命名与总览)及 [Mekanism 空槽拒收修复](./DECISIONS.md#adr-016区分空槽拒收与容量堵塞)。v13 离线构建、84 项 JUnit（含 `ChineseFontTest`）和 37 项专用服 GameTest 全部通过；[验证命令](./superpowers/plans/2026-12-03-alpha19-machine-arrays.md#验证)。
 - [x] 实现 Alpha.20 [独立 FE 与流体链路](./MEDIA-TRANSPORT.md)，通过 v14 离线门禁；[实施与验证记录](./superpowers/plans/2026-12-03-alpha20-fluid-energy.md#phase-b接入-alpha19-之后的真实产线)。
 - [x] 实现 Alpha.21 [工厂中控台](./FACTORY-CONTROLLER.md)、生存权限与受控自动恢复，通过 v15 离线门禁；[实施与验证记录](./superpowers/plans/2026-12-03-alpha21-factory-controller.md#验证记录)。
+- [x] Alpha.22 [产线耗时与蓝图预览绑定](./PROFILER-AND-BLUEPRINT-MATCH.md)完成 v16 离线验收。
+- [ ] QA-22 实机验证：中控台、Laboratory / Terminal、耗时与扫描确认后暂停。
 - [ ] 在隔离 Mekanism 实例完成 [Phase C 实机验收](./MEDIA-TRANSPORT.md#mekanism-实机适配)。
 - [ ] 验证标签组扩容、成员展开与定位，记录服务端负载与实际吞吐（[性能验证](./ARCHITECTURE.md#构建测试与质量保障基线)）
 
