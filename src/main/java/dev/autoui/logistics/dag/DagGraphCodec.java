@@ -12,7 +12,6 @@ import java.util.HashMap;
 
 /**
  * Versioned binary form for logical graphs; world bindings and transit are stored separately.
- * Version 5 stores nodes and ports, then edges with their filters and policies, and a sparse node-policy table.
  */
 public final class DagGraphCodec {
     private static final int VERSION = 6;
