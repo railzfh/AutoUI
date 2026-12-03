@@ -1,7 +1,5 @@
 package dev.autoui.canvas;
 
-import dev.autoui.logistics.media.MediaKind;
-
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -26,26 +24,17 @@ public final class CanvasModel {
         WATCH(new Port("level_out", Type.NUMBER, true)),
         RULE(new Port("level_in", Type.NUMBER, false), new Port("enable_out", Type.SIGNAL, true)),
         FOUNDRY(new Port("items_in", Type.ITEM, false), new Port("items_out", Type.ITEM, true)),
-        ENERGY_SOURCE(MediaKind.ENERGY, new Port("energy_out", Type.ENERGY, true)),
-        ENERGY_TARGET(MediaKind.ENERGY, new Port("energy_in", Type.ENERGY, false)),
-        FLUID_SOURCE(MediaKind.FLUID, new Port("fluid_out", Type.FLUID, true)),
-        FLUID_TARGET(MediaKind.FLUID, new Port("fluid_in", Type.FLUID, false));
+        ENERGY_SOURCE(new Port("energy_out", Type.ENERGY, true)),
+        ENERGY_TARGET(new Port("energy_in", Type.ENERGY, false)),
+        FLUID_SOURCE(new Port("fluid_out", Type.FLUID, true)),
+        FLUID_TARGET(new Port("fluid_in", Type.FLUID, false));
 
         private final List<Port> ports;
-        private final MediaKind mediaKind;
-
         Kind(Port... ports) {
-            this(null, ports);
-        }
-
-        Kind(MediaKind mediaKind, Port... ports) {
-            this.mediaKind = mediaKind;
             this.ports = List.of(ports);
         }
 
         public List<Port> ports() { return ports; }
-        public MediaKind mediaKind() { return mediaKind; }
-        public boolean mediaSource() { return mediaKind != null && ports.getFirst().output(); }
     }
 
     public static final class Node {
