@@ -25,6 +25,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DagLayoutTest {
     @Test
+    void chineseDeviceDetailsLeaveInkClearOfTabsOtherRowsAndFirstAction() {
+        var frame = DagLayout.frame(427, 240);
+        var tabs = frame.nodeControls().tabs().getFirst();
+        int bottom = tabs.bottom();
+        for (var row : CanvasInspector.DeviceRow.values()) {
+            int top = frame.inspector().y() + row.y(true);
+            assertTrue(top - bottom >= 2, "Chinese glyphs need clear space above " + row);
+            bottom = top + 10;
+        }
+        assertTrue(frame.inspectorControl(91).y() - bottom >= 2);
+    }
+
+    @Test
     void chromeFitsScaleThreeAndVanillaMinimumWidthsWithoutCollisions() {
         for (int width : new int[] {320, 427, 640}) {
             var frame = DagLayout.frame(width, 240);
