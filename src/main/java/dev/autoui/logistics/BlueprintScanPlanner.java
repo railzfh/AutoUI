@@ -13,6 +13,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -61,7 +62,45 @@ final class BlueprintScanPlanner {
         // Keep exact-ID reservations ahead of fallback even when the available port directions differ by role.
         assign(requirements, byRole, byDevice, claimed, slots, true);
         assign(requirements, byRole, byDevice, claimed, slots, false);
+        if (java.util.Arrays.stream(slots).anyMatch(slot -> slot.missing() == MissingReason.COMPATIBLE_DEVICES_EXHAUSTED)) {
+            // The nearest item handler can also be the only battery. Repair only incomplete plans.
+            byRole.values().forEach(devices -> devices.sort(Comparator.comparingLong(WorldDeviceCandidate::distanceSqr)
+                    .thenComparingInt(WorldDeviceCandidate::x).thenComparingInt(WorldDeviceCandidate::y)
+                    .thenComparingInt(WorldDeviceCandidate::z)));
+            Map<BlockPos, WorldDeviceCandidate> at = new HashMap<>();
+            byDevice.keySet().forEach(d -> at.put(new BlockPos(d.x(), d.y(), d.z()), d));
+            Map<WorldDeviceCandidate, Integer> owners = new HashMap<>();
+            for (int i = 0; i < slots.length; i++) {
+                if (slots[i].placement() != null) owners.put(at.get(slots[i].placement().pos()), i);
+            }
+            for (boolean keepHints : new boolean[]{true, false}) {
+                for (int i = 0; i < slots.length; i++) {
+                    if (slots[i].missing() == MissingReason.COMPATIBLE_DEVICES_EXHAUSTED) {
+                        reassign(i, requirements, slots, byRole, byDevice, owners, new HashSet<>(), keepHints);
+                    }
+                }
+            }
+        }
         return List.of(slots);
+    }
+
+    /** Follow an alternating path to a free device; no assignments change on an unsuccessful search. */
+    private static boolean reassign(int index, List<SlotRequirement> requirements, Slot[] slots,
+                                    Map<Role, List<WorldDeviceCandidate>> byRole, Map<WorldDeviceCandidate, Candidate> byDevice,
+                                    Map<WorldDeviceCandidate, Integer> owners, Set<WorldDeviceCandidate> visited, boolean keepHints) {
+        var slot = requirements.get(index);
+        var previous = slots[index].placement();
+        boolean exact = keepHints && previous != null && previous.blockId().equals(slot.preferredBlockId());
+        for (var device : byRole.getOrDefault(slot.role(), List.of())) {
+            if (exact && !device.blockId().equals(slot.preferredBlockId())) continue;
+            if (!visited.add(device)) continue;
+            var owner = owners.get(device);
+            if (owner != null && (owner == index || !reassign(owner, requirements, slots, byRole, byDevice, owners, visited, keepHints))) continue;
+            owners.put(device, index);
+            slots[index] = new Slot(slot.slotId(), slot.role(), byDevice.get(device).place(slot.role()), null);
+            return true;
+        }
+        return false;
     }
 
     private static void assign(List<SlotRequirement> requirements, Map<Role, List<WorldDeviceCandidate>> byRole,

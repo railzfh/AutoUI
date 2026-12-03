@@ -45,6 +45,25 @@ class BlueprintScanTest {
     }
 
     @Test
+    void nearerBatteriesWithItemPortsDoNotStarveEnergySlots() {
+        var face = new Faces(Direction.NORTH, null);
+        var batteries = new ArrayList<Candidate>();
+        for (int x = 1; x <= 2; x++) {
+            batteries.add(new Candidate(new WorldDeviceCandidate(x, 0, 0, "test:battery", true, false, true, false, x * x),
+                    Map.of(Role.SOURCE, face, Role.TARGET, face, Role.ENERGY_SOURCE, face, Role.ENERGY_TARGET, face)));
+        }
+        batteries.add(itemDevice(3, "minecraft:chest"));
+        batteries.add(itemDevice(4, "minecraft:chest"));
+        var slots = BlueprintScanPlanner.match(List.of(new SlotRequirement("in", Role.SOURCE, 1, null),
+                new SlotRequirement("out", Role.TARGET, 1, null), new SlotRequirement("fe-out", Role.ENERGY_SOURCE, 1, null),
+                new SlotRequirement("fe-in", Role.ENERGY_TARGET, 1, null)), batteries);
+        assertNull(BlueprintScanPlanner.layoutIssue(slots));
+        assertEquals(List.of("minecraft:chest", "minecraft:chest", "test:battery", "test:battery"),
+                slots.stream().map(slot -> slot.placement().blockId()).toList());
+        assertEquals(4, slots.stream().map(slot -> slot.placement().pos()).distinct().count());
+    }
+
+    @Test
     void feDirectionWinsOverDistanceAndExactBlockHints() {
         var slots = BlueprintScanPlanner.match(List.of(
                 new SlotRequirement("out", Role.ENERGY_SOURCE, 1, "test:receiver"),

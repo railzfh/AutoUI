@@ -6,6 +6,7 @@ import dev.autoui.logistics.media.MediaKind;
 import dev.autoui.logistics.media.MediaSnapshot.Link;
 import dev.autoui.logistics.media.MediaSnapshot.Port;
 import dev.autoui.logistics.media.MediaTransferStatus;
+import net.minecraft.ChatFormatting;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.block.Block;
@@ -34,7 +35,9 @@ final class MediaUi {
 
     static Component blockName(Port port) {
         if (port.blockId() == null) return text("unknown_device");
+        // Mod-provided rarity colours can disappear against a light theme.
         return BuiltInRegistries.BLOCK.getOptional(port.blockId()).map(Block::getName)
+                .map(name -> Component.literal(ChatFormatting.stripFormatting(name.getString())))
                 .orElseGet(() -> Component.literal(port.blockId().toString()));
     }
 

@@ -34,7 +34,7 @@ import java.util.Locale;
 import static dev.autoui.client.UiTheme.Color.*;
 
 final class LiveLineScreen extends Screen {
-    private static final int PANEL_HEIGHT = 236, CARDS_Y = 70, ACTIONS_Y = 173, MEDIA_Y = 194, MEDIA_ROW = 20;
+    private static final int PANEL_HEIGHT = 240, CARDS_Y = 70, ACTIONS_Y = 172, MEDIA_Y = 192, MEDIA_ROW = 23;
     private final Component sourceKey;
     private final Component targetKey;
     private final Component machineKey;
@@ -281,17 +281,17 @@ final class LiveLineScreen extends Screen {
         var link = mediaLink(row.kind());
         int x = left + 12, y = top + row.y(), w = row.run().getX() - x - 4;
         int accent = c(MediaUi.color(row.kind()));
-        p.frame(x, y, w, 19, 4, link.fault() ? c(ALERT) : c(LINE), c(SURFACE));
+        p.frame(x, y, w, MEDIA_ROW - 1, 4, link.fault() ? c(ALERT) : c(LINE), c(SURFACE));
         p.rect(x + 2, y + 3, 2, 13, accent);
         var rate = MediaUi.rate(link);
         int rateX = x + w - p.width(rate, false) - 5;
-        p.textLine(MediaUi.title(row.kind()), x + 8, y + 1, rateX - x - 12, accent, true);
-        p.text(rate, rateX, y + 1, c(link.flowing() ? MediaUi.color(row.kind()) : MUTED), false);
+        p.textLine(MediaUi.title(row.kind()), x + 8, y + 2, rateX - x - 12, accent, true);
+        p.text(rate, rateX, y + 2, c(link.flowing() ? MediaUi.color(row.kind()) : MUTED), false);
         boolean editFailed = mediaNotice != null && mediaNotice.kind() == row.kind() && ticks < mediaNoticeUntil;
         var status = editFailed ? t("feedback." + mediaNotice.feedbackKey())
                 : state == null ? t("status.connecting") : state.lineId() == null ? describe(state.output())
                 : !link.configured() ? AutoUiClient.mediaBindHint(row.kind()) : MediaUi.status(link);
-        p.textLine(status, x + 8, y + 10, w - 12, c(link.fault() || editFailed ? ALERT : TEXT), false);
+        p.textLine(status, x + 8, y + 14, w - 12, c(link.fault() || editFailed ? ALERT : TEXT), false);
     }
 
     static String compareSymbol(ControlCompare compare) {
