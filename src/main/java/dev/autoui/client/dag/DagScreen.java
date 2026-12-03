@@ -488,6 +488,7 @@ public final class DagScreen extends Screen {
         policyToggle.setTooltip(edgeDetails ? Tooltip.create(policySummary(edge).append("\n").append(thresholdSummary(edge))) : null);
         policyWidgets.update(ready, ready);
         canvas.update(ready);
+        recordType.visible = !canvas.searching();
         for (var tab : layerTabs.values()) tab.visible = !canvas.searching();
         xray.update(freshSnapshot(), live != null && jump == null);
     }
@@ -564,7 +565,7 @@ public final class DagScreen extends Screen {
     @Override public void renderBackground(GuiGraphics g, int x, int y, float delta) {}
 
     @Override public boolean keyPressed(int key, int scanCode, int modifiers) {
-        if (canvas.keyPressed(key)) return true;
+        if (canvas.keyPressed(key, modifiers)) return true;
         if (key == GLFW.GLFW_KEY_ESCAPE && editor.cancel()) {
             updateControls();
             return true;

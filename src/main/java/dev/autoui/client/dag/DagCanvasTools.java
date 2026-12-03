@@ -26,10 +26,10 @@ final class DagCanvasTools {
     private final DagScreen screen;
     private final DagEditor editor;
     private final CanvasHistory history;
-    private final Control undo, redo, layout, find, copy, paste, previous, next, locate;
+    private final Control undo, redo, layout, find, copy, paste, previous, next, locate, result;
     private final EditBox query;
     private final Rect count;
-    private List<Integer> matches = List.of();
+    private List<CanvasSearch.Hit> matches = List.of();
     private boolean searching, focusAfterClick;
     private int index;
     private Drag drag;
@@ -51,12 +51,13 @@ final class DagCanvasTools {
         });
 
         var row = frame.layers();
+        result = screen.control(frame.recordType(), Component.empty(), this::focusMatch, "canvas.search");
         locate = icon(new Rect(row.right() - ICON, row.y(), ICON, ICON), Symbol.LOCATE, "search_locate", this::locate);
         next = icon(new Rect(locate.getX() - GAP - ICON, row.y(), ICON, ICON), Symbol.RIGHT, "search_next", () -> step(1));
         count = new Rect(next.getX() - GAP - 29, row.y(), 29, row.height());
         previous = icon(new Rect(count.x() - GAP - ICON, row.y(), ICON, ICON), Symbol.LEFT, "search_previous", () -> step(-1));
         query = screen.field(new Rect(row.x(), row.y(), previous.getX() - row.x() - GAP, row.height()), t("canvas.search"));
-        query.setMaxLength(64);
+        query.setMaxLength(130);
         query.setHint(t("canvas.search"));
         if (previousTools != null) {
             searching = previousTools.searching;
@@ -86,9 +87,13 @@ final class DagCanvasTools {
         paste.active = copy.active && history.clipboard() != null;
         query.setVisible(searching);
         query.setTextColor(screen.c(TEXT));
-        previous.visible = next.visible = locate.visible = searching;
+        previous.visible = next.visible = locate.visible = result.visible = searching;
         previous.active = next.active = matches.size() > 1;
-        locate.active = searching && match() >= 0 && editor.node(match()) != null && editor.node(match()).pos() != null;
+        var hit = match();
+        result.active = searching && hit != null;
+        result.setMessage(hit == null ? Component.literal("—") : Component.literal(
+                "#" + (hit.edge() < 0 ? hit.node() : hit.edge()) + " " + hit.label()));
+        locate.active = result.active && screen.canLocate() && editor.node(hit.node()) != null && editor.node(hit.node()).pos() != null;
     }
 
     void draw(UiPainter painter) {
@@ -98,7 +103,9 @@ final class DagCanvasTools {
         painter.textLine(text, count.x() + inset, count.y() + 5, count.width() - inset, screen.c(MUTED), false);
     }
 
-    boolean keyPressed(int key) {
+    boolean keyPressed(int key, int modifiers) {
+        boolean controlDown = Screen.hasControlDown() || (modifiers & GLFW.GLFW_MOD_CONTROL) != 0;
+        boolean shiftDown = Screen.hasShiftDown() || (modifiers & GLFW.GLFW_MOD_SHIFT) != 0;
         if (key == GLFW.GLFW_KEY_ESCAPE && drag != null) {
             cancelDrag();
             return true;
@@ -107,17 +114,17 @@ final class DagCanvasTools {
             showSearch(false);
             return true;
         }
-        if (Screen.hasControlDown() && key == GLFW.GLFW_KEY_F) {
+        if (controlDown && key == GLFW.GLFW_KEY_F) {
             showSearch(true);
             return true;
         }
         if (query.isFocused() && (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER)) {
-            step(Screen.hasShiftDown() ? -1 : 1);
+            step(shiftDown ? -1 : 1);
             return true;
         }
-        if (!Screen.hasControlDown() || screen.getFocused() instanceof EditBox) return false;
+        if (!controlDown || screen.getFocused() instanceof EditBox) return false;
         var control = switch (key) {
-            case GLFW.GLFW_KEY_Z -> Screen.hasShiftDown() ? redo : undo;
+            case GLFW.GLFW_KEY_Z -> shiftDown ? redo : undo;
             case GLFW.GLFW_KEY_Y -> redo;
             case GLFW.GLFW_KEY_C -> copy;
             case GLFW.GLFW_KEY_V -> paste;
@@ -133,7 +140,7 @@ final class DagCanvasTools {
         if (visible) {
             screen.setFocused(query);
             search(false);
-            if (match() >= 0) screen.focusCanvasNode(match());
+            focusMatch();
         } else {
             releaseFocus();
             screen.resetCanvasPan();
@@ -163,29 +170,40 @@ final class DagCanvasTools {
         releaseFocus();
     }
 
-    private int match() { return matches.isEmpty() ? -1 : matches.get(index); }
+    private CanvasSearch.Hit match() { return matches.isEmpty() ? null : matches.get(index); }
+
+    private void focusMatch() {
+        var hit = match();
+        if (hit == null) return;
+        screen.focusCanvasNode(hit.node());
+        if (hit.edge() >= 0) {
+            if (editor.edge(hit.edge()) == null) editor.layer(DagLayer.ALL);
+            editor.selectEdge(hit.edge());
+            screen.updateControls();
+        }
+    }
 
     private void search(boolean newQuery) {
         var snapshot = editor.snapshot();
-        int old = match();
-        var found = snapshot == null ? List.<Integer>of()
-                : CanvasSearch.matches(query.getValue(), snapshot.nodes(), node -> nodeName(node).getString());
+        var old = match();
+        var found = CanvasSearch.results(query.getValue(), snapshot, node -> nodeName(node).getString(),
+                (edge, rule) -> rule.startsWith("#") ? rule : filterResource(edge.type(), rule, false).getString());
         if (!newQuery && matches.equals(found)) return;
         matches = found;
-        index = newQuery ? 0 : Math.max(0, matches.indexOf(old));
-        if (!matches.isEmpty() && (newQuery || match() != old)) screen.focusCanvasNode(match());
+        index = newQuery || old == null ? 0 : Math.max(0, matches.indexOf(old));
+        if (!matches.isEmpty() && (newQuery || !Objects.equals(match(), old))) focusMatch();
         else screen.updateControls();
     }
 
     private void step(int step) {
         if (matches.isEmpty()) return;
-        if (editor.node() != null && editor.node().id() == match()) index = Math.floorMod(index + step, matches.size());
-        screen.focusCanvasNode(match());
+        index = Math.floorMod(index + step, matches.size());
+        focusMatch();
     }
 
     private void locate() {
-        if (match() < 0) return;
-        screen.focusCanvasNode(match());
+        if (match() == null) return;
+        screen.focusCanvasNode(match().node());
         screen.locateNode();
     }
 

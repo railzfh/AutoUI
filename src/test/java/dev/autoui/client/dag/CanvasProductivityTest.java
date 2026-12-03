@@ -45,6 +45,24 @@ class CanvasProductivityTest {
     }
 
     @Test
+    void filtersCanBeFoundByTagIdAndLocalizedNameWithoutInventingNodeMatches() {
+        var branch = new dev.autoui.logistics.DagNetwork.EdgeView(7, 5, 1,
+                List.of("#minecraft:planks", "minecraft:oak_planks"), true, -1, "empty", 0);
+        var fluid = new dev.autoui.logistics.DagNetwork.EdgeView(8, 1, 5,
+                List.of("minecraft:water"), true, -1, "empty", 0, dev.autoui.logistics.dag.MediaType.FLUID, 0, 0);
+        var nodes = List.of(node(1, null), node(5, null));
+        var view = new Reply("line-1", true, nodes, List.of(branch, fluid), "ok");
+        for (var term : List.of("#minecraft:planks", "oak_planks", "木板")) {
+            var hits = CanvasSearch.results(term, view, NodeView::name, (e, rule) -> rule.contains("planks") ? "木板" : "水");
+            assertEquals(1, hits.size());
+            assertEquals(7, hits.getFirst().edge());
+            assertEquals(5, hits.getFirst().node());
+        }
+        assertEquals(8, CanvasSearch.results("水", view, NodeView::name, (e, rule) -> e.id() == 8 ? "水" : "木板")
+                .getFirst().edge());
+    }
+
+    @Test
     void searchFocusShowsHiddenNodesAndCentersEvenAnAlreadyVisibleMatch() {
         var editor = new DagEditor("line-1");
         var view = reply(IntStream.range(0, 16).mapToObj(id -> node(id, null)).toList());
