@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 3,
+  "name": "Branched ore processing",
+  "nodes": [
+    { "id": 0, "block": "minecraft:hopper", "ports": [{ "type": "item", "face": 2 }] },
+    { "id": 2, "block": "minecraft:furnace", "ports": [{ "type": "item", "face": 1 }, { "type": "item", "face": 0 }] },
+    { "id": 3, "block": "minecraft:barrel", "ports": [{ "type": "item", "face": 2 }] },
+    { "id": 5, "block": "autoui:stock_relay", "ports": [] }
+  ],
+  "edges": [
+    { "id": 1, "from": 0, "to": 2, "type": "item", "fromFace": 2, "toFace": 1, "allow": ["minecraft:iron_ore"], "enabled": true, "relay": 5 },
+    { "id": 3, "from": 0, "to": 3, "type": "item", "fromFace": 2, "toFace": 2, "allow": [], "enabled": true },
+    { "id": 5, "from": 2, "to": 3, "type": "item", "fromFace": 0, "toFace": 2, "allow": [], "enabled": true }
+  ]
+}

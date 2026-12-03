@@ -1,7 +1,7 @@
 package dev.autoui.canvas.blueprint;
 
-import dev.autoui.canvas.blueprint.WorkflowBlueprint.MediaPort;
-import dev.autoui.logistics.media.MediaKind;
+import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.MediaType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
@@ -11,7 +11,6 @@ import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -20,8 +19,7 @@ import java.util.Set;
 public final class BlueprintWorldMatcher {
     public static final int MAX_CANDIDATES = 256;
 
-    private static final List<Direction> AUTO_FACES = List.of(Direction.NORTH, Direction.SOUTH, Direction.WEST,
-            Direction.EAST, Direction.UP, Direction.DOWN);
+    private static final Direction[] DIRECTIONS = Direction.values();
     private static final Comparator<Candidate> ORDER = Comparator.comparingLong(Candidate::distanceSqr)
             .thenComparingInt(d -> d.pos().getX()).thenComparingInt(d -> d.pos().getY())
             .thenComparingInt(d -> d.pos().getZ()).thenComparing(Candidate::block)
@@ -32,36 +30,51 @@ public final class BlueprintWorldMatcher {
     public enum Port {
         ITEM_INPUT, ITEM_OUTPUT, ENERGY_INPUT, ENERGY_OUTPUT, FLUID_INPUT, FLUID_OUTPUT;
 
-        public static Port media(MediaKind kind, boolean source) {
-            return switch (kind) {
-                case ENERGY -> source ? ENERGY_OUTPUT : ENERGY_INPUT;
-                case FLUID -> source ? FLUID_OUTPUT : FLUID_INPUT;
+        private static Port of(MediaType type, boolean output) {
+            return switch (type) {
+                case ITEM -> output ? ITEM_OUTPUT : ITEM_INPUT;
+                case ENERGY -> output ? ENERGY_OUTPUT : ENERGY_INPUT;
+                case FLUID -> output ? FLUID_OUTPUT : FLUID_INPUT;
             };
         }
     }
 
     public enum MissingReason { NO_COMPATIBLE_DEVICE, COMPATIBLE_DEVICES_EXHAUSTED }
 
-    public record Need(Port port, Direction side) {}
+    /** Roles are derived from edges; a declared but unconnected port only needs either role. */
+    public record Need(MediaType type, Direction side, boolean input, boolean output) {
+        public boolean supports(Need required) {
+            return type == required.type && side == required.side && (input || output)
+                    && (!required.input || input) && (!required.output || output);
+        }
+    }
 
     public record Requirement(int id, ResourceLocation block, List<Need> ports) {
         public Requirement { ports = List.copyOf(ports); }
         public boolean relay() { return WorkflowBlueprint.RELAY_BLOCK.equals(block); }
     }
 
-    public record Candidate(BlockPos pos, ResourceLocation block, long distanceSqr, Map<Port, List<Direction>> faces) {
+    public record Candidate(BlockPos pos, ResourceLocation block, long distanceSqr, List<Need> ports) {
         public Candidate {
             pos = pos.immutable();
-            var copy = new EnumMap<Port, List<Direction>>(Port.class);
-            faces.forEach((port, sides) -> copy.put(port, List.copyOf(sides)));
-            faces = Map.copyOf(copy);
+            ports = List.copyOf(ports);
         }
     }
 
-    public record Placement(BlockPos pos, ResourceLocation block, Map<Port, Direction> faces) {
+    public record Placement(BlockPos pos, ResourceLocation block, List<Need> ports) {
         public Placement {
             pos = pos.immutable();
-            faces = Map.copyOf(faces);
+            ports = List.copyOf(ports);
+        }
+
+        /** Compatibility view for callers showing one face per role; use ports() to show every face. */
+        public Map<Port, Direction> faces() {
+            var faces = new EnumMap<Port, Direction>(Port.class);
+            for (var port : ports) {
+                if (port.input()) faces.putIfAbsent(Port.of(port.type(), false), port.side());
+                if (port.output()) faces.putIfAbsent(Port.of(port.type(), true), port.side());
+            }
+            return Map.copyOf(faces);
         }
     }
 
@@ -73,37 +86,15 @@ public final class BlueprintWorldMatcher {
     }
 
     public static List<Requirement> requirementsFrom(WorkflowBlueprint blueprint) {
-        var ports = new LinkedHashMap<Integer, List<Need>>();
-        var blocks = new HashMap<Integer, ResourceLocation>();
-        var incoming = new HashSet<Integer>();
-        var outgoing = new HashSet<Integer>();
+        var incoming = new HashSet<DagGraph.Port>();
+        var outgoing = new HashSet<DagGraph.Port>();
         for (var edge : blueprint.edges()) {
-            incoming.add(edge.to());
-            outgoing.add(edge.from());
+            incoming.add(new DagGraph.Port(edge.to(), edge.type(), edge.toFace()));
+            outgoing.add(new DagGraph.Port(edge.from(), edge.type(), edge.fromFace()));
         }
-        for (var node : blueprint.nodes()) {
-            var needs = new ArrayList<Need>();
-            if (!node.relay()) {
-                boolean input = incoming.contains(node.id()), output = outgoing.contains(node.id());
-                // Isolated nodes still need both ports; disabled edges retain their port requirements.
-                if (input || !output) needs.add(new Need(Port.ITEM_INPUT, node.input()));
-                if (output || !input) needs.add(new Need(Port.ITEM_OUTPUT, node.output()));
-            }
-            ports.put(node.id(), needs);
-            blocks.put(node.id(), node.block());
-        }
-        for (var link : blueprint.media()) {
-            addPort(link.source(), Port.media(link.kind(), true), ports, blocks);
-            addPort(link.target(), Port.media(link.kind(), false), ports, blocks);
-        }
-        return ports.entrySet().stream()
-                .map(entry -> new Requirement(entry.getKey(), blocks.get(entry.getKey()), entry.getValue())).toList();
-    }
-
-    private static void addPort(MediaPort port, Port kind, Map<Integer, List<Need>> ports, Map<Integer, ResourceLocation> blocks) {
-        if (port == null) return;
-        ports.computeIfAbsent(port.device(), ignored -> new ArrayList<>()).add(new Need(kind, port.side()));
-        if (port.block() != null) blocks.put(port.device(), port.block());
+        return blueprint.nodes().stream().map(node -> new Requirement(node.id(), node.block(), node.ports().stream()
+                .map(port -> new Need(port.type(), DIRECTIONS[port.face()], incoming.contains(port), outgoing.contains(port)))
+                .toList())).toList();
     }
 
     public static MatchPlan match(List<Requirement> requirements, List<Candidate> candidates) {
@@ -159,22 +150,12 @@ public final class BlueprintWorldMatcher {
 
     private static Placement placement(Requirement requirement, Candidate device) {
         if (requirement.relay() != WorkflowBlueprint.RELAY_BLOCK.equals(device.block())) return null;
-        var faces = new EnumMap<Port, Direction>(Port.class);
-        for (var need : requirement.ports()) {
-            var available = device.faces().getOrDefault(need.port(), List.of());
-            var side = need.side();
-            if (side == null) {
-                for (var candidate : AUTO_FACES) {
-                    if (available.contains(candidate)) {
-                        side = candidate;
-                        break;
-                    }
-                }
-                if (side == null) return null;
-            } else if (!available.contains(side)) return null;
-            faces.put(need.port(), side);
+        required:
+        for (var required : requirement.ports()) {
+            for (var available : device.ports()) if (available.supports(required)) continue required;
+            return null;
         }
-        return new Placement(device.pos(), device.block(), faces);
+        return new Placement(device.pos(), device.block(), requirement.ports());
     }
 
     /** Follow an alternating path to a free device; a failed search leaves all assignments intact. */
@@ -199,10 +180,10 @@ public final class BlueprintWorldMatcher {
 
     private static long faceMask(Candidate candidate) {
         long mask = 0;
-        for (var port : Port.values()) {
-            for (var side : candidate.faces().getOrDefault(port, List.of())) {
-                mask |= 1L << (port.ordinal() * AUTO_FACES.size() + side.ordinal());
-            }
+        for (var port : candidate.ports()) {
+            int bit = 2 * (port.type().ordinal() * DagGraph.FACE_COUNT + port.side().ordinal());
+            if (port.input()) mask |= 1L << bit;
+            if (port.output()) mask |= 1L << (bit + 1);
         }
         return mask;
     }
