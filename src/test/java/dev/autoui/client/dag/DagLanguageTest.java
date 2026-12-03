@@ -21,8 +21,20 @@ class DagLanguageTest {
         for (var locale : List.of("en_us", "zh_cn")) {
             var catalog = catalog(locale);
             for (var status : List.of("ok", "running", "paused", "blocked", "rejected", "cycle", "unavailable",
-                    "limit", "denied", "stale", "invalid", "held", "lost", "unknown")) {
+                    "limit", "denied", "stale", "invalid", "held", "lost", "hold_fluid", "unknown")) {
                 label(catalog, "status." + status);
+            }
+        }
+    }
+
+    @Test
+    void bothLanguagesNameEachLayerAndDistinguishFilterSamplingAndTransferUnits() throws Exception {
+        for (var locale : List.of("en_us", "zh_cn")) {
+            var catalog = catalog(locale);
+            for (var key : List.of("layer.all", "layer.item", "layer.fluid", "layer.energy",
+                    "record_type", "source_face", "target_face", "confirm_edge",
+                    "set_held_tooltip.item", "set_held_tooltip.fluid", "unit.item", "unit.fluid", "unit.energy")) {
+                label(catalog, key);
             }
         }
     }
@@ -46,7 +58,13 @@ class DagLanguageTest {
                 assertFits(catalog, locale, latin, metrics, toolbar.get(5).width(), "theme.industrial",
                         "theme.contrast", "theme.laboratory", "theme.terminal");
                 assertFits(catalog, locale, latin, metrics, toolbar.get(6).width(), "back");
-                int cell = frame.inspectorRow(94).getFirst().width();
+                var tabs = frame.layerControls();
+                assertFits(catalog, locale, latin, metrics, tabs.get(0).width(), "layer.all");
+                assertFits(catalog, locale, latin, metrics, tabs.get(1).width(), "layer.item");
+                assertFits(catalog, locale, latin, metrics, tabs.get(2).width(), "layer.fluid");
+                assertFits(catalog, locale, latin, metrics, tabs.get(3).width(), "layer.energy");
+                assertFits(catalog, locale, latin, metrics, frame.inspector().width() - 12, "confirm_edge", "remove_node");
+                int cell = frame.inspectorRow(91).getFirst().width();
                 assertFits(catalog, locale, latin, metrics, cell, "set_held", "clear_filter", "bind_relay",
                         "clear_relay", "pause_edge", "enable_edge", "remove");
             }

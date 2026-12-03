@@ -3,6 +3,8 @@ package dev.autoui.client.dag;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.DagNetwork.Reply;
+import dev.autoui.logistics.dag.DagGraph.Port;
+import dev.autoui.logistics.dag.MediaType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
@@ -14,6 +16,7 @@ import java.util.List;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DagLayoutTest {
@@ -25,6 +28,9 @@ class DagLayoutTest {
             assertTrue(frame.board().right() < frame.inspector().x());
             assertTrue(frame.inspector().bottom() < frame.footer().y());
             assertTrue(frame.footer().bottom() < 240);
+            assertTrue(frame.layers().bottom() < frame.graph().y());
+            assertTrue(frame.recordType().bottom() < frame.inspector().y());
+            assertTrue(frame.inspectorRow(125).getFirst().bottom() < frame.inspector().bottom());
             var parts = frame.toolbarControls();
             for (int i = 0; i < parts.size(); i++) {
                 var button = parts.get(i);
@@ -32,6 +38,73 @@ class DagLayoutTest {
                 assertTrue(frame.toolbar().contains(button.x(), button.y()));
                 assertTrue(button.right() <= frame.toolbar().right());
                 if (i > 0) assertTrue(button.x() > parts.get(i - 1).right());
+            }
+        }
+    }
+
+    @Test
+    void layerFilteringKeepsAnchorsAndPathsButExcludesHiddenHits() {
+        var from = new NodeView(3, "Pump", new BlockPos(3, 64, 0), ResourceLocation.withDefaultNamespace("chest"),
+                Direction.UP, Direction.DOWN, List.of(new Port(3, MediaType.FLUID, 2), new Port(3, MediaType.ENERGY, 4)));
+        var to = new NodeView(7, "Tank", new BlockPos(7, 64, 0), ResourceLocation.withDefaultNamespace("chest"),
+                Direction.UP, Direction.DOWN, List.of(new Port(7, MediaType.FLUID, 3), new Port(7, MediaType.ENERGY, 5)));
+        var layout = DagLayout.create(DagLayout.frame(427, 240), reply(List.of(from, to, node(4)), List.of(
+                new EdgeView(11, 3, 7, List.of(), true, -1, "paused", 0, MediaType.FLUID, 2, 3),
+                new EdgeView(19, 3, 7, List.of(), true, -1, "paused", 0, MediaType.ENERGY, 4, 5))));
+        var fluid = layout.wires().getFirst();
+        var energy = layout.wires().getLast();
+        var midpoint = fluid.path().get(fluid.path().size() / 2);
+        assertEquals(11, layout.edgeAt(midpoint.x(), midpoint.y(), 0, DagLayer.ALL));
+        assertEquals(11, layout.edgeAt(midpoint.x(), midpoint.y(), 0, DagLayer.FLUID));
+        assertEquals(-1, layout.edgeAt(midpoint.x(), midpoint.y(), 0, DagLayer.ITEM));
+        assertTrue(fluid.path().getFirst().y() < energy.path().getFirst().y());
+
+        var anchor = fluid.path().getFirst();
+        var group = layout.portAt(anchor.x(), anchor.y(), 0, DagLayer.FLUID);
+        assertEquals(3, group.node());
+        assertEquals(List.of(2), group.faces());
+        assertEquals(group.anchor(2), anchor);
+        assertEquals(group, layout.portAt(anchor.x(), anchor.y(), 0, DagLayer.ALL));
+        assertNull(layout.portAt(anchor.x(), anchor.y(), 0, DagLayer.ENERGY));
+        var item = layout.nodes().stream().filter(n -> n.id() == 4).findFirst().orElseThrow().box();
+        assertEquals(-1, layout.nodeAt(item.x() + 5, item.y() + 5, 0, DagLayer.FLUID));
+    }
+
+    @Test
+    void sameTypeParallelEdgesHaveSeparatePickablePaths() {
+        var from = new NodeView(3, "Pump", new BlockPos(3, 64, 0), ResourceLocation.withDefaultNamespace("chest"),
+                Direction.UP, Direction.DOWN, List.of(new Port(3, MediaType.FLUID, 2), new Port(3, MediaType.FLUID, 5)));
+        var to = new NodeView(7, "Tank", new BlockPos(7, 64, 0), ResourceLocation.withDefaultNamespace("chest"),
+                Direction.UP, Direction.DOWN, List.of(new Port(7, MediaType.FLUID, 3)));
+        var layout = DagLayout.create(DagLayout.frame(427, 240), reply(List.of(from, to), List.of(
+                new EdgeView(19, 3, 7, List.of(), true, -1, "paused", 0, MediaType.FLUID, 5, 3),
+                new EdgeView(11, 3, 7, List.of(), true, -1, "paused", 0, MediaType.FLUID, 2, 3))));
+        for (var wire : layout.wires()) {
+            var center = wire.path().get(wire.path().size() / 2);
+            assertEquals(wire.id(), layout.edgeAt(center.x(), center.y(), 0, DagLayer.FLUID));
+        }
+    }
+
+    @Test
+    void eightColumnsLeaveEveryMediaGroupPickableWithAllSixFacesRecorded() {
+        var frame = DagLayout.frame(427, 240);
+        var nodes = IntStream.range(24, 32).mapToObj(i -> new NodeView(i, "Device", new BlockPos(i, 64, 0),
+                ResourceLocation.withDefaultNamespace("chest"), Direction.UP, Direction.DOWN,
+                java.util.Arrays.stream(MediaType.values())
+                        .flatMap(type -> IntStream.range(0, 6).mapToObj(face -> new Port(i, type, face))).toList())).toList();
+        var edges = IntStream.range(24, 31).mapToObj(i -> edge(i - 24, i, i + 1)).toList();
+        var layout = DagLayout.create(frame, reply(nodes, edges));
+
+        assertEquals(8, layout.layers());
+        for (var node : layout.nodes()) {
+            assertEquals(6, node.ports().size(), "three media groups on each side");
+            for (var port : node.ports()) {
+                assertEquals(List.of(0, 1, 2, 3, 4, 5), port.faces());
+                for (int face : port.faces()) {
+                    var anchor = port.anchor(face);
+                    assertTrue(frame.graph().contains(anchor.x(), anchor.y()));
+                    assertEquals(port, layout.portAt(anchor.x(), anchor.y(), 0, DagLayer.ALL));
+                }
             }
         }
     }
@@ -70,8 +143,8 @@ class DagLayoutTest {
         int mouseX = box.x() + box.width() / 2;
         int mouseY = box.y() + box.height() / 2 - layout.maxScroll();
         assertTrue(frame.graph().contains(mouseX, mouseY));
-        assertEquals(15, layout.nodeAt(mouseX, mouseY, layout.maxScroll()));
-        assertEquals(-1, layout.nodeAt(mouseX, box.y(), 0));
+        assertEquals(15, layout.nodeAt(mouseX, mouseY, layout.maxScroll(), DagLayer.ALL));
+        assertEquals(-1, layout.nodeAt(mouseX, box.y(), 0, DagLayer.ALL));
     }
 
     @Test
@@ -83,17 +156,18 @@ class DagLayoutTest {
         assertEquals(DagLayout.create(frame, b), layout);
         for (var wire : layout.wires()) {
             var tip = wire.arrow().get(1);
-            assertEquals(wire.id(), layout.edgeAt(tip.x(), tip.y(), 0));
+            assertEquals(wire.id(), layout.edgeAt(tip.x(), tip.y(), 0, DagLayer.ALL));
         }
     }
 
     private static NodeView node(int id) {
         return new NodeView(id, "minecraft:chest", new BlockPos(id, 64, 0),
-                ResourceLocation.withDefaultNamespace("chest"), Direction.UP, Direction.DOWN);
+                ResourceLocation.withDefaultNamespace("chest"), Direction.UP, Direction.DOWN,
+                List.of(new Port(id, MediaType.ITEM, Direction.UP.ordinal())));
     }
 
     private static EdgeView edge(int id, int from, int to) {
-        return new EdgeView(id, from, to, List.of(), true, -1, "paused", 0);
+        return new EdgeView(id, from, to, List.of(), true, -1, "paused", 0, MediaType.ITEM, 1, 1);
     }
 
     private static Reply reply(List<NodeView> nodes, List<EdgeView> edges) {

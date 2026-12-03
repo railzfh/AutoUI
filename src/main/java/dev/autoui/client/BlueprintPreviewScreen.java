@@ -1,8 +1,9 @@
 package dev.autoui.client;
 
-import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Port;
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Need;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Slot;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint;
+import dev.autoui.client.dag.DagText;
 import dev.autoui.logistics.BlueprintScanNetwork;
 import dev.autoui.logistics.BlueprintScanNetwork.ConfirmRequest;
 import dev.autoui.logistics.BlueprintScanNetwork.Reply;
@@ -14,7 +15,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
@@ -227,7 +227,7 @@ final class BlueprintPreviewScreen extends Screen {
         var placement = slot.placement();
         int split = width / 3;
         var id = Component.literal("#" + slot.id());
-        var kind = t(slot.relay() ? "relay_device" : slot.id() < WorkflowBlueprint.MAX_NODES ? "graph_device" : "media_device");
+        var kind = t(slot.relay() ? "relay_device" : "graph_device");
         p.frame(x, y, width, 25, 4, theme.get(LINE), theme.get(SURFACE));
         p.textLine(id, x + 6, y + 3, split - 12, theme.get(TEXT), true);
         p.textLine(kind, x + 6, y + 14, split - 12, theme.get(MUTED), false);
@@ -238,20 +238,7 @@ final class BlueprintPreviewScreen extends Screen {
         }
         var pos = placement.pos();
         var coords = t("coordinates", pos.getX(), pos.getY(), pos.getZ());
-        var faces = placement.faces();
-        var sides = new ArrayList<Component>();
-        var itemFaceLabel = itemFaceLabel(faces.get(Port.ITEM_INPUT), faces.get(Port.ITEM_OUTPUT));
-        if (itemFaceLabel != null) sides.add(itemFaceLabel);
-        for (var port : Port.values()) {
-            if (port == Port.ITEM_INPUT || port == Port.ITEM_OUTPUT || !faces.containsKey(port)) continue;
-            sides.add(t("media_face", Component.translatable("autoui.kind." + switch (port) {
-                case ENERGY_INPUT -> "energy_target";
-                case ENERGY_OUTPUT -> "energy_source";
-                case FLUID_INPUT -> "fluid_target";
-                case FLUID_OUTPUT -> "fluid_source";
-                default -> throw new IllegalStateException("Not a media port");
-            }), side(faces.get(port))));
-        }
+        var sides = placement.ports().stream().map(BlueprintPreviewScreen::portLabel).toList();
         p.textLine(coords, x + split, y + 3, width - split - 6, theme.get(TEXT), false);
         if (!sides.isEmpty()) p.textLine(sides.getFirst(), x + split, y + 14, width - split - 6, theme.get(MUTED), false);
         var details = new ArrayList<>(List.of(id, kind, Component.literal(placement.block().toString()), coords));
@@ -259,10 +246,9 @@ final class BlueprintPreviewScreen extends Screen {
         return details;
     }
 
-    static Component itemFaceLabel(Direction input, Direction output) {
-        if (input != null && output != null) return t("machine_faces", side(input), side(output));
-        if (input != null) return t("item_input_face", side(input));
-        return output == null ? null : t("item_output_face", side(output));
+    static Component portLabel(Need port) {
+        var role = port.input() ? port.output() ? "port_both" : "port_input" : port.output() ? "port_output" : "port_unused";
+        return t(role, DagText.media(port.type()), Component.translatable("autoui.live.side." + port.side().getName()));
     }
 
     private Button button(Component label, Button.OnPress action, int x, int y, int width) {
@@ -304,8 +290,6 @@ final class BlueprintPreviewScreen extends Screen {
         return status == Status.LEGACY_VERSION ? Component.translatable("autoui.blueprint.legacy_version")
                 : t("status." + status.name().toLowerCase(Locale.ROOT));
     }
-
-    private static Component side(Direction side) { return Component.translatable("autoui.live.side." + side.getName()); }
 
     private static Component t(String key, Object... args) { return Component.translatable("autoui.blueprint.scan." + key, args); }
 }

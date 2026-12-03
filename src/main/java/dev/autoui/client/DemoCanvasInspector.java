@@ -13,7 +13,7 @@ import static dev.autoui.client.DemoCanvasScreen.inside;
 import static dev.autoui.client.DemoCanvasScreen.tr;
 import static dev.autoui.client.UiTheme.Color.*;
 
-final class CanvasInspector {
+final class DemoCanvasInspector {
     private final DemoCanvasScreen screen;
 
     record Panel(int edge, int screenWidth, int bottom) {
@@ -21,7 +21,7 @@ final class CanvasInspector {
         int width() { return screenWidth - edge - 28; }
     }
 
-    CanvasInspector(DemoCanvasScreen screen) { this.screen = screen; }
+    DemoCanvasInspector(DemoCanvasScreen screen) { this.screen = screen; }
 
     void draw(UiPainter p, Panel panel, Node node, double mx, double my) {
         int x = panel.x(), width = panel.width();

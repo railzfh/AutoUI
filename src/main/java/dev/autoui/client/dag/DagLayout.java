@@ -4,11 +4,14 @@ import dev.autoui.canvas.CanvasCable;
 import dev.autoui.canvas.Viewport.Point;
 import dev.autoui.logistics.DagNetwork;
 import dev.autoui.logistics.DagNetwork.EdgeView;
+import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.DagNetwork.Reply;
+import dev.autoui.logistics.dag.MediaType;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 
 record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLayout.Wire> wires, int maxScroll) {
@@ -31,23 +34,33 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
         }
     }
 
-    record Frame(Rect toolbar, Rect board, Rect graph, Rect inspector, Rect footer) {
+    record Frame(Rect toolbar, Rect layers, Rect recordType, Rect board, Rect graph, Rect inspector, Rect footer) {
         List<Rect> toolbarControls() { return toolbar.split(21, 32, 32, 64, 36, 62, 33); }
+        List<Rect> layerControls() { return layers.split(5, 6, 6, 7); }
         List<Rect> inspectorRow(int y) {
-            return new Rect(inspector.x() + 6, inspector.y() + y, inspector.width() - 12, 17).split(1, 1);
+            return new Rect(inspector.x() + 6, inspector.y() + y, inspector.width() - 12, 16).split(1, 1);
         }
     }
-    record Node(int id, int layer, Rect box) {}
-    record Wire(int id, List<Point> path, List<Point> arrow) {}
+    record Node(NodeView view, int layer, Rect box, List<PortGroup> ports) {
+        int id() { return view.id(); }
+    }
+    record PortGroup(int node, MediaType type, boolean output, List<Integer> faces, Point center) {
+        Point anchor(int face) {
+            return face < 0 ? center : new Point(center.x(), center.y() + (face - 2.5) * 0.72);
+        }
+    }
+    record Wire(int id, MediaType type, List<Point> path, List<Point> arrow) {}
+    private record Parallel(int from, int to, MediaType type) {}
 
     static Frame frame(int width, int height) {
         int inspectorWidth = Math.clamp(width / 3, 116, 176);
         var toolbar = new Rect(8, 26, width - 16, 20);
-        var board = new Rect(8, 51, width - 24 - inspectorWidth, height - 73);
+        var board = new Rect(8, 73, width - 24 - inspectorWidth, height - 95);
         var graph = new Rect(board.x() + 1, board.y() + 19, board.width() - 2, board.height() - 20);
         var inspector = new Rect(board.right() + 8, board.y(), inspectorWidth, board.height());
         var footer = new Rect(8, height - 17, width - 16, 13);
-        return new Frame(toolbar, board, graph, inspector, footer);
+        return new Frame(toolbar, new Rect(board.x(), 51, board.width(), 17),
+                new Rect(inspector.x(), 51, inspector.width(), 17), board, graph, inspector, footer);
     }
 
     static DagLayout create(Frame frame, Reply reply) {
@@ -63,9 +76,11 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
         int topBand = bypassCount == 0 ? 0 : 16;
         int contentHeight = Math.max(graph.height(), topBand + rows * ROW + 8);
         int columnWidth = (graph.width() - 2 * SIDE) / layers;
-        int nodeWidth = Math.min(88, columnWidth - Math.min(16, columnWidth / 3));
+        int nodeWidth = Math.max(1, Math.min(88, columnWidth - Math.clamp(columnWidth / 3, 8, 16)));
         var nodes = new ArrayList<Node>(reply.nodes().size());
-        var boxes = new Rect[DagNetwork.MAX_NODES];
+        var views = new NodeView[DagNetwork.MAX_NODES];
+        reply.nodes().forEach(node -> views[node.id()] = node);
+        var byId = new Node[DagNetwork.MAX_NODES];
         for (int layer = 0; layer < layers; layer++) {
             var group = groups.get(layer);
             int center = columnX(graph, layers, layer);
@@ -73,36 +88,38 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
             for (int row = 0; row < group.size(); row++) {
                 int id = group.get(row);
                 var box = new Rect(center - nodeWidth / 2, top + row * ROW, nodeWidth, NODE_H);
-                boxes[id] = box;
-                nodes.add(new Node(id, layer, box));
+                var node = new Node(views[id], layer, box, ports(views[id], box));
+                byId[id] = node;
+                nodes.add(node);
             }
         }
-        var in = new int[DagNetwork.MAX_NODES];
-        var out = new int[DagNetwork.MAX_NODES];
-        for (var edge : edges) {
-            in[edge.to()]++;
-            out[edge.from()]++;
-        }
-        var usedIn = new int[DagNetwork.MAX_NODES];
-        var usedOut = new int[DagNetwork.MAX_NODES];
+        var totals = new HashMap<Parallel, Integer>();
+        var used = new HashMap<Parallel, Integer>();
+        edges.forEach(e -> totals.merge(new Parallel(e.from(), e.to(), e.type()), 1, Integer::sum));
         int bypass = 0;
         var wires = new ArrayList<Wire>(edges.size());
         for (var edge : edges) {
             int a = edge.from(), b = edge.to();
-            var start = port(boxes[a], true, ++usedOut[a], out[a]);
-            var end = port(boxes[b], false, ++usedIn[b], in[b]);
+            var start = anchor(byId[a], edge.type(), true, edge.fromFace());
+            var end = anchor(byId[b], edge.type(), false, edge.toFace());
             List<Point> path;
             if (layersById[b] - layersById[a] == 1) {
-                path = CanvasCable.curve(start, end, Math.min(0.35, (end.x() - start.x()) / 40));
+                var key = new Parallel(a, b, edge.type());
+                int count = totals.get(key), index = used.merge(key, 1, Integer::sum) - 1;
+                double spread = (index - (count - 1) / 2.0) * Math.min(4, 20.0 / Math.max(1, count - 1));
+                path = curve(start, end, spread);
             } else {
-                // Reserve a band above the cards so long edges do not lead through unrelated devices.
                 double lane = graph.y() + 3 + 10.0 * bypass++ / Math.max(1, bypassCount - 1);
-                double startX = start.x() + 6, endX = end.x() - 6;
+                // Long wires travel outside the node columns.
+                double turn = Math.min(6, (columnWidth - nodeWidth) / 2.0 - 1);
+                double startX = start.x() + turn, endX = end.x() - turn;
                 path = List.of(start, new Point(startX, start.y()), new Point(startX, lane),
                         new Point(endX, lane), new Point(endX, end.y()), end);
             }
-            var arrow = List.of(new Point(end.x() - 5, end.y() - 3), end, new Point(end.x() - 5, end.y() + 3));
-            wires.add(new Wire(edge.id(), path, arrow));
+            int arrowWidth = Math.clamp(columnWidth - nodeWidth - 3, 2, 5);
+            var arrow = List.of(new Point(end.x() - arrowWidth, end.y() - 2), end,
+                    new Point(end.x() - arrowWidth, end.y() + 2));
+            wires.add(new Wire(edge.id(), edge.type(), path, arrow));
         }
         return new DagLayout(frame, layers, List.copyOf(nodes), List.copyOf(wires), contentHeight - graph.height());
     }
@@ -113,22 +130,63 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
         return graph.x() + SIDE + (2 * layer + 1) * (graph.width() - 2 * SIDE) / (2 * layers);
     }
 
-    private static Point port(Rect box, boolean output, int index, int count) {
-        return new Point(output ? box.right() + 1 : box.x() - 1, box.y() + 3 + (box.height() - 6.0) * index / (count + 1));
+    private static List<Point> curve(Point start, Point end, double spread) {
+        var points = CanvasCable.curve(start, end, Math.min(0.35, (end.x() - start.x()) / 40));
+        if (spread != 0) {
+            for (int i = 1; i < points.size() - 1; i++) {
+                var point = points.get(i);
+                double offset = Math.sin(Math.PI * i / (points.size() - 1));
+                points.set(i, new Point(point.x(), point.y() + spread * offset * offset));
+            }
+        }
+        return List.copyOf(points);
     }
 
-    int nodeAt(double x, double y, int scroll) {
+    private static List<PortGroup> ports(NodeView view, Rect box) {
+        var groups = new ArrayList<PortGroup>();
+        for (var type : MediaType.values()) {
+            var faces = DagEditor.faces(view, type);
+            if (faces.isEmpty()) continue;
+            for (boolean output : new boolean[] {false, true}) {
+                groups.add(new PortGroup(view.id(), type, output, faces, portCenter(box, type, output)));
+            }
+        }
+        return List.copyOf(groups);
+    }
+
+    private static Point portCenter(Rect box, MediaType type, boolean output) {
+        return new Point(output ? box.right() + 1 : box.x() - 1, box.y() + 6 + 6 * type.ordinal());
+    }
+
+    private static Point anchor(Node node, MediaType type, boolean output, int face) {
+        for (var port : node.ports()) {
+            if (port.type() == type && port.output() == output) return port.anchor(face);
+        }
+        return portCenter(node.box(), type, output);
+    }
+
+    int nodeAt(double x, double y, int scroll, DagLayer layer) {
         if (frame.graph().contains(x, y)) {
-            for (var node : nodes) if (node.box().contains(x, y + scroll)) return node.id();
+            for (var node : nodes) if (layer.includes(node.view()) && node.box().contains(x, y + scroll)) return node.id();
         }
         return -1;
     }
 
-    int edgeAt(double x, double y, int scroll) {
+    PortGroup portAt(double x, double y, int scroll, DagLayer layer) {
+        if (!frame.graph().contains(x, y)) return null;
+        for (var node : nodes) for (var port : node.ports()) {
+            if (layer.includes(port.type()) && Math.abs(x - port.center().x()) <= 2.5
+                    && Math.abs(y + scroll - port.center().y()) < 3) return port;
+        }
+        return null;
+    }
+
+    int edgeAt(double x, double y, int scroll, DagLayer layer) {
         if (!frame.graph().contains(x, y)) return -1;
         double best = 25;
         int found = -1;
         for (var wire : wires) {
+            if (!layer.includes(wire.type())) continue;
             var path = wire.path();
             for (int i = 1; i < path.size(); i++) {
                 double score = distanceSquared(x, y + scroll, path.get(i - 1), path.get(i));
