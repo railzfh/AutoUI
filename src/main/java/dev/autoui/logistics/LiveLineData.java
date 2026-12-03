@@ -27,7 +27,7 @@ import java.util.function.Predicate;
 public final class LiveLineData extends SavedData {
     static final String FILE_ID = "autoui_item_lines";
     static final int MAX_LINES = 8;
-    private static final int VERSION = 4;
+    private static final int VERSION = 5;
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Factory<LiveLineData> FACTORY = new Factory<>(LiveLineData::new, LiveLineData::load);
     private final Map<UUID, PlayerLines> players = new HashMap<>();
@@ -67,6 +67,7 @@ public final class LiveLineData extends SavedData {
     static final class PlayerLines {
         private final ExecutionProfile profile;
         private final ArrayList<Line> lines = new ArrayList<>();
+        final DagHandoffIndex handoffs = new DagHandoffIndex();
         BlockPos controllerPos;
         private int activeIndex;
         private long nextId = 1;
@@ -110,13 +111,15 @@ public final class LiveLineData extends SavedData {
 
         boolean create() {
             if (size() >= MAX_LINES || nextId == Long.MAX_VALUE) return false;
-            lines.add(new Line(nextId++, "", profile));
+            lines.add(new Line(nextId++, "", profile, handoffs));
             activeIndex = size() - 1;
             return true;
         }
 
         void deleteActive() {
-            lines.remove(activeIndex).releaseTiming();
+            var removed = lines.remove(activeIndex);
+            handoffs.remove(removed, removed.dag);
+            removed.releaseTiming();
             if (activeIndex < cursor) cursor--;
             cursor %= size();
             activeIndex = Math.min(activeIndex, size() - 1);
@@ -137,6 +140,7 @@ public final class LiveLineData extends SavedData {
     static final class Line {
         final String id;
         final ExecutionProfile profile;
+        private final DagHandoffIndex handoffs;
         String name;
         DagLineState dag = DagLineState.empty();
         final LineTelemetry telemetry = new LineTelemetry();
@@ -147,14 +151,27 @@ public final class LiveLineData extends SavedData {
         Line(long number, String name) { this(number, name, ExecutionProfile.DEFAULT); }
 
         Line(long number, String name, ExecutionProfile profile) {
+            this(number, name, profile, null);
+        }
+
+        private Line(long number, String name, ExecutionProfile profile, DagHandoffIndex handoffs) {
             this.id = "line-" + number;
             this.profile = profile;
+            this.handoffs = handoffs;
             var clean = LineSelection.cleanName(name);
             this.name = clean.isEmpty() ? "Line " + number : clean;
         }
 
         int pendingCount() { return dag.pendingCount(); }
         boolean hasPendingItems() { return pendingCount() > 0 || dag.invalidTransit != null; }
+
+        void installGraph(DagLineState next) {
+            if (handoffs != null) {
+                handoffs.remove(this, dag);
+                handoffs.add(this, next);
+            }
+            dag = next;
+        }
 
         void releaseTiming() {
             if (timing != null) timing.registry().release(this);
@@ -201,8 +218,8 @@ public final class LiveLineData extends SavedData {
                         while (owned.byId("line-" + owned.nextId) != null) owned.nextId++;
                         id = owned.nextId++;
                     }
-                    var line = new Line(id, lineTag.getString("name"), data.profile);
-                    line.dag = DagLineStore.read(lineTag, registries);
+                    var line = new Line(id, lineTag.getString("name"), data.profile, owned.handoffs);
+                    line.installGraph(DagLineStore.read(lineTag, registries));
                     line.autoResume = lineTag.getBoolean("auto_resume");
                     line.desiredRunning = line.autoResume && line.dag.valid() && line.dag.lossEdge() < 0
                             && lineTag.getBoolean("desired_running");

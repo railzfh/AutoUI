@@ -216,8 +216,8 @@ class ItemHandlerAcceptanceTest {
         assertEquals("empty", transit.state);
         source.setStackInSlot(0, new ItemStack(Items.COBBLESTONE, 8));
         source.setStackInSlot(1, new ItemStack(Items.RAW_IRON, 16));
-        DagItemExecution.transfer(data, transit, source, destination(target, stack -> stack.is(Items.RAW_IRON)),
-                stack -> true, 8, ThresholdRule.NONE);
+        DagItemExecution.transfer(data, transit, source, destination(transit, target, stack -> stack.is(Items.RAW_IRON)),
+                stack -> true, 8, ThresholdRule.NONE, transit.source(0).slots);
         assertEquals(8, source.getStackInSlot(0).getCount());
         assertEquals(8, source.getStackInSlot(1).getCount());
         assertEquals(8, target.getStackInSlot(0).getCount());
@@ -227,12 +227,13 @@ class ItemHandlerAcceptanceTest {
     void anUnownedItemNeverOpensItsGatedDestination() {
         var transit = new DagLineState.Transit();
         var source = cobblestoneSource();
-        var destination = new DagItemExecution.Destination() {
+        var destination = new TestDestination() {
             @Override public IItemHandler open() { return fail("A sibling owns the offer"); }
             @Override public boolean accepts(ItemStack stack) { return fail("No destination should be open"); }
+            @Override public TransferSlots.TargetCursor slots() { return fail("No destination should be open"); }
         };
         int spent = DagItemExecution.transfer(new LiveLineData(), transit, source, destination, s -> false, 8,
-                new ThresholdRule(TARGET_BELOW, ABSOLUTE, 1));
+                new ThresholdRule(TARGET_BELOW, ABSOLUTE, 1), transit.source(0).slots);
         assertEquals(0, spent);
         assertEquals(8, source.getStackInSlot(0).getCount());
     }
@@ -311,18 +312,33 @@ class ItemHandlerAcceptanceTest {
     }
 
     private static void step(LiveLineData data, DagLineState.Transit transit, IItemHandler from, IItemHandler to, int budget) {
-        DagItemExecution.transfer(data, transit, from, destination(to, stack -> true), stack -> true, budget, ThresholdRule.NONE);
+        transfer(data, transit, from, to, budget, ThresholdRule.NONE);
     }
 
     private static int limitedStep(LiveLineData data, DagLineState.Transit transit, IItemHandler from, IItemHandler to,
                                    ThresholdRule rule) {
-        return DagItemExecution.transfer(data, transit, from, destination(to, stack -> true), stack -> true, 8, rule);
+        return transfer(data, transit, from, to, 8, rule);
     }
 
-    private static DagItemExecution.Destination destination(IItemHandler handler, Predicate<ItemStack> accept) {
-        return new DagItemExecution.Destination() {
+    private static int transfer(LiveLineData data, DagLineState.Transit transit, IItemHandler from, IItemHandler to,
+                                int budget, ThresholdRule rule) {
+        var destination = destination(transit, to, stack -> true);
+        return transit.pending.isEmpty()
+                ? DagItemExecution.transfer(data, transit, from, destination, stack -> true, budget, rule, transit.source(0).slots)
+                : DagItemExecution.deliverPending(data, transit, destination, budget, rule);
+    }
+
+    private interface TestDestination extends DagItemExecution.Destination {
+        @Override default void accessing(boolean source) {}
+        @Override default void failed() {}
+    }
+
+    private static DagItemExecution.Destination destination(DagLineState.Transit transit, IItemHandler handler,
+                                                             Predicate<ItemStack> accept) {
+        return new TestDestination() {
             @Override public IItemHandler open() { return handler; }
             @Override public boolean accepts(ItemStack stack) { return accept.test(stack); }
+            @Override public TransferSlots.TargetCursor slots() { return transit.target(0); }
         };
     }
 

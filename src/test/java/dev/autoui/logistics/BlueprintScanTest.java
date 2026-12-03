@@ -5,6 +5,7 @@ import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Need;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Placement;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Slot;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint;
+import dev.autoui.canvas.blueprint.WorkflowBlueprint.MemberSpec;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.NodeSpec;
 import dev.autoui.logistics.BlueprintScanNetwork.ConfirmRequest;
 import dev.autoui.logistics.BlueprintScanNetwork.Reply;
@@ -13,6 +14,7 @@ import dev.autoui.logistics.BlueprintScanNetwork.Status;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.DecoderException;
@@ -38,10 +40,10 @@ class BlueprintScanTest {
 
     @Test
     void packetsRoundTripGraphInAndServerCoordinatesOut() {
-        assertEquals("autoui:blueprint_scan_v20", ScanRequest.ID.id().toString());
-        assertEquals("autoui:blueprint_confirm_v20", ConfirmRequest.ID.id().toString());
-        assertEquals("autoui:blueprint_preview_v20", Reply.ID.id().toString());
-        var blueprint = new WorkflowBlueprint(4, "Test", List.of(
+        assertEquals("autoui:blueprint_scan_v21", ScanRequest.ID.id().toString());
+        assertEquals("autoui:blueprint_confirm_v21", ConfirmRequest.ID.id().toString());
+        assertEquals("autoui:blueprint_preview_v21", Reply.ID.id().toString());
+        var blueprint = new WorkflowBlueprint(5, "Test", List.of(
                 new NodeSpec(1, CHEST, List.of(new DagGraph.Port(1, ITEM, 1)))), List.of());
         var request = ScanRequest.forBlueprint(REQUEST, "line-3", blueprint);
         assertEquals(blueprint, WorkflowBlueprint.decode(request.blueprintJson()).blueprint());
@@ -73,6 +75,54 @@ class BlueprintScanTest {
                 new Slot(1, false, new Placement(new BlockPos(1, 77, 0), CHEST,
                         List.of(new Need(ENERGY, EAST, true, false))), null),
                 new Slot(2, true, new Placement(new BlockPos(2, 77, 0), WorkflowBlueprint.RELAY_BLOCK, List.of()), null))));
+    }
+
+    @Test
+    void previewCarriesEveryPhysicalMemberAtTheProtocolLimit() {
+        var ports = new ArrayList<Need>();
+        for (var media : MediaType.values()) {
+            for (var side : Direction.values()) ports.add(new Need(media, side, true, true));
+        }
+        var slots = new ArrayList<Slot>();
+        var maxBlockId = ResourceLocation.parse("test:" + "a".repeat(251));
+        for (int node = 0; node < 32; node++) {
+            for (int member = 0; member < 16; member++) {
+                var pos = new BlockPos(-120, 68 + member, 251 + node);
+                slots.add(new Slot(node, member, false, new Placement(pos, maxBlockId, ports), null));
+            }
+        }
+        roundTrip(Reply.CODEC, new Reply(REQUEST, Status.READY, TOKEN, false, slots));
+    }
+
+    @Test
+    void previewWireCoordinatesIncludeBothWorldHeightLimitsWithoutRegistryBootstrap() {
+        var ports = List.of(new Need(ITEM, UP, true, false));
+        var bottom = new Placement(new BlockPos(-30_000_000, -2032, 0), CHEST, ports);
+        var top = new Placement(new BlockPos(29_999_999, 2031, 0), CHEST, ports);
+        roundTrip(Reply.CODEC, new Reply(REQUEST, Status.READY, TOKEN, false, List.of(
+                new Slot(0, false, bottom, null), new Slot(1, false, top, null))));
+    }
+
+    @Test
+    void previewCannotClaimInvalidRepeatedOrMismatchedMemberBindings() {
+        var ports = List.of(new Need(ITEM, NORTH, false, true));
+        var primary = new Slot(0, false, new Placement(BlockPos.ZERO, CHEST, ports), null);
+        var member = new Slot(0, 7, false, new Placement(BlockPos.ZERO.east(), CHEST, ports), null);
+        for (var slots : List.of(
+                List.of(member),
+                List.of(primary, member, new Slot(0, 7, false, new Placement(BlockPos.ZERO.west(), CHEST, ports), null)),
+                List.of(primary, new Slot(0, 16, false, member.placement(), null)),
+                List.of(primary, new Slot(2, false, primary.placement(), null)),
+                List.of(primary, new Slot(0, 7, false,
+                        new Placement(new BlockPos(30_000_000, 0, 0), CHEST, ports), null)),
+                List.of(primary, new Slot(0, 7, false,
+                        new Placement(new BlockPos(0, 2032, 0), CHEST, ports), null)),
+                List.of(primary, new Slot(0, 7, false, new Placement(BlockPos.ZERO.east(),
+                        ResourceLocation.parse("minecraft:barrel"), ports), null)),
+                List.of(primary, new Slot(0, 7, false,
+                        new Placement(BlockPos.ZERO.east(), CHEST, List.of(new Need(ITEM, SOUTH, false, true))), null)))) {
+            assertThrows(IllegalArgumentException.class, () -> new Reply(REQUEST, Status.READY, TOKEN, false, slots));
+        }
     }
 
     @Test
@@ -127,12 +177,14 @@ class BlueprintScanTest {
     @Test
     void fullBoundedGraphFitsTheBlueprintPayloadCodec() {
         var nodes = new ArrayList<NodeSpec>();
+        var members = IntStream.range(1, 16).mapToObj(id -> new MemberSpec(id, new BlockPos(id, 0, 0))).toList();
         for (int i = 0; i < DagGraph.MAX_NODES; i++) {
             var ports = new ArrayList<DagGraph.Port>();
             for (var type : MediaType.values()) {
                 for (var side : Direction.values()) ports.add(new DagGraph.Port(i, type, side.ordinal()));
             }
-            nodes.add(new NodeSpec(i, ResourceLocation.parse("test:" + "a".repeat(251)), ports));
+            nodes.add(new NodeSpec(i, ResourceLocation.parse("test:" + "a".repeat(251)), ports, false,
+                    ParallelDispatchMode.PRIORITY_FILL, members));
         }
         var edges = new ArrayList<DagGraph.Edge>();
         var filters = IntStream.range(0, DagGraph.MAX_ALLOW)
@@ -142,7 +194,7 @@ class BlueprintScanTest {
                     EdgeRole.OVERFLOW, 3,
                     new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.ABSOLUTE, Integer.MAX_VALUE)));
         }
-        var blueprint = new WorkflowBlueprint(4, "Full graph", nodes, edges);
+        var blueprint = new WorkflowBlueprint(5, "Full graph", nodes, edges);
         var request = ScanRequest.forBlueprint(REQUEST, "line-9223372036854775807", blueprint);
         assertTrue(request.blueprintJson().length() > 32_767, "covers the full graph beyond vanilla's unknown-payload cap");
         assertTrue(request.valid());

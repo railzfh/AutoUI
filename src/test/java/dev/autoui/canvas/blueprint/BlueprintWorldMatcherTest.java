@@ -4,19 +4,23 @@ import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Candidate;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Need;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Requirement;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Slot;
+import dev.autoui.canvas.blueprint.WorkflowBlueprint.MemberSpec;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.NodeSpec;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static dev.autoui.canvas.blueprint.BlueprintWorldMatcher.MissingReason.COMPATIBLE_DEVICES_EXHAUSTED;
 import static dev.autoui.canvas.blueprint.BlueprintWorldMatcher.MissingReason.NO_COMPATIBLE_DEVICE;
@@ -28,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class BlueprintWorldMatcherTest {
     @Test
     void sameNodeNeedsAllDeclaredPortsEvenIfAnEdgeIsDisabledOrAPortIsUnused() {
-        var blueprint = new WorkflowBlueprint(4, "Mixed", List.of(
+        var blueprint = new WorkflowBlueprint(5, "Mixed", List.of(
                 new NodeSpec(2, id("test:processor"), List.of(port(2, ITEM, DOWN), port(2, FLUID, WEST),
                         port(2, FLUID, EAST), port(2, ENERGY, NORTH))),
                 new NodeSpec(7, null, List.of(port(7, ITEM, UP), port(7, FLUID, UP))),
@@ -57,7 +61,7 @@ class BlueprintWorldMatcherTest {
 
     @Test
     void duplexPortRequiresBothDirectionsOnTheSameFace() {
-        var blueprint = new WorkflowBlueprint(4, "Duplex", List.of(
+        var blueprint = new WorkflowBlueprint(5, "Duplex", List.of(
                 new NodeSpec(0, null, List.of(port(0, ENERGY, NORTH))),
                 new NodeSpec(1, null, List.of(port(1, ENERGY, NORTH))),
                 new NodeSpec(2, null, List.of(port(2, ENERGY, NORTH)))),
@@ -72,7 +76,7 @@ class BlueprintWorldMatcherTest {
 
     @Test
     void aDisabledFeedbackEdgeStillRequiresCapacityOnItsDestinationFace() {
-        var blueprint = new WorkflowBlueprint(4, "Return", List.of(
+        var blueprint = new WorkflowBlueprint(5, "Return", List.of(
                 new NodeSpec(0, id("test:exact_hint"), List.of(port(0, FLUID, UP), port(0, FLUID, NORTH))),
                 new NodeSpec(1, null, List.of(port(1, FLUID, WEST)))),
                 List.of(new DagGraph.Edge(7, 1, 0, List.of(), false, DagGraph.NO_RELAY, FLUID,
@@ -142,25 +146,141 @@ class BlueprintWorldMatcherTest {
     }
 
     @Test
-    void respectsTheProbeBudgetAndDoesNotReturnMutablePlans() {
-        var tank = candidate(255, "test:tank", out(FLUID, EAST));
+    void arrayMatchesTheFullRelativeFormationWithTheSameBlockAndEveryFace() {
+        var members = List.of(new MemberSpec(9, new BlockPos(2, 0, 0)), new MemberSpec(3, new BlockPos(0, -1, 0)));
+        var blueprint = new WorkflowBlueprint(5, "Parallel", List.of(new NodeSpec(4, id("test:press"),
+                List.of(port(4, ITEM, NORTH), port(4, FLUID, WEST)), false, ParallelDispatchMode.PRIORITY_FILL, members)), List.of());
+        var ports = new Need[]{in(ITEM, NORTH), in(FLUID, WEST)};
+        var near = candidate(1, "test:press", ports);
+        var wrongBlock = candidate(3, "test:other", ports);
+        var wrongFace = new Candidate(new BlockPos(1, -1, 0), near.block(), 2, List.of(in(ITEM, NORTH), in(FLUID, EAST)));
+        var main = candidate(8, "test:press", ports);
+        var right = candidate(10, "test:press", ports);
+        var below = new Candidate(new BlockPos(8, -1, 0), main.block(), 65, List.of(ports));
+        var plan = match(BlueprintWorldMatcher.requirementsFrom(blueprint), List.of(near, wrongBlock, wrongFace, below, right, main));
+
+        assertTrue(plan.isComplete());
+        assertEquals(List.of(0, 9, 3), plan.slots().stream().map(Slot::memberId).toList());
+        assertEquals(List.of(main.pos(), right.pos(), below.pos()), plan.slots().stream().map(s -> s.placement().pos()).toList());
+        for (var bad : List.of(wrongBlock, wrongFace)) {
+            var first = bad == wrongBlock ? bad : candidate(3, "test:press", ports);
+            var second = bad == wrongFace ? bad : new Candidate(wrongFace.pos(), near.block(), 2, List.of(ports));
+            assertFalse(match(BlueprintWorldMatcher.requirementsFrom(blueprint), List.of(near, first, second)).isComplete());
+        }
+    }
+
+    @Test
+    void aPositionReservedForAnArrayMemberCannotBindAnotherNode() {
+        var array = new Requirement(3, id("test:press"), List.of(in(ITEM, NORTH)),
+                List.of(new MemberSpec(7, new BlockPos(2, 0, 0))));
+        var singleton = item(9, "test:press");
+        var base = candidate(1, "test:press", in(ITEM, NORTH));
+        var member = candidate(3, "test:press", in(ITEM, NORTH));
+        var plan = match(List.of(singleton, array), List.of(base, member));
+
+        assertFalse(plan.isComplete());
+        assertFalse(plan.truncated());
+        assertEquals(COMPATIBLE_DEVICES_EXHAUSTED, plan.slots().getFirst().missing());
+        assertEquals(List.of(base.pos(), member.pos()), plan.slots().subList(1, 3).stream().map(s -> s.placement().pos()).toList());
+    }
+
+    @Test
+    void repairsTwoArraysWhenTheNearestPairBlocksBothOuterPairs() {
+        var candidates = IntStream.range(0, 4).mapToObj(x -> new Candidate(new BlockPos(x, 0, 0), id("test:press"),
+                (long) (x - 1) * (x - 1), List.of(in(ITEM, NORTH)))).toList();
+        var first = adjacentPair(0);
+        var second = adjacentPair(1);
+
+        var greedy = match(List.of(first), candidates);
+        assertEquals(List.of(new BlockPos(1, 0, 0), new BlockPos(2, 0, 0)), positions(greedy.slots()));
+        var repaired = match(List.of(first, second), candidates);
+        assertTrue(repaired.isComplete());
+        assertFalse(repaired.truncated());
+        assertEquals(List.of(BlockPos.ZERO, new BlockPos(1, 0, 0), new BlockPos(2, 0, 0), new BlockPos(3, 0, 0)),
+                positions(repaired.slots()));
+        assertEquals(List.of(0, 1, 0, 1), repaired.slots().stream().map(Slot::memberId).toList());
+        assertEquals(repaired, match(List.of(first, second), candidates.reversed()));
+    }
+
+    @Test
+    void movesAnArrayOffTheOnlyDeviceThatCanServeASingleton() {
+        var near = candidate(0, "test:press", in(ITEM, NORTH));
+        var shared = candidate(1, "test:press", in(ITEM, NORTH), in(ENERGY, EAST));
+        var far = candidate(3, "test:press", in(ITEM, NORTH));
+        var member = candidate(4, "test:press", in(ITEM, NORTH));
+        var singleton = new Requirement(1, null, List.of(in(ENERGY, EAST)));
+
+        var plan = match(List.of(adjacentPair(0), singleton), List.of(near, shared, far, member));
+        assertTrue(plan.isComplete());
+        assertEquals(List.of(far.pos(), member.pos(), shared.pos()), positions(plan.slots()));
+    }
+
+    @Test
+    void preservesGreedyArrayOrderWhenBothArraysAlreadyFit() {
+        var energyPair = new Requirement(1, id("test:press"), List.of(in(ENERGY, EAST)),
+                List.of(new MemberSpec(1, new BlockPos(1, 0, 0))));
+        var candidates = List.of(
+                candidate(0, "test:press", in(ITEM, NORTH), in(ENERGY, EAST)),
+                candidate(1, "test:press", in(ITEM, NORTH), in(ENERGY, EAST)),
+                candidate(3, "test:press", in(ITEM, NORTH), in(ENERGY, EAST)),
+                candidate(4, "test:press", in(ITEM, NORTH), in(ENERGY, EAST)),
+                candidate(6, "test:press", in(ITEM, NORTH)),
+                candidate(7, "test:press", in(ITEM, NORTH)));
+
+        var plan = match(List.of(adjacentPair(0), energyPair), candidates);
+        assertTrue(plan.isComplete());
+        assertEquals(List.of(BlockPos.ZERO, new BlockPos(1, 0, 0), new BlockPos(3, 0, 0), new BlockPos(4, 0, 0)),
+                positions(plan.slots()));
+    }
+
+    @Test
+    void reportsAnInconclusiveMatchWhenCompetingFormationsExhaustTheSearchBudget() {
+        var requirements = IntStream.range(0, 13).mapToObj(BlueprintWorldMatcherTest::adjacentPair).toList();
+        // Twelve interchangeable pairs and two isolated devices: enough positions, but not enough pairs.
+        var candidates = new ArrayList<Candidate>();
+        for (int i = 0; i < 12; i++) {
+            candidates.add(candidate(4 * i, "test:press", in(ITEM, NORTH)));
+            candidates.add(candidate(4 * i + 1, "test:press", in(ITEM, NORTH)));
+        }
+        candidates.add(candidate(48, "test:press", in(ITEM, NORTH)));
+        candidates.add(candidate(50, "test:press", in(ITEM, NORTH)));
+
+        var plan = assertTimeoutPreemptively(Duration.ofSeconds(5), () -> match(requirements, candidates));
+        assertFalse(plan.isComplete());
+        assertTrue(plan.truncated(), "a bounded search did not prove that the blueprint cannot be bound");
+        assertEquals(COMPATIBLE_DEVICES_EXHAUSTED, plan.slots().getLast().missing());
+        assertEquals(plan, match(requirements, candidates.reversed()));
+    }
+
+    @Test
+    void respectsTheCandidateCapAndDoesNotReturnMutablePlans() {
+        var tank = candidate(511, "test:tank", out(FLUID, EAST));
         var chest = candidate(0, "minecraft:chest", in(ITEM, NORTH));
         var candidates = new AbstractList<Candidate>() {
             @Override public Candidate get(int index) {
-                assertTrue(index < 256, "Read beyond the candidate budget");
-                return index == 255 ? tank : chest;
+                assertTrue(index < 512, "Read beyond the candidate budget");
+                return index == 511 ? tank : chest;
             }
 
-            @Override public int size() { return 257; }
+            @Override public int size() { return 513; }
         };
         var requirements = new ArrayList<>(List.of(new Requirement(16, null, List.of(out(FLUID, EAST)))));
         var plan = match(requirements, candidates);
         assertTrue(plan.truncated());
         assertTrue(plan.isComplete());
         assertEquals(tank.pos(), plan.slots().getFirst().placement().pos());
-        assertFalse(match(requirements, candidates.subList(0, 256)).truncated());
+        assertFalse(match(requirements, candidates.subList(0, 512)).truncated());
         assertThrows(UnsupportedOperationException.class, () -> plan.slots().clear());
         assertThrows(UnsupportedOperationException.class, () -> plan.slots().getFirst().placement().ports().clear());
+    }
+
+    private static Requirement adjacentPair(int node) {
+        return new Requirement(node, id("test:press"), List.of(in(ITEM, NORTH)),
+                List.of(new MemberSpec(1, new BlockPos(1, 0, 0))));
+    }
+
+    private static List<BlockPos> positions(List<Slot> slots) {
+        return slots.stream().map(slot -> slot.placement().pos()).toList();
     }
 
     private static ResourceLocation id(String value) { return ResourceLocation.parse(value); }

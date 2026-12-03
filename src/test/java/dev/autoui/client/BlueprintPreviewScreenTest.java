@@ -61,6 +61,7 @@ class BlueprintPreviewScreenTest {
         var legacy = WorkflowBlueprint.decode("{\"schemaVersion\":1,\"nodes\":[],\"edges\":[]}");
         var sidecar = WorkflowBlueprint.decode("{\"schemaVersion\":2,\"nodes\":[],\"edges\":[]}");
         var typed = WorkflowBlueprint.decode("{\"schemaVersion\":3,\"nodes\":[],\"edges\":[]}");
+        var feedback = WorkflowBlueprint.decode("{\"schemaVersion\":4,\"nodes\":[],\"edges\":[]}");
         var generic = WorkflowBlueprint.decode("{}");
 
         assertEquals("autoui.blueprint.legacy_version",
@@ -69,6 +70,8 @@ class BlueprintPreviewScreenTest {
                 ((TranslatableContents) BlueprintPreviewScreen.clipboardError(sidecar).getContents()).getKey());
         assertEquals("autoui.blueprint.legacy_version",
                 ((TranslatableContents) BlueprintPreviewScreen.clipboardError(typed).getContents()).getKey());
+        assertEquals("autoui.blueprint.legacy_version",
+                ((TranslatableContents) BlueprintPreviewScreen.clipboardError(feedback).getContents()).getKey());
         assertEquals("autoui.blueprint.scan.invalid_clipboard",
                 ((TranslatableContents) BlueprintPreviewScreen.clipboardError(generic).getContents()).getKey());
     }

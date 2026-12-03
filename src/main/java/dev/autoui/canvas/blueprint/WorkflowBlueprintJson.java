@@ -3,11 +3,15 @@ package dev.autoui.canvas.blueprint;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.DecodeResult;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.ErrorCode;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.InvalidBlueprint;
+import dev.autoui.canvas.blueprint.WorkflowBlueprint.MemberSpec;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.NodeSpec;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.NodePolicy;
+import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
+import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 
 import java.math.BigDecimal;
@@ -20,7 +24,8 @@ import java.util.Set;
 
 final class WorkflowBlueprintJson {
     private static final Set<String> ROOT = Set.of("schemaVersion", "name", "nodes", "edges");
-    private static final Set<String> NODE = Set.of("id", "block", "ports");
+    private static final Set<String> NODE = Set.of("id", "block", "ports", "handoff", "mode", "members");
+    private static final Set<String> MEMBER = Set.of("id", "offset");
     private static final Set<String> EDGE = Set.of("id", "from", "to", "allow", "enabled", "relay", "type", "fromFace", "toFace",
             "role", "priority", "threshold");
     private static final Set<String> THRESHOLD = Set.of("mode", "unit", "value");
@@ -69,7 +74,33 @@ final class WorkflowBlueprintJson {
         var ports = array(fields.get("ports"), path + ".ports", DagGraph.MAX_PORTS_PER_NODE, code);
         var nativePorts = new ArrayList<DagGraph.Port>(ports.size());
         for (int i = 0; i < ports.size(); i++) nativePorts.add(port(node, ports.get(i), path + ".ports[" + i + "]"));
-        return new NodeSpec(node, block(fields.get("block"), path + ".block", code), nativePorts);
+        var handoff = fields.getOrDefault("handoff", Boolean.FALSE);
+        if (!(handoff instanceof Boolean enabled)) throw new InvalidBlueprint(code, path + ".handoff", "Expected boolean");
+        var mode = fields.containsKey("mode") ? enumValue(fields.get("mode"), path + ".mode", code, ParallelDispatchMode.values())
+                : NodePolicy.DEFAULT.mode();
+        var rawMembers = array(fields.getOrDefault("members", List.of()), path + ".members",
+                WorkflowBlueprint.MAX_MEMBERS_PER_NODE - 1, code);
+        var members = new ArrayList<MemberSpec>(rawMembers.size());
+        for (int i = 0; i < rawMembers.size(); i++) members.add(member(rawMembers.get(i), path + ".members[" + i + "]"));
+        return new NodeSpec(node, block(fields.get("block"), path + ".block", code), nativePorts, enabled, mode, members);
+    }
+
+    private static MemberSpec member(Object value, String path) {
+        var code = ErrorCode.INVALID_NODE;
+        var fields = object(value, path, code);
+        fields(fields, MEMBER, path);
+        int id = integer(fields.get("id"), path + ".id", code);
+        if (!(fields.get("offset") instanceof List<?> offset) || offset.size() != 3) {
+            throw new InvalidBlueprint(code, path + ".offset", "Expected three relative coordinates");
+        }
+        int x = integer(offset.get(0), path + ".offset[0]", code);
+        int y = integer(offset.get(1), path + ".offset[1]", code);
+        int z = integer(offset.get(2), path + ".offset[2]", code);
+        try {
+            return new MemberSpec(id, new BlockPos(x, y, z));
+        } catch (IllegalArgumentException error) {
+            throw new InvalidBlueprint(code, path, error.getMessage());
+        }
     }
 
     private static DagGraph.Edge edge(Object value, String path) {
@@ -202,6 +233,15 @@ final class WorkflowBlueprintJson {
                 var encoded = new LinkedHashMap<String, Object>();
                 encoded.put("type", port.type().name().toLowerCase(Locale.ROOT));
                 encoded.put("face", port.face());
+                return encoded;
+            }).toList());
+            if (node.handoff()) fields.put("handoff", true);
+            if (node.mode() != NodePolicy.DEFAULT.mode()) fields.put("mode", node.mode().name().toLowerCase(Locale.ROOT));
+            if (!node.members().isEmpty()) fields.put("members", node.members().stream().map(member -> {
+                var encoded = new LinkedHashMap<String, Object>();
+                encoded.put("id", member.id());
+                var offset = member.offset();
+                encoded.put("offset", List.of(offset.getX(), offset.getY(), offset.getZ()));
                 return encoded;
             }).toList());
             return fields;

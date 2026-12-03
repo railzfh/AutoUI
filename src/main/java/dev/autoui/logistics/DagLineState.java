@@ -3,6 +3,8 @@ package dev.autoui.logistics;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.NodePolicy;
+import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.Tag;
@@ -15,10 +17,12 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /** Server-owned world bindings and edge observations; no capability handles survive a turn. */
 final class DagLineState {
     private static final DagGraph EMPTY_GRAPH = new DagGraph(List.of(), List.of());
+    private static final int[] PRIMARY_ONLY = {0};
 
     record Device(BlockPos pos, ResourceLocation block, Direction input, Direction output) {
         Device {
@@ -32,18 +36,44 @@ final class DagLineState {
     }
 
     static final class Transit {
-        final TransferSlots.Cursor slots = new TransferSlots.Cursor();
-        int deliveryStart;
-        int nextFluidTank;
+        final ParallelDispatch dispatch = new ParallelDispatch();
+        private final SourceCursor mainSource = new SourceCursor();
+        private final TransferSlots.TargetCursor mainTarget = new TransferSlots.TargetCursor();
+        private SourceCursor[] extraSources;
+        private TransferSlots.TargetCursor[] extraTargets;
         ItemStack pending = ItemStack.EMPTY;
         String fault;
         int lost;
         String state = "waiting";
         int moved;
+
+        SourceCursor source(int member) {
+            if (member == 0) return mainSource;
+            if (extraSources == null) extraSources = new SourceCursor[NodePolicy.MAX_MEMBER_ID + 1];
+            if (extraSources[member] == null) extraSources[member] = new SourceCursor();
+            return extraSources[member];
+        }
+
+        TransferSlots.TargetCursor target(int member) {
+            if (member == 0) return mainTarget;
+            if (extraTargets == null) extraTargets = new TransferSlots.TargetCursor[NodePolicy.MAX_MEMBER_ID + 1];
+            if (extraTargets[member] == null) extraTargets[member] = new TransferSlots.TargetCursor();
+            return extraTargets[member];
+        }
+    }
+
+    static final class SourceCursor {
+        final TransferSlots.Cursor slots = new TransferSlots.Cursor();
+        int nextFluidTank;
     }
 
     final DagGraph graph;
     final Map<Integer, Device> devices;
+    final Map<Integer, Map<Integer, Device>> members;
+    private final Set<BlockPos> positions;
+    private final int[][] memberIds = new int[DagGraph.MAX_NODES][];
+    private final String[][] memberStatuses = new String[DagGraph.MAX_NODES][];
+    private final long[][] memberFaults = new long[DagGraph.MAX_NODES][];
     final List<DagGraph.Edge> ordered;
     final Map<Integer, List<DagGraph.Port>> ports;
     private final int[] fluidFingerprintFaces = new int[DagGraph.MAX_NODES];
@@ -62,12 +92,44 @@ final class DagLineState {
     static DagLineState empty() { return new DagLineState(EMPTY_GRAPH, Map.of()); }
 
     DagLineState(DagGraph graph, Map<Integer, Device> devices) {
+        this(graph, devices, Map.of());
+    }
+
+    DagLineState(DagGraph graph, Map<Integer, Device> devices, Map<Integer, Map<Integer, Device>> members) {
         if (graph.nodes().size() != devices.size() || !devices.keySet().containsAll(graph.nodes())) {
             throw new IllegalArgumentException("Missing device binding");
         }
+        if (members == null || members.size() > devices.size() || !devices.keySet().containsAll(members.keySet())) {
+            throw new IllegalArgumentException("Invalid parallel bindings");
+        }
         var positions = new HashSet<BlockPos>();
         for (var device : devices.values()) {
-            if (!positions.add(device.pos())) throw new IllegalArgumentException("Duplicate device binding");
+            if (device == null || !positions.add(device.pos())) throw new IllegalArgumentException("Invalid or duplicate device binding");
+        }
+        var bindings = new HashMap<Integer, Map<Integer, Device>>();
+        int max = ExecutionProfile.DEFAULT.directRadius();
+        for (int node : graph.nodes()) {
+            var primary = devices.get(node);
+            var policy = graph.policy(node);
+            var extras = members.getOrDefault(node, Map.of());
+            var ids = policy.members();
+            if (extras == null || extras.size() != ids.size() || !extras.keySet().containsAll(ids)
+                    || primary.relay() && (policy.handoff() || !ids.isEmpty())) {
+                throw new IllegalArgumentException("Invalid parallel bindings");
+            }
+            if (ids.isEmpty()) continue;
+            var orderedIds = new int[ids.size() + 1];
+            int index = 1;
+            for (int id : ids) {
+                var member = extras.get(id);
+                if (member == null || !primary.block().equals(member.block())
+                        || !ControllerAccess.inRange(primary.pos(), member.pos(), max) || !positions.add(member.pos())) {
+                    throw new IllegalArgumentException("Invalid or duplicate parallel device binding");
+                }
+                orderedIds[index++] = id;
+            }
+            memberIds[node] = orderedIds;
+            bindings.put(node, Map.copyOf(extras));
         }
         for (var edge : graph.edges()) {
             var from = devices.get(edge.from());
@@ -76,15 +138,18 @@ final class DagLineState {
             if (from.relay() || to.relay() || relay != null && !relay.relay()) {
                 throw new IllegalArgumentException("Wrong device role");
             }
-            int max = ExecutionProfile.DEFAULT.directRadius();
             if (!ControllerAccess.inRange(from.pos(), to.pos(), max) || relay != null
                     && (!ControllerAccess.inRange(relay.pos(), from.pos(), max)
-                    || !ControllerAccess.inRange(relay.pos(), to.pos(), max))) {
+                    || !ControllerAccess.inRange(relay.pos(), to.pos(), max)
+                    || !membersInRange(relay.pos(), bindings.get(edge.from()), max)
+                    || !membersInRange(relay.pos(), bindings.get(edge.to()), max))) {
                 throw new IllegalArgumentException("Link is out of range");
             }
         }
         this.graph = graph;
         this.devices = Map.copyOf(devices);
+        this.members = Map.copyOf(bindings);
+        this.positions = Set.copyOf(positions);
         ordered = graph.orderedEdges();
         var portsByNode = new HashMap<Integer, List<DagGraph.Port>>();
         for (var port : graph.ports()) {
@@ -107,6 +172,8 @@ final class DagLineState {
     DagLineState(Tag invalidGraph, Tag invalidTransit) {
         graph = EMPTY_GRAPH;
         devices = Map.of();
+        members = Map.of();
+        positions = Set.of();
         ordered = List.of();
         ports = Map.of();
         itemOutputs = 0;
@@ -115,6 +182,60 @@ final class DagLineState {
     }
 
     boolean valid() { return invalidGraph == null; }
+
+    boolean bound(BlockPos pos) { return positions.contains(pos); }
+
+    Device device(int node, int member) {
+        if (member == 0) return devices.get(node);
+        var extra = members.get(node);
+        return extra == null ? null : extra.get(member);
+    }
+
+    int[] memberIds(int node) {
+        var ids = memberIds[node];
+        return ids == null ? PRIMARY_ONLY : ids;
+    }
+
+    String memberStatus(int node, int member) {
+        if (device(node, member) == null) return "missing";
+        var statuses = memberStatuses[node];
+        if (statuses != null && statuses[member] != null) return statuses[member];
+        var faults = memberFaults[node];
+        return faults != null && faults[member] != 0 ? "fault" : "healthy";
+    }
+
+    void observeMember(int node, int member, Availability availability) {
+        if (device(node, member) == null) return;
+        String status = switch (availability) {
+            case AVAILABLE -> null;
+            case INACCESSIBLE -> "inaccessible";
+            case UNLOADED -> "unloaded";
+            default -> "missing";
+        };
+        var statuses = memberStatuses[node];
+        if (statuses == null) {
+            if (status == null) return;
+            statuses = memberStatuses[node] = new String[NodePolicy.MAX_MEMBER_ID + 1];
+        }
+        statuses[member] = status;
+    }
+
+    /** Success on another face or medium must not hide the edge that encountered a capability fault. */
+    void memberFault(int node, int member, int edge, boolean fault) {
+        if (device(node, member) == null) return;
+        var edges = memberFaults[node];
+        if (edges == null) {
+            if (!fault) return;
+            edges = memberFaults[node] = new long[NodePolicy.MAX_MEMBER_ID + 1];
+        }
+        if (fault) edges[member] |= 1L << edge;
+        else edges[member] &= ~(1L << edge);
+    }
+
+    private static boolean membersInRange(BlockPos from, Map<Integer, Device> extras, int radius) {
+        return extras == null || extras.values().stream().allMatch(device -> ControllerAccess.inRange(from, device.pos(), radius));
+    }
+
     boolean itemOutput(int node) { return (itemOutputs & (1L << node)) != 0; }
     boolean needsFluidFingerprint(DagGraph.Edge edge) {
         return (fluidFingerprintFaces[edge.from()] & (1 << edge.fromFace())) != 0;

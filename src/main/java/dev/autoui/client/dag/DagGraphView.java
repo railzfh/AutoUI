@@ -14,13 +14,21 @@ import static dev.autoui.client.UiTheme.Color.*;
 import static dev.autoui.client.dag.DagText.*;
 
 record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout, DagEditor editor, int scroll) {
-    record Hit(PortGroup port, int node, int edge) {}
+    record Hit(PortGroup port, int node, int edge, DagBadge badge) {}
 
     static Hit hit(DagLayout layout, DagLayer layer, double x, double y, int scroll) {
         var port = layout.portAt(x, y, scroll, layer);
+        if (port == null && layout.frame().graph().contains(x, y)) {
+            for (var node : layout.nodes()) {
+                if (!layer.includes(node.view())) continue;
+                for (var badge : node.badges()) {
+                    if (badge.box().contains(x, y + scroll)) return new Hit(null, node.id(), -1, badge);
+                }
+            }
+        }
         int node = port == null ? layout.nodeAt(x, y, scroll, layer) : port.node();
         int edge = node < 0 ? layout.edgeAt(x, y, scroll, layer) : -1;
-        return new Hit(port, node, edge);
+        return new Hit(port, node, edge, null);
     }
 
     void draw(Hit hit, int blockedNode, int blockedEdge, boolean fresh) {
@@ -101,6 +109,21 @@ record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout,
         for (var port : node.ports()) {
             if (editor.layer().includes(port.type())) drawPort(port, port.equals(hit.port()), chosen);
         }
+        for (var badge : node.badges()) drawBadge(badge, badge.equals(hit.badge()));
+    }
+
+    private void drawBadge(DagBadge badge, boolean hover) {
+        var box = badge.box();
+        int ink = c(badge.tone());
+        p.frame(box.x(), box.y(), box.width(), box.height(), 3, ink, c(hover ? HOVER : PANEL));
+        var label = Component.literal(badge.label());
+        if (badge.warning()) {
+            var warning = label.copy().append("!");
+            if (p.width(warning, true) <= box.width() - 2) label = warning;
+            else p.rect(box.right() - 2, box.y() + 2, 1, 3, ink);
+        }
+        int inset = Math.max(0, (box.width() - p.width(label, true)) / 2);
+        p.textLine(label, box.x() + inset, box.y() + 1, box.width() - inset, ink, true);
     }
 
     private void drawNodeLabel(DagLayout.Node node) {
@@ -144,6 +167,15 @@ record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout,
     Component tooltip(Hit hit) {
         var node = editor.visibleNode(hit.node());
         if (node != null) {
+            if (hit.badge() != null) {
+                if (hit.badge().kind() == DagBadge.Kind.ARRAY) {
+                    return t("array.summary", node.members().stream().filter(DagBadge::healthy).count(), node.members().size());
+                }
+                var visible = t("handoff.visible", node.peers().size());
+                if (hit.badge().warning()) visible.append("\n").append(t(hit.badge().tone() == ALERT
+                        ? "handoff.state.blocked" : "handoff.state.paused"));
+                return visible;
+            }
             var label = t("node_tooltip", node.id(), nodeName(node));
             var port = hit.port();
             return port == null ? label : label.append("\n").append(t(port.output() ? "port_out" : "port_in",

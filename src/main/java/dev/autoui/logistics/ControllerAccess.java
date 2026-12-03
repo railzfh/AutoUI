@@ -74,6 +74,7 @@ public final class ControllerAccess {
         public ServerLevel level() { return level; }
         public ServerPlayer player() { return player; }
         public boolean anchored() { return anchor != null || offline != null; }
+        int linkRadius() { return anchored() ? 2 * profile.controllerRadius() : profile.directRadius(); }
 
         public Availability check(BlockPos pos) {
             if (level == null || pos == null || player == null && offline == null) return Availability.UNBOUND;

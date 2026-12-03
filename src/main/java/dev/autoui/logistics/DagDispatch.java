@@ -9,6 +9,7 @@ import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.media.FluidIdentity;
 import dev.autoui.logistics.media.MediaCapabilityAdapter;
 import dev.autoui.logistics.media.MediaTransferStatus;
@@ -21,8 +22,11 @@ import net.neoforged.neoforge.fluids.capability.IFluidHandler;
 import net.neoforged.neoforge.items.IItemHandler;
 import org.slf4j.Logger;
 
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+
+import static dev.autoui.logistics.ParallelDispatch.Outcome.*;
 
 /** Arbitrates a bounded turn in policy order, with a topological window within each bucket. */
 final class DagDispatch {
@@ -205,53 +209,139 @@ final class DagDispatch {
 
     /** Reuses the port resolvers for each attempted edge, discarding world references after the attempt. */
     static final class WorldStep implements DagItemExecution.Destination {
+        private static final int[] ESCROW = {-1};
+        private static final int SOURCE = 1, TARGET = 2;
         private final Predicate<ItemStack> itemRoute = this::routesItem;
         private final Predicate<FluidStack> fluidRoute = this::routesFluid;
         private final Supplier<IFluidHandler> fluidTarget = this::fluidTarget;
+        private final Consumer<Boolean> mediaAccess = this::accessing;
+        private final ParallelDispatch.Attempt pair = this::tryPair;
         private ProbeScope scope;
+        private LiveLineData data;
+        private Line line;
         private DagLineState dag;
         private Edge edge;
         private Transit observation;
         private DagDeviceAccess.Port source, target;
+        private int fromMember, toMember, cachedFrom, cachedTo, budget, spent, fluidStart, accessed, faults;
+        private boolean lastAccessSource, array;
+        private String gate, bestState;
+        private ParallelDispatch.Outcome targetFailure;
 
         private int transfer(ProbeScope scope, LiveLineData data, Line line, Edge edge, Transit observation, int budget) {
             this.scope = scope;
+            this.data = data;
+            this.line = line;
             this.dag = line.dag;
             this.edge = edge;
             this.observation = observation;
+            this.budget = budget;
+            spent = 0;
+            bestState = gate = null;
+            cachedFrom = cachedTo = -1;
+            array = dag.members.containsKey(edge.from()) || dag.members.containsKey(edge.to());
             try {
                 if (edge.type() == MediaType.ENERGY && !relayOpen()) return 0;
-                source = DagDeviceAccess.port(scope, dag, edge, true);
-                if (source.status() != Availability.AVAILABLE) {
-                    observation.state = DagDeviceAccess.diagnostic(source.status());
-                    return 0;
-                }
-                return switch (edge.type()) {
-                    case ITEM -> DagItemExecution.transfer(data, observation, (IItemHandler) source.handler(),
-                            this, itemRoute, budget, edge.threshold());
-                    case FLUID -> {
-                        var result = MediaCapabilityAdapter.transferFluid((IFluidHandler) source.handler(), budget,
-                                fluidRoute, observation.nextFluidTank, fluidTarget, edge.threshold());
-                        observation.nextFluidTank = result.nextSourceTank();
-                        yield observeMedia(data, line, edge, observation,
-                                result.status(), result.moved(), result.returned(), result.lost());
-                    }
-                    case ENERGY -> {
-                        var receiver = destination();
-                        if (receiver == null) yield 0;
-                        var result = MediaCapabilityAdapter.transferEnergy((IEnergyStorage) source.handler(),
-                                (IEnergyStorage) receiver, budget, edge.threshold());
-                        yield observeMedia(data, line, edge, observation,
-                                result.status(), result.moved(), result.returned(), result.lost());
-                    }
-                };
+                var inputs = observation.pending.isEmpty() ? dag.memberIds(edge.from()) : ESCROW;
+                observation.dispatch.run(inputs, dag.graph.policy(edge.from()).mode(),
+                        dag.memberIds(edge.to()), dag.graph.policy(edge.to()).mode(), pair);
+                if (spent == 0 && bestState != null) observation.state = bestState;
+                return spent;
             } finally {
                 this.scope = null;
+                this.data = null;
+                this.line = null;
                 this.dag = null;
                 this.edge = null;
                 this.observation = null;
                 source = target = null;
             }
+        }
+
+        private ParallelDispatch.Outcome tryPair(int from, int to) {
+            fromMember = from;
+            toMember = to;
+            observation.state = "waiting";
+            accessed = faults = 0;
+            targetFailure = null;
+            lastAccessSource = from >= 0;
+            if (from >= 0) {
+                if (cachedFrom != from) {
+                    cachedFrom = from;
+                    source = DagDeviceAccess.probeMember(scope, dag, edge, true, from);
+                    if (edge.type() == MediaType.FLUID) fluidStart = observation.source(from).nextFluidTank;
+                }
+                if (source.status() != Availability.AVAILABLE) {
+                    observation.state = DagDeviceAccess.diagnostic(source.status());
+                    return remember(NEXT_SOURCE);
+                }
+            }
+            int returned = 0;
+            try {
+                spent = switch (edge.type()) {
+                    case ITEM -> from < 0 ? DagItemExecution.deliverPending(data, observation, this, budget, edge.threshold())
+                            : DagItemExecution.transfer(data, observation, (IItemHandler) source.handler(), this,
+                                    itemRoute, budget, edge.threshold(), observation.source(from).slots);
+                    case FLUID -> {
+                        var result = MediaCapabilityAdapter.transferFluid((IFluidHandler) source.handler(), budget,
+                                fluidRoute, fluidStart, fluidTarget, edge.threshold(), mediaAccess);
+                        observation.source(from).nextFluidTank = result.nextSourceTank();
+                        if (result.lost() > 0) failed();
+                        returned = result.returned();
+                        yield observeMedia(data, line, edge, observation,
+                                result.status(), result.moved(), returned, result.lost());
+                    }
+                    case ENERGY -> {
+                        var receiver = destination();
+                        if (receiver == null) yield 0;
+                        var result = MediaCapabilityAdapter.transferEnergy((IEnergyStorage) source.handler(),
+                                (IEnergyStorage) receiver, budget, edge.threshold(), mediaAccess);
+                        if (result.lost() > 0) failed();
+                        returned = result.returned();
+                        yield observeMedia(data, line, edge, observation,
+                                result.status(), result.moved(), returned, result.lost());
+                    }
+                };
+            } catch (RuntimeException unusableCapability) {
+                failed();
+                observation.state = "unavailable";
+            }
+            if ((accessed & SOURCE & ~faults) != 0) dag.memberFault(edge.from(), from, edge.id(), false);
+            if ((accessed & TARGET & ~faults) != 0) dag.memberFault(edge.to(), to, edge.id(), false);
+            // A full refund still spends the allowance but delivers nothing and loses nothing.
+            if (spent > 0) return spent == returned ? REFUNDED : USED;
+            if (observation.fault != null) return remember(STOP);
+            if (targetFailure != null) return remember(targetFailure);
+            if ((faults & SOURCE) != 0) return remember(NEXT_SOURCE);
+            if ((faults & TARGET) != 0) return remember(NEXT_TARGET);
+            return remember(switch (observation.state) {
+                case "threshold_met" -> from >= 0 && edge.threshold().mode() == ThresholdRule.Mode.SOURCE_ABOVE
+                        ? NEXT_SOURCE : NEXT_TARGET;
+                case "blocked" -> (accessed & TARGET) == 0 ? NEXT_SOURCE
+                        : edge.type() == MediaType.ENERGY ? NEXT_TARGET : INCOMPATIBLE;
+                case "held" -> INCOMPATIBLE;
+                case "rejected" -> (accessed & TARGET) != 0 ? INCOMPATIBLE : NEXT_SOURCE;
+                default -> lastAccessSource ? NEXT_SOURCE : NEXT_TARGET;
+            });
+        }
+
+        private ParallelDispatch.Outcome remember(ParallelDispatch.Outcome outcome) {
+            if (bestState == null || stateRank(observation.state) > stateRank(bestState)) bestState = observation.state;
+            return outcome;
+        }
+
+        private static int stateRank(String state) {
+            return switch (state) {
+                case "gated" -> 8;
+                case "held" -> 7;
+                case "threshold_met" -> 6;
+                case "blocked" -> 5;
+                case "rejected" -> 4;
+                case "empty" -> 3;
+                case "waiting" -> 2;
+                case "denied" -> 1;
+                default -> 0;
+            };
         }
 
         private boolean routesItem(ItemStack stack) {
@@ -273,24 +363,49 @@ final class DagDispatch {
         private IFluidHandler fluidTarget() { return (IFluidHandler) destination(); }
         @Override public IItemHandler open() { return (IItemHandler) destination(); }
         @Override public boolean accepts(ItemStack stack) { return target.accepts(scope, stack); }
+        @Override public TransferSlots.TargetCursor slots() { return observation.target(toMember); }
+
+        @Override
+        public void accessing(boolean source) {
+            lastAccessSource = source;
+            accessed |= source ? SOURCE : TARGET;
+        }
+
+        @Override
+        public void failed() {
+            faults |= lastAccessSource ? SOURCE : TARGET;
+            if (lastAccessSource) dag.memberFault(edge.from(), fromMember, edge.id(), true);
+            else dag.memberFault(edge.to(), toMember, edge.id(), true);
+        }
 
         private boolean relayOpen() {
             if (edge.relay() == DagGraph.NO_RELAY) return true;
-            var status = DagDeviceAccess.relayState(scope, dag.devices.get(edge.relay()));
-            if ("ok".equals(status)) return true;
-            observation.state = status;
+            if (gate == null) gate = DagDeviceAccess.relayState(scope, dag.devices.get(edge.relay()));
+            if ("ok".equals(gate)) return true;
+            observation.state = gate;
             return false;
         }
 
         private Object destination() {
-            if (edge.type() != MediaType.ENERGY && !relayOpen()) return null;
-            target = DagDeviceAccess.port(scope, dag, edge, false);
+            if (!relayOpen()) {
+                targetFailure = STOP;
+                return null;
+            }
+            if (cachedTo != toMember) {
+                cachedTo = toMember;
+                target = DagDeviceAccess.probeMember(scope, dag, edge, false, toMember);
+            }
             if (target.status() != Availability.AVAILABLE) {
                 observation.state = DagDeviceAccess.diagnostic(target.status());
+                targetFailure = NEXT_TARGET;
                 return null;
             }
             var handler = target.handler();
-            if (source.handler() != handler && (edge.role() != EdgeRole.FEEDBACK || BufferCapacity.present(edge.type(), handler))) {
+            if (source != null && !DagDeviceAccess.canPair(scope, source, target, array)) {
+                targetFailure = INCOMPATIBLE;
+            } else if (edge.role() == EdgeRole.FEEDBACK && !BufferCapacity.present(edge.type(), handler)) {
+                targetFailure = NEXT_TARGET;
+            } else {
                 return handler;
             }
             observation.state = "unavailable";

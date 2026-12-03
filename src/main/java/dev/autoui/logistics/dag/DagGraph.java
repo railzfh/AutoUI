@@ -31,6 +31,7 @@ public final class DagGraph {
     private final List<Integer> nodes;
     private final List<Edge> edges;
     private final List<Port> ports;
+    private final Map<Integer, NodePolicy> policies;
     private final Topology topology;
     private final List<Edge> orderedEdges;
     private final int[] bucketStarts = new int[SCHEDULE_BUCKETS + 1];
@@ -46,11 +47,20 @@ public final class DagGraph {
     }
 
     public DagGraph(List<Integer> nodes, List<Edge> edges, List<Port> ports, ExecutionProfile profile) {
+        this(nodes, edges, ports, Map.of(), profile);
+    }
+
+    public DagGraph(List<Integer> nodes, List<Edge> edges, List<Port> ports, Map<Integer, NodePolicy> policies,
+                    ExecutionProfile profile) {
         this.nodes = boundedCopy(nodes, MAX_NODES, "Node");
         this.edges = boundedCopy(edges, MAX_EDGES, "Edge");
         this.ports = boundedCopy(ports, this.nodes.size() * MAX_PORTS_PER_NODE, "Port");
 
         var structure = inspect(this.nodes, this.edges, this.ports, profile);
+        validatePolicies(this.nodes, policies, profile);
+        var overrides = new HashMap<>(policies);
+        overrides.values().removeIf(NodePolicy.DEFAULT::equals);
+        this.policies = Map.copyOf(overrides);
         topology = structure.topology();
         for (var edge : this.edges) bucketStarts[bucket(edge) + 1]++;
         for (int i = 1; i < bucketStarts.length; i++) bucketStarts[i] += bucketStarts[i - 1];
@@ -84,6 +94,12 @@ public final class DagGraph {
     /** Validate an immutable wire view without compiling execution schedules and component lookup tables. */
     public static void validateTopology(List<Integer> nodes, List<Edge> edges, List<Port> ports, ExecutionProfile profile) {
         inspect(nodes, edges, ports, profile);
+    }
+
+    public static void validateTopology(List<Integer> nodes, List<Edge> edges, List<Port> ports,
+                                        Map<Integer, NodePolicy> policies, ExecutionProfile profile) {
+        inspect(nodes, edges, ports, profile);
+        validatePolicies(nodes, policies, profile);
     }
 
     private record Structure(Topology topology, Edge[] byId, long[] outgoing) {}
@@ -194,6 +210,8 @@ public final class DagGraph {
     public List<Integer> nodes() { return nodes; }
     public List<Edge> edges() { return edges; }
     public List<Port> ports() { return ports; }
+    public Map<Integer, NodePolicy> policies() { return policies; }
+    public NodePolicy policy(int node) { return policies.getOrDefault(node, NodePolicy.DEFAULT); }
 
     /** Topological order, choosing the smallest ID whenever more than one node is ready. */
     public List<Integer> order() { return topology.order(); }
@@ -225,6 +243,23 @@ public final class DagGraph {
     /** Validates a host's additional restrictions without rebuilding the graph. */
     public void validate(ExecutionProfile profile) {
         validate(profile, nodes, edges, ports, depth());
+        validatePolicies(nodes, policies, profile);
+    }
+
+    private static void validatePolicies(List<Integer> nodes, Map<Integer, NodePolicy> policies, ExecutionProfile profile) {
+        if (policies == null || policies.size() > nodes.size()) throw new IllegalArgumentException("Invalid node policies");
+        for (var entry : policies.entrySet()) {
+            var policy = entry.getValue();
+            if (entry.getKey() == null || !nodes.contains(entry.getKey()) || policy == null) {
+                throw new IllegalArgumentException("Missing node or node policy");
+            }
+            if (policy.members().size() >= profile.maxParallelMembersPerNode()) {
+                throw new IllegalArgumentException("Parallel member count exceeds limit " + profile.maxParallelMembersPerNode());
+            }
+            if (policy.handoff() && (!profile.allowCrossCanvasHandoff() || profile.maxHandoffPeersPerBuffer() == 0)) {
+                throw new IllegalArgumentException("Handoff not allowed by the execution profile");
+            }
+        }
     }
 
     private static void validate(ExecutionProfile profile, List<Integer> nodes, List<Edge> edges, List<Port> ports, int depth) {
@@ -385,10 +420,13 @@ public final class DagGraph {
 
     @Override
     public boolean equals(Object other) {
-        return other instanceof DagGraph graph && nodes.equals(graph.nodes) && edges.equals(graph.edges) && ports.equals(graph.ports);
+        return other instanceof DagGraph graph && nodes.equals(graph.nodes) && edges.equals(graph.edges)
+                && ports.equals(graph.ports) && policies.equals(graph.policies);
     }
 
-    @Override public int hashCode() { return Objects.hash(nodes, edges, ports); }
+    @Override public int hashCode() { return Objects.hash(nodes, edges, ports, policies); }
 
-    @Override public String toString() { return "DagGraph[nodes=" + nodes + ", edges=" + edges + ", ports=" + ports + "]"; }
+    @Override public String toString() {
+        return "DagGraph[nodes=" + nodes + ", edges=" + edges + ", ports=" + ports + ", policies=" + policies + "]";
+    }
 }

@@ -270,7 +270,7 @@ final class BlueprintPreviewScreen extends Screen {
     private List<Component> drawSlot(UiPainter p, Slot slot, int x, int y, int width) {
         var placement = slot.placement();
         int split = width / 3;
-        var id = Component.literal("#" + slot.id());
+        var id = Component.literal("#" + slot.id() + (slot.memberId() == 0 ? "" : ":" + slot.memberId()));
         var kind = t(slot.relay() ? "relay_device" : "graph_device");
         p.frame(x, y, width, 25, 4, theme.get(LINE), theme.get(SURFACE));
         p.textLine(id, x + 6, y + 3, split - 12, theme.get(TEXT), true);

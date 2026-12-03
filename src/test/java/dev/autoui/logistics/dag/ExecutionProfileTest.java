@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static dev.autoui.logistics.dag.MediaType.ENERGY;
@@ -13,10 +14,35 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ExecutionProfileTest {
     @Test
-    void defaultProfileEnablesFeedbackWithTheExistingMediaLimits() {
-        var expected = new ExecutionProfile(32, 48, 8, Set.of(ITEM, FLUID, ENERGY), true, false,
-                8, 8, 1000, 4096, 20, 64, 128);
+    void defaultProfileEnablesHandoffWithoutIncreasingAnyMediaLimit() {
+        assertTrue(ExecutionProfile.DEFAULT.allowCrossCanvasHandoff());
+        var expected = new ExecutionProfile(32, 48, 8, Set.of(ITEM, FLUID, ENERGY), true, true,
+                8, 8, 1000, 4096, 20, 64, 128, 16, 8);
         assertEquals(expected, ExecutionProfile.DEFAULT);
+    }
+
+    @Test
+    void aSingleMachineProfileDisallowsHandoffEvenWithRoomForPeers() {
+        var profile = new ExecutionProfile(4, 3, 3, Set.of(ITEM), false, false,
+                2, 4, 0, 0, 40, 32, 64, 1, 2);
+        var nodes = List.of(0);
+        var single = new DagGraph(nodes, List.of(), List.of(), Map.of(), profile);
+        assertEquals(NodePolicy.DEFAULT, single.policy(0));
+        var two = new NodePolicy(false, ParallelDispatchMode.ROUND_ROBIN, List.of(1));
+        assertThrows(IllegalArgumentException.class,
+                () -> new DagGraph(nodes, List.of(), List.of(), Map.of(0, two), profile));
+        var handoff = new NodePolicy(true, ParallelDispatchMode.ROUND_ROBIN, List.of());
+        var buffer = new DagGraph(nodes, List.of(), List.of(), Map.of(0, handoff), ExecutionProfile.DEFAULT);
+        assertThrows(IllegalArgumentException.class, () -> buffer.validate(profile));
+    }
+
+    @Test
+    void graphHostCannotSetImpossibleArrayOrPeerLimits() {
+        assertAll(
+                () -> assertThrows(IllegalArgumentException.class, () -> arrayLimits(0, 0)),
+                () -> assertThrows(IllegalArgumentException.class, () -> arrayLimits(17, 0)),
+                () -> assertThrows(IllegalArgumentException.class, () -> arrayLimits(1, -1)),
+                () -> assertThrows(IllegalArgumentException.class, () -> arrayLimits(16, 9)));
     }
 
     @Test
@@ -50,13 +76,12 @@ class ExecutionProfileTest {
     }
 
     @Test
-    void aRestrictedProfileCannotExceedAnyHardLimitOrEnableReservedFeatures() {
+    void aRestrictedProfileCannotExceedAnyHardLimit() {
         var media = Set.of(ITEM);
         assertAll(
                 () -> assertThrows(IllegalArgumentException.class, () -> profile(33, 48, 8, media)),
                 () -> assertThrows(IllegalArgumentException.class, () -> profile(32, 49, 8, media)),
                 () -> assertThrows(IllegalArgumentException.class, () -> profile(32, 48, 9, media)),
-                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, true, 8, 8, 1000, 4096, 20, 64, 128)),
                 () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 9, 8, 1000, 4096, 20, 64, 128)),
                 () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 9, 1000, 4096, 20, 64, 128)),
                 () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 1001, 4096, 20, 64, 128)),
@@ -73,6 +98,11 @@ class ExecutionProfileTest {
 
     private static ExecutionProfile profile(int nodes, int edges, int depth, Set<MediaType> media) {
         return new ExecutionProfile(nodes, edges, depth, media, false, false, 2, 2, 100, 128, 40, 16, 32);
+    }
+
+    private static ExecutionProfile arrayLimits(int members, int peers) {
+        return new ExecutionProfile(32, 48, 8, Set.of(ITEM), true, true, 8, 8, 1000, 4096,
+                20, 64, 128, members, peers);
     }
 
     private static ExecutionProfile runtime(boolean feedback, boolean handoff, int attempts, int items, int fluid,

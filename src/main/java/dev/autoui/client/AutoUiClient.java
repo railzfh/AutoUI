@@ -7,6 +7,7 @@ import dev.autoui.client.dag.WorldPortCapture;
 import dev.autoui.client.highlight.HighlightTarget;
 import dev.autoui.client.highlight.WorldHighlighter;
 import dev.autoui.logistics.DagNetwork;
+import dev.autoui.logistics.DagNetwork.MemberView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.LiveLineNetwork.Action;
@@ -63,6 +64,7 @@ public final class AutoUiClient {
     static boolean hasServer() { return hasChannel(Request.ID); }
     static boolean canRenameLine() { return hasChannel(LiveLineNetwork.RenameLineRequest.ID); }
     public static boolean hasDag() { return hasChannel(DagNetwork.Request.ID) && hasChannel(DagNetwork.Reply.ID); }
+    public static boolean canJump() { return hasChannel(DagNetwork.JumpRequest.ID) && hasChannel(DagNetwork.JumpResult.ID); }
     public static Component portKey(MediaType type) { return PORT_CAPTURE.keyName(type); }
 
     static void renameLine(String lineId, String name) {
@@ -103,6 +105,12 @@ public final class AutoUiClient {
         locateBlock(node.pos(), kind, label);
     }
 
+    public static void locateGraphMember(String lineId, MemberView member, Component label) {
+        var current = LiveLineNetwork.snapshot();
+        if (current == null || !lineId.equals(current.lineId()) || member.pos() == null) return;
+        locateBlock(member.pos(), "healthy".equals(member.status()) ? HighlightTarget.Kind.MACHINE : HighlightTarget.Kind.FAULT, label);
+    }
+
     static void locateBlock(BlockPos pos, HighlightTarget.Kind kind, Component label) {
         var client = Minecraft.getInstance();
         var level = client.level;
@@ -136,7 +144,8 @@ public final class AutoUiClient {
         if (client.screen != screen || client.player == null) return;
         aimingDag = screen;
         client.setScreen(null);
-        client.player.displayClientMessage(Component.translatable("autoui.dag.aiming"), true);
+        client.player.displayClientMessage(screen.memberAim() == null ? Component.translatable("autoui.dag.aiming")
+                : Component.translatable("autoui.dag.array.aiming", portKey(MediaType.ITEM), OPEN.getTranslatedKeyMessage()), true);
     }
 
     @EventBusSubscriber(modid = AutoUi.ID, value = Dist.CLIENT)
@@ -151,6 +160,7 @@ public final class AutoUiClient {
                 aimingDag = null;
                 BlueprintPreviewScreen.forgetExport();
                 LiveLineNetwork.clearSnapshot();
+                DagNetwork.clearJump();
                 DagNetwork.takeReply();
                 PORT_CAPTURE.reset();
                 requestedLineSync = openAfterCapture = false;
@@ -169,7 +179,8 @@ public final class AutoUiClient {
                 requestedLineSync = true;
                 send(Action.SYNC);
             }
-            PORT_CAPTURE.tick(client, aimingDag == null ? null : aimingDag.lineId());
+            PORT_CAPTURE.tick(client, aimingDag == null ? null : aimingDag.lineId(),
+                    aimingDag == null ? null : aimingDag.memberAim());
             if (OPEN.consumeClick() && client.screen == null) openAfterCapture = true;
             if (openAfterCapture && !PORT_CAPTURE.pending() && client.screen == null) {
                 openAfterCapture = false;

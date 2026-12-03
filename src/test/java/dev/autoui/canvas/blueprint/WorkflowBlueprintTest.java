@@ -2,10 +2,14 @@ package dev.autoui.canvas.blueprint;
 
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.ErrorCode;
 import dev.autoui.logistics.DagNetwork.EdgeView;
+import dev.autoui.logistics.DagNetwork.MemberView;
 import dev.autoui.logistics.DagNetwork.NodeView;
+import dev.autoui.logistics.DagNetwork.PeerView;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.NodePolicy;
+import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -27,7 +31,7 @@ class WorkflowBlueprintTest {
     private static final String RETURN_POLICY = "\"role\":\"feedback\",\"priority\":3,"
             + "\"threshold\":{\"mode\":\"target_below\",\"unit\":\"percent\",\"value\":50}";
     private static final String BRANCH = """
-            {"schemaVersion":4,"name":"Refinery","nodes":[
+            {"schemaVersion":5,"name":"Refinery","nodes":[
               {"id":0,"block":"test:machine","ports":[{"type":"item","face":2},{"type":"fluid","face":4},
                                                       {"type":"fluid","face":5},{"type":"energy","face":3}]},
               {"id":2,"block":"minecraft:furnace","ports":[{"type":"item","face":1},{"type":"item","face":0},
@@ -53,9 +57,49 @@ class WorkflowBlueprintTest {
                 "{\"schemaVersion\":2,\"nodes\":[{\"id\":0,\"worldPos\":[1,2,3]}],\"edges\":[]}");
         assertError(ErrorCode.LEGACY_VERSION,
                 "{\"schemaVersion\":3,\"nodes\":[{\"id\":0,\"worldPos\":[1,2,3]}],\"edges\":[]}");
-        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("5", "[]", "[]"));
-        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("\"4\"", "[]", "[]"));
-        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("4.000000000000000000001", "[]", "[]"));
+        assertError(ErrorCode.LEGACY_VERSION,
+                "{\"schemaVersion\":4,\"nodes\":[{\"id\":0,\"worldPos\":[1,2,3]}],\"edges\":[]}");
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("6", "[]", "[]"));
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("\"5\"", "[]", "[]"));
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("5.000000000000000000001", "[]", "[]"));
+    }
+
+    @Test
+    void v5RoundTripsHandoffAndSparseOrderedRelativeMembers() {
+        var handoff = node(0).replace("\"ports\":", "\"handoff\":true,\"ports\":");
+        var arrayNode = node(2).replace("\"ports\":",
+                "\"mode\":\"priority_fill\",\"members\":[{\"id\":9,\"offset\":[-3,2,0]},{\"id\":4,\"offset\":[1,0,2]}],\"ports\":");
+        var blueprint = decoded(envelope("5", array(List.of(handoff, arrayNode)), "[]"));
+        var encoded = blueprint.toGsonObject().getAsJsonArray("nodes");
+        assertTrue(encoded.get(0).getAsJsonObject().get("handoff").getAsBoolean());
+        var arrayJson = encoded.get(1).getAsJsonObject();
+        assertEquals("priority_fill", arrayJson.get("mode").getAsString());
+        assertEquals("[{\"id\":9,\"offset\":[-3,2,0]},{\"id\":4,\"offset\":[1,0,2]}]",
+                arrayJson.getAsJsonArray("members").toString());
+        assertEquals(blueprint, decoded(blueprint.toCompactJson()));
+    }
+
+    @Test
+    void v5RejectsMalformedOrDuplicateMemberOffsetsBeforeAnyScan() {
+        for (var members : List.of(
+                "[{\"id\":0,\"offset\":[1,0,0]}]",
+                "[{\"id\":16,\"offset\":[1,0,0]}]",
+                "[{\"id\":1,\"offset\":[0,0,0]}]",
+                "[{\"id\":1,\"offset\":[1,0]}]",
+                "[{\"id\":1,\"offset\":[1,0,0,0]}]",
+                "[{\"id\":1,\"offset\":[1,2147483647,0]}]",
+                "[{\"id\":1,\"offset\":[128,0,1]}]",
+                "[{\"id\":1,\"offset\":[1.5,0,0]}]",
+                "[{\"id\":1,\"offset\":[1,0,0]},{\"id\":1,\"offset\":[2,0,0]}]",
+                "[{\"id\":1,\"offset\":[1,0,0]},{\"id\":2,\"offset\":[1,0,0]}]")) {
+            var arrayNode = node(2).replace("\"ports\":", "\"members\":" + members + ",\"ports\":");
+            assertError(ErrorCode.INVALID_NODE, envelope("5", array(List.of(arrayNode)), "[]"));
+        }
+        var worldBound = node(2).replace("\"ports\":", "\"members\":[{\"id\":4,\"world_pos\":[1,0,0]}],\"ports\":");
+        assertError(ErrorCode.SENSITIVE_FIELD_FORBIDDEN, envelope("5", array(List.of(worldBound)), "[]"));
+        var boundary = node(2).replace("\"ports\":", "\"members\":[{\"id\":4,\"offset\":[-128,0,0]}],\"ports\":");
+        assertEquals(new BlockPos(-128, 0, 0), decoded(envelope("5", array(List.of(boundary)), "[]"))
+                .nodes().getFirst().members().getFirst().offset());
     }
 
     @Test
@@ -80,20 +124,23 @@ class WorkflowBlueprintTest {
     }
 
     @Test
-    void bundledExampleUsesV4AndRejectsLegacyExamples() throws IOException {
-        var example = decoded(Files.readString(Path.of("examples", "branched-workflow-v4.json")));
+    void bundledExampleUsesV5AndRejectsLegacyExamples() throws IOException {
+        var example = decoded(Files.readString(Path.of("examples", "branched-workflow-v5.json")));
         assertEquals(3, example.graph().depth());
         assertEquals(5, example.edges().getFirst().relay());
+        assertTrue(example.graph().policy(3).handoff());
+        assertEquals(List.of(1), example.graph().policy(2).members());
         assertEquals(example, decoded(example.toCompactJson()));
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v2.json")));
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v3.json")));
+        assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v4.json")));
     }
 
     @Test
     void roundTripsAnExplicitReturnLoop() {
         var pair = array(List.of(node(0), node(1)));
         var edges = array(List.of(edge(0, 0, 1, "fluid"), edge(1, 1, 0, "fluid").replace(NORMAL, RETURN_POLICY)));
-        var blueprint = decoded(envelope("4", pair, edges));
+        var blueprint = decoded(envelope("5", pair, edges));
         var threshold = new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.PERCENT, 50);
         assertEquals(blueprint, decoded(blueprint.toCompactJson()));
         assertTrue(blueprint.graph().edges().stream().allMatch(DagGraph.Edge::enabled));
@@ -122,11 +169,11 @@ class WorkflowBlueprintTest {
                 normal.replace(NORMAL, RETURN_POLICY.replace("50", "0")),
                 normal.replace(NORMAL, RETURN_POLICY.replace("\"percent\"", "\"invalid\"")),
                 normal.replace(NORMAL, RETURN_POLICY.replace("\"target_below\"", "\"invalid\"")))) {
-            assertError(ErrorCode.INVALID_EDGE, envelope("4", pair, array(List.of(invalid))));
+            assertError(ErrorCode.INVALID_EDGE, envelope("5", pair, array(List.of(invalid))));
         }
-        assertError(ErrorCode.UNKNOWN_FIELD, envelope("4", pair, array(List.of(
+        assertError(ErrorCode.UNKNOWN_FIELD, envelope("5", pair, array(List.of(
                 normal.replace("\"value\":0", "\"value\":0,\"extra\":false")))));
-        assertError(ErrorCode.SENSITIVE_FIELD_FORBIDDEN, envelope("4", pair, array(List.of(
+        assertError(ErrorCode.SENSITIVE_FIELD_FORBIDDEN, envelope("5", pair, array(List.of(
                 normal.replace("\"value\":0", "\"value\":0,\"world_pos\":[]")))));
     }
 
@@ -135,9 +182,13 @@ class WorkflowBlueprintTest {
         var source = new BlockPos(548213, 81, -537997);
         var nodes = List.of(
                 new NodeView(2, "Runtime node name", source, id("test:machine"), Direction.UP, Direction.DOWN,
-                        List.of(new DagGraph.Port(2, MediaType.ENERGY, 5), new DagGraph.Port(2, MediaType.FLUID, 1))),
+                        List.of(new DagGraph.Port(2, MediaType.ENERGY, 5), new DagGraph.Port(2, MediaType.FLUID, 1)),
+                        false, ParallelDispatchMode.PRIORITY_FILL, List.of(new MemberView(0, source, "bound"),
+                                new MemberView(7, source.offset(-3, 2, 1), "unloaded")), List.of()),
                 new NodeView(5, "Chest", source.north(), id("minecraft:chest"), Direction.WEST, Direction.WEST,
-                        List.of(new DagGraph.Port(5, MediaType.ENERGY, 4))));
+                        List.of(new DagGraph.Port(5, MediaType.ENERGY, 4)), true, ParallelDispatchMode.ROUND_ROBIN,
+                        List.of(new MemberView(0, source.north(), "bound")),
+                        List.of(new PeerView("line-7", "Peer canvas", 1, "DOWNSTREAM", "PAUSED", "NONE"))));
         var threshold = new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.ABSOLUTE, 512);
         var edges = List.of(new EdgeView(9, 2, 5, List.of(), true, -1, "blocked", 185, MediaType.ENERGY, 5, 4,
                 EdgeRole.OVERFLOW, 1, threshold));
@@ -149,8 +200,11 @@ class WorkflowBlueprintTest {
                 roundTrip.edges().getFirst());
         assertEquals(id("test:machine"), roundTrip.nodes().getFirst().block());
         assertEquals(nodes.getFirst().ports(), roundTrip.nodes().getFirst().ports(), "unused declared port survives");
-        for (var secret : List.of("548213", "-537997", "blocked", "Runtime node name", "\"uuid\"", "\"running\"",
-                "\"position\"", "\"input\"", "\"output\"", "\"moved\"", "\"media\"")) {
+        assertEquals(new NodePolicy(false, ParallelDispatchMode.PRIORITY_FILL, List.of(7)), roundTrip.pausedGraph().policy(2));
+        assertTrue(roundTrip.pausedGraph().policy(5).handoff());
+        assertEquals(List.of(new WorkflowBlueprint.MemberSpec(7, new BlockPos(-3, 2, 1))), roundTrip.nodes().getFirst().members());
+        for (var secret : List.of("548213", "-537997", "548210", "-537996", "blocked", "unloaded", "Runtime node name",
+                "Peer canvas", "line-7", "\"uuid\"", "\"running\"", "\"position\"", "\"input\"", "\"output\"", "\"moved\"", "\"media\"")) {
             assertFalse(exported.toCompactJson().contains(secret), secret);
         }
     }
@@ -179,30 +233,30 @@ class WorkflowBlueprintTest {
 
     @Test
     void emptyGraphsArePortableButGraphSizeAndDepthAreBounded() {
-        assertTrue(decoded(envelope("4", "[]", "[]")).graph().nodes().isEmpty());
-        assertError(ErrorCode.TOO_MANY_NODES, envelope("4", repeated("{}", DagGraph.MAX_NODES + 1), "[]"));
-        assertError(ErrorCode.TOO_MANY_EDGES, envelope("4", "[]", repeated("{}", DagGraph.MAX_EDGES + 1)));
+        assertTrue(decoded(envelope("5", "[]", "[]")).graph().nodes().isEmpty());
+        assertError(ErrorCode.TOO_MANY_NODES, envelope("5", repeated("{}", DagGraph.MAX_NODES + 1), "[]"));
+        assertError(ErrorCode.TOO_MANY_EDGES, envelope("5", "[]", repeated("{}", DagGraph.MAX_EDGES + 1)));
         var nodes = new ArrayList<String>();
         var edges = new ArrayList<String>();
         for (int i = 0; i <= DagGraph.MAX_DEPTH; i++) {
             nodes.add(node(i));
             if (i > 0) edges.add(edge(i - 1, i - 1, i, "item"));
         }
-        assertError(ErrorCode.INVALID_GRAPH, envelope("4", array(nodes), array(edges)));
+        assertError(ErrorCode.INVALID_GRAPH, envelope("5", array(nodes), array(edges)));
     }
 
     @Test
     void rejectsCrossMediaCyclesDanglingReferencesAndWrongRelayUsage() {
         var pair = array(List.of(node(0), node(1)));
-        assertError(ErrorCode.INVALID_GRAPH, envelope("4", pair, array(List.of(edge(0, 0, 1, "item"),
+        assertError(ErrorCode.INVALID_GRAPH, envelope("5", pair, array(List.of(edge(0, 0, 1, "item"),
                 edge(1, 1, 0, "fluid")))));
-        assertError(ErrorCode.INVALID_GRAPH, envelope("4", pair, array(List.of(edge(0, 1, 1, "item")))));
-        assertError(ErrorCode.INVALID_GRAPH, envelope("4", pair, array(List.of(edge(0, 0, 2, "item")))));
-        assertError(ErrorCode.INVALID_GRAPH, envelope("4", pair, array(List.of(edge(0, 0, 1, "item"),
+        assertError(ErrorCode.INVALID_GRAPH, envelope("5", pair, array(List.of(edge(0, 1, 1, "item")))));
+        assertError(ErrorCode.INVALID_GRAPH, envelope("5", pair, array(List.of(edge(0, 0, 2, "item")))));
+        assertError(ErrorCode.INVALID_GRAPH, envelope("5", pair, array(List.of(edge(0, 0, 1, "item"),
                 edge(1, 0, 1, "item")))));
         assertError(ErrorCode.INVALID_GRAPH, BRANCH.replace("\"relay\":4", "\"relay\":3"));
         assertError(ErrorCode.INVALID_GRAPH, BRANCH.replace("\"from\":0", "\"from\":4"));
-        assertError(ErrorCode.INVALID_GRAPH, envelope("4", array(List.of(node(2), node(2))), "[]"));
+        assertError(ErrorCode.INVALID_GRAPH, envelope("5", array(List.of(node(2), node(2))), "[]"));
     }
 
     @Test

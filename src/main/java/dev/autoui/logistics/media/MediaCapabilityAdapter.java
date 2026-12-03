@@ -16,6 +16,7 @@ import net.neoforged.neoforge.fluids.FluidUtil;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler.FluidAction;
 
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -77,11 +78,17 @@ public final class MediaCapabilityAdapter {
     }
 
     public static EnergyTransfer.Result transferEnergy(IEnergyStorage from, IEnergyStorage to, int budget, ThresholdRule rule) {
+        return transferEnergy(from, to, budget, rule, null);
+    }
+
+    public static EnergyTransfer.Result transferEnergy(IEnergyStorage from, IEnergyStorage to, int budget, ThresholdRule rule,
+                                                        Consumer<Boolean> accessingSource) {
         if (from == null || to == null || from == to) {
             return new EnergyTransfer.Result(MediaTransferStatus.UNAVAILABLE, 0, 0, 0);
         }
         if (budget > 0 && rule.mode() != ThresholdRule.Mode.NONE) {
-            var buffer = rule.mode() == ThresholdRule.Mode.TARGET_BELOW ? to : from;
+            boolean reserve = rule.mode() == ThresholdRule.Mode.SOURCE_ABOVE;
+            var buffer = accessing(reserve ? from : to, accessingSource, reserve);
             budget = rule.clip(budget, buffer.getEnergyStored(),
                     rule.unit() == ThresholdRule.Unit.PERCENT ? buffer.getMaxEnergyStored() : 0);
             if (budget <= 0) {
@@ -89,9 +96,12 @@ public final class MediaCapabilityAdapter {
                         : MediaTransferStatus.UNAVAILABLE, 0, 0, 0);
             }
         }
-        return EnergyTransfer.step(budget, budget > 0 && from.canExtract(), budget > 0 && to.canReceive(),
-                from::extractEnergy, to::receiveEnergy,
-                (amount, simulate) -> from.canReceive() ? from.receiveEnergy(amount, simulate) : 0);
+        boolean extract = budget > 0 && accessing(from, accessingSource, true).canExtract();
+        boolean receive = extract && accessing(to, accessingSource, false).canReceive();
+        return EnergyTransfer.step(budget, extract, receive,
+                (amount, simulate) -> accessing(from, accessingSource, true).extractEnergy(amount, simulate),
+                (amount, simulate) -> accessing(to, accessingSource, false).receiveEnergy(amount, simulate),
+                (amount, simulate) -> accessing(from, accessingSource, true).canReceive() ? from.receiveEnergy(amount, simulate) : 0);
     }
 
     public static FluidTransfer.Result transferFluid(IFluidHandler from, int budgetMb, Predicate<FluidStack> filter,
@@ -101,21 +111,34 @@ public final class MediaCapabilityAdapter {
 
     public static FluidTransfer.Result transferFluid(IFluidHandler from, int budgetMb, Predicate<FluidStack> filter,
                                                      int sourceStart, Supplier<IFluidHandler> destination, ThresholdRule rule) {
-        return FluidTransfer.step(new FluidPort(from), FLUID_STACKS, budgetMb, filter, sourceStart, () -> {
+        return transferFluid(from, budgetMb, filter, sourceStart, destination, rule, null);
+    }
+
+    public static FluidTransfer.Result transferFluid(IFluidHandler from, int budgetMb, Predicate<FluidStack> filter,
+                                                     int sourceStart, Supplier<IFluidHandler> destination, ThresholdRule rule,
+                                                     Consumer<Boolean> accessingSource) {
+        return FluidTransfer.step(new FluidPort(from, accessingSource, true), FLUID_STACKS, budgetMb, filter, sourceStart, () -> {
             var to = destination.get();
-            return to == null || to == from ? null : new FluidPort(to);
+            return to == null || to == from ? null : new FluidPort(to, accessingSource, false);
         }, rule);
     }
 
-    private record FluidPort(IFluidHandler handler) implements FluidTransfer.Handler<FluidStack> {
-        @Override public int tanks() { return handler.getTanks(); }
-        @Override public FluidStack fluidInTank(int tank) { return handler.getFluidInTank(tank); }
-        @Override public int tankCapacity(int tank) { return handler.getTankCapacity(tank); }
+    private static <T> T accessing(T handler, Consumer<Boolean> accessingSource, boolean source) {
+        if (accessingSource != null) accessingSource.accept(source);
+        return handler;
+    }
+
+    private record FluidPort(IFluidHandler handler, Consumer<Boolean> accessingSource, boolean source)
+            implements FluidTransfer.Handler<FluidStack> {
+        private IFluidHandler access() { return accessing(handler, accessingSource, source); }
+        @Override public int tanks() { return access().getTanks(); }
+        @Override public FluidStack fluidInTank(int tank) { return access().getFluidInTank(tank); }
+        @Override public int tankCapacity(int tank) { return access().getTankCapacity(tank); }
         @Override public FluidStack drain(FluidStack request, boolean simulate) {
-            return handler.drain(request, simulate ? FluidAction.SIMULATE : FluidAction.EXECUTE);
+            return access().drain(request, simulate ? FluidAction.SIMULATE : FluidAction.EXECUTE);
         }
         @Override public int fill(FluidStack stack, boolean simulate) {
-            return handler.fill(stack, simulate ? FluidAction.SIMULATE : FluidAction.EXECUTE);
+            return access().fill(stack, simulate ? FluidAction.SIMULATE : FluidAction.EXECUTE);
         }
     }
 }

@@ -5,6 +5,10 @@ import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.ExecutionProfile;
+import dev.autoui.logistics.dag.NodePolicy;
+import dev.autoui.logistics.dag.ParallelDispatchMode;
+import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 
 import java.util.HashMap;
@@ -12,21 +16,45 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 
-/** Portable native graph with block hints, but without physical bindings or line run state. */
+/** Portable native graph with block and array layout hints, but without absolute bindings or run state. */
 public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> nodes,
                                 List<DagGraph.Edge> edges) {
-    public static final int SCHEMA_VERSION = 4;
+    public static final int SCHEMA_VERSION = 5;
     public static final int MAX_NODES = DagGraph.MAX_NODES;
     public static final int MAX_EDGES = DagGraph.MAX_EDGES;
+    public static final int MAX_MEMBERS_PER_NODE = ExecutionProfile.MAX_PARALLEL_MEMBERS_PER_NODE;
+    public static final int MAX_BINDINGS = MAX_NODES * MAX_MEMBERS_PER_NODE;
     public static final int MAX_JSON_LENGTH = 256 * 1024;
     public static final int MAX_NAME_LENGTH = 64;
     public static final int MAX_BLOCK_ID_LENGTH = 256;
     public static final ResourceLocation RELAY_BLOCK = ResourceLocation.fromNamespaceAndPath("autoui", "stock_relay");
 
-    /** Block IDs are preferences except for relay nodes; port faces are exact. */
-    public record NodeSpec(int id, ResourceLocation block, List<DagGraph.Port> ports) {
-        public NodeSpec { ports = List.copyOf(ports); }
+    /** Extra members use a signed offset from the primary of this node, in world-axis order. */
+    public record MemberSpec(int id, BlockPos offset) {
+        public MemberSpec {
+            int radius = ExecutionProfile.DEFAULT.directRadius();
+            if (id <= 0 || id >= MAX_MEMBERS_PER_NODE || offset == null || BlockPos.ZERO.equals(offset)
+                    || offset.distSqr(BlockPos.ZERO) > (double) radius * radius) {
+                throw new IllegalArgumentException("Invalid member ID or relative offset");
+            }
+            offset = offset.immutable();
+        }
+    }
+
+    /** Block IDs are preferences except for relay nodes; port faces and the array's footprint are exact. */
+    public record NodeSpec(int id, ResourceLocation block, List<DagGraph.Port> ports, boolean handoff,
+                           ParallelDispatchMode mode, List<MemberSpec> members) {
+        public NodeSpec(int id, ResourceLocation block, List<DagGraph.Port> ports) {
+            this(id, block, ports, false, NodePolicy.DEFAULT.mode(), List.of());
+        }
+
+        public NodeSpec {
+            ports = List.copyOf(ports);
+            members = List.copyOf(members);
+        }
+
         public boolean relay() { return RELAY_BLOCK.equals(block); }
+        public NodePolicy policy() { return new NodePolicy(handoff, mode, members.stream().map(MemberSpec::id).toList()); }
     }
 
     public enum ErrorCode {
@@ -83,8 +111,13 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
     }
 
     private static DagGraph graph(List<NodeSpec> nodes, List<DagGraph.Edge> edges) {
+        var policies = new HashMap<Integer, NodePolicy>();
+        for (var node : nodes) {
+            var policy = node.policy();
+            if (!policy.equals(NodePolicy.DEFAULT)) policies.put(node.id(), policy);
+        }
         return new DagGraph(nodes.stream().map(NodeSpec::id).toList(), edges,
-                nodes.stream().flatMap(node -> node.ports().stream()).toList());
+                nodes.stream().flatMap(node -> node.ports().stream()).toList(), policies, ExecutionProfile.DEFAULT);
     }
 
     private static void checkTopology(List<NodeSpec> nodes, List<DagGraph.Edge> edges) {
@@ -106,6 +139,7 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
                     throw new InvalidBlueprint(ErrorCode.INVALID_NODE, path + ".ports", "Duplicate or misassigned port");
                 }
             }
+            checkMembers(node, path);
             byId.put(node.id(), node);
         }
         for (int i = 0; i < edges.size(); i++) {
@@ -128,6 +162,22 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
         }
     }
 
+    private static void checkMembers(NodeSpec node, String path) {
+        if (node.mode() == null || node.relay() && (node.handoff() || node.mode() != NodePolicy.DEFAULT.mode()
+                || !node.members().isEmpty()) || node.members().size() >= MAX_MEMBERS_PER_NODE) {
+            throw new InvalidBlueprint(ErrorCode.INVALID_NODE, path, "Invalid array or handoff policy");
+        }
+        int ids = 0;
+        var offsets = new HashSet<BlockPos>();
+        for (var member : node.members()) {
+            int bit = 1 << member.id();
+            if ((ids & bit) != 0 || !offsets.add(member.offset())) {
+                throw new InvalidBlueprint(ErrorCode.INVALID_NODE, path + ".members", "Duplicate member ID or offset");
+            }
+            ids |= bit;
+        }
+    }
+
     public static boolean validBlockId(ResourceLocation block) {
         return block.toString().length() <= MAX_BLOCK_ID_LENGTH && !block.getNamespace().isEmpty() && !block.getPath().isEmpty();
     }
@@ -144,7 +194,9 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
     }
 
     static WorkflowBlueprint fromViews(String name, List<NodeView> nodeViews, List<EdgeView> edgeViews) {
-        var nodes = nodeViews.stream().map(node -> new NodeSpec(node.id(), portableBlock(node.block()), node.ports())).toList();
+        var nodes = nodeViews.stream().map(node -> new NodeSpec(node.id(), portableBlock(node.block()), node.ports(),
+                node.handoff(), node.mode(), node.members().stream().filter(member -> member.id() != 0)
+                        .map(member -> new MemberSpec(member.id(), member.pos().subtract(node.pos()))).toList())).toList();
         var edges = edgeViews.stream().map(edge -> new DagGraph.Edge(edge.id(), edge.from(), edge.to(),
                 edge.allow(), edge.enabled(), edge.relay(), edge.type(), edge.fromFace(), edge.toFace(),
                 edge.role(), edge.priority(), edge.threshold())).toList();

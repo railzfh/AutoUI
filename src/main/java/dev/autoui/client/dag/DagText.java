@@ -2,7 +2,9 @@ package dev.autoui.client.dag;
 
 import dev.autoui.client.UiTheme.Color;
 import dev.autoui.logistics.DagNetwork.EdgeView;
+import dev.autoui.logistics.DagNetwork.MemberView;
 import dev.autoui.logistics.DagNetwork.NodeView;
+import dev.autoui.logistics.DagNetwork.PeerView;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ThresholdRule.Mode;
@@ -60,6 +62,24 @@ public final class DagText {
             return Component.literal(ChatFormatting.stripFormatting(BuiltInRegistries.BLOCK.get(id).getName().getString()));
         }
         return Component.literal(node.name());
+    }
+
+    static Component peerDirection(PeerView peer) { return t("handoff.direction." + peer.direction().toLowerCase(Locale.ROOT)); }
+
+    static Component peerState(PeerView peer) { return t("handoff.state." + peer.state().toLowerCase(Locale.ROOT)); }
+
+    static Component peerReason(PeerView peer) {
+        return "NONE".equals(peer.reason()) ? null
+                : Component.translatable("autoui.live.blocking." + peer.reason().toLowerCase(Locale.ROOT));
+    }
+
+    static Component memberTitle(MemberView member) {
+        return member.id() == 0 ? t("array.primary") : Component.literal("#" + member.id());
+    }
+
+    static Component memberState(MemberView member) {
+        String key = "array.member." + member.status();
+        return I18n.exists("autoui.dag." + key) ? t(key) : t("status.unknown");
     }
 
     static MutableComponent edgeTitle(EdgeView edge) { return t("edge_title", edge.id(), edge.from(), edge.to()); }

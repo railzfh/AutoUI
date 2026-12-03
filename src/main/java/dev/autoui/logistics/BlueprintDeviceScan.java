@@ -1,6 +1,5 @@
 package dev.autoui.logistics;
 
-import dev.autoui.canvas.blueprint.BlueprintWorldMatcher;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Candidate;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Need;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Requirement;
@@ -35,7 +34,8 @@ import java.util.PriorityQueue;
 /** Bounded discovery of loaded block-entity devices with explicit binding faces. */
 final class BlueprintDeviceScan {
     private static final int MAX_VISITED_ENTITIES = 4096;
-    private static final int MAX_PROBED_ENTITIES = BlueprintWorldMatcher.MAX_CANDIDATES;
+    // Probe past inaccessible or incompatible entities without expanding the matcher's input.
+    private static final int MAX_PROBED_ENTITIES = 1024;
 
     record Result(List<Candidate> candidates, Map<BlockPos, Identity> identities, boolean truncated) {}
     record Identity(WeakReference<BlockEntity> entity, BlockPos partner, WeakReference<BlockEntity> pairedEntity) {}
@@ -61,6 +61,7 @@ final class BlueprintDeviceScan {
         var candidates = new ArrayList<Candidate>();
         var identities = new HashMap<BlockPos, Identity>();
         var included = new HashSet<BlockPos>();
+        boolean truncated = positions.truncated();
         for (var pos : positions.entries()) {
             if (included.contains(pos) || !accessible(scope, player, pos)) continue;
             var entity = level.getBlockEntity(pos);
@@ -79,13 +80,17 @@ final class BlueprintDeviceScan {
                 ports = ports(scope, pos, entity, wanted, buffers);
                 if (ports.isEmpty()) continue;
             }
+            if (candidates.size() == WorkflowBlueprint.MAX_BINDINGS) {
+                truncated = true;
+                break;
+            }
             candidates.add(new Candidate(pos, block, (long) anchor.distSqr(pos), ports));
             identities.put(pos, new Identity(new WeakReference<>(entity), partner, new WeakReference<>(pairedEntity)));
             // Only one half of a double chest enters the matcher as a physical device.
             included.add(pos);
             if (partner != null) included.add(partner);
         }
-        return new Result(candidates, identities, positions.truncated());
+        return new Result(candidates, identities, truncated);
     }
 
     private static Positions loadedPositions(ServerLevel level, BlockPos anchor, int radius, boolean relayWanted) {

@@ -8,22 +8,24 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 
 /**
  * Versioned binary form for logical graphs; world bindings and transit are stored separately.
- * Version 3 stores byte-sized node IDs, a short port count and (node, media, face) triples, then
- * edge fields, length-prefixed ASCII filters and a fixed-width policy for each edge.
+ * Version 5 stores nodes and ports, then edges with their filters and policies, and a sparse node-policy table.
  */
 public final class DagGraphCodec {
-    private static final int VERSION = 3;
+    private static final int VERSION = 5;
     private static final MediaType[] MEDIA = MediaType.values();
     private static final EdgeRole[] ROLES = EdgeRole.values();
     private static final ThresholdRule.Mode[] MODES = ThresholdRule.Mode.values();
     private static final ThresholdRule.Unit[] UNITS = ThresholdRule.Unit.values();
+    private static final ParallelDispatchMode[] DISPATCH_MODES = ParallelDispatchMode.values();
+    private static final int MAX_EXTRA_MEMBERS = NodePolicy.MAX_MEMBER_ID;
     private static final int MAX_PORTS = DagGraph.MAX_NODES * DagGraph.MAX_PORTS_PER_NODE;
-    private static final int POLICY_BYTES = 4 + Integer.BYTES;
-    private static final int MAX_PAYLOAD_BYTES = 5 + DagGraph.MAX_NODES + 3 * MAX_PORTS
-            + DagGraph.MAX_EDGES * (9 + POLICY_BYTES + DagGraph.MAX_ALLOW * (Short.BYTES + DagGraph.MAX_FLUID_RULE_LENGTH));
+    private static final int EDGE_POLICY_BYTES = 4 + Integer.BYTES;
+    private static final int MAX_PAYLOAD_BYTES = 6 + DagGraph.MAX_NODES * (5 + MAX_EXTRA_MEMBERS) + 3 * MAX_PORTS
+            + DagGraph.MAX_EDGES * (9 + EDGE_POLICY_BYTES + DagGraph.MAX_ALLOW * (Short.BYTES + DagGraph.MAX_FLUID_RULE_LENGTH));
 
     private DagGraphCodec() {}
 
@@ -63,6 +65,16 @@ public final class DagGraphCodec {
                 output.writeByte(edge.threshold().unit().ordinal());
                 output.writeInt(edge.threshold().value());
             }
+            var policyNodes = graph.nodes().stream().filter(id -> !graph.policy(id).equals(NodePolicy.DEFAULT)).toList();
+            output.writeByte(policyNodes.size());
+            for (int id : policyNodes) {
+                var policy = graph.policy(id);
+                output.writeByte(id);
+                output.writeBoolean(policy.handoff());
+                output.writeByte(policy.mode().ordinal());
+                output.writeByte(policy.members().size());
+                for (int member : policy.members()) output.writeByte(member);
+            }
         } catch (IOException error) {
             throw new UncheckedIOException(error);
         }
@@ -91,8 +103,23 @@ public final class DagGraphCodec {
             int edgeCount = readCount(input, DagGraph.MAX_EDGES, "Edge");
             var edges = new ArrayList<DagGraph.Edge>(edgeCount);
             for (int i = 0; i < edgeCount; i++) edges.add(readEdge(input));
+            int policyCount = readCount(input, nodeCount, "Node policy");
+            var policies = new HashMap<Integer, NodePolicy>(policyCount);
+            for (int i = 0; i < policyCount; i++) {
+                int id = input.readUnsignedByte();
+                if (!nodes.contains(id) || policies.containsKey(id)) {
+                    throw new IllegalArgumentException("Unknown or duplicate node policy");
+                }
+                int handoff = input.readUnsignedByte();
+                if (handoff > 1) throw new IllegalArgumentException("Invalid handoff flag");
+                var mode = readEnum(input, DISPATCH_MODES, "dispatch mode");
+                int count = readCount(input, MAX_EXTRA_MEMBERS, "Member");
+                var members = new ArrayList<Integer>(count);
+                for (int member = 0; member < count; member++) members.add(input.readUnsignedByte());
+                policies.put(id, new NodePolicy(handoff == 1, mode, members));
+            }
             if (input.read() != -1) throw new IllegalArgumentException("Trailing bytes in graph payload");
-            return new DagGraph(nodes, edges, ports);
+            return new DagGraph(nodes, edges, ports, policies, ExecutionProfile.DEFAULT);
         } catch (IOException error) {
             throw new IllegalArgumentException("Malformed graph payload", error);
         }
