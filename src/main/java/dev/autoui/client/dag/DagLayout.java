@@ -155,7 +155,8 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
         double span = endX - startX;
         // On the return run, the arrow follows the upstream direction, not the final turn into the input.
         var marker = Math.abs(span) >= 26 ? arrow(new Point((startX + endX) / 2, lane), Math.copySign(5, span))
-                : verticalArrow(new Point(startX, (start.y() + lane) / 2), Math.copySign(5, lane - start.y()));
+                : verticalArrow(new Point(startX, lane + Math.copySign(Math.min(6, Math.abs(start.y() - lane) / 2),
+                        start.y() - lane)), Math.copySign(4, lane - start.y()));
         return new Wire(edge.id(), edge.type(), edge.role(), path, marker);
     }
 
@@ -227,6 +228,8 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
     int edgeAt(double x, double y, int scroll, DagLayer layer) {
         if (!frame.graph().contains(x, y)) return -1;
         double best = 25;
+        double nearestTip = 4;
+        int marker = -1;
         int found = -1;
         for (var wire : wires) {
             if (!layer.includes(wire.type())) continue;
@@ -239,6 +242,15 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
                 }
             }
             var arrow = wire.arrow();
+            // A narrow return can share a vertical segment; its painted marker identifies the individual route.
+            if (wire.role() == EdgeRole.FEEDBACK) {
+                var tip = arrow.get(1);
+                double dx = x - tip.x(), dy = y + scroll - tip.y(), score = dx * dx + dy * dy;
+                if (score < nearestTip) {
+                    nearestTip = score;
+                    marker = wire.id();
+                }
+            }
             double wing = Math.min(distanceSquared(x, y + scroll, arrow.get(0), arrow.get(1)),
                     distanceSquared(x, y + scroll, arrow.get(1), arrow.get(2)));
             if (wing < best) {
@@ -246,7 +258,7 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
                 found = wire.id();
             }
         }
-        return found;
+        return marker >= 0 ? marker : found;
     }
 
     private static double distanceSquared(double x, double y, Point a, Point b) {

@@ -81,13 +81,15 @@ class BlueprintScanTest {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             for (var slot : List.of(
+                    new Slot(0, false, null, MissingReason.NO_COMPATIBLE_DEVICE),
                     new Slot(0, false, new Placement(BlockPos.ZERO, CHEST, List.of(port, port)), null),
                     new Slot(WorkflowBlueprint.MAX_NODES, false, new Placement(BlockPos.ZERO, CHEST, List.of(port)), null),
                     new Slot(0, true, new Placement(BlockPos.ZERO, WorkflowBlueprint.RELAY_BLOCK, List.of(port)), null),
                     new Slot(0, false, new Placement(BlockPos.ZERO, CHEST, List.of()), null))) {
                 buf.clear();
-                Reply.CODEC.encode(buf, new Reply(REQUEST, Status.READY, TOKEN, false, List.of(slot)));
-                assertThrows(DecoderException.class, () -> Reply.CODEC.decode(buf));
+                assertThrows(IllegalArgumentException.class, () ->
+                        Reply.CODEC.encode(buf, new Reply(REQUEST, Status.READY, TOKEN, false, List.of(slot))));
+                assertEquals(0, buf.writerIndex(), "reject inconsistent preview before writing the envelope");
             }
         } finally {
             buf.release();

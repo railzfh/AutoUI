@@ -46,10 +46,14 @@ class BlueprintPreviewScreenTest {
         var policy = translation(labels.get(2), "autoui.dag.policy.summary");
         translation((Component) policy.getArgs()[0], "autoui.dag.policy.role.feedback");
         assertEquals(3, policy.getArgs()[1]);
-        var threshold = translation(labels.getLast(), "autoui.dag.policy.threshold_summary");
+        var threshold = translation(labels.get(3), "autoui.dag.policy.threshold_summary");
         translation((Component) threshold.getArgs()[0], "autoui.dag.policy.mode.target_below");
         assertEquals(50, threshold.getArgs()[1]);
         translation((Component) threshold.getArgs()[2], "autoui.dag.policy.percent");
+        var out = translation(labels.get(4), "autoui.blueprint.scan.port_output");
+        var in = translation(labels.get(5), "autoui.blueprint.scan.port_input");
+        translation((Component) out.getArgs()[1], "autoui.live.side.north");
+        translation((Component) in.getArgs()[1], "autoui.live.side.down");
     }
 
     @Test

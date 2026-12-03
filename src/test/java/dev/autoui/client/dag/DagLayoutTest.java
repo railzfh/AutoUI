@@ -176,6 +176,24 @@ class DagLayoutTest {
     }
 
     @Test
+    void parallelShortReturnsSelectTheirOwnArrowsInAnEightColumnCanvas() {
+        var nodes = IntStream.range(0, 8).mapToObj(id -> {
+            var n = node(id);
+            return new NodeView(id, n.name(), n.pos(), n.block(), n.input(), n.output(),
+                    IntStream.range(0, 6).mapToObj(face -> new Port(id, MediaType.ITEM, face)).toList());
+        }).toList();
+        var edges = new ArrayList<EdgeView>();
+        for (int i = 0; i < 7; i++) edges.add(edge(i, i, i + 1));
+        for (int face = 0; face < 3; face++) edges.add(new EdgeView(7 + face, 3, 4, List.of(), true, -1,
+                "paused", 0, MediaType.ITEM, 2, face, EdgeRole.FEEDBACK, 0, ThresholdRule.NONE));
+        var layout = DagLayout.create(DagLayout.frame(320, 240), reply(nodes, edges));
+        for (var wire : layout.wires().subList(7, 10)) {
+            Point tip = wire.arrow().get(1);
+            assertEquals(wire.id(), DagGraphView.hit(layout, DagLayer.ITEM, tip.x(), tip.y(), 0).edge());
+        }
+    }
+
+    @Test
     void feedbackArrowInATightForwardGutterIsNotHiddenByTheInputPort() {
         var layout = DagLayout.create(DagLayout.frame(427, 240), reply(
                 List.of(node(0), node(1), node(2), node(3)),

@@ -12,11 +12,13 @@ import dev.autoui.logistics.BlueprintScanNetwork.Status;
 import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection;
 import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
@@ -259,7 +261,10 @@ final class BlueprintPreviewScreen extends Screen {
                 : "autoui.dag.unit." + edge.type().name().toLowerCase(Locale.ROOT));
         var threshold = rule.mode() == ThresholdRule.Mode.NONE ? Component.translatable("autoui.dag.policy.mode_tip.none")
                 : Component.translatable("autoui.dag.policy.threshold_summary", mode, rule.value(), unit);
-        return List.of(endpoint, DagText.media(edge.type()), policy, threshold);
+        return List.of(endpoint, DagText.media(edge.type()), policy, threshold,
+                portLabel(new Need(edge.type(), Direction.from3DDataValue(edge.fromFace()), false, true)),
+                portLabel(new Need(edge.type(), Direction.from3DDataValue(edge.toFace()), true, false,
+                        edge.role() == EdgeRole.FEEDBACK)));
     }
 
     private List<Component> drawSlot(UiPainter p, Slot slot, int x, int y, int width) {
@@ -287,7 +292,10 @@ final class BlueprintPreviewScreen extends Screen {
 
     static Component portLabel(Need port) {
         var role = port.input() ? port.output() ? "port_both" : "port_input" : port.output() ? "port_output" : "port_unused";
-        return t(role, DagText.media(port.type()), Component.translatable("autoui.live.side." + port.side().getName()));
+        var label = Component.translatable("autoui.blueprint.scan." + role, DagText.media(port.type()),
+                Component.translatable("autoui.live.side." + port.side().getName()));
+        if (port.buffer()) label.append(" · ").append(Component.translatable("autoui.dag.policy.role.feedback"));
+        return label;
     }
 
     private Button button(Component label, Button.OnPress action, int x, int y, int width) {
