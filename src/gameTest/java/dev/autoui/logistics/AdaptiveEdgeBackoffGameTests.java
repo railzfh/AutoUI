@@ -302,6 +302,25 @@ public final class AdaptiveEdgeBackoffGameTests {
             f.helper.assertTrue(peak <= 16, "at most two capability lookups per admitted single-edge line");
             f.helper.assertTrue(running.stream().allMatch(line -> line.timingSnapshot().sampled()), "all 64 lines reached by the rotation");
             LogUtils.getLogger().info("AutoUI 64-line global budget: peak {} capability lookups and 8 dispatched lines per round", peak);
+            // Keep every port productive and exercise the actual eight-line global turn limit.
+            var cost = new dev.autoui.logistics.profiling.LineProfiler();
+            for (var line : running) line.dag.resetBackoff();
+            for (int round = 0; round < 40; round++) {
+                for (var line : running) {
+                    STORAGE.get(line.dag.devices.get(0).pos()).setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 16));
+                    STORAGE.get(line.dag.devices.get(1).pos()).setStackInSlot(0, ItemStack.EMPTY);
+                }
+                int before = lookups;
+                long start = System.nanoTime();
+                FactoryScheduler.runInterval(server, players);
+                long elapsed = System.nanoTime() - start;
+                f.helper.assertValueEqual(lookups - before, 16, "eight busy lines query exactly eight source/receiver pairs");
+                if (round >= 8) cost.recordNanos(elapsed);
+            }
+            var measured = cost.snapshot();
+            LogUtils.getLogger().info("AutoUI 64 busy lines / 32 measured rounds: avg {} us, p95 {} us, peak {} us per scheduler round",
+                    measured.avgMicros(), measured.p95Micros(), measured.maxMicros());
+            f.helper.assertTrue(measured.p95Micros() < 50_000, "warm scheduler p95 fits one 50 ms tick: " + measured);
         } finally {
             for (var line : running) {
                 LiveLineService.stop(f.data, line);
