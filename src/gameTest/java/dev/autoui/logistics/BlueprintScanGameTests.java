@@ -397,6 +397,24 @@ public final class BlueprintScanGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void importedFurnaceUsesOnlyTheFaceRequiredByItsEdge(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper)) {
+            fixture.put(fixture.anchor.north(2), Blocks.FURNACE);
+            fixture.put(fixture.anchor.south(2), Blocks.BLAST_FURNACE);
+            var blueprint = new WorkflowBlueprint(2, "One-way furnaces",
+                    List.of(new NodeSpec(0, id(Blocks.FURNACE), Direction.WEST, Direction.DOWN),
+                            new NodeSpec(1, id(Blocks.BLAST_FURNACE), Direction.UP, Direction.EAST)),
+                    List.of(new Edge(0, 0, 1, List.of(), true, DagGraph.NO_RELAY)), List.of());
+            var preview = fixture.scan(blueprint);
+            helper.assertValueEqual(preview.status(), Status.READY, "active furnace sides are compatible");
+            helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "confirmed bindings installed");
+            var state = LiveLineService.snapshot(fixture.owner, fixture.owned);
+            helper.assertTrue(!state.running() && state.runnable(), "unused sides must not block actual furnace ports");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void blueprintDefaultsUnusedFurnaceSidesWithoutMatchingThem(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var source = fixture.put(fixture.anchor.north(2), Blocks.FURNACE);

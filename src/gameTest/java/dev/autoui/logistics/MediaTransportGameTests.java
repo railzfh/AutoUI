@@ -65,6 +65,7 @@ import static dev.autoui.logistics.media.MediaTransferStatus.*;
 public final class MediaTransportGameTests {
     private static final BlockPos SOURCE = new BlockPos(1, 1, 1), TARGET = new BlockPos(7, 1, 1);
     private static final Map<BlockPos, Device> DEVICES = new HashMap<>();
+    private static final Set<BlockPos> FAILING_ENERGY_PROBES = new java.util.HashSet<>();
     private record Device(Direction side, IEnergyStorage energy, IFluidHandler fluid) {
         boolean exposes(Direction requested) { return requested == side || requested == null; }
     }
@@ -72,6 +73,7 @@ public final class MediaTransportGameTests {
     @SubscribeEvent
     public static void capabilities(RegisterCapabilitiesEvent event) {
         event.registerBlock(Capabilities.EnergyStorage.BLOCK, (level, pos, state, entity, side) -> {
+            if (FAILING_ENERGY_PROBES.contains(pos)) throw new IllegalStateException("capability query failed");
             var device = DEVICES.get(pos);
             return device != null && device.exposes(side) ? device.energy() : null;
         }, Blocks.IRON_BLOCK);
@@ -92,6 +94,15 @@ public final class MediaTransportGameTests {
             helper.assertValueEqual(snapshot.lineId(), fixture.line().id, "graph snapshot delivered");
             helper.assertFalse(snapshot.media().energy().source().hasStorage(), "unreadable source has unknown amounts");
             helper.assertTrue(snapshot.media().energy().target().hasStorage(), "healthy target reading survives");
+            FAILING_ENERGY_PROBES.add(fixture.source());
+            try {
+                var partial = LiveLineService.snapshot(fixture.player, fixture.data.findLines(fixture.player.getUUID()));
+                helper.assertValueEqual(partial.media().energy().source().availability(), Availability.UNKNOWN,
+                        "throwing provider leaves only its own bound port unknown");
+                helper.assertTrue(partial.media().energy().target().hasStorage(), "healthy target still reports its storage");
+            } finally {
+                FAILING_ENERGY_PROBES.remove(fixture.source());
+            }
             helper.succeed();
         }
     }

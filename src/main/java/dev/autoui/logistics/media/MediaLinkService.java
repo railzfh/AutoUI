@@ -182,7 +182,12 @@ public final class MediaLinkService {
         if (endpoint == null) return new Observation<>(null, Availability.UNBOUND, null, null);
         var level = scope.level();
         var pos = new BlockPos(endpoint.x(), endpoint.y(), endpoint.z());
-        var result = probe.at(scope, pos, Direction.valueOf(endpoint.side().name()));
+        ProbeResult<T> result;
+        try {
+            result = probe.at(scope, pos, Direction.valueOf(endpoint.side().name()));
+        } catch (RuntimeException unavailableCapability) {
+            return new Observation<>(endpoint, Availability.UNKNOWN, null, null);
+        }
         boolean readable = result.isAvailable() || result.status() != Availability.UNLOADED
                 && scope.check(pos) == Availability.AVAILABLE;
         var block = readable && level.hasChunkAt(pos) ? BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()) : null;

@@ -70,7 +70,9 @@ final class DagDeviceAccess {
             return new Port(Availability.MISSING, null, null);
         }
         if (level.getBlockEntity(pos) instanceof AbstractFurnaceBlockEntity) {
-            var handle = UniversalDeviceAdapter.probeMachine(scope, pos, device.input(), device.output());
+            // The opposite side is not part of this edge; use the adapter's canonical face there.
+            var handle = UniversalDeviceAdapter.probeMachine(scope, pos,
+                    output ? null : device.input(), output ? device.output() : null);
             if (!handle.isAvailable()) return new Port(handle.status(), null, null);
             return new Port(Availability.AVAILABLE, output ? handle.value().output() : handle.value().input(), handle.value());
         }
