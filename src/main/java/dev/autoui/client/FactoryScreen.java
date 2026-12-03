@@ -261,7 +261,6 @@ final class FactoryScreen extends Screen {
             g.pose().popPose();
         }
     }
-
     private void drawHeader(GuiGraphics g, UiPainter p, double mx, double my) {
         p.rect(0, 0, w, HEADER, c(PANEL));
         p.rect(0, HEADER - 1, w, 1, c(LINE));
@@ -274,7 +273,7 @@ final class FactoryScreen extends Screen {
         var selection = selection();
         var subtitle = selection == null ? tr(live == null ? "header.subtitle" : "live.canvas_subtitle")
                 : tr("live.line.current", selection.name());
-        p.textLine(subtitle, left + 30, 33, themeX() - 108 - left - 30, c(MUTED), false);
+        p.textLine(subtitle, left + 30, 33, themeX() - (live == null ? 108 : 218) - left - 30, c(MUTED), false);
         g.enableScissor((int) Math.ceil(themeX() * scale), (int) Math.ceil(15 * scale),
                 (int) Math.floor((themeX() + THEME_W) * scale), (int) Math.floor(39 * scale));
         try {
@@ -285,6 +284,8 @@ final class FactoryScreen extends Screen {
         if (AutoUiClient.hasServer()) {
             button(p, themeX() - 98, 15, 91, 24, tr(live == null ? "live.open" : "live.back_to_controls"), c(ACCENT), mx, my);
         }
+        if (live != null) button(p, themeX() - 211, 15, 106, 24, BlueprintPreviewScreen.entryLabel(),
+                c(BlueprintPreviewScreen.canOpen(selection) ? ACCENT : MUTED), mx, my);
         button(p, w - 40, 15, 25, 24, Component.literal("×"), c(MUTED), mx, my);
 
         p.rect(left, HEADER, canvasW(), TOOLBAR, c(BACKGROUND));
@@ -298,9 +299,7 @@ final class FactoryScreen extends Screen {
             p.dot(left + LineOverviewOverlay.CAPSULE_X + LineOverviewOverlay.CAPSULE_WIDTH - 5, HEADER + 11, 2, c(ALERT));
         }
     }
-
     private LiveLineNetwork.LineSelection selection() { return snapshot == null ? null : snapshot.selection(); }
-
     private record ToolbarControl(int x, int width, Component label, UiTheme.Color color, boolean active, Runnable action) {}
 
     private List<ToolbarControl> toolbarControls() {
@@ -696,6 +695,7 @@ final class FactoryScreen extends Screen {
                 AutoUiClient.openLive();
                 return true;
             }
+            if (live != null && inside(x, y, themeX() - 211, 15, 106, 24)) { BlueprintPreviewScreen.open(this, theme, selection()); return true; }
             if (inside(x, y, themeX(), 15, THEME_W, 24)) { switchTheme(); return true; }
             for (var control : toolbarControls()) {
                 if (inside(x, y, left + control.x(), HEADER + 6, control.width(), 23)) {
