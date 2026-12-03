@@ -45,11 +45,12 @@ public final class ProfileCommandGameTests {
             helper.assertValueEqual(line.timingSnapshot(), timing, "denied reset does not alter samples");
 
             var overview = command(operator, output, "");
-            helper.assertTrue(overview.contains("running") && overview.contains("paused") && overview.contains("backoff")
+            helper.assertTrue(overview.contains("online owner") && overview.contains("running") && overview.contains("paused") && overview.contains("backoff edges")
                     && overview.contains("us/tick") && overview.contains("50000 us/tick") && overview.contains("Top 5"),
                     "overview reports live counts, measured dispatch cost and the tick denominator: " + overview);
             var top = command(operator, output, "top 1");
             helper.assertTrue(top.contains("avg") && top.contains("peak") && top.contains("anchor=")
+                    && top.contains("active edges=") && top.contains("bottleneck=")
                     && top.contains("owner=") && top.contains("minecraft:overworld"), "top reports cost and location: " + top);
 
             f.data.editLines(UUID.randomUUID());
@@ -58,12 +59,15 @@ public final class ProfileCommandGameTests {
             var key = f.level.dimension().location() + "/" + f.owner.getUUID() + "/" + line.id;
             var detail = command(operator, output, "line \"" + key + "\"");
             helper.assertTrue(detail.contains("STARVED") && detail.contains("edge=0") && detail.contains("root=edge 0 node 0")
-                    && detail.contains("8x"), "qualified details expose the actual idle root and backoff tier: " + detail);
+                    && detail.contains("8x") && !detail.contains("last attempt=not sampled") && detail.contains("last attempt="),
+                    "qualified details expose the actual idle root, last attempt cost and backoff tier: " + detail);
 
             String revision = line.graphRevision.toString();
             source.setItem(0, new ItemStack(Items.IRON_INGOT, 2));
             helper.assertTrue(command(operator, output, "reset").contains("timing"), "operator reset acknowledges the samples");
             helper.assertFalse(line.timingSnapshot().sampled(), "reset clears real timing samples");
+            helper.assertTrue(command(operator, output, "line \"" + key + "\"").contains("last attempt=not sampled"),
+                    "reset clears edge timing as well");
             helper.assertTrue(line.running && line.graphRevision.toString().equals(revision), "reset preserves runtime and graph");
             helper.assertValueEqual(List.of(source.countItem(Items.IRON_INGOT), target.countItem(Items.IRON_INGOT)),
                     List.of(2, 0), "command does not move or discard any stock");

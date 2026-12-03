@@ -15,11 +15,13 @@ import java.util.UUID;
 /** Read-only graph observations and timing controls for the operator command. */
 public final class FactoryProfiles {
     public record LineView(ResourceLocation dimension, UUID owner, BlockPos anchor, String id, String name,
-                           boolean running, int deferredEdges, LineTimingSnapshot timing) {
+                           boolean ownerOnline, boolean running, int activeEdges, int deferredEdges,
+                           EdgeDiagnostic.State bottleneck, LineTimingSnapshot timing) {
         public String qualifiedId() { return dimension + "/" + owner + "/" + id; }
     }
 
-    public record EdgeView(int id, String media, int from, int to, int backoffMultiplier, EdgeDiagnostic diagnostic) {}
+    public record EdgeView(int id, String media, int from, int to, int backoffMultiplier, long lastAttemptNanos,
+                           EdgeDiagnostic diagnostic) {}
 
     private FactoryProfiles() {}
 
@@ -30,13 +32,36 @@ public final class FactoryProfiles {
             if (data == null) continue;
             var dimension = level.dimension().location();
             data.forEachOwner((owner, owned) -> {
+                boolean online = server.getPlayerList().getPlayer(owner) != null;
                 for (var line : owned.all()) {
-                    lines.add(new LineView(dimension, owner, owned.controllerPos, line.id, line.name, line.running,
-                            Long.bitCount(line.dag.backoff.deferred()), line.timingSnapshot()));
+                    int active = 0;
+                    EdgeDiagnostic.State worst = null;
+                    for (var edge : line.dag.graph.edges()) {
+                        var transit = line.dag.transit.get(edge.id());
+                        var state = transit != null && transit.fault != null ? EdgeDiagnostic.State.FAULTED
+                                : !line.running || !edge.enabled() ? EdgeDiagnostic.State.GATED_OFF
+                                : line.dag.edgeTelemetry(edge.id()).sample(level.getGameTime(), line.dag.backoffMultiplier(edge.id()) > 1).state();
+                        if (state == EdgeDiagnostic.State.FLOWING) active++;
+                        else if (severity(state) > severity(worst)) worst = state;
+                    }
+                    lines.add(new LineView(dimension, owner, owned.controllerPos, line.id, line.name, online, line.running,
+                            active, Long.bitCount(line.dag.backoff.deferred()), worst, line.timingSnapshot()));
                 }
             });
         }
         return lines;
+    }
+
+    private static int severity(EdgeDiagnostic.State state) {
+        if (state == null) return 0;
+        return switch (state) {
+            case FLOWING -> 0;
+            case GATED_OFF -> 1;
+            case THRESHOLD_IDLE -> 2;
+            case STARVED -> 3;
+            case BACKPRESSURED -> 4;
+            case FAULTED -> 5;
+        };
     }
 
     public static List<EdgeView> edges(MinecraftServer server, LineView view) {
@@ -48,11 +73,19 @@ public final class FactoryProfiles {
         // No port or visibility checks in an operator report. Follow only locally established graph evidence.
         var diagnostics = BottleneckAnalyzer.analyze(line, level.getGameTime(), (peer, node) -> List.of(), (peer, edge) -> false);
         return line.dag.graph.edges().stream().map(edge -> new EdgeView(edge.id(), edge.type().name(), edge.from(), edge.to(),
-                line.dag.backoffMultiplier(edge.id()), diagnostics.get(edge.id())))
+                line.dag.backoffMultiplier(edge.id()), line.dag.transit.containsKey(edge.id())
+                ? line.dag.transit.get(edge.id()).lastAttemptNanos : -1, diagnostics.get(edge.id())))
                 .sorted(Comparator.comparingInt(EdgeView::id)).toList();
     }
 
     public static double dispatchMicrosPerTick(MinecraftServer server) { return FactoryScheduler.dispatchMicrosPerTick(server); }
 
-    public static int resetTiming(MinecraftServer server) { return FactoryScheduler.resetTiming(server); }
+    public static int resetTiming(MinecraftServer server) {
+        for (var level : server.getAllLevels()) {
+            var data = LiveLineData.existing(level);
+            if (data != null) data.forEachOwner((owner, lines) -> lines.all().forEach(line ->
+                    line.dag.transit.values().forEach(edge -> edge.lastAttemptNanos = -1)));
+        }
+        return FactoryScheduler.resetTiming(server);
+    }
 }

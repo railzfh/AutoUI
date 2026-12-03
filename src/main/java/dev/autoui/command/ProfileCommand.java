@@ -1,6 +1,7 @@
 package dev.autoui.command;
 
 import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import dev.autoui.AutoUi;
 import dev.autoui.logistics.FactoryProfiles;
@@ -24,13 +25,19 @@ public final class ProfileCommand {
     private static final int DEFAULT_LIMIT = 5, MAX_LIMIT = 50;
     private static final double TICK_MICROS = 50_000;
     private static final Comparator<LineView> COST_ORDER = Comparator
-            .comparingDouble((LineView line) -> line.timing().avgMicros()).reversed().thenComparing(LineView::qualifiedId);
+            .comparingDouble((LineView line) -> line.timing().avgMicros()).reversed()
+            .thenComparing(Comparator.comparingLong((LineView line) -> line.timing().maxMicros()).reversed())
+            .thenComparing(LineView::qualifiedId);
 
     private ProfileCommand() {}
 
     @SubscribeEvent
     public static void register(RegisterCommandsEvent event) {
-        event.getDispatcher().register(literal("autoui")
+        register(event.getDispatcher());
+    }
+
+    static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
+        dispatcher.register(literal("autoui")
                 .then(literal("profile").requires(source -> source.hasPermission(2))
                         .executes(context -> overview(context.getSource()))
                         .then(literal("top").executes(context -> top(context.getSource(), DEFAULT_LIMIT))
@@ -45,11 +52,12 @@ public final class ProfileCommand {
         var server = source.getServer();
         var lines = FactoryProfiles.lines(server);
         long running = lines.stream().filter(LineView::running).count();
-        long deferred = lines.stream().filter(line -> line.running() && line.deferredEdges() != 0).count();
+        long deferred = lines.stream().filter(LineView::running).mapToLong(LineView::deferredEdges).sum();
+        long online = lines.stream().filter(LineView::ownerOnline).count();
         double cost = FactoryProfiles.dispatchMicrosPerTick(server);
         say(source, String.format(Locale.ROOT,
-                "AutoUI: %d running, %d paused, %d running with backoff. Dispatch %.2f us/tick (%.3f%% of 50000 us/tick).",
-                running, lines.size() - running, deferred, cost, 100 * cost / TICK_MICROS));
+                "AutoUI: %d lines (%d with online owner), %d running, %d paused, %d backoff edges. Dispatch %.2f us/tick (%.3f%% of 50000 us/tick).",
+                lines.size(), online, running, lines.size() - running, deferred, cost, 100 * cost / TICK_MICROS));
         showTop(source, lines, DEFAULT_LIMIT);
         return lines.size();
     }
@@ -94,15 +102,17 @@ public final class ProfileCommand {
         return line.qualifiedId() + " \"" + line.name() + "\" " + (line.running() ? "running" : "paused")
                 + " | owner=" + line.owner() + " dimension=" + line.dimension() + " anchor="
                 + (line.anchor() == null ? "direct" : line.anchor().toShortString())
-                + " | backoff edges=" + line.deferredEdges() + " | " + cost;
+                + " | active edges=" + line.activeEdges() + " backoff edges=" + line.deferredEdges()
+                + " bottleneck=" + (line.bottleneck() == null ? "none observed" : line.bottleneck()) + " | " + cost;
     }
 
-    private static String describe(EdgeView edge) {
+    static String describe(EdgeView edge) {
         var diagnostic = edge.diagnostic();
         var root = diagnostic == null ? null : diagnostic.cause();
         String state = diagnostic == null || diagnostic.state() == null ? "UNOBSERVED" : diagnostic.state().name();
         return "edge=" + edge.id() + " " + edge.media() + " " + edge.from() + " -> " + edge.to()
-                + " | " + state + " " + edge.backoffMultiplier() + "x"
+                + " | " + state + " " + edge.backoffMultiplier() + "x | last attempt="
+                + (edge.lastAttemptNanos() < 0 ? "not sampled" : String.format(Locale.ROOT, "%.2f us", edge.lastAttemptNanos() / 1000.0))
                 + (root == null ? "" : " | root=edge " + root.edge() + " node " + root.node() + " member " + root.member()
                         + " " + root.state());
     }

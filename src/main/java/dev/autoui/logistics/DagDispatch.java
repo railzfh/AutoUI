@@ -134,10 +134,13 @@ final class DagDispatch {
                         observation.state = "waiting";
                         observation.faultLocation(-1, -1);
                         int spent = 0;
+                        long started = System.nanoTime();
                         try {
                             spent = transfer.step(scope, data, line, edge, observation, Math.max(1, remaining[media] / peers));
                         } catch (RuntimeException unusableCapability) {
                             observation.state = "unavailable";
+                        } finally {
+                            observation.lastAttemptNanos = System.nanoTime() - started;
                         }
                         var state = EdgeTelemetry.classify(observation.state, observation.moved, observation.fault != null);
                         if (scope != null) record(dag, edge, observation, state, worldTick);

@@ -48,6 +48,7 @@ final class DagLineState {
         int lost;
         String state = "waiting";
         int moved;
+        long lastAttemptNanos = -1;
         int telemetryFaultNode = -1, telemetryFaultMember = -1;
 
         void faultLocation(int node, int member) {
