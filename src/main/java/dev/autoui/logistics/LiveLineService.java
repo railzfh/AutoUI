@@ -16,40 +16,30 @@ import dev.autoui.logistics.LiveLineNetwork.LineSelection;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
-import dev.autoui.logistics.media.MediaLinkService;
 import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.WeakHashMap;
-import java.util.function.IntPredicate;
 
-/** The server-thread lifecycle for an item's graph and its run intent. */
+/** The server-thread lifecycle for a line's graph and its run intent. */
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class LiveLineService {
-    private static final int MAX_RANGE_SQUARED = 128 * 128;
     private static final Map<ServerPlayer, Integer> WRITES = new WeakHashMap<>(), SYNCS = new WeakHashMap<>(),
             GRAPH_WRITES = new WeakHashMap<>(), GRAPH_READS = new WeakHashMap<>();
 
     private LiveLineService() {}
-
-    static boolean inRange(BlockPos a, BlockPos b) { return a.distSqr(b) <= MAX_RANGE_SQUARED; }
 
     public static boolean allowed(ServerPlayer player) {
         return ControllerAccess.denial(player, ControllerAccess.position(player)) == null;
@@ -161,7 +151,7 @@ public final class LiveLineService {
             case DELETE_LINE -> {
                 var line = owned.active();
                 if (owned.size() <= 1) yield "line_last";
-                if (line.running || line.media.hasRunning()) yield "line_running";
+                if (line.running) yield "line_running";
                 if (line.hasPendingItems()) yield "pending";
                 owned.deleteActive();
                 owned.active().telemetry.reset();
@@ -180,10 +170,7 @@ public final class LiveLineService {
             return "controller_required";
         }
         line.autoResume = !line.autoResume;
-        if (!line.autoResume) {
-            line.desiredRunning = line.running;
-            line.media.keepOnlyActiveIntent();
-        }
+        if (!line.autoResume) line.desiredRunning = line.running;
         data.setDirty();
         return null;
     }
@@ -212,9 +199,14 @@ public final class LiveLineService {
         var dag = line.dag;
         if (!dag.valid()) return new Readiness(BlockingReason.INVALID_GRAPH);
         if (dag.ordered.isEmpty()) return new Readiness(BlockingReason.EMPTY_GRAPH);
+        int lossEdge = dag.lossEdge();
+        if (lossEdge >= 0) return new Readiness(BlockingReason.EDGE_FAULT, -1, lossEdge);
+        if (line.profile.maxEdgeAttempts() == 0) {
+            return new Readiness(BlockingReason.NO_ENABLED_EDGE, -1, dag.ordered.getFirst().id());
+        }
         Readiness first = null;
         for (var edge : dag.ordered) {
-            if (!edge.enabled()) continue;
+            if (!edge.enabled() || DagDispatch.budget(line.profile, edge.type()) == 0 || !DagDispatch.ownsEnergyRoute(dag, edge)) continue;
             var transit = dag.transit.get(edge.id());
             var result = transit != null && transit.fault != null ? new Readiness(BlockingReason.EDGE_FAULT, -1, edge.id())
                     : checkEdge(scope, dag.devices, edge);
@@ -224,13 +216,13 @@ public final class LiveLineService {
         return first == null ? new Readiness(BlockingReason.NO_ENABLED_EDGE, -1, dag.ordered.getFirst().id()) : first;
     }
 
-    private static Readiness checkEdge(ProbeScope scope, Map<Integer, Device> devices, Edge edge) {
+    static Readiness checkEdge(ProbeScope scope, Map<Integer, Device> devices, Edge edge) {
         int node = edge.from();
         try {
-            var from = DagDeviceAccess.port(scope, devices.get(node), true, devices);
+            var from = DagDeviceAccess.port(scope, devices, edge, true);
             if (from.status() != Availability.AVAILABLE) return blocked(from.status(), node, edge.id());
             node = edge.to();
-            var to = DagDeviceAccess.port(scope, devices.get(node), false, devices);
+            var to = DagDeviceAccess.port(scope, devices, edge, false);
             if (to.status() != Availability.AVAILABLE) return blocked(to.status(), node, edge.id());
             if (from.handler() == to.handler()) return blocked(Availability.INACCESSIBLE, node, edge.id());
             if (edge.relay() != DagGraph.NO_RELAY) {
@@ -280,15 +272,12 @@ public final class LiveLineService {
         for (var line : owned.all()) {
             if (keepResume && line.autoResume) continue;
             stop(data, line);
-            if (line.autoResume && line.media.hasResumeIntent()) data.setDirty();
-            line.media.pauseAll();
             line.releaseTiming();
         }
     }
 
     static void replaceGraph(LiveLineData data, Line line, DagLineState candidate) {
         publishGraph(data, line, candidate);
-        line.media.pauseAll();
     }
 
     private static void publishGraph(LiveLineData data, Line line, DagLineState candidate) {
@@ -296,6 +285,7 @@ public final class LiveLineService {
         if (!candidate.valid() || candidate.pendingCount() > 0 || line.hasPendingItems()) {
             throw new IllegalArgumentException("Graph replacement would discard invalid or held state");
         }
+        candidate.graph.validate(line.profile);
         stop(data, line);
         line.dag = candidate;
         line.telemetry.reset();
@@ -340,18 +330,21 @@ public final class LiveLineService {
         if (scope == null) return emptyReply("denied");
         if (owner == null || !owner.active().id.equals(request.expectedLine())) return emptyReply("stale");
         var line = owner.active();
-        if (request.op() == Op.READ) return reply(line, line.dag.valid() ? "ok" : "invalid");
+        if (request.op() == Op.READ) return reply(line, line.dag.valid() ? "ok" : "invalid", readiness(scope, line));
         if (request.op() == Op.TOGGLE_LINE) {
             if (line.running || line.desiredRunning) stop(data, line);
-            else return reply(line, start(scope, data, line).diagnostic());
+            else {
+                var ready = start(scope, data, line);
+                return reply(line, ready.diagnostic(), ready);
+            }
             return reply(line, "ok");
         }
         if (line.hasPendingItems()) return reply(line, "held");
         if (!line.dag.valid()) return reply(line, "invalid");
         DagLineState candidate;
         try {
-            candidate = editGraph(scope, player, line.dag, request);
-        } catch (Refused refusal) {
+            candidate = DagGraphEditing.edit(scope, player, line.dag, request, line.profile);
+        } catch (DagGraphEditing.Refused refusal) {
             return reply(line, refusal.getMessage());
         } catch (IllegalArgumentException invalid) {
             String reason = invalid.getMessage();
@@ -362,138 +355,6 @@ public final class LiveLineService {
         }
         if (candidate != line.dag) publishGraph(data, line, candidate);
         return reply(line, "ok");
-    }
-
-    private static DagLineState editGraph(ProbeScope scope, ServerPlayer player, DagLineState current, Request request) {
-        var nodes = new ArrayList<>(current.graph.nodes());
-        var edges = new ArrayList<>(current.graph.edges());
-        var devices = new HashMap<>(current.devices);
-        int a = request.a(), b = request.b(), acknowledge = -1;
-        switch (request.op()) {
-            case ADD_NODE -> {
-                if (!addDevice(scope, player, nodes, devices)) return current;
-            }
-            case REMOVE_NODE -> {
-                if (devices.remove(a) == null) throw new Refused("invalid");
-                nodes.remove(Integer.valueOf(a));
-                edges.removeIf(edge -> edge.from() == a || edge.to() == a);
-                // Never make an enabled edge ungated by deleting a relay.
-                edges.replaceAll(edge -> edge.relay() == a ? new Edge(edge.id(), edge.from(), edge.to(), edge.allow(),
-                        false, DagGraph.NO_RELAY) : edge);
-            }
-            case ADD_EDGE -> {
-                if (a == b && devices.containsKey(a)) throw new Refused("cycle");
-                int id = freeId(DagGraph.MAX_EDGES, next -> edges.stream().anyMatch(edge -> edge.id() == next));
-                edges.add(checkedEdge(scope, devices, id, a, b));
-            }
-            case QUICK_CONNECT -> {
-                if (nodes.size() != 3 || !edges.isEmpty()) throw new Refused("invalid");
-                var ids = nodes.stream().sorted().toList();
-                edges.add(checkedEdge(scope, devices, 0, ids.get(0), ids.get(1)));
-                edges.add(checkedEdge(scope, devices, 1, ids.get(1), ids.get(2)));
-            }
-            default -> {
-                var edge = edges.stream().filter(value -> value.id() == a).findFirst().orElseThrow(() -> new Refused("invalid"));
-                if (request.op() == Op.REMOVE_EDGE) edges.remove(edge);
-                else {
-                    var after = editEdge(scope, player, devices, edge, request.op(), b);
-                    if (after.equals(edge)) return current;
-                    if (request.op() == Op.TOGGLE_EDGE && after.enabled()) acknowledge = a;
-                    edges.set(edges.indexOf(edge), after);
-                }
-            }
-        }
-        var next = new DagLineState(new DagGraph(nodes, edges), devices);
-        for (var edge : edges) {
-            var before = current.transit.get(edge.id());
-            if (before == null || before.fault == null || edge.id() == acknowledge) continue;
-            var retained = next.edge(edge.id());
-            retained.fault = before.fault;
-            retained.lost = before.lost;
-        }
-        return next;
-    }
-
-    private static Edge checkedEdge(ProbeScope scope, Map<Integer, Device> devices, int id, int a, int b) {
-        var from = devices.get(a);
-        var to = devices.get(b);
-        if (from == null || to == null || from.relay() || to.relay() || !inRange(from.pos(), to.pos())) {
-            throw new Refused("invalid");
-        }
-        var edge = new Edge(id, a, b, List.of(), true, DagGraph.NO_RELAY);
-        var ready = checkEdge(scope, devices, edge);
-        if (!ready.runnable()) throw new Refused(ready.diagnostic());
-        return edge;
-    }
-
-    private static boolean addDevice(ProbeScope scope, ServerPlayer player, List<Integer> nodes, Map<Integer, Device> devices) {
-        var hit = DagDeviceAccess.pick(player);
-        if (hit == null) throw new Refused("unavailable");
-        var pos = hit.getBlockPos();
-        requireAvailable(DagDeviceAccess.access(scope, pos, devices));
-        var block = BuiltInRegistries.BLOCK.getKey(scope.level().getBlockState(pos).getBlock());
-        var face = hit.getDirection();
-        var existing = devices.entrySet().stream().filter(entry -> entry.getValue().pos().equals(pos)).findFirst().orElse(null);
-        var entity = scope.level().getBlockEntity(pos);
-        Device device;
-        if (entity instanceof AbstractFurnaceBlockEntity) {
-            if (face != Direction.UP && face != Direction.DOWN) throw new Refused("unavailable");
-            device = new Device(pos, block, Direction.UP, Direction.DOWN);
-        } else if (existing != null) {
-            if (!existing.getValue().block().equals(block)) throw new Refused("unavailable");
-            // Re-aiming configures the output face without duplicating a node.
-            device = new Device(pos, block, existing.getValue().input(), face);
-        } else {
-            device = new Device(pos, block, face, face);
-        }
-        if (device.relay()) requireAvailable(DagDeviceAccess.relayAvailability(scope, device));
-        else requireAvailable(DagDeviceAccess.port(scope, device, true, devices).status());
-        if (existing != null) {
-            if (existing.getValue().equals(device)) return false;
-            devices.put(existing.getKey(), device);
-        } else {
-            int id = freeId(DagGraph.MAX_NODES, devices::containsKey);
-            devices.put(id, device);
-            nodes.add(id);
-        }
-        return true;
-    }
-
-    private static Edge editEdge(ProbeScope scope, ServerPlayer player, Map<Integer, Device> devices, Edge edge, Op op, int value) {
-        var allow = edge.allow();
-        boolean enabled = edge.enabled();
-        int relay = edge.relay();
-        switch (op) {
-            case SET_HELD -> {
-                var held = player.getMainHandItem();
-                if (held.isEmpty()) throw new Refused("hold_item");
-                String item = BuiltInRegistries.ITEM.getKey(held.getItem()).toString();
-                if (!allow.contains(item)) {
-                    allow = new ArrayList<>(allow);
-                    allow.add(item);
-                }
-            }
-            case CLEAR_FILTER -> allow = List.of();
-            case TOGGLE_EDGE -> enabled = !enabled;
-            case BIND_RELAY -> {
-                var device = devices.get(value);
-                if (device == null || !device.relay()) throw new Refused("invalid");
-                requireAvailable(DagDeviceAccess.relayAvailability(scope, device));
-                relay = value;
-            }
-            case CLEAR_RELAY -> relay = DagGraph.NO_RELAY;
-            default -> throw new Refused("invalid");
-        }
-        return new Edge(edge.id(), edge.from(), edge.to(), allow, enabled, relay);
-    }
-
-    private static int freeId(int max, IntPredicate used) {
-        for (int id = 0; id < max; id++) if (!used.test(id)) return id;
-        throw new Refused("limit");
-    }
-
-    private static void requireAvailable(Availability status) {
-        if (status != Availability.AVAILABLE) throw new Refused(DagDeviceAccess.diagnostic(status));
     }
 
     static void sendSnapshot(ServerPlayer player, PlayerLines owned) {
@@ -507,26 +368,27 @@ public final class LiveLineService {
         var scope = ControllerAccess.graph(player, anchor);
         var ready = readiness(scope, line);
         long now = level.getGameTime();
-        if (ControllerAccess.denial(player, anchor) == null) {
-            var mediaScope = line.autoResume ? ControllerAccess.anchored(level, player, anchor) : ControllerAccess.player(level, player);
-            MediaLinkService.inspectPaused(mediaScope, line.media);
-        }
         return new Snapshot(owned.selection(), line.running, ready.runnable(), ready.reason(), ready.node(), ready.edge(),
                 nodes(line), edges(line), line.pendingCount(), line.telemetry.snapshot(now), owned.overview(now),
-                line.media.snapshot(now), anchor, ControllerAccess.available(level, player, anchor), line.autoResume,
+                line.profile, anchor, ControllerAccess.available(level, player, anchor), line.autoResume,
                 line.autoResume && line.desiredRunning && !line.running);
     }
 
     private static Reply emptyReply(String diagnostic) { return new Reply(null, false, List.of(), List.of(), diagnostic); }
 
     private static Reply reply(Line line, String diagnostic) {
-        return new Reply(line.id, line.running, nodes(line), edges(line), diagnostic);
+        return reply(line, diagnostic, Readiness.READY);
+    }
+
+    private static Reply reply(Line line, String diagnostic, Readiness readiness) {
+        return new Reply(line.id, line.running, nodes(line), edges(line), diagnostic, line.profile, readiness.node(), readiness.edge());
     }
 
     private static List<NodeView> nodes(Line line) {
         return line.dag.graph.nodes().stream().map(id -> {
             var device = line.dag.devices.get(id);
-            return new NodeView(id, device.block().toString(), device.pos(), device.block(), device.input(), device.output());
+            return new NodeView(id, device.block().toString(), device.pos(), device.block(), device.input(), device.output(),
+                    line.dag.ports.getOrDefault(id, List.of()));
         }).toList();
     }
 
@@ -537,7 +399,8 @@ public final class LiveLineService {
                     : transit != null && !transit.pending.isEmpty() ? "held"
                     : !line.running || !edge.enabled() ? "paused" : transit == null ? "waiting" : transit.state;
             int moved = line.running && transit != null ? transit.moved : 0;
-            return new EdgeView(edge.id(), edge.from(), edge.to(), edge.allow(), edge.enabled(), edge.relay(), state, moved);
+            return new EdgeView(edge.id(), edge.from(), edge.to(), edge.allow(), edge.enabled(), edge.relay(), state, moved,
+                    edge.type(), edge.fromFace(), edge.toFace());
         }).toList();
     }
 
@@ -557,7 +420,4 @@ public final class LiveLineService {
         if (key != null) player.displayClientMessage(Component.translatable("autoui.live.feedback." + key), true);
     }
 
-    private static final class Refused extends RuntimeException {
-        Refused(String diagnostic) { super(diagnostic); }
-    }
 }

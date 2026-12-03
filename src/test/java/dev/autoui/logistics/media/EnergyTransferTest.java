@@ -95,6 +95,36 @@ class EnergyTransferTest {
     }
 
     @Test
+    void failedCommitDoesNotRepeatOrRefundAnUncertainDelivery() {
+        var source = new Battery(100, 100);
+        var target = new Battery(0, 100);
+
+        assertEquals(new EnergyTransfer.Result(UNAVAILABLE, 0, 0, 100), EnergyTransfer.step(
+                100, true, true, source::extract, (amount, simulate) -> {
+                    if (simulate) return target.receive(amount, true);
+                    target.receive(30, false);
+                    throw new IllegalStateException("Target changed before reporting acceptance");
+                }, (amount, simulate) -> fail("An ambiguous write cannot safely be refunded")));
+        assertEquals(0, source.stored);
+        assertEquals(30, target.stored);
+    }
+
+    @Test
+    void impossibleCommitCountDoesNotTriggerARefund() {
+        var source = new Battery(100, 100);
+        var target = new Battery(0, 100);
+
+        assertEquals(new EnergyTransfer.Result(UNAVAILABLE, 0, 0, 100), EnergyTransfer.step(
+                100, true, true, source::extract, (amount, simulate) -> {
+                    if (simulate) return target.receive(amount, true);
+                    target.receive(30, false);
+                    return -1;
+                }, (amount, simulate) -> fail("An ambiguous write cannot safely be refunded")));
+        assertEquals(0, source.stored);
+        assertEquals(30, target.stored);
+    }
+
+    @Test
     void zeroActualAcceptanceRefundsEverythingAndReportsBlocked() {
         var source = new Battery(100, 100);
         var target = new Battery(0, 100);

@@ -2,31 +2,32 @@ package dev.autoui.logistics;
 
 import com.mojang.authlib.GameProfile;
 import dev.autoui.AutoUi;
-import dev.autoui.logistics.LiveLineNetwork.MediaAction;
-import dev.autoui.logistics.LiveLineNetwork.MediaReply;
-import dev.autoui.logistics.LiveLineNetwork.MediaRequest;
-import dev.autoui.logistics.media.MediaKind;
-import dev.autoui.logistics.media.MediaLinkService;
-import dev.autoui.logistics.media.MediaSnapshot;
-import dev.autoui.logistics.model.Availability;
+import dev.autoui.logistics.DagNetwork.EdgeView;
+import dev.autoui.logistics.DagNetwork.Op;
+import dev.autoui.logistics.DagNetwork.Request;
+import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
+import dev.autoui.logistics.dag.ExecutionProfile;
+import dev.autoui.logistics.dag.MediaType;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.Tag;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.phys.BlockHitResult;
@@ -42,31 +43,33 @@ import net.neoforged.neoforge.energy.IEnergyStorage;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler;
+import net.neoforged.neoforge.fluids.capability.IFluidHandlerItem;
 import net.neoforged.neoforge.fluids.capability.templates.FluidTank;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+import net.neoforged.neoforge.items.ItemStackHandler;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
-import static dev.autoui.logistics.LiveLineNetwork.MediaAction.*;
-import static dev.autoui.logistics.media.MediaKind.ENERGY;
-import static dev.autoui.logistics.media.MediaKind.FLUID;
-import static dev.autoui.logistics.media.MediaLinkService.Edit.*;
-import static dev.autoui.logistics.media.MediaTransferStatus.*;
+import static dev.autoui.logistics.DagNetwork.Op.*;
+import static dev.autoui.logistics.dag.MediaType.*;
+import static net.minecraft.core.Direction.NORTH;
+import static net.minecraft.core.Direction.SOUTH;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 @GameTestHolder(AutoUi.ID)
 @PrefixGameTestTemplate(false)
 public final class MediaTransportGameTests {
     private static final BlockPos SOURCE = new BlockPos(1, 1, 1), TARGET = new BlockPos(7, 1, 1);
-    private static final Map<BlockPos, Device> DEVICES = new HashMap<>();
-    private static final Set<BlockPos> FAILING_ENERGY_PROBES = new java.util.HashSet<>();
-    private record Device(Direction side, IEnergyStorage energy, IFluidHandler fluid) {
+    private static final Map<BlockPos, Ports> DEVICES = new HashMap<>();
+    private static final Set<BlockPos> FAILING_ENERGY_PROBES = new HashSet<>();
+    private record Ports(Direction side, IEnergyStorage energy, IFluidHandler fluid, ItemStackHandler items) {
         boolean exposes(Direction requested) { return requested == side || requested == null; }
     }
 
@@ -81,394 +84,569 @@ public final class MediaTransportGameTests {
             var device = DEVICES.get(pos);
             return device != null && device.exposes(side) ? device.fluid() : null;
         }, Blocks.IRON_BLOCK);
+        event.registerBlock(Capabilities.ItemHandler.BLOCK, (level, pos, state, entity, side) -> {
+            var device = DEVICES.get(pos);
+            return device != null && device.exposes(side) ? device.items() : null;
+        }, Blocks.IRON_BLOCK);
+        event.registerItem(Capabilities.FluidHandler.ITEM, (stack, unused) -> {
+            var data = stack.get(DataComponents.CUSTOM_DATA);
+            return data != null && data.contains("salt") ? new SampleTank(stack, data) : null;
+        }, Items.PAPER);
     }
 
     @GameTest(template = "line_test")
-    public static void failedMediaReadingCannotHideTheSelectedGraph(GameTestHelper helper) {
+    public static void failedEnergyProbeCannotHideGraphOrBlockHealthyFluid(GameTestHelper helper) {
         var bad = new EnergyStorage(10000) {
             @Override public int getEnergyStored() { throw new IllegalStateException("device is restarting"); }
         };
-        try (var fixture = new Fixture(helper, bad, new EnergyStorage(10000), null, null)) {
-            fixture.bind(MediaKind.ENERGY);
-            var snapshot = LiveLineService.snapshot(fixture.player, fixture.data.findLines(fixture.player.getUUID()));
-            helper.assertValueEqual(snapshot.lineId(), fixture.line().id, "graph snapshot delivered");
-            helper.assertFalse(snapshot.media().energy().source().hasStorage(), "unreadable source has unknown amounts");
-            helper.assertTrue(snapshot.media().energy().target().hasStorage(), "healthy target reading survives");
+        var targetFluid = new FluidTank(3000);
+        try (var fixture = new Fixture(helper, bad, new EnergyStorage(10000), tank(3000, Fluids.WATER, 2000), targetFluid)) {
+            fixture.bind(ENERGY);
+            var initial = fixture.snapshot();
+            helper.assertTrue(initial.runnable(), "readiness need not read the provider's storage total");
+            fixture.bind(FLUID);
             FAILING_ENERGY_PROBES.add(fixture.source());
-            try {
-                var partial = LiveLineService.snapshot(fixture.player, fixture.data.findLines(fixture.player.getUUID()));
-                helper.assertValueEqual(partial.media().energy().source().availability(), Availability.UNKNOWN,
-                        "throwing provider leaves only its own bound port unknown");
-                helper.assertTrue(partial.media().energy().target().hasStorage(), "healthy target still reports its storage");
-            } finally {
-                FAILING_ENERGY_PROBES.remove(fixture.source());
-            }
+            var partial = fixture.snapshot();
+            helper.assertValueEqual(partial.lineId(), fixture.line().id, "graph snapshot delivered");
+            helper.assertValueEqual(partial.edges().stream().map(EdgeView::type).toList(), List.of(ENERGY, FLUID),
+                    "failing capability provider cannot drop a healthy sibling or its world bindings");
+            fixture.start();
+            fixture.cycle();
+            helper.assertValueEqual(fixture.edge(0).state(), "unavailable", "provider exception is local to its edge");
+            helper.assertValueEqual(targetFluid.getFluidAmount(), 1000, "healthy fluid edge transfers");
             helper.succeed();
         }
     }
 
     @GameTest(template = "line_test")
-    public static void savedV2MediaReloadsPausedWithoutRuntimeObservations(GameTestHelper helper) {
-        try (var fixture = new Fixture(helper, new EnergyStorage(10000, 10000, 10000, 5000), new EnergyStorage(10000),
+    public static void savedV3WorldBindingsAndFiltersReloadPausedWithoutObservations(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper, battery(5000), new EnergyStorage(10000),
                 tank(4000, Fluids.WATER, 2000), new FluidTank(4000))) {
             fixture.bind(ENERGY);
             fixture.bind(FLUID);
-            fixture.player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.WATER_BUCKET));
-            fixture.apply(FLUID, SET_HELD_FILTER, UPDATED);
-            fixture.apply(ENERGY, START, UPDATED);
-            fixture.apply(FLUID, START, UPDATED);
+            fixture.sample(1, new ItemStack(Items.WATER_BUCKET));
+            fixture.start();
             fixture.cycle();
+
             var registries = helper.getLevel().registryAccess();
             var tag = fixture.data.save(new CompoundTag(), registries);
-            helper.assertValueEqual(tag.getInt("version"), 2, "media is in the v2 save");
-            var entry = tag.getList("players", Tag.TAG_COMPOUND).getCompound(0);
-            for (var value : tag.getList("players", Tag.TAG_COMPOUND)) {
-                var owner = (CompoundTag) value;
-                if (owner.getUUID("owner").equals(fixture.player.getUUID())) entry = owner;
-            }
-            var lineTag = entry.getList("lines", Tag.TAG_COMPOUND).getCompound(0);
-            var energyTag = lineTag.getCompound("media").getCompound("energy");
-            helper.assertTrue(energyTag.getAllKeys().equals(Set.of("source", "target", "budget")),
-                    "only configuration was written to the energy section");
-            energyTag.putInt("budget", 512);
-
-            var loaded = LiveLineData.load(tag, registries).find(fixture.player.getUUID()).media.snapshot(fixture.time());
-            helper.assertValueEqual(loaded.energy().id(), "energy-1", "fixed energy slot");
-            helper.assertValueEqual(loaded.energy().budget(), 512, "custom saved energy budget");
-            helper.assertValueEqual(loaded.fluid().budget(), 1000, "fluid default budget");
-            helper.assertValueEqual(loaded.energy().source().endpoint(), fixture.link(ENERGY).source().endpoint(), "saved source face");
-            helper.assertValueEqual(loaded.fluid().target().endpoint(), fixture.link(FLUID).target().endpoint(), "saved fluid target");
-            helper.assertValueEqual(loaded.fluid().filter().rule(), "minecraft:water", "saved exact filter");
-            helper.assertFalse(loaded.energy().running() || loaded.fluid().running(), "restart does not enable either link");
-            helper.assertValueEqual(loaded.energy().rate(), 0.0, "restart does not reload throughput");
-            helper.assertTrue(loaded.fluid().status() == null && loaded.fluid().lost() == 0, "restart forgets diagnostics");
-
-            lineTag.remove("media");
-            var noMedia = LiveLineData.load(tag, registries).find(fixture.player.getUUID()).media.snapshot(fixture.time());
-            helper.assertFalse(noMedia.energy().configured() || noMedia.fluid().configured(), "the sidecar can be absent in v2");
-            tag.putInt("version", 1);
-            helper.assertTrue(LiveLineData.load(tag, registries).find(fixture.player.getUUID()) == null,
-                    "a v1 save does not create a line or migrate media");
+            helper.assertValueEqual(tag.getInt("version"), 3, "saved port graph uses v3");
+            var loaded = LiveLineData.load(tag, registries).find(fixture.player.getUUID());
+            helper.assertValueEqual(loaded.dag.graph, fixture.line().dag.graph, "both ports and the exact filter persisted");
+            helper.assertValueEqual(loaded.dag.devices, fixture.line().dag.devices, "world positions, block identity and faces persisted");
+            helper.assertTrue(loaded.dag.graph.edges().getLast().allow().getFirst().matches("minecraft:water#[0-9a-f]{64}"),
+                    "the held variant is represented by a stable component fingerprint");
+            helper.assertFalse(loaded.running || loaded.desiredRunning, "a non-resuming graph reloads paused");
+            helper.assertTrue(loaded.dag.transit.isEmpty(), "transient movement is not reloaded");
+            helper.assertValueEqual(loaded.timingSnapshot().samples(), 0L, "profiler history is not persisted");
+            tag.putInt("version", 2);
+            helper.assertTrue(LiveLineData.load(tag, registries).find(fixture.player.getUUID()) == null, "reject the old sidecar table");
             helper.succeed();
         }
     }
 
     @GameTest(template = "line_test")
-    public static void v18RoundTripsMediaAndRejectsStaleOrMalformedWrites(GameTestHelper helper) {
-        try (var fixture = new Fixture(helper, new EnergyStorage(10000, 10000, 10000, 5000), new EnergyStorage(10000),
+    public static void typedV19RoundTripRejectsMalformedAndStaleWrites(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper, battery(5000), new EnergyStorage(10000),
                 tank(4000, Fluids.WATER, 2000), new FluidTank(4000))) {
             fixture.bind(ENERGY);
             fixture.bind(FLUID);
-            fixture.player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.WATER_BUCKET));
-            fixture.apply(FLUID, SET_HELD_FILTER, UPDATED);
-            fixture.apply(ENERGY, START, UPDATED);
-            fixture.apply(FLUID, START, UPDATED);
+            fixture.sample(1, new ItemStack(Items.WATER_BUCKET));
+            fixture.start();
             fixture.cycle();
             var line = fixture.line();
-            var request = new MediaRequest(FLUID, CLEAR, line.id);
-            var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), helper.getLevel().registryAccess());
+            var request = new Request(line.id, ADD_EDGE, 0, 1, FLUID, NORTH.ordinal(), SOUTH.ordinal());
+            var reply = LiveLineService.applyGraph(fixture.player, new Request(line.id, READ, -1, -1));
+            var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), fixture.level().registryAccess());
             try {
-                var snapshot = LiveLineService.snapshot(fixture.player, fixture.data.findLines(fixture.player.getUUID()));
+                var snapshot = fixture.snapshot();
                 LiveLineNetwork.Snapshot.CODEC.encode(buf, snapshot);
-                helper.assertValueEqual(LiveLineNetwork.Snapshot.CODEC.decode(buf), snapshot, "media holdings, filter and rates survive v18");
-                helper.assertValueEqual(buf.readableBytes(), 0, "sync packet consumed exactly");
+                helper.assertValueEqual(LiveLineNetwork.Snapshot.CODEC.decode(buf), snapshot, "v19 snapshot roundtrip");
+                helper.assertValueEqual(buf.readableBytes(), 0, "snapshot consumed exactly");
                 buf.clear();
-                MediaRequest.CODEC.encode(buf, request);
-                helper.assertValueEqual(MediaRequest.CODEC.decode(buf), request, "typed mutation roundtrip");
-                helper.assertValueEqual(buf.readableBytes(), 0, "action packet consumed exactly");
+                DagNetwork.Reply.CODEC.encode(buf, reply);
+                helper.assertValueEqual(DagNetwork.Reply.CODEC.decode(buf), reply, "reply roundtrip retains medium and ports");
                 buf.clear();
-                var reply = new MediaReply(FLUID, HOLD_FLUID);
-                MediaReply.CODEC.encode(buf, reply);
-                helper.assertValueEqual(MediaReply.CODEC.decode(buf), reply, "failed filter edit reaches the open screen");
-                buf.clear();
-                buf.writeVarInt(99).writeVarInt(0).writeUtf(line.id);
+                Request.CODEC.encode(buf, request);
+                int end = buf.writerIndex() - 1;
+                helper.assertValueEqual(Request.CODEC.decode(buf), request, "typed edge request roundtrip");
+                helper.assertValueEqual(buf.readableBytes(), 0, "request consumed exactly");
+                buf.readerIndex(0);
+                buf.setByte(end, 6);
                 assertInvalidRequest(helper, buf);
                 buf.clear();
-                buf.writeVarInt(FLUID.ordinal()).writeVarInt(99).writeUtf(line.id);
+                buf.writeUtf(line.id).writeVarInt(99).writeVarInt(0).writeVarInt(1)
+                        .writeVarInt(FLUID.ordinal()).writeVarInt(NORTH.ordinal()).writeVarInt(SOUTH.ordinal());
                 assertInvalidRequest(helper, buf);
                 buf.clear();
-                buf.writeVarInt(FLUID.ordinal()).writeVarInt(CLEAR.ordinal()).writeUtf("x".repeat(25));
-                assertInvalidRequest(helper, buf);
-                buf.clear();
-                buf.writeVarInt(ENERGY.ordinal()).writeVarInt(SET_HELD_FILTER.ordinal()).writeUtf(line.id);
+                buf.writeUtf("x".repeat(25)).writeEnum(ADD_EDGE).writeVarInt(0).writeVarInt(1)
+                        .writeEnum(FLUID).writeVarInt(NORTH.ordinal()).writeVarInt(SOUTH.ordinal());
                 assertInvalidRequest(helper, buf);
             } finally {
                 buf.release();
             }
-            var owned = fixture.data.findLines(fixture.player.getUUID());
-            owned.create();
-            helper.assertValueEqual(MediaLinkService.apply(fixture.player, request), STALE_LINE, "old ID cannot edit the new active line");
-            helper.assertFalse(fixture.link(FLUID).configured(), "new line unchanged");
-            helper.assertTrue(line.media.snapshot(fixture.time()).fluid().running(), "old line unchanged");
+            fixture.owned().create();
+            helper.assertValueEqual(LiveLineService.applyGraph(fixture.player, request).diagnostic(), "stale", "old line cannot edit new line");
+            helper.assertTrue(fixture.line().dag.graph.edges().isEmpty() && line.running, "neither graph changed");
             helper.succeed();
         }
     }
 
     @GameTest(template = "line_test")
     public static void energyConservesAndReportsFullOrClosedPorts(GameTestHelper helper) {
-        var from = new EnergyStorage(12000, 12000, 12000, 9000);
+        var from = battery(9000);
         var to = new EnergyStorage(4096);
         try (var fixture = new Fixture(helper, from, to, null, null)) {
             fixture.bind(ENERGY);
-            fixture.player.aim(fixture.source(), Direction.SOUTH);
-            fixture.apply(ENERGY, BIND_TARGET, SAME_BLOCK);
-            fixture.player.aim(fixture.source().offset(129, 0, 0), Direction.SOUTH);
-            fixture.apply(ENERGY, BIND_TARGET, OUT_OF_RANGE);
-            fixture.apply(ENERGY, START, UPDATED);
+            helper.assertValueEqual(fixture.connect(ENERGY, 0, 0, NORTH, NORTH), "cycle", "cannot link one world node to itself");
+            helper.assertValueEqual(fixture.add(fixture.player, fixture.source().above(130), SOUTH, ENERGY), "denied",
+                    "distant loaded device cannot be added");
+            fixture.start();
             fixture.cycle();
-            var link = fixture.link(ENERGY);
             helper.assertValueEqual(from.getEnergyStored(), 4904, "exact budget extracted");
             helper.assertValueEqual(to.getEnergyStored(), 4096, "exact budget received");
-            helper.assertValueEqual(link.source().amount(), 4904L, "energy telemetry reflects actual holdings");
-            helper.assertValueEqual(link.target().blockId().toString(), "minecraft:iron_block", "block identity comes from the loaded device");
-            helper.assertValueEqual(link.rate(), 4096 / 60.0, "only delivery counts in FE/s");
+            helper.assertValueEqual(fixture.edge(0).moved(), 4096, "actual delivery is visible on the edge");
             fixture.cycle();
-            helper.assertValueEqual(fixture.link(ENERGY).status(), BLOCKED, "full target");
+            helper.assertValueEqual(fixture.edge(0).state(), "blocked", "full target");
             helper.assertValueEqual(from.getEnergyStored(), 4904, "simulated blocked write never extracts");
-            var overview = fixture.data.findLines(fixture.player.getUUID()).overview(fixture.time()).getFirst();
-            helper.assertTrue(overview.running() && overview.hasFault(), "running energy fault reaches health overview");
-            DEVICES.put(fixture.target(), new Device(Direction.NORTH, to, null));
+            var overview = fixture.owned().overview(fixture.level().getGameTime()).getFirst();
+            helper.assertTrue(overview.running() && overview.hasFault(), "running energy fault reaches overview");
+            DEVICES.put(fixture.target(), new Ports(NORTH, to, null, null));
             fixture.cycle();
-            helper.assertValueEqual(fixture.link(ENERGY).target().availability(), Availability.INACCESSIBLE,
-                    "an unsided handler does not bypass a disabled face");
-            helper.assertValueEqual(fixture.link(ENERGY).status(), UNAVAILABLE, "invalid port prevents transfer");
+            helper.assertValueEqual(fixture.edge(0).state(), "denied", "unsided storage cannot override the closed face");
+            helper.assertValueEqual(fixture.snapshot().blockedNode(), 1, "closed target is located");
             helper.assertValueEqual(from.getEnergyStored(), 4904, "closed face left source unchanged");
             helper.succeed();
         }
     }
 
     @GameTest(template = "line_test")
-    public static void shortWriteStopsAndPreservesLossInOtherLineOverview(GameTestHelper helper) {
+    public static void shortEnergyWriteStopsWholeGraphAndPersistsLossWithoutResuming(GameTestHelper helper) {
         var from = new EnergyStorage(10000, 0, 10000, 8000);
         var to = new EnergyStorage(10000) {
             @Override public int receiveEnergy(int amount, boolean simulate) {
                 return super.receiveEnergy(simulate ? amount : Math.min(amount, 100), simulate);
             }
         };
-        try (var fixture = new Fixture(helper, from, to, null, null)) {
+        var fluid = new FluidTank(4000);
+        try (var fixture = new Fixture(helper, from, to, tank(4000, Fluids.WATER, 3000), fluid)) {
+            fixture.anchor();
             fixture.bind(ENERGY);
-            fixture.apply(ENERGY, START, UPDATED);
-            var first = fixture.line();
-            fixture.data.findLines(fixture.player.getUUID()).create();
+            fixture.bind(FLUID);
+            fixture.enableResume();
+            fixture.start();
+            var damaged = fixture.line();
+            fixture.owned().create();
             fixture.cycle();
             fixture.cycle();
-            var link = first.media.snapshot(fixture.time()).energy();
-            helper.assertValueEqual(from.getEnergyStored(), 3904, "only one draining attempt before shutdown");
+            helper.assertValueEqual(from.getEnergyStored(), 3904, "only one drain before shutdown");
             helper.assertValueEqual(to.getEnergyStored(), 100, "only actual delivery is credited");
-            helper.assertValueEqual(link.status(), MOVED, "last outcome survives automatic shutdown");
-            helper.assertValueEqual(link.lost(), 3996, "diagnostic retains unrecoverable loss");
-            helper.assertValueEqual(link.rate(), 100 / 60.0, "loss is excluded from rate");
-            helper.assertFalse(link.running() || link.flowing(), "loss stops the link and pulse");
-            var overview = fixture.data.findLines(fixture.player.getUUID()).overview(fixture.time());
-            helper.assertTrue(overview.getFirst().hasFault() && !overview.getFirst().running(),
-                    "stopped background line still reports loss");
+            helper.assertValueEqual(damaged.dag.edge(0).moved, 100, "last delivery survives shutdown");
+            helper.assertValueEqual(damaged.dag.edge(0).lost, 3996, "unrecoverable FE retained");
+            helper.assertValueEqual(fluid.getFluidAmount(), 0, "later healthy edge did not dispatch in the same turn");
+            helper.assertFalse(damaged.running || damaged.desiredRunning, "damage cancels the whole graph intent");
+            var overview = fixture.owned().overview(fixture.level().getGameTime()).getFirst();
+            helper.assertTrue(overview.hasFault() && !overview.running(), "stopped background line still reports damage");
+
+            var restored = fixture.reload();
+            var storage = fixture.level().getDataStorage();
+            storage.set(LiveLineData.FILE_ID, restored);
+            try {
+                var owned = restored.findLines(fixture.player.getUUID());
+                LiveLineService.selectLine(restored, owned, damaged.id);
+                FactoryScheduler.runInterval(fixture.level().getServer(), List.of());
+                var line = owned.active();
+                var snapshot = LiveLineService.snapshot(fixture.player, owned);
+                helper.assertTrue(line.autoResume && !line.running && !line.desiredRunning, "loss prevents offline auto-resume");
+                helper.assertValueEqual(snapshot.blockingReason(), BlockingReason.EDGE_FAULT, "manual start also fails closed");
+                helper.assertValueEqual(snapshot.blockedEdge(), 0, "loss identifies its edge");
+                helper.assertValueEqual(line.dag.edge(0).lost, 3996, "loss quantity survives saved data");
+                helper.assertValueEqual(fluid.getFluidAmount(), 0, "other media remains stopped after reload");
+            } finally {
+                storage.set(LiveLineData.FILE_ID, fixture.data);
+            }
             helper.succeed();
         }
     }
 
     @GameTest(template = "line_test")
-    public static void realFluidDistinguishesFilterEmptyRejectionAndBackpressure(GameTestHelper helper) {
+    public static void realFluidDistinguishesFilterFromDestinationBackpressure(GameTestHelper helper) {
         var from = tank(8000, Fluids.WATER, 4000);
         try (var fixture = new Fixture(helper, null, null, from, new FluidTank(1000, s -> s.is(Fluids.LAVA)))) {
             fixture.bind(FLUID);
-            fixture.player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.LAVA_BUCKET));
-            fixture.apply(FLUID, SET_HELD_FILTER, UPDATED);
-            fixture.apply(FLUID, START, UPDATED);
+            fixture.sample(0, new ItemStack(Items.LAVA_BUCKET));
+            fixture.start();
             fixture.cycle();
-            helper.assertValueEqual(fixture.link(FLUID).status(), REJECTED, "different held fluid filters water");
-            helper.assertValueEqual(fixture.player.getMainHandItem().getItem(), Items.LAVA_BUCKET, "filter does not drain held item");
-            helper.assertValueEqual(from.getFluidAmount(), 4000, "filter has no source side effect");
-            fixture.player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.WATER_BUCKET));
-            fixture.apply(FLUID, SET_HELD_FILTER, UPDATED);
-            helper.assertFalse(fixture.link(FLUID).running(), "saving a filter pauses only that link");
-            fixture.apply(FLUID, START, UPDATED);
+            helper.assertValueEqual(fixture.edge(0).state(), "rejected", "held lava filters source water");
+            helper.assertTrue(fixture.player.getMainHandItem().is(Items.LAVA_BUCKET), "sampling does not empty held item");
+            helper.assertValueEqual(from.getFluidAmount(), 4000, "filter never drains source water");
+            fixture.edit(CLEAR_FILTER, 0, -1);
+            fixture.sample(0, new ItemStack(Items.WATER_BUCKET));
+            helper.assertFalse(fixture.line().running, "editing a filter pauses the graph");
+            fixture.start();
             fixture.cycle();
-            helper.assertValueEqual(fixture.link(FLUID).status(), REJECTED, "open space in an empty tank rejects the variant");
-            DEVICES.put(fixture.target(), new Device(Direction.SOUTH, null, tank(2000, Fluids.LAVA, 500)));
+            helper.assertValueEqual(fixture.edge(0).state(), "rejected", "empty tank rejects this variant");
+            fixture.port(fixture.target(), SOUTH, null, tank(2000, Fluids.LAVA, 500), null);
             fixture.cycle();
-            helper.assertValueEqual(fixture.link(FLUID).status(), BLOCKED, "different liquid in the tank blocks mixing");
+            helper.assertValueEqual(fixture.edge(0).state(), "blocked", "occupied tank refuses incompatible fluid");
             var target = new FluidTank(1000);
-            DEVICES.put(fixture.target(), new Device(Direction.SOUTH, null, target));
+            fixture.port(fixture.target(), SOUTH, null, target, null);
             fixture.cycle();
             helper.assertValueEqual(from.getFluidAmount(), 3000, "1000 mB extracted");
             helper.assertValueEqual(target.getFluidAmount(), 1000, "1000 mB delivered");
             helper.assertTrue(target.getFluid().is(Fluids.WATER), "actual variant is preserved");
-            helper.assertValueEqual(fixture.link(FLUID).rate(), 1000 / 60.0, "only fill is credited");
+            helper.assertValueEqual(fixture.edge(0).moved(), 1000, "only measured delivery is credited");
             fixture.cycle();
-            helper.assertValueEqual(fixture.link(FLUID).status(), BLOCKED, "full tank is not rejected");
-            helper.assertFalse(fixture.link(FLUID).flowing(), "blocked media does not animate");
-            fixture.apply(FLUID, CLEAR_FILTER, UPDATED);
-            helper.assertTrue(fixture.link(FLUID).filter() == null && fixture.link(FLUID).rate() == 0.0, "filter edit resets rate");
+            helper.assertValueEqual(fixture.edge(0).state(), "blocked", "full tank is not rejected");
+            helper.assertValueEqual(fixture.edge(0).moved(), 0, "blocked edge does not report motion");
+            fixture.edit(CLEAR_FILTER, 0, -1);
+            helper.assertTrue(fixture.edge(0).allow().isEmpty() && fixture.edge(0).moved() == 0, "clear resets old observations");
             helper.succeed();
         }
     }
 
     @GameTest(template = "line_test")
     public static void fluidCursorContinuesPastTheBoundedWindowAndResetsOnEdit(GameTestHelper helper) {
-        var source = new TailTank();
+        var source = new TailTank(70, 67);
         var target = new FluidTank(4000);
         try (var fixture = new Fixture(helper, null, null, source, target)) {
             fixture.bind(FLUID);
-            fixture.apply(FLUID, START, UPDATED);
-            source.reads = 0;
+            fixture.start();
             fixture.cycle();
-            helper.assertValueEqual(source.reads, 64, "first transfer looks at one window, not the full handler");
-            helper.assertValueEqual(target.getFluidAmount(), 0, "tank 67 is not in the first window");
+            helper.assertValueEqual(source.reads, 64, "one transfer scans one window");
+            helper.assertValueEqual(target.getFluidAmount(), 0, "tail tank is not in the first window");
             fixture.cycle();
-            helper.assertValueEqual(target.getFluidAmount(), 1000, "next attempt reaches the out-of-window tank");
-            fixture.player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.WATER_BUCKET));
-            fixture.apply(FLUID, SET_HELD_FILTER, UPDATED);
-            fixture.apply(FLUID, START, UPDATED);
+            helper.assertValueEqual(target.getFluidAmount(), 1000, "next attempt reaches the tail tank");
+            fixture.sample(0, new ItemStack(Items.WATER_BUCKET));
+            fixture.start();
             fixture.cycle();
-            helper.assertValueEqual(target.getFluidAmount(), 1000, "filter edit restarts scanning at zero");
+            helper.assertValueEqual(target.getFluidAmount(), 1000, "filter edit restarts the scan at zero");
             fixture.cycle();
-            helper.assertValueEqual(target.getFluidAmount(), 2000, "next window is visited again");
+            helper.assertValueEqual(target.getFluidAmount(), 2000, "second window can be reached again");
             helper.succeed();
         }
     }
 
     @GameTest(template = "line_test")
-    public static void fluidTelemetryDoesNotDoubleReadAFullTransferWindow(GameTestHelper helper) {
+    public static void fluidDiagnosticsDoNotDoubleReadAFullTransferWindow(GameTestHelper helper) {
         var source = new TailTank(64, 63);
         var target = new FluidTank(4000);
         try (var fixture = new Fixture(helper, null, null, source, target)) {
             fixture.bind(FLUID);
-            fixture.apply(FLUID, START, UPDATED);
+            fixture.start();
             fixture.cycle();
-            helper.assertValueEqual(target.getFluidAmount(), 1000, "last tank in the window still transfers");
-            helper.assertValueEqual(source.reads, 64, "telemetry cannot extend the source query budget");
+            fixture.snapshot();
+            helper.assertValueEqual(target.getFluidAmount(), 1000, "last tank still transfers");
+            helper.assertValueEqual(source.reads, 64, "diagnostics do not extend the source query budget");
             helper.succeed();
         }
     }
 
     @GameTest(template = "line_test")
-    public static void eightMediaAttemptsRotateAcrossPlayersAndDoNotSpendItemBudget(GameTestHelper helper) {
+    public static void eightMixedLineTurnsRotateByOwnerWithoutMultiplyingBudgets(GameTestHelper helper) {
         var from = new EnergyStorage(200000, 200000, 200000, 200000);
         var to = new EnergyStorage(200000);
         try (var fixture = new Fixture(helper, from, to, null, null)) {
-            fixture.bind(ENERGY);
-            fixture.apply(ENERGY, START, UPDATED);
-            var players = new ArrayList<MediaPlayer>();
+            var input = new ItemStackHandler(4);
+            input.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 64));
+            input.setStackInSlot(1, new ItemStack(Items.IRON_INGOT, 64));
+            var output = new ItemStackHandler(4);
+            fixture.port(fixture.source(), NORTH, from, null, input);
+            fixture.port(fixture.target(), SOUTH, to, null, output);
+            var players = new ArrayList<ServerPlayer>();
             players.add(fixture.player);
-            for (int i = 0; i < 8; i++) {
-                var player = new MediaPlayer(helper.getLevel());
-                var line = fixture.data.editLines(player.getUUID()).active();
-                player.aim(fixture.source(), Direction.NORTH);
-                helper.assertValueEqual(MediaLinkService.apply(player, new MediaRequest(ENERGY, BIND_SOURCE, line.id)), UPDATED, "bind source");
-                player.aim(fixture.target(), Direction.SOUTH);
-                helper.assertValueEqual(MediaLinkService.apply(player, new MediaRequest(ENERGY, BIND_TARGET, line.id)), UPDATED, "bind target");
-                helper.assertValueEqual(MediaLinkService.apply(player, new MediaRequest(ENERGY, START, line.id)), UPDATED, "start link");
-                players.add(player);
-            }
-            var ownerLines = fixture.data.findLines(fixture.player.getUUID());
-            ownerLines.create();
-            fixture.bind(ENERGY);
-            fixture.apply(ENERGY, START, UPDATED);
+            for (int i = 0; i < 8; i++) players.add(fixture.playerAtSource());
+            for (var player : players) fixture.bindMixedAndStart((MediaPlayer) player);
+            fixture.owned().create();
+            fixture.bindMixedAndStart(fixture.player);
             var extra = fixture.line();
-            var input = SOURCE.south();
-            var output = TARGET.south();
-            helper.setBlock(input, Blocks.CHEST);
-            helper.setBlock(output, Blocks.CHEST);
-            ((ChestBlockEntity) helper.getBlockEntity(input)).setItem(0, new ItemStack(Items.IRON_INGOT, 12));
-            for (var port : List.of(input, output)) {
-                fixture.player.aim(helper.absolutePos(port), Direction.UP);
-                var reply = LiveLineService.applyGraph(fixture.player, new DagNetwork.Request(extra.id, DagNetwork.Op.ADD_NODE, -1, -1));
-                helper.assertValueEqual(reply.diagnostic(), "ok", "bind an item graph device");
-            }
-            helper.assertValueEqual(LiveLineService.applyGraph(fixture.player,
-                    new DagNetwork.Request(extra.id, DagNetwork.Op.ADD_EDGE, 0, 1)).diagnostic(), "ok", "bind item graph edge");
-            helper.assertValueEqual(LiveLineService.applyGraph(fixture.player,
-                    new DagNetwork.Request(extra.id, DagNetwork.Op.TOGGLE_LINE, -1, -1)).diagnostic(), "ok", "start item graph");
-            var list = List.<ServerPlayer>copyOf(players);
-            FactoryScheduler.runInterval(helper.getLevel().getServer(), list);
-            helper.assertValueEqual(to.getEnergyStored(), 8 * 4096, "global media cap, not a cap per player");
-            helper.assertTrue(extra.media.snapshot(fixture.time()).energy().status() == null, "player gets no second turn before others");
             var last = fixture.data.find(players.getLast().getUUID());
-            helper.assertTrue(last.media.snapshot(fixture.time()).energy().status() == null, "ninth player deferred");
-            helper.assertValueEqual(extra.dag.transit.get(0).moved, 8, "media cap did not consume the item scheduler turn");
-            FactoryScheduler.runInterval(helper.getLevel().getServer(), list);
-            helper.assertValueEqual(last.media.snapshot(fixture.time()).energy().moved(), 4096, "deferred player gets a turn next cycle");
-            helper.assertValueEqual(extra.media.snapshot(fixture.time()).energy().moved(), 4096, "deferred line gets its owner's next turn");
-            helper.assertValueEqual(to.getEnergyStored(), 16 * 4096, "second cycle also obeys cap");
+
+            FactoryScheduler.runInterval(fixture.level().getServer(), players);
+            helper.assertValueEqual(to.getEnergyStored(), 8 * 4096, "eight shared turns across all owners");
+            helper.assertValueEqual(output.getStackInSlot(0).getCount(), 64, "FE transport did not consume the item budget");
+            helper.assertTrue(extra.dag.transit.isEmpty() && last.dag.transit.isEmpty(), "ninth owner and extra line were deferred");
+            FactoryScheduler.runInterval(fixture.level().getServer(), players);
+            helper.assertValueEqual(extra.dag.transit.get(1).moved, 4096, "deferred second line received a turn");
+            helper.assertValueEqual(last.dag.transit.get(1).moved, 4096, "last owner received a turn");
+            helper.assertValueEqual(to.getEnergyStored(), 16 * 4096, "the second cycle respected the same cap");
+            helper.assertValueEqual(output.getStackInSlot(1).getCount(), 64, "both cycles delivered eight items per line");
             helper.succeed();
         }
     }
 
     @GameTest(template = "line_test")
-    public static void permissionsAndLifecycleStopMediaWithoutForcingChunks(GameTestHelper helper) {
-        var from = new EnergyStorage(20000, 20000, 20000, 15000);
+    public static void permissionAndLifecycleChangesPauseMediaWithoutLoadingChunks(GameTestHelper helper) {
+        var from = battery(15000);
         try (var fixture = new Fixture(helper, from, new EnergyStorage(20000), null, null)) {
-            var unloaded = new BlockPos(19000000, helper.getLevel().getSeaLevel(), 19000000);
-            helper.assertFalse(helper.getLevel().hasChunkAt(unloaded), "test endpoint starts unloaded");
-            fixture.player.aim(unloaded, Direction.NORTH);
-            fixture.apply(ENERGY, BIND_SOURCE, ENDPOINT_UNLOADED);
-            helper.assertFalse(helper.getLevel().hasChunkAt(unloaded), "binding does not load chunk");
+            var unloaded = new BlockPos(19000000, fixture.level().getSeaLevel(), 19000000);
+            helper.assertFalse(fixture.level().hasChunkAt(unloaded), "endpoint starts unloaded");
+            helper.assertValueEqual(fixture.add(fixture.player, unloaded, NORTH, ENERGY), "unavailable", "reject an unloaded edit");
             fixture.bind(ENERGY);
-            fixture.apply(ENERGY, START, UPDATED);
+            fixture.start();
             fixture.player.denied = fixture.target();
             fixture.cycle();
-            helper.assertValueEqual(fixture.link(ENERGY).target().availability(), Availability.INACCESSIBLE, "mayInteract is mandatory");
+            helper.assertValueEqual(fixture.edge(0).state(), "denied", "mayInteract is mandatory");
             helper.assertValueEqual(from.getEnergyStored(), 15000, "denied target never consumes energy");
             fixture.player.denied = null;
             var first = fixture.line();
-            fixture.data.findLines(fixture.player.getUUID()).create();
+            fixture.owned().create();
             fixture.bind(ENERGY);
-            fixture.apply(ENERGY, START, UPDATED);
-            helper.assertFalse(fixture.data.findLines(fixture.player.getUUID()).selection().canDelete(),
-                    "a running media-only line cannot be deleted");
+            fixture.start();
+            helper.assertFalse(fixture.owned().selection().canDelete(), "running media-only graph cannot be deleted");
             fixture.player.permission = 0;
-            fixture.apply(ENERGY, START, UNAUTHORIZED);
+            helper.assertValueEqual(fixture.apply(TOGGLE_LINE, -1, -1).diagnostic(), "denied", "unprivileged write refused");
             fixture.cycle();
-            helper.assertFalse(first.media.hasRunning() || fixture.line().media.hasRunning(), "permissions revoke all running links");
+            helper.assertFalse(first.running || fixture.line().running, "revoked authority pauses both graphs");
             fixture.player.permission = 2;
-            fixture.apply(ENERGY, START, UPDATED);
+            fixture.start();
             NeoForge.EVENT_BUS.post(new PlayerEvent.PlayerLoggedOutEvent(fixture.player));
-            helper.assertFalse(fixture.link(ENERGY).running(), "logout stops, even after explicit re-enable");
-            fixture.apply(ENERGY, START, UPDATED);
-            var replacement = new MediaPlayer(helper.getLevel());
-            NeoForge.EVENT_BUS.post(new PlayerEvent.Clone(replacement, fixture.player, true));
-            helper.assertTrue(!fixture.link(ENERGY).running() && fixture.link(ENERGY).complete(),
-                    "clone stops while preserving both endpoint bindings");
-            fixture.apply(ENERGY, START, UPDATED);
+            helper.assertFalse(fixture.line().running, "logout pauses transport");
+            fixture.start();
+            NeoForge.EVENT_BUS.post(new PlayerEvent.Clone(new MediaPlayer(fixture.level()), fixture.player, true));
+            helper.assertTrue(!fixture.line().running && fixture.line().dag.devices.size() == 2, "death preserves both bindings");
+            fixture.start();
             NeoForge.EVENT_BUS.post(new PlayerEvent.PlayerRespawnEvent(fixture.player, false));
-            helper.assertFalse(fixture.link(ENERGY).running(), "respawn also pauses saved endpoint pairs");
-            fixture.apply(ENERGY, START, UPDATED);
-            // The destination entity normally retains the original owner UUID.
-            var changed = new MediaPlayer(helper.getLevel().getServer().getLevel(Level.NETHER), fixture.player.getGameProfile());
-            NeoForge.EVENT_BUS.post(new PlayerEvent.PlayerChangedDimensionEvent(changed, helper.getLevel().dimension(), Level.NETHER));
-            helper.assertFalse(fixture.link(ENERGY).running(), "dimension change pauses the old world's saved links");
+            helper.assertFalse(fixture.line().running, "respawn pauses transport");
+            fixture.start();
+            var nether = fixture.level().getServer().getLevel(Level.NETHER);
+            NeoForge.EVENT_BUS.post(new PlayerEvent.PlayerChangedDimensionEvent(new MediaPlayer(nether, fixture.player.getGameProfile()),
+                    fixture.level().dimension(), Level.NETHER));
+            helper.assertFalse(fixture.line().running, "dimension change pauses the old world's graph");
 
-            var saved = new CompoundTag();
-            var energy = new CompoundTag();
-            energy.put("source", savedEndpoint(unloaded, Direction.NORTH));
-            energy.put("target", savedEndpoint(unloaded.east(), Direction.SOUTH));
-            saved.put("energy", energy);
-            fixture.line().media.read(saved);
-            fixture.apply(ENERGY, START, UPDATED);
+            var binding = new DagLineState.Device(unloaded, ResourceLocation.withDefaultNamespace("iron_block"), NORTH, NORTH);
+            var other = new DagLineState.Device(unloaded.east(), binding.block(), SOUTH, SOUTH);
+            LiveLineService.replaceGraph(fixture.data, fixture.line(), new DagLineState(first.dag.graph, Map.of(0, binding, 1, other)));
+            var snapshot = fixture.snapshot();
+            helper.assertValueEqual(snapshot.blockingReason(), BlockingReason.UNLOADED, "saved unloaded source cannot start");
+            helper.assertValueEqual(snapshot.blockedNode(), 0, "unloaded source is located");
             fixture.cycle();
-            helper.assertValueEqual(fixture.link(ENERGY).source().availability(), Availability.UNLOADED,
-                    "a saved running link cannot load its source chunk");
-            helper.assertValueEqual(fixture.link(ENERGY).status(), UNAVAILABLE, "unloaded endpoint stays unavailable");
-            helper.assertFalse(helper.getLevel().hasChunkAt(unloaded), "attempt did not force a chunk");
+            helper.assertFalse(fixture.level().hasChunkAt(unloaded), "neither edit, probe nor scheduling loaded the chunk");
             helper.succeed();
         }
     }
 
-    private static CompoundTag savedEndpoint(BlockPos pos, Direction side) {
-        var tag = new CompoundTag();
-        tag.putLong("pos", pos.asLong());
-        tag.putString("side", side.name());
-        return tag;
+    @GameTest(template = "line_test")
+    public static void oneGraphDirectsExactWaterLavaAndFallbackAlongsideItemsAndEnergy(GameTestHelper helper) {
+        var salt = new CompoundTag();
+        salt.putString("salt", "brine");
+        salt.putInt("strength", 2);
+        var sample = new ItemStack(Items.PAPER);
+        sample.set(DataComponents.CUSTOM_DATA, CustomData.of(salt));
+        var saltReversed = new CompoundTag();
+        saltReversed.putInt("strength", 2);
+        saltReversed.putString("salt", "brine");
+        var brine = tank(4000, Fluids.WATER, 2000);
+        brine.getFluid().set(DataComponents.CUSTOM_DATA, CustomData.of(saltReversed));
+        var lava = tank(4000, Fluids.LAVA, 2000);
+        var plain = tank(4000, Fluids.WATER, 2000);
+        var from = new TankBank(brine, lava, plain);
+        var brineOut = new FluidTank(4000);
+        var lavaOut = new FluidTank(4000);
+        var fallback = new FluidTank(4000);
+        var battery = battery(9000);
+        var energy = new EnergyStorage(10000);
+        var itemSource = new ItemStackHandler(1);
+        var itemTarget = new ItemStackHandler(1);
+        itemSource.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 20));
+        try (var fixture = new Fixture(helper, battery, energy, from, brineOut)) {
+            fixture.port(fixture.source(), NORTH, battery, from, itemSource);
+            fixture.port(fixture.target(), SOUTH, energy, brineOut, itemTarget);
+            fixture.bind(FLUID);
+            fixture.sample(0, sample);
+            helper.assertValueEqual(fixture.player.getMainHandItem().get(DataComponents.CUSTOM_DATA), CustomData.of(salt),
+                    "sampling preserves the held item's full components");
+            fixture.bind(ITEM);
+            fixture.bind(ENERGY);
+            fixture.branch(FLUID, fixture.target().above(2), 2, null, lavaOut);
+            fixture.sample(3, new ItemStack(Items.LAVA_BUCKET));
+            fixture.branch(FLUID, fixture.target().above(3), 3, null, fallback);
+            fixture.start();
+            fixture.cycle();
+
+            helper.assertValueEqual(brine.getFluidAmount(), 1667, "shared 1000 mB budget, first leg");
+            helper.assertValueEqual(lava.getFluidAmount(), 1667, "shared 1000 mB budget, second leg");
+            helper.assertValueEqual(plain.getFluidAmount(), 1666, "fallback gets only unmatched plain water");
+            helper.assertTrue(FluidStack.isSameFluidSameComponents(brineOut.getFluid(), brine.getFluid()), "exact components arrive");
+            helper.assertTrue(lavaOut.getFluid().is(Fluids.LAVA), "lava never enters either water destination");
+            helper.assertTrue(fallback.getFluid().is(Fluids.WATER) && fallback.getFluid().isComponentsPatchEmpty(),
+                    "the fallback never takes the component-filtered water");
+            helper.assertValueEqual(itemTarget.getStackInSlot(0).getCount(), 8, "item delivery runs in the same turn");
+            helper.assertValueEqual(energy.getEnergyStored(), 4096, "energy runs in the same turn");
+            helper.assertValueEqual(fixture.line().timingSnapshot().samples(), 1L, "all media share one timing sample");
+            helper.assertValueEqual(fixture.snapshot().rates().outputPerMin(), 8.0, "item throughput never sums mB or FE");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void independentGatesDoNotRerouteEnergyOrFilteredFluid(GameTestHelper helper) {
+        var from = tank(4000, Fluids.WATER, 3000);
+        var exact = tank(1000, Fluids.WATER, 1000);
+        var fallback = new FluidTank(4000);
+        var energy = new EnergyStorage(12000);
+        var energyFallback = new EnergyStorage(12000);
+        try (var fixture = new Fixture(helper, battery(14000), energy, from, exact)) {
+            fixture.bind(FLUID);
+            fixture.sample(0, new ItemStack(Items.WATER_BUCKET));
+            fixture.bind(ENERGY);
+            var other = fixture.target().above(2);
+            fixture.branch(FLUID, other, 2, energyFallback, fallback);
+            fixture.addPort(other, SOUTH, ENERGY);
+            helper.assertValueEqual(fixture.connect(ENERGY, 0, 2, NORTH, SOUTH), "ok", "higher FE edge shares source face");
+            var waterPower = fixture.relay(fixture.source().above(2), 3, 0);
+            var energyPower = fixture.relay(fixture.source().above(5), 4, 1);
+            fixture.set(energyPower, Blocks.REDSTONE_BLOCK);
+            fixture.start();
+            fixture.cycle();
+            helper.assertValueEqual(fixture.edge(0).state(), "gated", "water gate is evaluated before full target capacity");
+            helper.assertValueEqual(energy.getEnergyStored(), 4096, "powered FE gate is independent");
+            helper.assertValueEqual(fallback.getFluidAmount(), 0, "gated water keeps ownership against fallback");
+            fixture.set(waterPower, Blocks.REDSTONE_BLOCK);
+            fixture.set(energyPower, Blocks.AIR);
+            fixture.cycle();
+            helper.assertValueEqual(fixture.edge(0).state(), "blocked", "opening its gate reveals full tank");
+            helper.assertValueEqual(fixture.edge(1).state(), "gated", "unpowered FE state belongs to its own edge");
+            helper.assertValueEqual(from.getFluidAmount(), 3000, "even full destination cannot leak to fallback");
+            helper.assertValueEqual(energyFallback.getEnergyStored(), 0, "FE cannot spill past the gated lowest ID");
+            fixture.edit(TOGGLE_EDGE, 0, -1);
+            fixture.edit(TOGGLE_EDGE, 1, -1);
+            exact.setFluid(FluidStack.EMPTY);
+            fixture.start();
+            fixture.cycle();
+            helper.assertValueEqual(fallback.getFluidAmount(), 0, "disabled exact edge still reserves water");
+            helper.assertValueEqual(energyFallback.getEnergyStored(), 0, "disabled first FE edge still owns that source port");
+            helper.assertValueEqual(from.getFluidAmount(), 3000, "disabled branches did not drain");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void fluidLossHaltsSiblingsAndSurvivesReload(GameTestHelper helper) {
+        var from = new FluidTank(4000) {
+            @Override public int fill(FluidStack stack, FluidAction action) {
+                return action.execute() ? 0 : super.fill(stack, action);
+            }
+        };
+        from.setFluid(new FluidStack(Fluids.WATER, 3000));
+        var to = new FluidTank(4000) {
+            @Override public int fill(FluidStack stack, FluidAction action) {
+                return super.fill(action.execute() ? stack.copyWithAmount(300) : stack, action);
+            }
+        };
+        var energy = new EnergyStorage(10000);
+        try (var fixture = new Fixture(helper, battery(9000), energy, from, to)) {
+            fixture.anchor();
+            fixture.bind(FLUID);
+            fixture.bind(ENERGY);
+            fixture.enableResume();
+            fixture.start();
+            fixture.cycle();
+            helper.assertValueEqual(from.getFluidAmount(), 2000, "source lost one bounded drain");
+            helper.assertValueEqual(to.getFluidAmount(), 300, "only part of the drain arrived");
+            helper.assertValueEqual(energy.getEnergyStored(), 0, "fluid loss stopped later energy in the same turn");
+            helper.assertValueEqual(fixture.edge(0).state(), "lost", "edge reports unrecoverable fluid");
+            var reloaded = fixture.reload().find(fixture.player.getUUID());
+            helper.assertFalse(reloaded.running || reloaded.desiredRunning, "restart cannot reactivate the graph");
+            helper.assertValueEqual(reloaded.dag.edge(0).lost, 700, "the saved fault retains the exact mB count");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void offlineResumeWaitsForMediaPortsAndRestartsTheMixedGraph(GameTestHelper helper) {
+        var energy = new EnergyStorage(10000);
+        var fluid = new FluidTank(2000);
+        try (var fixture = new Fixture(helper, battery(9000), energy, tank(4000, Fluids.WATER, 2000), fluid)) {
+            fixture.anchor();
+            fixture.bind(ENERGY);
+            fixture.bind(FLUID);
+            fixture.enableResume();
+            fixture.start();
+            var reloaded = fixture.reload();
+            var storage = fixture.level().getDataStorage();
+            storage.set(LiveLineData.FILE_ID, reloaded);
+            try {
+                fixture.set(fixture.target(), Blocks.AIR);
+                var line = reloaded.find(fixture.player.getUUID());
+                FactoryScheduler.runInterval(fixture.level().getServer(), List.of());
+                helper.assertTrue(line.desiredRunning && !line.running, "missing target preserves postponed intent");
+                helper.assertValueEqual(energy.getEnergyStored(), 0, "no FE while waiting");
+                helper.assertValueEqual(fluid.getFluidAmount(), 0, "no fluid while waiting");
+                fixture.port(fixture.target(), SOUTH, energy, fluid, null);
+                FactoryScheduler.runInterval(fixture.level().getServer(), List.of());
+                helper.assertTrue(line.running, "restored capability allows an offline resume");
+                helper.assertValueEqual(energy.getEnergyStored(), 4096, "FE resumes within its budget");
+                helper.assertValueEqual(fluid.getFluidAmount(), 1000, "fluid resumes with the same intent");
+                helper.assertValueEqual(line.timingSnapshot().samples(), 1L, "blocked resume is not a transfer sample");
+            } finally {
+                storage.set(LiveLineData.FILE_ID, fixture.data);
+            }
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void restrictedProfileLimitsEditsGeometryCadenceAndEveryTransferBudget(GameTestHelper helper) {
+        var profile = new ExecutionProfile(3, 3, 2, Set.of(ITEM, FLUID, ENERGY), false, false,
+                2, 2, 350, 128, 40, 12, 8);
+        var level = helper.getLevel();
+        var storage = level.getDataStorage();
+        var original = LiveLineData.get(level);
+        storage.set(LiveLineData.FILE_ID, new LiveLineData(profile));
+        var targetFluid = new FluidTank(2000);
+        var targetEnergy = new EnergyStorage(4000);
+        var items = new ItemStackHandler(1);
+        items.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 20));
+        var received = new ItemStackHandler(1);
+        var sourceFluid = tank(4000, Fluids.WATER, 2000);
+        var sourceEnergy = battery(8000);
+        try (var fixture = new Fixture(helper, sourceEnergy, targetEnergy, sourceFluid, targetFluid)) {
+            fixture.port(fixture.source(), NORTH, sourceEnergy, sourceFluid, items);
+            fixture.port(fixture.target(), SOUTH, targetEnergy, targetFluid, received);
+            var distant = fixture.player.blockPosition().above(9);
+            fixture.set(distant, Blocks.BARREL);
+            helper.assertValueEqual(fixture.add(fixture.player, distant, NORTH, ITEM), "denied", "profile's direct radius");
+            fixture.bind(ITEM);
+            fixture.bind(FLUID);
+            fixture.bind(ENERGY);
+            fixture.anchor();
+            var anchor = fixture.owned().controllerPos;
+            fixture.set(anchor.above(13), Blocks.BARREL);
+            helper.assertValueEqual(fixture.add(fixture.player, anchor.above(13), NORTH, ITEM), "denied", "profile's controller radius");
+            fixture.set(anchor.above(12), Blocks.BARREL);
+            fixture.addPort(anchor.above(12), NORTH, ITEM);
+            fixture.set(anchor.above(11), Blocks.BARREL);
+            helper.assertValueEqual(fixture.add(fixture.player, anchor.above(11), NORTH, ITEM), "limit", "fourth node rejected");
+            helper.assertValueEqual(fixture.snapshot().profile(), profile, "advertised limits match the host policy");
+            fixture.start();
+            fixture.cycle();
+            helper.assertValueEqual(received.getStackInSlot(0).getCount(), 2, "restricted item allowance");
+            helper.assertValueEqual(targetFluid.getFluidAmount(), 350, "restricted fluid allowance");
+            helper.assertValueEqual(targetEnergy.getEnergyStored(), 0, "third edge did not fit in attempt window");
+            fixture.cycle();
+            helper.assertValueEqual(fixture.line().timingSnapshot().samples(), 1L, "20 ticks do not satisfy a 40 tick interval");
+            fixture.cycle();
+            helper.assertValueEqual(targetEnergy.getEnergyStored(), 128, "rotated edge gets the restricted energy allowance");
+            helper.assertValueEqual(received.getStackInSlot(0).getCount(), 4, "rotation retained the item cap");
+            helper.assertValueEqual(targetFluid.getFluidAmount(), 350, "second window did not include the fluid edge");
+            helper.assertValueEqual(fixture.line().timingSnapshot().samples(), 2L, "both dispatched turns timed");
+            helper.succeed();
+        } finally {
+            storage.set(LiveLineData.FILE_ID, original);
+        }
     }
 
     private static void assertInvalidRequest(GameTestHelper helper, RegistryFriendlyByteBuf buf) {
         try {
-            MediaRequest.CODEC.decode(buf);
+            Request.CODEC.decode(buf);
         } catch (DecoderException expected) {
             return;
         }
-        helper.fail("malformed media command was decoded");
+        helper.fail("malformed typed command was decoded");
     }
+
+    private static EnergyStorage battery(int amount) { return new EnergyStorage(20000, 20000, 20000, amount); }
 
     private static FluidTank tank(int capacity, Fluid fluid, int amount) {
         var tank = new FluidTank(capacity);
@@ -476,14 +654,53 @@ public final class MediaTransportGameTests {
         return tank;
     }
 
+    private static final class SampleTank extends FluidTank implements IFluidHandlerItem {
+        private final ItemStack item;
+        SampleTank(ItemStack item, CustomData data) {
+            super(1000);
+            this.item = item;
+            var variant = new FluidStack(Fluids.WATER, 750);
+            variant.set(DataComponents.CUSTOM_DATA, data);
+            setFluid(variant);
+        }
+        @Override public ItemStack getContainer() { return item; }
+        @Override public FluidStack drain(int amount, FluidAction action) {
+            if (action.execute()) throw new AssertionError("Sampling must not drain the item");
+            // The item's transfer adapter normalizes the stack, unlike the raw tank sample.
+            return new FluidStack(Fluids.WATER, Math.min(amount, getFluidAmount()));
+        }
+    }
+
+    private record TankBank(FluidTank... tanksInOrder) implements IFluidHandler {
+        @Override public int getTanks() { return tanksInOrder.length; }
+        @Override public int getTankCapacity(int index) { return tanksInOrder[index].getCapacity(); }
+        @Override public FluidStack getFluidInTank(int index) { return tanksInOrder[index].getFluid(); }
+        @Override public boolean isFluidValid(int index, FluidStack stack) { return tanksInOrder[index].isFluidValid(stack); }
+        @Override public int fill(FluidStack stack, FluidAction action) {
+            for (var tank : tanksInOrder) {
+                int filled = tank.fill(stack, action);
+                if (filled > 0) return filled;
+            }
+            return 0;
+        }
+        @Override public FluidStack drain(FluidStack stack, FluidAction action) {
+            for (var tank : tanksInOrder) {
+                var drained = tank.drain(stack, action);
+                if (!drained.isEmpty()) return drained;
+            }
+            return FluidStack.EMPTY;
+        }
+        @Override public FluidStack drain(int amount, FluidAction action) {
+            throw new AssertionError("Graph transfers must drain the selected variant, not an amount alone");
+        }
+    }
+
     private static final class TailTank implements IFluidHandler {
         private final FluidTank tank = tank(4000, Fluids.WATER, 3000);
         private final int tanks, tail;
         int reads;
 
-        TailTank() { this(70, 67); }
         TailTank(int tanks, int tail) { this.tanks = tanks; this.tail = tail; }
-
         @Override public int getTanks() { return tanks; }
         @Override public int getTankCapacity(int index) { return 4000; }
         @Override public FluidStack getFluidInTank(int index) { reads++; return index == tail ? tank.getFluid() : FluidStack.EMPTY; }
@@ -498,14 +715,10 @@ public final class MediaTransportGameTests {
         BlockPos denied;
         int permission = 2;
 
-        MediaPlayer(ServerLevel level) {
-            this(level, new GameProfile(UUID.randomUUID(), "media-fixture"));
-        }
-
+        MediaPlayer(ServerLevel level) { this(level, new GameProfile(UUID.randomUUID(), "media-fixture")); }
         MediaPlayer(ServerLevel level, GameProfile profile) {
             super(level.getServer(), level, profile, ClientInformation.createDefault());
         }
-
         void aim(BlockPos pos, Direction side) { hit = new BlockHitResult(Vec3.atCenterOf(pos), side, pos, false); }
         @Override public HitResult pick(double distance, float partialTick, boolean fluids) { return hit; }
         @Override protected int getPermissionLevel() { return permission; }
@@ -516,41 +729,105 @@ public final class MediaTransportGameTests {
         final GameTestHelper helper;
         final MediaPlayer player;
         final LiveLineData data;
+        final List<BlockPos> blocks = new ArrayList<>();
 
         Fixture(GameTestHelper helper, IEnergyStorage energyFrom, IEnergyStorage energyTo,
                 IFluidHandler fluidFrom, IFluidHandler fluidTo) {
             this.helper = helper;
-            player = new MediaPlayer(helper.getLevel());
-            data = LiveLineData.get(helper.getLevel());
+            player = playerAtSource();
+            data = LiveLineData.get(level());
             data.editLines(player.getUUID());
-            player.setPos(source().getX() + 0.5, source().getY() + 1, source().getZ() + 0.5);
-            helper.setBlock(SOURCE, Blocks.IRON_BLOCK);
-            helper.setBlock(TARGET, Blocks.IRON_BLOCK);
-            DEVICES.put(source(), new Device(Direction.NORTH, energyFrom, fluidFrom));
-            DEVICES.put(target(), new Device(Direction.SOUTH, energyTo, fluidTo));
+            port(source(), NORTH, energyFrom, fluidFrom, null);
+            port(target(), SOUTH, energyTo, fluidTo, null);
         }
 
+        MediaPlayer playerAtSource() {
+            var actor = new MediaPlayer(level());
+            actor.setPos(source().getX() + 0.5, source().getY() + 1, source().getZ() + 0.5);
+            return actor;
+        }
+
+        ServerLevel level() { return helper.getLevel(); }
         BlockPos source() { return helper.absolutePos(SOURCE); }
         BlockPos target() { return helper.absolutePos(TARGET); }
-        LiveLineData.Line line() { return data.find(player.getUUID()); }
-        long time() { return helper.getLevel().getGameTime(); }
-        MediaSnapshot.Link link(MediaKind kind) { return line().media.snapshot(time()).link(kind); }
-        void cycle() { FactoryScheduler.runInterval(helper.getLevel().getServer(), List.of(player)); }
+        LiveLineData.PlayerLines owned() { return data.findLines(player.getUUID()); }
+        LiveLineData.Line line() { return owned().active(); }
+        LiveLineNetwork.Snapshot snapshot() { return LiveLineService.snapshot(player, owned()); }
+        EdgeView edge(int id) { return apply(READ, -1, -1).edges().stream().filter(edge -> edge.id() == id).findFirst().orElseThrow(); }
+        void cycle() { FactoryScheduler.runInterval(level().getServer(), List.of(player)); }
+        LiveLineData reload() { return LiveLineData.load(data.save(new CompoundTag(), level().registryAccess()), level().registryAccess()); }
 
-        void bind(MediaKind kind) {
-            player.aim(source(), Direction.NORTH);
-            apply(kind, BIND_SOURCE, UPDATED);
-            player.aim(target(), Direction.SOUTH);
-            apply(kind, BIND_TARGET, UPDATED);
+        void set(BlockPos position, Block block) {
+            blocks.add(position);
+            level().setBlockAndUpdate(position, block.defaultBlockState());
+        }
+        void port(BlockPos pos, Direction side, IEnergyStorage energy, IFluidHandler fluid, ItemStackHandler items) {
+            set(pos, Blocks.IRON_BLOCK);
+            DEVICES.put(pos, new Ports(side, energy, fluid, items));
+        }
+        void anchor() {
+            var pos = source().above(5).south();
+            var controller = FactoryController.BLOCK.get();
+            set(pos, controller);
+            controller.setPlacedBy(level(), pos, level().getBlockState(pos), player, new ItemStack(controller));
+            ControllerLifecycle.activate(player, pos);
+        }
+        void enableResume() {
+            helper.assertTrue(LiveLineService.toggleAutoResume(player, data, line().id) == null, "owner can opt in");
+        }
+        BlockPos relay(BlockPos pos, int id, int edge) {
+            set(pos, StockRelay.BLOCK.get());
+            addPort(pos, NORTH, ITEM);
+            edit(BIND_RELAY, edge, id);
+            return pos.above();
         }
 
-        void apply(MediaKind kind, MediaAction action, MediaLinkService.Edit expected) {
-            helper.assertValueEqual(MediaLinkService.apply(player, new MediaRequest(kind, action, line().id)), expected, action.name());
+        String add(MediaPlayer actor, BlockPos pos, Direction side, MediaType type) {
+            actor.aim(pos, side);
+            var line = data.editLines(actor.getUUID()).active();
+            return LiveLineService.applyGraph(actor, new Request(line.id, ADD_NODE, -1, -1, type, -1, -1)).diagnostic();
         }
+        void addPort(BlockPos pos, Direction side, MediaType type) {
+            helper.assertValueEqual(add(player, pos, side, type), "ok", "add port " + type);
+        }
+        String connect(MediaType type, int a, int b, Direction from, Direction to) {
+            return FactoryControllerGameTests.connect(player, line(), a, b, type, from, to).diagnostic();
+        }
+        void bind(MediaType type) {
+            addPort(source(), NORTH, type);
+            addPort(target(), SOUTH, type);
+            helper.assertValueEqual(connect(type, 0, 1, NORTH, SOUTH), "ok", "connect " + type);
+        }
+        void branch(MediaType type, BlockPos pos, int id, IEnergyStorage energy, IFluidHandler fluid) {
+            port(pos, SOUTH, energy, fluid, null);
+            addPort(pos, SOUTH, type);
+            helper.assertValueEqual(connect(type, 0, id, NORTH, SOUTH), "ok", "connect branch " + type);
+        }
+        void sample(int edge, ItemStack stack) {
+            player.setItemInHand(InteractionHand.MAIN_HAND, stack);
+            edit(SET_HELD, edge, -1);
+        }
+        void bindMixedAndStart(MediaPlayer actor) {
+            var line = data.editLines(actor.getUUID()).active();
+            for (var type : List.of(ITEM, ENERGY)) {
+                helper.assertValueEqual(add(actor, source(), NORTH, type), "ok", "bind mixed source");
+                helper.assertValueEqual(add(actor, target(), SOUTH, type), "ok", "bind mixed target");
+                helper.assertValueEqual(FactoryControllerGameTests.connect(actor, line, 0, 1, type, NORTH, SOUTH).diagnostic(),
+                        "ok", "connect mixed route");
+            }
+            helper.assertValueEqual(LiveLineService.applyGraph(actor, new Request(line.id, TOGGLE_LINE, -1, -1)).diagnostic(),
+                    "ok", "start a mixed graph");
+        }
+        DagNetwork.Reply apply(Op op, int a, int b) { return LiveLineService.applyGraph(player, new Request(line().id, op, a, b)); }
+        void edit(Op op, int a, int b) { helper.assertValueEqual(apply(op, a, b).diagnostic(), "ok", op.name()); }
+        void start() { edit(TOGGLE_LINE, -1, -1); }
 
         @Override public void close() {
-            DEVICES.remove(source());
-            DEVICES.remove(target());
+            for (var pos : blocks.reversed()) {
+                FAILING_ENERGY_PROBES.remove(pos);
+                DEVICES.remove(pos);
+                level().removeBlock(pos, false);
+            }
         }
     }
 }

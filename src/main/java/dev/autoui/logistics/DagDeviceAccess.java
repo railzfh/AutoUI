@@ -4,6 +4,9 @@ import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.DagLineState.Device;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.MachineHandle;
+import dev.autoui.logistics.dag.DagGraph.Edge;
+import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.media.MediaCapabilityAdapter;
 import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -24,7 +27,9 @@ import net.neoforged.neoforge.items.IItemHandler;
 import java.util.Map;
 
 final class DagDeviceAccess {
-    record Port(Availability status, IItemHandler handler, MachineHandle furnace) {
+    private static final Direction[] FACES = Direction.values();
+
+    record Port(Availability status, Object handler, MachineHandle furnace) {
         boolean accepts(ProbeScope scope, ItemStack stack) {
             return furnace == null || furnace.acceptsInput(scope.level(), stack);
         }
@@ -61,7 +66,20 @@ final class DagDeviceAccess {
                 ? Availability.INACCESSIBLE : Availability.AVAILABLE;
     }
 
-    static Port port(ProbeScope scope, Device device, boolean output, Map<Integer, Device> devices) {
+    static Direction face(int ordinal) { return FACES[ordinal]; }
+
+    static Port port(ProbeScope scope, DagLineState dag, Edge edge, boolean output) {
+        return port(scope, dag.devices, edge, output);
+    }
+
+    static Port port(ProbeScope scope, Map<Integer, Device> devices, Edge edge, boolean output) {
+        var device = devices.get(output ? edge.from() : edge.to());
+        int face = output ? edge.fromFace() : edge.toFace();
+        var side = face < 0 ? (output ? device.output() : device.input()) : face(face);
+        return port(scope, device, edge.type(), side, output, devices);
+    }
+
+    static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output, Map<Integer, Device> devices) {
         var status = access(scope, device.pos(), devices);
         if (status != Availability.AVAILABLE) return new Port(status, null, null);
         var level = scope.level();
@@ -69,15 +87,22 @@ final class DagDeviceAccess {
         if (device.relay() || !device.block().equals(BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()))) {
             return new Port(Availability.MISSING, null, null);
         }
+        if (type == MediaType.FLUID) {
+            var probe = MediaCapabilityAdapter.probeFluid(scope, pos, face);
+            return new Port(probe.status(), probe.value(), null);
+        }
+        if (type == MediaType.ENERGY) {
+            var probe = MediaCapabilityAdapter.probeEnergy(scope, pos, face);
+            return new Port(probe.status(), probe.value(), null);
+        }
         if (level.getBlockEntity(pos) instanceof AbstractFurnaceBlockEntity) {
             // The opposite side is not part of this edge; use the adapter's canonical face there.
-            var handle = UniversalDeviceAdapter.probeMachine(scope, pos,
-                    output ? null : device.input(), output ? device.output() : null);
+            var handle = UniversalDeviceAdapter.probeMachine(scope, pos, output ? null : face, output ? face : null);
             if (!handle.isAvailable()) return new Port(handle.status(), null, null);
             return new Port(Availability.AVAILABLE, output ? handle.value().output() : handle.value().input(), handle.value());
         }
         // Never substitute null or another side for an explicitly chosen capability face.
-        var handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, output ? device.output() : device.input());
+        IItemHandler handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, face);
         return handler == null || handler.getSlots() <= 0 ? new Port(Availability.MISSING, null, null)
                 : new Port(Availability.AVAILABLE, handler, null);
     }

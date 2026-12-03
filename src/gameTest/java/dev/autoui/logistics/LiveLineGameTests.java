@@ -184,7 +184,7 @@ public final class LiveLineGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void blockedItemResumeCanBeCancelledWithoutStoppingMediaResume(GameTestHelper helper) {
+    public static void blockedGraphResumeCanBeCancelledForAllMedia(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var original = fixture.configure();
             fixture.enableResume(original);
@@ -201,26 +201,26 @@ public final class LiveLineGameTests {
                 turn(fixture);
                 var pending = LiveLineService.snapshot(fixture.owner, owned);
                 helper.assertTrue(pending.resumePending() && pending.canStop() && !pending.running() && !pending.runnable(),
-                        "an attempted resume is still stoppable while the item port is blocked");
+                        "an attempted resume is still stoppable while the graph is blocked");
                 helper.assertValueEqual(pending.blockingReason(), BlockingReason.MISSING, "target is still missing");
                 helper.assertValueEqual(edit(fixture.owner, line, TOGGLE_LINE, -1, -1).diagnostic(), "ok",
                         "the DAG run command can cancel pending intent despite the missing target");
                 var stopped = LiveLineService.snapshot(fixture.owner, owned);
                 helper.assertFalse(stopped.resumePending() || stopped.canStop(), "a manual pause is not pending resume");
-                helper.assertTrue(stopped.autoResume() && line.media.hasResumeIntent() && !line.desiredRunning,
-                        "manual item stop does not clear the settings or media intent");
+                helper.assertTrue(stopped.autoResume() && !line.desiredRunning,
+                        "manual stop clears the whole graph intent, not the opt-in setting");
 
                 var afterRestart = LiveLineData.load(resumed.save(new CompoundTag(), registries), registries);
                 storage.set(LiveLineData.FILE_ID, afterRestart);
                 fixture.level.setBlockAndUpdate(fixture.target, Blocks.CHEST.defaultBlockState());
                 turn(fixture);
                 var paused = afterRestart.find(fixture.owner.getUUID());
-                helper.assertTrue(!paused.running && !paused.desiredRunning && paused.media.hasRunning(),
-                        "an available device resumes only the independently saved media");
+                helper.assertTrue(!paused.running && !paused.desiredRunning,
+                        "an available device never resumes the explicitly paused graph");
                 helper.assertValueEqual(container(fixture, fixture.source).countItem(Items.IRON_INGOT), 32,
                         "manual stop prevents item delivery after the target returns");
-                helper.assertTrue(fixture.to.energy().getEnergyStored() > 0, "energy still transfers");
-                helper.assertTrue(fixture.to.fluid().getFluidAmount() > 0, "fluid still transfers");
+                helper.assertValueEqual(fixture.to.energy().getEnergyStored(), 0, "energy stays paused");
+                helper.assertValueEqual(fixture.to.fluid().getFluidAmount(), 0, "fluid stays paused");
             } finally {
                 storage.set(LiveLineData.FILE_ID, fixture.data);
             }

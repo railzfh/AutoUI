@@ -121,11 +121,15 @@ class ThroughputTrackerTest {
     @Test
     void customWindowExpiresAndNormalizesUsingItsTickLength() {
         var shortWindow = new ThroughputTracker(40);
-        shortWindow.record(0, 20);
+        shortWindow.record(0, 600);
+        shortWindow.record(5, 200);
+        shortWindow.record(6, -1);
 
-        assertEquals(600.0, shortWindow.itemsPerMinute(39));
-        assertEquals(10.0, shortWindow.itemsPerSecond(39));
-        assertEquals(0, shortWindow.totalMovedInWindow(40));
+        assertEquals(24_000.0, shortWindow.itemsPerMinute(39));
+        assertEquals(400.0, shortWindow.itemsPerSecond(39));
+        assertEquals(34, shortWindow.ticksSinceLastMove(39));
+        assertEquals(100.0, shortWindow.itemsPerSecond(40));
+        assertEquals(0, shortWindow.totalMovedInWindow(45));
     }
 
     @Test

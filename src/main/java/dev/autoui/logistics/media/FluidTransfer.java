@@ -1,6 +1,7 @@
 package dev.autoui.logistics.media;
 
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import static dev.autoui.logistics.media.MediaTransferStatus.BLOCKED;
 import static dev.autoui.logistics.media.MediaTransferStatus.EMPTY;
@@ -37,27 +38,39 @@ public final class FluidTransfer {
     public static <F> Result step(Handler<F> from, Handler<F> to, StackOps<F> stacks, int budget,
                                    Predicate<F> filter, int sourceStart) {
         if (from == null || to == null || from == to) return new Result(UNAVAILABLE, 0, 0, 0, sourceStart);
+        return step(from, stacks, budget, filter, sourceStart, () -> to);
+    }
+
+    /** Resolves the gated destination only after a concrete source sample belongs to this edge. */
+    static <F> Result step(Handler<F> from, StackOps<F> stacks, int budget, Predicate<F> filter,
+                           int sourceStart, Supplier<Handler<F>> destination) {
         if (budget <= 0) return new Result(EMPTY, 0, 0, 0, sourceStart);
         int tankCount = from.tanks();
         if (tankCount <= 0) return new Result(EMPTY, 0, 0, 0, 0);
 
         var outcome = EMPTY;
+        Handler<F> to = null;
         MediaTransferStatus noFill = null;
         int next = Math.floorMod(sourceStart, tankCount);
         for (int checked = 0; checked < Math.min(tankCount, TANKS_PER_STEP); checked++) {
             F sample = from.fluidInTank(next);
             if (++next == tankCount) next = 0;
-            if (amount(stacks, sample) == 0) continue;
-            F drained = from.drain(stacks.withAmount(sample, budget), true);
-            int offered = Math.min(budget, amount(stacks, drained));
-            if (offered == 0 || !stacks.sameFluid(sample, drained)) continue;
-
-            // Keep an untouched identity for the commit even if a capability reuses a mutable stack.
-            F offer = stacks.withAmount(drained, offered);
-            if (filter != null && !filter.test(stacks.withAmount(offer, offered))) {
+            int sampledAmount = amount(stacks, sample);
+            if (sampledAmount == 0) continue;
+            F identity = stacks.withAmount(sample, sampledAmount);
+            if (filter != null && !filter.test(identity)) {
                 outcome = MediaTransferStatus.merge(outcome, REJECTED);
                 continue;
             }
+            if (to == null) {
+                to = destination.get();
+                if (to == null || to == from) return new Result(UNAVAILABLE, 0, 0, 0, next);
+            }
+            F drained = from.drain(stacks.withAmount(identity, budget), true);
+            int offered = Math.min(budget, amount(stacks, drained));
+            if (offered == 0 || !stacks.sameFluid(identity, drained)) continue;
+
+            F offer = stacks.withAmount(drained, offered);
             int fit = Math.clamp(to.fill(stacks.withAmount(offer, offered), true), 0, offered);
             if (fit == 0) {
                 if (noFill == null) noFill = diagnoseNoFill(to, stacks);
@@ -65,19 +78,42 @@ public final class FluidTransfer {
                 continue;
             }
 
-            F actual = from.drain(stacks.withAmount(offer, fit), false);
-            int extracted = amount(stacks, actual);
-            if (extracted == 0) return new Result(outcome, 0, 0, 0, next);
-            boolean matches = stacks.sameFluid(offer, actual);
-            int deliverable = Math.min(extracted, fit);
-            int moved = matches ? Math.clamp(to.fill(stacks.withAmount(actual, deliverable), false), 0, deliverable) : 0;
-            int leftover = extracted - moved;
-            int returned = leftover == 0 ? 0
-                    : Math.clamp(from.fill(stacks.withAmount(actual, leftover), false), 0, leftover);
-            var status = matches ? (moved > 0 ? MOVED : BLOCKED) : UNAVAILABLE;
-            return new Result(status, moved, returned, leftover - returned, next);
+            return commit(from, to, stacks, offer, fit, next, outcome);
         }
         return new Result(outcome, 0, 0, 0, next);
+    }
+
+    private static <F> Result commit(Handler<F> from, Handler<F> to, StackOps<F> stacks, F offer, int fit,
+                                    int next, MediaTransferStatus outcome) {
+        F actual;
+        try {
+            actual = from.drain(stacks.withAmount(offer, fit), false);
+        } catch (RuntimeException uncertainDrain) {
+            return new Result(UNAVAILABLE, 0, 0, fit, next);
+        }
+        if (actual == null) return new Result(UNAVAILABLE, 0, 0, fit, next);
+        int extracted = amount(stacks, actual);
+        if (extracted == 0) return new Result(outcome, 0, 0, 0, next);
+        boolean matches = stacks.sameFluid(offer, actual);
+        int deliverable = Math.min(extracted, fit);
+        int moved = 0;
+        try {
+            if (matches) moved = to.fill(stacks.withAmount(actual, deliverable), false);
+        } catch (RuntimeException uncertainFill) {
+            // Retrying or refunding an unaccounted write could duplicate fluid.
+            return new Result(UNAVAILABLE, 0, 0, extracted, next);
+        }
+        if (moved < 0 || moved > deliverable) return new Result(UNAVAILABLE, 0, 0, extracted, next);
+        int leftover = extracted - moved;
+        int returned = 0;
+        try {
+            if (leftover > 0) returned = from.fill(stacks.withAmount(actual, leftover), false);
+        } catch (RuntimeException uncertainRefund) {
+            return new Result(UNAVAILABLE, moved, 0, leftover, next);
+        }
+        if (returned < 0 || returned > leftover) return new Result(UNAVAILABLE, moved, 0, leftover, next);
+        var status = matches ? (moved > 0 ? MOVED : BLOCKED) : UNAVAILABLE;
+        return new Result(status, moved, returned, leftover - returned, next);
     }
 
     private static <F> MediaTransferStatus diagnoseNoFill(Handler<F> to, StackOps<F> stacks) {
