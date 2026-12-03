@@ -1,4 +1,6 @@
 {
+  "autoui.live.timing.average": "平均 %1$s μs · %2$s%% 刻",
+  "autoui.live.timing.unsampled": "未采样",
   "key.categories.autoui": "AutoUI 工厂中控",
   "key.autoui.open": "打开工厂中控",
   "key.autoui.toggle_source_member": "切换输入组成员",

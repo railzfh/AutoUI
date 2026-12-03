@@ -1,4 +1,6 @@
 {
+  "autoui.live.timing.average": "Avg %1$s μs · %2$s%% tick",
+  "autoui.live.timing.unsampled": "Not sampled",
   "key.categories.autoui": "AutoUI",
   "key.autoui.open": "Open factory console",
   "key.autoui.toggle_source_member": "Toggle input group member",
