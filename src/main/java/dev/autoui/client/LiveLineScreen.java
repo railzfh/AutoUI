@@ -45,6 +45,7 @@ final class LiveLineScreen extends Screen {
     private Button disarm;
     private Button lower;
     private Button raise;
+    private Button autoResume, locateController;
     private Button previousLine, nextLine, createLine, deleteLine, lineCounter;
     private List<MediaRow> mediaRows = List.of();
     private LiveLineNetwork.Snapshot state;
@@ -92,6 +93,11 @@ final class LiveLineScreen extends Screen {
         nextLine = lineButton(Component.literal(">"), "line.next", Action.NEXT_LINE, 90, 20);
         createLine = lineButton(Component.literal("+"), "line.create", Action.CREATE_LINE, 114, 20);
         deleteLine = lineButton(t("line.delete"), "line.safe_delete", Action.DELETE_LINE, 138, 48);
+        int end = left + panelWidth - 12;
+        autoResume = addRenderableWidget(Button.builder(ControllerUi.resume(null), b -> ControllerUi.toggle(state))
+                .bounds(end - 152, top + 49, 104, 18).build());
+        locateController = addRenderableWidget(Button.builder(ControllerUi.text("locate"), b -> ControllerUi.locate(state))
+                .bounds(end - 44, top + 49, 44, 18).build());
         mediaRows = List.of(mediaRow(MediaKind.ENERGY, MEDIA_Y), mediaRow(MediaKind.FLUID, MEDIA_Y + MEDIA_ROW));
         AutoUiClient.send(Action.SYNC);
         updateButtons();
@@ -145,10 +151,14 @@ final class LiveLineScreen extends Screen {
         previousLine.active = nextLine.active = selection != null && selection.count() > 1;
         createLine.active = selection != null && selection.canCreate();
         deleteLine.active = selection != null && selection.canDelete();
+        autoResume.active = ControllerUi.canToggle(state);
+        autoResume.setMessage(ControllerUi.resume(state));
+        autoResume.setTooltip(ControllerUi.needsController(state) ? Tooltip.create(ControllerUi.required()) : null);
+        locateController.active = state != null && state.controllerPos() != null;
         lineCounter.setMessage(lineCounter(selection));
         boolean disconnected = state != null && state.route() == Route.DISCONNECTED
                 && state.source() != null && state.target() != null;
-        run.active = state != null && state.status() != Status.UNAUTHORIZED
+        run.active = selection != null
                 && state.source() != null && state.target() != null && !disconnected;
         run.setMessage(t(state != null && state.running() ? "stop" : "start"));
         run.setTooltip(disconnected ? Tooltip.create(t("reconnect_to_start")) : null);
@@ -204,9 +214,10 @@ final class LiveLineScreen extends Screen {
                 g.disableScissor();
             }
         }
-        p.textLine(t("hint", sourceKey, targetKey), left + 12, top + 48, panelWidth - 24, c(MUTED), false);
-        p.textLine(t("machine_hint", machineKey, AutoUiClient.groupKey(GroupKind.MACHINE)),
-                left + 12, top + 59, panelWidth - 24, c(MUTED), false);
+        int controllerWidth = autoResume.getX() - left - 18;
+        p.textLine(ControllerUi.status(state), left + 12, top + 48, controllerWidth,
+                c(state != null && state.controllerAvailable() ? ACCENT : MUTED), true);
+        p.textLine(ControllerUi.position(state), left + 12, top + 59, controllerWidth, c(TEXT), false);
         boolean hasMachine = state != null && state.machine() != null;
         int gap = hasMachine ? 18 : 48;
         int cardWidth = hasMachine ? (panelWidth - 24 - 2 * gap) / 3 : (panelWidth - 24 - gap) / 2;
@@ -257,6 +268,13 @@ final class LiveLineScreen extends Screen {
         }
         for (var row : mediaRows) drawMediaRow(p, row);
         super.render(g, mouseX, mouseY, delta);
+        if (mouseY >= top + CARDS_Y && mouseY < top + CARDS_Y + 54) {
+            if (mouseX >= first && mouseX < first + cardWidth || mouseX >= last && mouseX < last + cardWidth) {
+                g.renderTooltip(font, t("hint", sourceKey, targetKey), mouseX, mouseY);
+            } else if (hasMachine && mouseX >= center - cardWidth / 2 && mouseX < center - cardWidth / 2 + cardWidth) {
+                g.renderTooltip(font, t("machine_hint", machineKey, AutoUiClient.groupKey(GroupKind.MACHINE)), mouseX, mouseY);
+            }
+        }
     }
 
     private void drawMediaRow(UiPainter p, MediaRow row) {
@@ -271,7 +289,7 @@ final class LiveLineScreen extends Screen {
         p.text(rate, rateX, y + 1, c(link.flowing() ? MediaUi.color(row.kind()) : MUTED), false);
         boolean editFailed = mediaNotice != null && mediaNotice.kind() == row.kind() && ticks < mediaNoticeUntil;
         var status = editFailed ? t("feedback." + mediaNotice.feedbackKey())
-                : state == null ? t("status.connecting") : state.status() == Status.UNAUTHORIZED ? t("status.unauthorized")
+                : state == null ? t("status.connecting") : state.lineId() == null ? describe(state.output())
                 : !link.configured() ? AutoUiClient.mediaBindHint(row.kind()) : MediaUi.status(link);
         p.textLine(status, x + 8, y + 10, w - 12, c(link.fault() || editFailed ? ALERT : TEXT), false);
     }
@@ -368,7 +386,7 @@ final class LiveLineScreen extends Screen {
         return switch (status) {
             case MOVED -> c(ACCENT);
             case EMPTY, HELD -> c(ITEM);
-            case BLOCKED, REJECTED, UNAVAILABLE, UNAUTHORIZED -> c(ALERT);
+            case BLOCKED, REJECTED, UNAVAILABLE, UNAUTHORIZED, CONTROLLER_REQUIRED -> c(ALERT);
             default -> c(MUTED);
         };
     }

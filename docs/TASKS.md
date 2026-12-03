@@ -31,7 +31,7 @@
 - [x] 用[库存红石继电器](./STOCK-RELAY.md)验证独立设备控制
 - [x] 让[实时节点画布](./LIVE-LINE.md#实时节点总览)展示服务端数据和异常
 - [x] 验证[真实物品连线编辑](./LIVE-LINE.md#连线编辑)能改变服务端运输并保存，覆盖断开、换线暂停和拒绝
-- [ ] 对照薄端口与区域控制器的绑定和扩建体验（[ADR-006](./DECISIONS.md#adr-006产线调度与实体锚点边界提议)）
+- [x] 定案生存锚点为区域工厂中控台（[ADR-018](./DECISIONS.md#adr-018采用区域工厂中控台方块定案生存锚点与后台恢复)）
 - [ ] 测通远程送料、独立机器启停和画布排错（[验收场景](./PRD.md#里程碑验收标准)）
 - [x] 验证[输入组原型](./SOURCE-GROUP.md)的轮询与故障定位
 - [x] 验证[输入组成员检查器](./SOURCE-GROUP.md)：分页、异常筛选、服务端安全解绑
@@ -41,6 +41,7 @@
 - [x] 实现 Alpha.18 [输出组](./SOURCE-GROUP.md#alpha18-输出组)：优先填充、轮询分流、成员检查器、动态容器图标、机器拒收诊断和八条线的服务端调度基线。离线构建、77 项 JUnit 与 28 项专用服 GameTest 通过。
 - [x] 实现 Alpha.19 [并行机器组](./SOURCE-GROUP.md#alpha19-机器组)、[产线命名与健康总览](./LIVE-LINE.md#产线命名与总览)及 [Mekanism 空槽拒收修复](./DECISIONS.md#adr-016区分空槽拒收与容量堵塞)。v13 离线构建、84 项 JUnit（含 `ChineseFontTest`）和 37 项专用服 GameTest 全部通过；[验证命令](./superpowers/plans/2026-12-03-alpha19-machine-arrays.md#验证)。
 - [x] 实现 Alpha.20 [独立 FE 与流体链路](./MEDIA-TRANSPORT.md)，通过 v14 离线门禁；[实施与验证记录](./superpowers/plans/2026-12-03-alpha20-fluid-energy.md#phase-b接入-alpha19-之后的真实产线)。
+- [x] 实现 Alpha.21 [工厂中控台](./FACTORY-CONTROLLER.md)、生存权限与受控自动恢复，通过 v15 离线门禁；[实施与验证记录](./superpowers/plans/2026-12-03-alpha21-factory-controller.md#验证记录)。
 - [ ] 在隔离 Mekanism 实例完成 [Phase C 实机验收](./MEDIA-TRANSPORT.md#mekanism-实机适配)。
 - [ ] 验证标签组扩容、成员展开与定位，记录服务端负载与实际吞吐（[性能验证](./ARCHITECTURE.md#构建测试与质量保障基线)）
 

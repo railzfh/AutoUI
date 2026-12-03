@@ -352,11 +352,10 @@ final class FactoryScreen extends Screen {
             boolean active = liveTransferActive();
             int transferColor = !active ? c(MUTED) : running ? c(ITEM) : c(ACCENT);
             button(p, 12, HEADER + 34, left - 24, 23, tr(running ? "live.stop" : "live.start"), transferColor, mx, my);
-            int infoY = HEADER + 65;
             if (liveRecoverVisible()) {
                 button(p, 12, HEADER + 63, left - 24, 23, tr("live.recover"), c(ACCENT), mx, my);
-                infoY = HEADER + 94;
             }
+            int infoY = inspector.drawController(p, 12, controllerY(), left - 24, snapshot, mx, my);
             if (snapshot != null && snapshot.source() != null && snapshot.target() != null) {
                 String mode = snapshot.route() == Route.FURNACE && LiveLineScreen.enrichment(snapshot)
                         ? "enrichment" : id(snapshot.route());
@@ -404,8 +403,8 @@ final class FactoryScreen extends Screen {
             send(snapshot.running() ? Action.STOP : Action.START);
         } else if (snapshot == null) {
             hint(tr("live.status.connecting"));
-        } else if (snapshot.status() == LiveLineNetwork.Status.UNAUTHORIZED) {
-            hint(tr("live.status.unauthorized"));
+        } else if (snapshot.lineId() == null) {
+            hint(tr("live.status." + id(snapshot.status())));
         } else if (snapshot.source() != null && snapshot.target() != null
                 && snapshot.route() == Route.DISCONNECTED) {
             hint(tr("live.reconnect_to_start"));
@@ -417,6 +416,8 @@ final class FactoryScreen extends Screen {
     private boolean liveRecoverVisible() {
         return live != null && snapshot != null && snapshot.pending() > 0 && !snapshot.running();
     }
+
+    private int controllerY() { return HEADER + (liveRecoverVisible() ? 94 : 65); }
 
     private void drawGrid(UiPainter p) {
         var origin = view.toScreen(0, 0);
@@ -710,6 +711,7 @@ final class FactoryScreen extends Screen {
                 send(Action.RECOVER);
                 return true;
             }
+            if (live != null && inspector.clickController(12, controllerY(), left - 24, snapshot, x, y)) return true;
             if (inspector.click(inspectorPanel(), graph.node(selected), live != null, snapshot, x, y)) return true;
             for (var kind : DEMO_LIBRARY) {
                 if (live != null) break;

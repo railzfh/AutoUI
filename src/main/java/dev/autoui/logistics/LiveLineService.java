@@ -1,6 +1,7 @@
 package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
+import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.ControlCompare;
@@ -34,7 +35,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
@@ -44,15 +44,12 @@ import net.minecraft.world.phys.HitResult;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
-import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemHandlerHelper;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -62,10 +59,9 @@ import java.util.function.Predicate;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class LiveLineService {
-    private static final int INTERVAL = 20, ITEMS_PER_CYCLE = 8, PLAYERS_PER_INTERVAL = 8, LINES_PER_INTERVAL = 8;
+    private static final int ITEMS_PER_CYCLE = 8;
     private static final int SOURCE_ATTEMPTS = 4, TARGET_ATTEMPTS = 4, MACHINE_ATTEMPTS = 4;
     private static final int MAX_RANGE_SQUARED = 128 * 128;
-    private static final WeakHashMap<MinecraftServer, Integer> CURSORS = new WeakHashMap<>();
     private static final WeakHashMap<ServerPlayer, Integer> LAST_REQUEST = new WeakHashMap<>();
     private static final WeakHashMap<ServerPlayer, Integer> LAST_SYNC = new WeakHashMap<>();
     private static final WeakHashMap<ServerPlayer, Integer> LAST_MEMBER_QUERY = new WeakHashMap<>();
@@ -79,9 +75,12 @@ public final class LiveLineService {
         var last = requests.get(player);
         if (last != null && tick - last < (sync ? 10 : 2)) return false;
         requests.put(player, tick);
-        if (!allowed(player)) {
-            if (!sync) feedback(player, "unauthorized");
-            PacketDistributor.sendToPlayer(player, Snapshot.empty(Status.UNAUTHORIZED));
+        var anchor = ControllerAccess.position(player);
+        var denial = ControllerAccess.denial(player, anchor);
+        if (denial != null) {
+            if (!sync) feedback(player, denial);
+            var status = "controller_required".equals(denial) ? Status.CONTROLLER_REQUIRED : Status.UNAUTHORIZED;
+            PacketDistributor.sendToPlayer(player, Snapshot.empty(status, anchor));
             return false;
         }
         return true;
@@ -135,8 +134,18 @@ public final class LiveLineService {
                 var message = clearMachine(data, line);
                 if (message != null) feedback(player, message);
             }
-            case START -> start(line);
-            case STOP -> line.stop();
+            case START -> {
+                if (!ControllerAccess.canStart(player, line)) feedback(player, "controller_required");
+                else if (start(line) && line.autoResume) data.setDirty();
+            }
+            case STOP -> {
+                line.stop();
+                if (line.autoResume) data.setDirty();
+            }
+            case TOGGLE_AUTO_RESUME -> {
+                var message = ControllerLifecycle.toggleAutoResume(player, data, expectedLine);
+                if (message != null) feedback(player, message);
+            }
             case CYCLE_MACHINE_INPUT_SIDE, CYCLE_MACHINE_OUTPUT_SIDE -> {
                 if (line.pendingCount() > 0) feedback(player, "pending");
                 else cycleMachineSide(data, line, action == Action.CYCLE_MACHINE_INPUT_SIDE);
@@ -176,12 +185,14 @@ public final class LiveLineService {
     static void sendSnapshot(ServerPlayer player, LiveLineData.PlayerLines owned, RouteEdit routeEdit, ControlEdit controlEdit) {
         var line = owned.active();
         var level = player.serverLevel();
-        inspect(player, line);
+        var scope = executionScope(player, line);
+        inspect(scope, line);
         refreshRelay(level, player, line);
-        MediaLinkService.inspectPaused(player, line.media);
+        MediaLinkService.inspectPaused(scope, line.media);
         long now = level.getGameTime();
         PacketDistributor.sendToPlayer(player, line.snapshot(now,
-                relayReading(level, line, player.getUUID()), routeEdit, controlEdit, owned.selection(), owned.overview(now)));
+                relayReading(level, line, player.getUUID()), routeEdit, controlEdit, owned.selection(), owned.overview(now),
+                owned.controllerPos, ControllerAccess.available(level, player, owned.controllerPos)));
     }
 
     static void handleRename(ServerPlayer player, String expectedLine, String name) {
@@ -224,6 +235,8 @@ public final class LiveLineService {
 
     static String bindEndpoint(ServerPlayer player, LiveLineData data, LiveLineData.Line line, Action action, Endpoint endpoint) {
         if (line.pendingCount() > 0) return "pending";
+        var issue = ControllerAccess.bindingIssue(player, endpoint.pos());
+        if (issue != null) return issue;
         var level = player.serverLevel();
         boolean machine = action == Action.BIND_MACHINE;
         var source = action == Action.BIND_SOURCE ? endpoint : line.source;
@@ -360,7 +373,7 @@ public final class LiveLineService {
 
     static boolean start(LiveLineData.Line line) {
         if (!validRoute(line, line.route)) return false;
-        line.running = true;
+        line.running = line.desiredRunning = true;
         line.resetResults();
         return true;
     }
@@ -397,10 +410,11 @@ public final class LiveLineService {
     }
 
     static void refreshMembers(ServerPlayer player, LiveLineData.Line line, GroupKind kind) {
+        var scope = executionScope(player, line);
         if (kind == GroupKind.MACHINE) {
             int count = line.machineCount();
             for (int i = 0; i < Math.min(count, MACHINE_ATTEMPTS); i++) {
-                observeMachine(player, line, line.machineAt(line.nextMachineCheck));
+                observeMachine(scope, line, line.machineAt(line.nextMachineCheck));
                 line.nextMachineCheck = (line.nextMachineCheck + 1) % count;
             }
             return;
@@ -411,7 +425,7 @@ public final class LiveLineService {
         for (int i = 0; i < Math.min(count, source ? SOURCE_ATTEMPTS : TARGET_ATTEMPTS); i++) {
             var endpoint = source ? line.sourceAt(next) : line.targetAt(next);
             next = (next + 1) % count;
-            var status = probeGroupEndpoint(player, line, endpoint, kind).status();
+            var status = probeGroupEndpoint(scope, line, endpoint, kind).status();
             if (source) line.observeSource(endpoint.pos(), status);
             else line.observeTarget(endpoint.pos(), status);
         }
@@ -461,6 +475,8 @@ public final class LiveLineService {
             removeMember(data, line, new Endpoint(pos, line.machineInputSide), GroupKind.MACHINE);
             return "machine_group_removed";
         }
+        var issue = ControllerAccess.bindingIssue(player, pos);
+        if (issue != null) return issue;
         var level = player.serverLevel();
         if (sameDevice(level, pos, line.machine) || sameDevice(level, pos, pos(line.source)) || sameDevice(level, pos, pos(line.target))
                 || overlapsBindings(level, line.additionalSources, pos, null, null)
@@ -500,6 +516,8 @@ public final class LiveLineService {
             }
         }
         var pos = endpoint.pos();
+        var issue = ControllerAccess.bindingIssue(player, pos);
+        if (issue != null) return issue;
         var input = pos(line.source);
         var output = pos(line.target);
         var level = player.serverLevel();
@@ -535,13 +553,14 @@ public final class LiveLineService {
         if (line.pendingCount() > 0) return RouteEdit.PENDING;
         if (route != Route.DISCONNECTED) {
             if (!validRoute(line, route)) return RouteEdit.NOT_READY;
-            var devices = inspectDevices(player, line);
+            var scope = executionScope(player, line);
+            var devices = inspectDevices(scope, line);
             if (route == Route.FURNACE && devices.machine() == null && line.additionalMachines.stream()
-                    .noneMatch(pos -> observeMachine(player, line, pos).isAvailable())) return RouteEdit.NOT_READY;
+                    .noneMatch(pos -> observeMachine(scope, line, pos).isAvailable())) return RouteEdit.NOT_READY;
             if (!devices.target().isAvailable() && line.additionalTargets.stream()
-                    .noneMatch(member -> probeGroupEndpoint(player, line, member, GroupKind.TARGET).isAvailable())) return RouteEdit.NOT_READY;
+                    .noneMatch(member -> probeGroupEndpoint(scope, line, member, GroupKind.TARGET).isAvailable())) return RouteEdit.NOT_READY;
             if (devices.source().value() == null && line.additionalSources.stream()
-                    .noneMatch(member -> probeSource(player, line, member).isAvailable())) return RouteEdit.NOT_READY;
+                    .noneMatch(member -> probeSource(scope, line, member).isAvailable())) return RouteEdit.NOT_READY;
         }
         line.route = route;
         line.resetTransferHistory();
@@ -550,88 +569,55 @@ public final class LiveLineService {
         return RouteEdit.APPLIED;
     }
 
-    @SubscribeEvent
-    public static void tick(ServerTickEvent.Post event) {
-        var server = event.getServer();
-        if (server.getTickCount() % INTERVAL != 0) return;
-        var players = server.getPlayerList().getPlayers();
-        if (players.isEmpty()) return;
-        int size = players.size();
-        int cursor = CURSORS.getOrDefault(server, 0) % size;
-        int quota = Math.min(size, PLAYERS_PER_INTERVAL);
-        var candidates = new ArrayList<ServerPlayer>(quota);
-        for (int offset = 0; offset < quota; offset++) {
-            var player = players.get((cursor + offset) % size);
-            if (allowed(player)) candidates.add(player);
-            else stopLines(player.serverLevel(), player.getUUID(), LiveLineData.get(player.serverLevel()));
-        }
-        runScheduledLines(candidates);
-        CURSORS.put(server, (cursor + (quota == size ? 1 : quota)) % size);
-    }
-
     static void runScheduledLines(List<ServerPlayer> players) {
-        record Candidate(ServerPlayer player, LiveLineData data, LiveLineData.PlayerLines lines) {}
-        var candidates = new ArrayList<Candidate>(players.size());
-        for (var player : players) {
-            var data = LiveLineData.get(player.serverLevel());
-            var owned = data.findLines(player.getUUID());
-            if (owned != null) candidates.add(new Candidate(player, data, owned));
-        }
-        var scheduled = new HashSet<LiveLineData.Line>();
-        // Give each player a turn before spending spare budget on another of that player's lines.
-        while (scheduled.size() < LINES_PER_INTERVAL) {
-            int before = scheduled.size();
-            for (var candidate : candidates) {
-                var line = candidate.lines().nextRunning(scheduled);
-                if (line == null) continue;
-                scheduled.add(line);
-                runCycle(candidate.player(), candidate.data(), line);
-                if (scheduled.size() == LINES_PER_INTERVAL) return;
-            }
-            if (scheduled.size() == before) return;
-        }
+        FactoryScheduler.runAdmittedItems(players);
     }
 
     static void runCycle(ServerPlayer player, LiveLineData data, LiveLineData.Line line) {
+        runCycle(executionScope(player, line), data, line);
+    }
+
+    static void runCycle(ProbeScope scope, LiveLineData data, LiveLineData.Line line) {
         if (line.route == Route.DISCONNECTED) {
+            if (line.autoResume && line.desiredRunning) data.setDirty();
             line.stop();
             return;
         }
         if (!validRoute(line, line.route)) {
-            inspectDevices(player, line);
+            inspectDevices(scope, line);
             line.feed.result = line.output.result = new Result(Status.UNAVAILABLE, 0);
             return;
         }
-        var source = probeSource(player, line, line.source);
+        var source = probeSource(scope, line, line.source);
         line.devices = new Devices(source.status(), line.devices.machine(), line.devices.target());
         if (line.sourceCount() > 1) line.observeSource(line.source.pos(), source.status());
         if (line.route == Route.DIRECT) {
-            observeMachine(player, line, line.machine);
-            deliverToTargets(player, data, line, source, null, ITEMS_PER_CYCLE);
+            observeMachine(scope, line, line.machine);
+            deliverToTargets(scope, data, line, source, null, ITEMS_PER_CYCLE);
             return;
         }
-        var machines = new MachineCycle(player, line);
-        if (deliverToTargets(player, data, line, source, machines, ITEMS_PER_CYCLE / 2)) {
+        var machines = new MachineCycle(scope, line);
+        if (deliverToTargets(scope, data, line, source, machines, ITEMS_PER_CYCLE / 2)) {
             line.feed.result = new Result(Status.HELD, 0);
         } else {
-            feedMachines(player, data, line, source, machines, ITEMS_PER_CYCLE / 2);
+            feedMachines(scope, data, line, source, machines, ITEMS_PER_CYCLE / 2);
         }
     }
 
     private static final class MachineCycle {
-        private final ServerPlayer player;
+        private final ProbeScope scope;
         private final LiveLineData.Line line;
         private final Map<Integer, ProbeResult<MachineHandle>> cache = new HashMap<>();
 
-        MachineCycle(ServerPlayer player, LiveLineData.Line line) {
-            this.player = player;
+        MachineCycle(ProbeScope scope, LiveLineData.Line line) {
+            this.scope = scope;
             this.line = line;
         }
 
         ProbeResult<MachineHandle> probe(int index) {
             var probe = cache.get(index);
             if (probe == null && cache.size() < MACHINE_ATTEMPTS) {
-                probe = observeMachine(player, line, line.machineAt(index));
+                probe = observeMachine(scope, line, line.machineAt(index));
                 cache.put(index, probe);
             }
             return probe;
@@ -641,10 +627,10 @@ public final class LiveLineService {
     private record Origin(BlockPos pos, IItemHandler handler) {}
 
     /** Returns whether the output leg needs to hold feed while it finds room or delivers its buffer. */
-    private static boolean deliverToTargets(ServerPlayer player, LiveLineData data, LiveLineData.Line line,
+    private static boolean deliverToTargets(ProbeScope scope, LiveLineData data, LiveLineData.Line line,
                                             ProbeResult<IItemHandler> primarySource, MachineCycle machines, int budget) {
         var leg = line.output;
-        long tick = player.serverLevel().getGameTime();
+        long tick = scope.level().getGameTime();
         boolean pending = !leg.pending.isEmpty();
         boolean fromSources = !pending && machines == null, fromMachines = !pending && machines != null;
         int sources = pending ? 1 : fromSources ? line.sourceCount() : line.machineCount();
@@ -670,7 +656,7 @@ public final class LiveLineService {
         for (int attempt = 0; attempt < targetAttempts; attempt++) {
             int index = ((roundRobin ? line.nextTarget : 0) + leg.examinedTargets) % targets;
             var endpoint = line.targetAt(index);
-            var to = probeDeliveryTarget(player, line, index).value();
+            var to = probeDeliveryTarget(scope, line, index).value();
             var outcome = Status.UNAVAILABLE;
             if (to != null) {
                 int checked = leg.checkedOrigins;
@@ -684,7 +670,7 @@ public final class LiveLineService {
                     int sourceIndex = (start + offset) % sources;
                     if (origins[offset] == null) {
                         var member = line.sourceAt(sourceIndex);
-                        var probe = sourceIndex == 0 ? primarySource : probeSource(player, line, member);
+                        var probe = sourceIndex == 0 ? primarySource : probeSource(scope, line, member);
                         if (sources > 1) line.observeSource(member.pos(), probe.status());
                         origins[offset] = new Origin(member.pos(), probe.value());
                     }
@@ -761,15 +747,15 @@ public final class LiveLineService {
         return previous == Status.EMPTY || next == Status.EMPTY ? Status.EMPTY : Status.UNAVAILABLE;
     }
 
-    private static ProbeResult<IItemHandler> probeDeliveryTarget(ServerPlayer player, LiveLineData.Line line, int index) {
+    private static ProbeResult<IItemHandler> probeDeliveryTarget(ProbeScope scope, LiveLineData.Line line, int index) {
         var member = line.targetAt(index);
-        var probe = probeGroupEndpoint(player, line, member, GroupKind.TARGET);
+        var probe = probeGroupEndpoint(scope, line, member, GroupKind.TARGET);
         if (index == 0) line.devices = new Devices(line.devices.source(), line.devices.machine(), probe.status());
         if (line.targetCount() > 1) line.observeTarget(member.pos(), probe.status());
         return probe;
     }
 
-    private static void feedMachines(ServerPlayer player, LiveLineData data, LiveLineData.Line line,
+    private static void feedMachines(ProbeScope scope, LiveLineData data, LiveLineData.Line line,
                                      ProbeResult<IItemHandler> primary, MachineCycle machines, int budget) {
         var leg = line.feed;
         int count = line.machineCount(), start = line.nextMachineFeed;
@@ -782,7 +768,7 @@ public final class LiveLineService {
             if (probe == null) break; // The other leg already used the remaining world probes.
             var status = Status.UNAVAILABLE;
             if (probe.isAvailable()) {
-                pullFromSources(player, data, line, primary, sources, line.machineAt(index), probe.value(), budget);
+                pullFromSources(scope, data, line, primary, sources, line.machineAt(index), probe.value(), budget);
                 status = leg.result.status();
                 if (status == Status.MOVED || !hadPending && !leg.pending.isEmpty()) {
                     line.nextMachineFeed = (index + 1) % count;
@@ -806,11 +792,11 @@ public final class LiveLineService {
         leg.result = new Result(Status.SEARCHING, 0);
     }
 
-    private static void pullFromSources(ServerPlayer player, LiveLineData data, LiveLineData.Line line,
+    private static void pullFromSources(ProbeScope scope, LiveLineData data, LiveLineData.Line line,
                                         ProbeResult<IItemHandler> primary, Map<Integer, ProbeResult<IItemHandler>> probes,
                                         BlockPos machinePos, MachineHandle machine, int budget) {
         var leg = line.feed;
-        var level = player.serverLevel();
+        var level = scope.level();
         long tick = level.getGameTime();
         if (!leg.pending.isEmpty()) {
             transfer(data, line, leg, tick, null, null, machinePos, machine.input(), budget,
@@ -825,7 +811,7 @@ public final class LiveLineService {
             var probe = probes.get(index);
             if (probe == null) {
                 if (probes.size() >= SOURCE_ATTEMPTS) break;
-                probe = index == 0 ? primary : probeSource(player, line, member);
+                probe = index == 0 ? primary : probeSource(scope, line, member);
                 probes.put(index, probe);
                 if (members > 1) line.observeSource(member.pos(), probe.status());
             }
@@ -955,8 +941,8 @@ public final class LiveLineService {
         return UniversalDeviceAdapter.canBindMachine(level, player, pos) ? blockId(level, pos) : null;
     }
 
-    private static ProbeResult<MachineHandle> observeMachine(ServerPlayer player, LiveLineData.Line line, BlockPos pos) {
-        var probe = probeMachine(player.serverLevel(), player, line, pos);
+    private static ProbeResult<MachineHandle> observeMachine(ProbeScope scope, LiveLineData.Line line, BlockPos pos) {
+        var probe = probeMachine(scope, line, pos);
         if (Objects.equals(pos, line.machine)) {
             line.devices = new Devices(line.devices.source(), probe.status(), line.devices.target());
         }
@@ -964,34 +950,34 @@ public final class LiveLineService {
         return probe;
     }
 
-    private static ProbeResult<MachineHandle> probeMachine(ServerLevel level, ServerPlayer player, LiveLineData.Line line, BlockPos pos) {
-        var status = UniversalDeviceAdapter.checkAccess(level, player, pos);
+    private static ProbeResult<MachineHandle> probeMachine(ProbeScope scope, LiveLineData.Line line, BlockPos pos) {
+        var status = scope.check(pos);
         if (status != Availability.AVAILABLE) return new ProbeResult<>(status, null);
+        var level = scope.level();
         if (!blockId(level, pos).equals(line.machineBlockId)) return new ProbeResult<>(Availability.MISSING, null);
         var partner = UniversalDeviceAdapter.connectedChestPartner(level, pos);
         if (same(pos, pos(line.source)) || same(pos, pos(line.target))
                 || boundContainer(line, partner) || boundMachine(line, partner)) {
             return new ProbeResult<>(Availability.INACCESSIBLE, null);
         }
-        var probe = UniversalDeviceAdapter.probeMachine(level, player, pos, line.machineInputSide, line.machineOutputSide);
+        var probe = UniversalDeviceAdapter.probeMachine(scope, pos, line.machineInputSide, line.machineOutputSide);
         return probe.status() == Availability.MISSING ? new ProbeResult<>(Availability.INACCESSIBLE, null) : probe;
     }
 
-    private static ProbeResult<IItemHandler> probeSource(ServerPlayer player, LiveLineData.Line line, Endpoint endpoint) {
-        return probeGroupEndpoint(player, line, endpoint, GroupKind.SOURCE);
+    private static ProbeResult<IItemHandler> probeSource(ProbeScope scope, LiveLineData.Line line, Endpoint endpoint) {
+        return probeGroupEndpoint(scope, line, endpoint, GroupKind.SOURCE);
     }
 
-    private static ProbeResult<IItemHandler> probeGroupEndpoint(ServerPlayer player, LiveLineData.Line line, Endpoint endpoint,
+    private static ProbeResult<IItemHandler> probeGroupEndpoint(ProbeScope scope, LiveLineData.Line line, Endpoint endpoint,
                                                                 GroupKind kind) {
-        var level = player.serverLevel();
-        var probe = probeContainer(level, player, endpoint);
+        var probe = probeContainer(scope, endpoint);
         if (!probe.isAvailable()) return probe;
         // Already bound single chests can be joined later. Do not move items between
         // two faces of the same inventory or give a joined chest two scheduling turns.
         var pos = endpoint.pos();
         var opposite = kind == GroupKind.SOURCE ? line.target : line.source;
         if (same(pos, pos(opposite)) || same(pos, line.machine)) return new ProbeResult<>(Availability.INACCESSIBLE, null);
-        var partner = UniversalDeviceAdapter.connectedChestPartner(level, pos);
+        var partner = UniversalDeviceAdapter.connectedChestPartner(scope.level(), pos);
         if (boundMachine(line, partner) || boundContainer(line, partner)) {
             return new ProbeResult<>(Availability.INACCESSIBLE, null);
         }
@@ -1008,10 +994,10 @@ public final class LiveLineService {
         return pos != null && (same(pos, line.machine) || line.additionalMachines.contains(pos));
     }
 
-    private static Inspection inspectDevices(ServerPlayer player, LiveLineData.Line line) {
-        var source = probeSource(player, line, line.source);
-        var target = probeGroupEndpoint(player, line, line.target, GroupKind.TARGET);
-        var processing = observeMachine(player, line, line.machine);
+    private static Inspection inspectDevices(ProbeScope scope, LiveLineData.Line line) {
+        var source = probeSource(scope, line, line.source);
+        var target = probeGroupEndpoint(scope, line, line.target, GroupKind.TARGET);
+        var processing = observeMachine(scope, line, line.machine);
         line.devices = new Devices(source.status(), processing.status(), target.status());
         if (line.sourceCount() > 1) line.observeSource(line.source.pos(), source.status());
         if (line.targetCount() > 1) line.observeTarget(line.target.pos(), target.status());
@@ -1019,19 +1005,23 @@ public final class LiveLineService {
     }
 
     static void inspect(ServerPlayer player, LiveLineData.Line line) {
-        var level = player.serverLevel();
-        var devices = inspectDevices(player, line);
+        inspect(executionScope(player, line), line);
+    }
+
+    private static void inspect(ProbeScope scope, LiveLineData.Line line) {
+        var level = scope.level();
+        var devices = inspectDevices(scope, line);
         line.sourceBlockId = devices.source().isAvailable() ? blockId(level, line.source.pos()) : null;
         line.targetBlockId = devices.target().isAvailable() ? blockId(level, line.target.pos()) : null;
         var machineStatus = line.devices.machine();
         var machine = machineStatus == Availability.AVAILABLE || machineStatus == Availability.INACCESSIBLE
-                ? UniversalDeviceAdapter.probeMachineTelemetry(level, player, line.machine, line.machineInputSide,
+                ? UniversalDeviceAdapter.probeMachineTelemetry(scope, line.machine, line.machineInputSide,
                         line.machineOutputSide) : DeviceTelemetry.UNKNOWN;
         line.deviceTelemetry = new Telemetry(
-                devices.source().isAvailable() ? UniversalDeviceAdapter.probeTelemetry(level, player, line.source.pos(), line.source.side())
+                devices.source().isAvailable() ? UniversalDeviceAdapter.probeTelemetry(scope, line.source.pos(), line.source.side())
                         : DeviceTelemetry.UNKNOWN,
                 machine,
-                devices.target().isAvailable() ? UniversalDeviceAdapter.probeTelemetry(level, player, line.target.pos(), line.target.side())
+                devices.target().isAvailable() ? UniversalDeviceAdapter.probeTelemetry(scope, line.target.pos(), line.target.side())
                         : DeviceTelemetry.UNKNOWN);
     }
 
@@ -1046,57 +1036,32 @@ public final class LiveLineService {
     }
 
     static IItemHandler containerHandler(ServerLevel level, ServerPlayer player, Endpoint endpoint) {
-        return probeContainer(level, player, endpoint).value();
+        return probeContainer(ControllerAccess.player(level, player), endpoint).value();
     }
 
-    private static ProbeResult<IItemHandler> probeContainer(ServerLevel level, ServerPlayer player, Endpoint endpoint) {
-        return UniversalDeviceAdapter.probeContainer(level, player, pos(endpoint), endpoint == null ? null : endpoint.side());
+    private static ProbeResult<IItemHandler> probeContainer(ProbeScope scope, Endpoint endpoint) {
+        return UniversalDeviceAdapter.probeContainer(scope, pos(endpoint), endpoint == null ? null : endpoint.side());
+    }
+
+    private static ProbeScope executionScope(ServerPlayer player, LiveLineData.Line line) {
+        var level = player.serverLevel();
+        return line.autoResume ? ControllerAccess.anchored(level, player, ControllerAccess.position(player))
+                : ControllerAccess.player(level, player);
     }
 
     public static boolean allowed(ServerPlayer player) {
-        return player.isAlive() && !player.isSpectator()
-                && (player.hasPermissions(2) || player.serverLevel().getServer().isSingleplayerOwner(player.getGameProfile()));
+        return ControllerAccess.denial(player, ControllerAccess.position(player)) == null;
     }
 
     @SubscribeEvent
     public static void onLogout(PlayerEvent.PlayerLoggedOutEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player) stop(player.serverLevel(), player);
+        if (event.getEntity() instanceof ServerPlayer player) ControllerLifecycle.leave(player.serverLevel(), player, true);
     }
 
-    @SubscribeEvent
-    public static void onDimensionChange(PlayerEvent.PlayerChangedDimensionEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player) {
-            var previous = player.serverLevel().getServer().getLevel(event.getFrom());
-            if (previous != null) stop(previous, player);
-        }
-    }
-
-    @SubscribeEvent
-    public static void onClone(PlayerEvent.Clone event) {
-        // A death or End exit can replace the player directly in another dimension.
-        if (event.getOriginal() instanceof ServerPlayer original) stop(original.serverLevel(), original);
-    }
-
-    @SubscribeEvent
-    public static void onRespawn(PlayerEvent.PlayerRespawnEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player) stop(player.serverLevel(), player);
-    }
-
-    private static void stop(ServerLevel level, ServerPlayer player) {
-        stopLines(level, player.getUUID(), LiveLineData.get(level));
+    static void clearRequests(ServerPlayer player) {
         LAST_REQUEST.remove(player);
         LAST_SYNC.remove(player);
         LAST_MEMBER_QUERY.remove(player);
-    }
-
-    private static void stopLines(ServerLevel level, UUID owner, LiveLineData data) {
-        var owned = data.findLines(owner);
-        if (owned == null) return;
-        for (var line : owned.all()) {
-            line.stop();
-            line.media.pauseAll();
-            stopRelay(level, line, owner);
-        }
     }
 
     static Endpoint controlEndpoint(LiveLineData.Line line, ControlSource source) {
@@ -1112,7 +1077,8 @@ public final class LiveLineService {
         if (line == null || source == null) return ControlEdit.NOT_READY;
         var level = player.serverLevel();
         var relay = relayEntity(level, line.relay);
-        if (relay == null || !relay.isOwnedBy(player.getUUID(), line.id) || !player.mayInteract(level, line.relay)) {
+        if (relay == null || !relay.isOwnedBy(player.getUUID(), line.id)
+                || ControllerAccess.player(level, player).check(line.relay) != Availability.AVAILABLE) {
             return ControlEdit.NOT_READY;
         }
         if (source == ControlSource.NONE) {
@@ -1145,7 +1111,8 @@ public final class LiveLineService {
         if (line == null || compare == null) return false;
         var level = player.serverLevel();
         var relay = relayEntity(level, line.relay);
-        if (relay == null || !relay.isOwnedBy(player.getUUID(), line.id) || !player.mayInteract(level, line.relay)) return false;
+        if (relay == null || !relay.isOwnedBy(player.getUUID(), line.id)
+                || ControllerAccess.player(level, player).check(line.relay) != Availability.AVAILABLE) return false;
         if (line.controlCompare != compare) {
             line.controlCompare = compare;
             data.setDirty();
@@ -1158,7 +1125,8 @@ public final class LiveLineService {
         if (line == null) return false;
         var level = player.serverLevel();
         var relay = relayEntity(level, line.relay);
-        if (relay == null || !relay.isOwnedBy(player.getUUID(), line.id) || !player.mayInteract(level, line.relay)) return false;
+        if (relay == null || !relay.isOwnedBy(player.getUUID(), line.id)
+                || ControllerAccess.player(level, player).check(line.relay) != Availability.AVAILABLE) return false;
         refreshRelay(level, player, line);
         if (!relay.isOwnedBy(player.getUUID(), line.id)) return false;
         int effective = relay.effectiveThreshold(line.relayThreshold);
@@ -1175,7 +1143,8 @@ public final class LiveLineService {
     static void refreshRelay(ServerLevel level, ServerPlayer player, LiveLineData.Line line) {
         if (line == null || line.relay == null) return;
         var relay = relayEntity(level, line.relay);
-        if (relay == null || !relay.isOwnedBy(player.getUUID(), line.id) || !player.mayInteract(level, line.relay)) {
+        if (relay == null || !relay.isOwnedBy(player.getUUID(), line.id)
+                || ControllerAccess.player(level, player).check(line.relay) != Availability.AVAILABLE) {
             stopRelay(level, line, player.getUUID());
             return;
         }

@@ -65,14 +65,14 @@ public final class HighlightManager {
         return targets.values().stream().filter(target -> target.dimensionId().equals(dimensionId)).toList();
     }
 
-    /** Removes pins within the inclusive distance from the player's position to the block center. */
+    /** Removes reached device pins; a controller can also be located while standing beside it. */
     public void pruneReached(String dimensionId, double playerX, double playerY, double playerZ, double radius) {
         if (!Double.isFinite(radius) || radius < 0) return;
-        targets.keySet().removeIf(location -> {
-            if (!location.dimensionId().equals(dimensionId)) return false;
-            double dx = location.x() + 0.5 - playerX;
-            double dy = location.y() + 0.5 - playerY;
-            double dz = location.z() + 0.5 - playerZ;
+        targets.values().removeIf(target -> {
+            if (target.kind() == HighlightTarget.Kind.CONTROLLER || !target.dimensionId().equals(dimensionId)) return false;
+            double dx = target.x() + 0.5 - playerX;
+            double dy = target.y() + 0.5 - playerY;
+            double dz = target.z() + 0.5 - playerZ;
             return Math.hypot(Math.hypot(dx, dy), dz) <= radius;
         });
     }

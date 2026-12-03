@@ -1,12 +1,11 @@
 package dev.autoui.logistics.media;
 
+import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.ProbeResult;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.capabilities.BlockCapability;
 import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.energy.IEnergyStorage;
@@ -28,23 +27,21 @@ public final class MediaCapabilityAdapter {
 
     private MediaCapabilityAdapter() {}
 
-    public static ProbeResult<IEnergyStorage> probeEnergy(
-            ServerLevel level, ServerPlayer player, BlockPos pos, Direction side) {
-        return probe(level, player, pos, side, Capabilities.EnergyStorage.BLOCK);
+    public static ProbeResult<IEnergyStorage> probeEnergy(ProbeScope scope, BlockPos pos, Direction side) {
+        return probe(scope, pos, side, Capabilities.EnergyStorage.BLOCK);
     }
 
-    public static ProbeResult<IFluidHandler> probeFluid(
-            ServerLevel level, ServerPlayer player, BlockPos pos, Direction side) {
-        return probe(level, player, pos, side, Capabilities.FluidHandler.BLOCK);
+    public static ProbeResult<IFluidHandler> probeFluid(ProbeScope scope, BlockPos pos, Direction side) {
+        return probe(scope, pos, side, Capabilities.FluidHandler.BLOCK);
     }
 
-    private static <T> ProbeResult<T> probe(ServerLevel level, ServerPlayer player, BlockPos pos, Direction side,
+    private static <T> ProbeResult<T> probe(ProbeScope scope, BlockPos pos, Direction side,
                                             BlockCapability<T, Direction> capability) {
-        var access = UniversalDeviceAdapter.checkAccess(level, player, pos);
+        var access = UniversalDeviceAdapter.containerAccess(scope, pos);
         if (access != Availability.AVAILABLE) {
             return new ProbeResult<>(access == Availability.UNBOUND ? Availability.MISSING : access, null);
         }
-        if (player.serverLevel() != level) return new ProbeResult<>(Availability.INACCESSIBLE, null);
+        var level = scope.level();
         if (side != null) {
             var value = level.getCapability(capability, pos, side);
             if (value != null) return new ProbeResult<>(Availability.AVAILABLE, value);

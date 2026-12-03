@@ -43,6 +43,29 @@ final class CanvasInspector {
 
     CanvasInspector(FactoryScreen screen) { this.screen = screen; }
 
+    int drawController(UiPainter p, int x, int y, int width, Snapshot snapshot, double mx, double my) {
+        p.textLine(ControllerUi.status(snapshot), x + 3, y, width - 6,
+                c(snapshot != null && snapshot.controllerAvailable() ? ACCENT : MUTED), true);
+        p.textLine(ControllerUi.position(snapshot), x + 3, y + 13, width - 6, c(TEXT), false);
+        screen.button(p, x, y + 28, width, CONTROL_HEIGHT, ControllerUi.resume(snapshot),
+                c(ControllerUi.canToggle(snapshot) ? ACCENT : MUTED), mx, my);
+        if (snapshot != null && snapshot.controllerPos() != null) {
+            screen.button(p, x, y + 54, width, CONTROL_HEIGHT, ControllerUi.text("locate"), c(ACCENT), mx, my);
+        }
+        return y + 84;
+    }
+
+    boolean clickController(int x, int y, int width, Snapshot snapshot, double mx, double my) {
+        if (inside(mx, my, x, y + 28, width, CONTROL_HEIGHT)) {
+            ControllerUi.toggle(snapshot);
+            if (ControllerUi.needsController(snapshot)) screen.hint(ControllerUi.required());
+            return true;
+        }
+        if (snapshot == null || snapshot.controllerPos() == null || !inside(mx, my, x, y + 54, width, CONTROL_HEIGHT)) return false;
+        ControllerUi.locate(snapshot);
+        return true;
+    }
+
     void draw(UiPainter p, Panel panel, Node node, boolean live, Snapshot snapshot, double mx, double my) {
         int x = panel.x(), width = panel.width();
         p.rect(panel.edge(), HEADER, panel.screenWidth() - panel.edge(), panel.bottom() - HEADER, c(PANEL));

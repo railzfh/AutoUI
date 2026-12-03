@@ -103,8 +103,10 @@ public final class AutoUiClient {
         if (snapshot == null) {
             send(Action.SYNC);
             Minecraft.getInstance().player.displayClientMessage(MediaUi.text("waiting_for_line"), true);
-        } else if (snapshot.status() == LiveLineNetwork.Status.UNAUTHORIZED) {
-            Minecraft.getInstance().player.displayClientMessage(Component.translatable("autoui.live.status.unauthorized"), true);
+        } else if (snapshot.lineId() == null) {
+            var message = snapshot.status() == LiveLineNetwork.Status.CONTROLLER_REQUIRED
+                    ? ControllerUi.required() : Component.translatable("autoui.live.status.unauthorized");
+            Minecraft.getInstance().player.displayClientMessage(message, true);
         } else {
             sendMedia(kind, target ? MediaAction.BIND_TARGET : MediaAction.BIND_SOURCE, snapshot.lineId());
         }
@@ -198,6 +200,7 @@ public final class AutoUiClient {
                 screen = null;
                 return;
             }
+            if (client.player != null && LiveLineNetwork.takeOpenConsoleRequest() && hasServer()) openLive();
             if (client.player != null && !requestedMediaLine && hasMedia()) {
                 requestedMediaLine = true;
                 send(Action.SYNC);

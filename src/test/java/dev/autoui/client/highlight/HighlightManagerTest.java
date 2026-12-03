@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static dev.autoui.client.highlight.HighlightTarget.Kind.CONTROLLER;
 import static dev.autoui.client.highlight.HighlightTarget.Kind.FAULT;
 import static dev.autoui.client.highlight.HighlightTarget.Kind.SOURCE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -135,6 +136,16 @@ class HighlightManagerTest {
         manager.pruneReached(OVERWORLD, 0.5, 64.5, 0.5, Double.NaN);
         manager.pruneReached(OVERWORLD, 0.5, 64.5, 0.5, Double.POSITIVE_INFINITY);
         assertEquals(1, manager.activeForDimension(OVERWORLD).size());
+    }
+
+    @Test
+    void controllerCanBeLocatedEvenWhenAlreadyStandingNextToIt() {
+        manager.pin(new HighlightTarget(OVERWORLD, 0, 64, 0, CONTROLLER, "Controller", 0));
+        manager.pruneReached(OVERWORLD, 1.5, 64.5, 0.5, 2.5);
+        assertEquals(CONTROLLER, manager.activeForDimension(OVERWORLD).getFirst().kind());
+
+        clock.set(16_000);
+        assertTrue(manager.activeForDimension(OVERWORLD).isEmpty());
     }
 
     @Test

@@ -1,5 +1,7 @@
 package dev.autoui.logistics.adapter;
 
+import dev.autoui.logistics.ControllerAccess;
+import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.MachineState;
 import net.minecraft.core.BlockPos;
@@ -188,7 +190,12 @@ public final class UniversalDeviceAdapter {
      * Validates world bounds, chunk load state, and player interaction permission.
      */
     public static Availability checkAccess(ServerLevel level, ServerPlayer player, BlockPos pos) {
-        return UniversalDeviceWorldProbe.checkAccess(level, player, pos);
+        return ControllerAccess.player(level, player).check(pos);
+    }
+
+    /** Validate a physical endpoint and both halves of a joined chest before probing any capability. */
+    public static Availability containerAccess(ProbeScope scope, BlockPos pos) {
+        return UniversalDeviceWorldProbe.containerAccess(scope, pos);
     }
 
     /** Returns a paired chest position without fetching its chunk. */
@@ -203,37 +210,45 @@ public final class UniversalDeviceAdapter {
      */
     public static ProbeResult<IItemHandler> probeContainer(
             ServerLevel level, ServerPlayer player, BlockPos pos, Direction side) {
-        return UniversalDeviceWorldProbe.probeContainer(level, player, pos, side);
+        return probeContainer(ControllerAccess.player(level, player), pos, side);
+    }
+
+    public static ProbeResult<IItemHandler> probeContainer(ProbeScope scope, BlockPos pos, Direction side) {
+        return UniversalDeviceWorldProbe.probeContainer(scope, pos, side);
     }
 
     /** A machine can be bound before the player configures its working faces. */
     public static boolean canBindMachine(ServerLevel level, ServerPlayer player, BlockPos pos) {
-        return UniversalDeviceWorldProbe.canBindMachine(level, player, pos);
+        return UniversalDeviceWorldProbe.canBindMachine(ControllerAccess.player(level, player), pos);
     }
 
     /**
      * Probes a processing machine using default {@link Direction#UP} input and {@link Direction#DOWN} output.
      */
     public static ProbeResult<MachineHandle> probeMachine(ServerLevel level, ServerPlayer player, BlockPos pos) {
-        return UniversalDeviceWorldProbe.probeMachine(level, player, pos, Direction.UP, Direction.DOWN);
+        return probeMachine(level, player, pos, Direction.UP, Direction.DOWN);
     }
 
     /**
      * Probes either a vanilla cooking furnace ({@link AbstractFurnaceBlockEntity} with strict fuel-slot
      * isolation and matching cooking recipe validation) or any modded machine exposing
      * {@link net.neoforged.neoforge.capabilities.Capabilities.ItemHandler#BLOCK} on the configured input/output sides
-     * or providing only an unsided view.
+     * on those faces.
      */
     public static ProbeResult<MachineHandle> probeMachine(
             ServerLevel level, ServerPlayer player, BlockPos pos, Direction inputSide, Direction outputSide) {
-        return UniversalDeviceWorldProbe.probeMachine(level, player, pos, inputSide, outputSide);
+        return probeMachine(ControllerAccess.player(level, player), pos, inputSide, outputSide);
+    }
+
+    public static ProbeResult<MachineHandle> probeMachine(ProbeScope scope, BlockPos pos, Direction inputSide, Direction outputSide) {
+        return UniversalDeviceWorldProbe.probeMachine(scope, pos, inputSide, outputSide);
     }
 
     /**
      * Probes read-only inventory, energy, and fluid telemetry for a block without hard mod dependencies.
      */
     public static DeviceTelemetry probeTelemetry(ServerLevel level, ServerPlayer player, BlockPos pos) {
-        return UniversalDeviceWorldProbe.probeTelemetry(level, player, pos, null);
+        return probeTelemetry(level, player, pos, null);
     }
 
     /**
@@ -242,13 +257,21 @@ public final class UniversalDeviceAdapter {
      */
     public static DeviceTelemetry probeTelemetry(
             ServerLevel level, ServerPlayer player, BlockPos pos, Direction side) {
-        return UniversalDeviceWorldProbe.probeTelemetry(level, player, pos, side);
+        return probeTelemetry(ControllerAccess.player(level, player), pos, side);
+    }
+
+    public static DeviceTelemetry probeTelemetry(ProbeScope scope, BlockPos pos, Direction side) {
+        return UniversalDeviceWorldProbe.probeTelemetry(scope, pos, side);
     }
 
     /** Prefers the complete item view and detects media exposed on any machine face. */
     public static DeviceTelemetry probeMachineTelemetry(
             ServerLevel level, ServerPlayer player, BlockPos pos, Direction inputSide, Direction outputSide) {
-        return UniversalDeviceWorldProbe.probeMachineTelemetry(level, player, pos, inputSide, outputSide);
+        return probeMachineTelemetry(ControllerAccess.player(level, player), pos, inputSide, outputSide);
+    }
+
+    public static DeviceTelemetry probeMachineTelemetry(ProbeScope scope, BlockPos pos, Direction inputSide, Direction outputSide) {
+        return UniversalDeviceWorldProbe.probeMachineTelemetry(scope, pos, inputSide, outputSide);
     }
 
     /**

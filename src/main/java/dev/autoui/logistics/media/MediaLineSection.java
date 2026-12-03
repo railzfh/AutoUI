@@ -8,7 +8,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 
-/** Per-line configuration and ephemeral observations. Never stores live capability handles. */
+/** Per-line configuration, optional resume intent, and observations. Never stores capability handles. */
 public final class MediaLineSection {
     private final Link energy = new Link(MediaKind.ENERGY);
     private final Link fluid = new Link(MediaKind.FLUID);
@@ -17,24 +17,38 @@ public final class MediaLineSection {
     public boolean hasRunning() { return energy.spec.enabled() || fluid.spec.enabled(); }
     public boolean hasFault() { return energy.fault() || fluid.fault(); }
     public void pauseAll() { energy.pause(); fluid.pause(); }
+    public boolean hasResumeIntent() { return energy.desiredRunning || fluid.desiredRunning; }
+    public boolean ready(MediaKind kind, boolean resume) {
+        var link = link(kind);
+        return link.spec.enabled() || resume && link.desiredRunning && link.spec.validate() == MediaLinkSpec.Validation.VALID;
+    }
+
+    public void keepOnlyActiveIntent() {
+        energy.desiredRunning = energy.spec.enabled();
+        fluid.desiredRunning = fluid.spec.enabled();
+    }
 
     public MediaSnapshot snapshot(long tick) { return new MediaSnapshot(energy.snapshot(tick), fluid.snapshot(tick)); }
 
     public void read(CompoundTag tag) {
-        readLink(energy, tag.getCompound("energy"));
-        readLink(fluid, tag.getCompound("fluid"));
+        read(tag, false);
     }
 
-    public CompoundTag write() {
+    public void read(CompoundTag tag, boolean restoreIntent) {
+        readLink(energy, tag.getCompound("energy"), restoreIntent);
+        readLink(fluid, tag.getCompound("fluid"), restoreIntent);
+    }
+
+    public CompoundTag write(boolean saveIntent) {
         var tag = new CompoundTag();
-        var energyTag = writeLink(energy.spec);
-        var fluidTag = writeLink(fluid.spec);
+        var energyTag = writeLink(energy, saveIntent);
+        var fluidTag = writeLink(fluid, saveIntent);
         if (!energyTag.isEmpty()) tag.put("energy", energyTag);
         if (!fluidTag.isEmpty()) tag.put("fluid", fluidTag);
         return tag;
     }
 
-    private static void readLink(Link link, CompoundTag tag) {
+    private static void readLink(Link link, CompoundTag tag, boolean restoreIntent) {
         var kind = link.spec.kind();
         var source = readEndpoint(tag.getCompound("source"));
         var target = readEndpoint(tag.getCompound("target"));
@@ -51,13 +65,16 @@ public final class MediaLineSection {
         if (source != null && target != null && new MediaLinkSpec(kind.slotId(), kind, source, target, false, budget, filter)
                 .validate() != MediaLinkSpec.Validation.VALID) source = target = null;
         link.configure(source, target, budget, filter);
+        link.desiredRunning = restoreIntent && source != null && target != null && tag.getBoolean("desired_running");
     }
 
-    private static CompoundTag writeLink(MediaLinkSpec spec) {
+    private static CompoundTag writeLink(Link link, boolean saveIntent) {
+        var spec = link.spec;
         var tag = new CompoundTag();
         if (spec.source() != null) tag.put("source", writeEndpoint(spec.source()));
         if (spec.target() != null) tag.put("target", writeEndpoint(spec.target()));
         if (spec.fluidFilter() != null) tag.putString("filter", spec.fluidFilter().rule());
+        if (saveIntent && link.desiredRunning) tag.putBoolean("desired_running", true);
         if (!tag.isEmpty() || spec.budget() != spec.kind().defaultBudget()) tag.putInt("budget", spec.budget());
         return tag;
     }
@@ -82,6 +99,7 @@ public final class MediaLineSection {
 
     static final class Link {
         MediaLinkSpec spec;
+        private boolean desiredRunning;
         Port source, target;
         int nextSourceTank;
         private MediaTransferStatus status;
@@ -95,6 +113,7 @@ public final class MediaLineSection {
 
         void configure(Endpoint input, Endpoint output, int budget, FluidFilter filter) {
             spec = new MediaLinkSpec(spec.id(), spec.kind(), input, output, false, budget, filter);
+            desiredRunning = false;
             source = Port.unknown(input);
             target = Port.unknown(output);
             status = null;
@@ -103,6 +122,7 @@ public final class MediaLineSection {
         }
 
         void start() {
+            desiredRunning = true;
             if (spec.enabled()) return;
             setEnabled(true);
             status = null;
@@ -110,6 +130,7 @@ public final class MediaLineSection {
         }
 
         void pause() {
+            desiredRunning = false;
             if (spec.enabled()) setEnabled(false);
         }
 

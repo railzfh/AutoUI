@@ -1,5 +1,6 @@
 package dev.autoui.logistics.adapter;
 
+import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.MachineState;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.AmountPair;
@@ -11,7 +12,7 @@ import dev.autoui.logistics.adapter.UniversalDeviceAdapter.SlotCounts;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.LockCode;
 import net.minecraft.world.level.block.AbstractFurnaceBlock;
 import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
@@ -40,24 +41,18 @@ import java.util.Optional;
 final class UniversalDeviceWorldProbe {
     private UniversalDeviceWorldProbe() {}
 
-    static Availability checkAccess(ServerLevel level, ServerPlayer player, BlockPos pos) {
-        if (level == null || player == null || pos == null) return Availability.UNBOUND;
-        if (!level.isInWorldBounds(pos)) return Availability.MISSING;
-        if (!level.hasChunkAt(pos)) return Availability.UNLOADED;
-        return player.mayInteract(level, pos) ? Availability.AVAILABLE : Availability.INACCESSIBLE;
-    }
-
-    static ProbeResult<IItemHandler> probeContainer(
-            ServerLevel level, ServerPlayer player, BlockPos pos, Direction side) {
-        var access = containerAccess(level, player, pos);
+    static ProbeResult<IItemHandler> probeContainer(ProbeScope scope, BlockPos pos, Direction side) {
+        var access = containerAccess(scope, pos);
         if (access != Availability.AVAILABLE) {
             return new ProbeResult<>(access, null);
         }
-        var handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, side);
-        if (handler == null && side != null) {
+        var level = scope.level();
+        var handler = scope.anchored() && side == null ? null : level.getCapability(Capabilities.ItemHandler.BLOCK, pos, side);
+        if (handler == null && (side != null || scope.anchored())) {
             // An unsided query cannot override an explicitly sided interface.
             if (hasOtherItemFace(level, pos, side, null)) return new ProbeResult<>(Availability.INACCESSIBLE, null);
             handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, null);
+            if (handler != null && scope.anchored()) return new ProbeResult<>(Availability.INACCESSIBLE, null);
         }
         if (handler == null) {
             return new ProbeResult<>(Availability.MISSING, null);
@@ -68,10 +63,11 @@ final class UniversalDeviceWorldProbe {
         return new ProbeResult<>(Availability.AVAILABLE, handler);
     }
 
-    static boolean canBindMachine(ServerLevel level, ServerPlayer player, BlockPos pos) {
-        if (containerAccess(level, player, pos) != Availability.AVAILABLE) return false;
+    static boolean canBindMachine(ProbeScope scope, BlockPos pos) {
+        if (containerAccess(scope, pos) != Availability.AVAILABLE) return false;
+        var level = scope.level();
         if (level.getBlockEntity(pos) instanceof AbstractFurnaceBlockEntity) return true;
-        var unsided = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, null);
+        var unsided = scope.anchored() ? null : level.getCapability(Capabilities.ItemHandler.BLOCK, pos, null);
         return unsided != null && unsided.getSlots() > 0 || hasOtherItemFace(level, pos, null, null);
     }
 
@@ -84,12 +80,12 @@ final class UniversalDeviceWorldProbe {
         return false;
     }
 
-    static ProbeResult<MachineHandle> probeMachine(
-            ServerLevel level, ServerPlayer player, BlockPos pos, Direction inputSide, Direction outputSide) {
-        var access = containerAccess(level, player, pos);
+    static ProbeResult<MachineHandle> probeMachine(ProbeScope scope, BlockPos pos, Direction inputSide, Direction outputSide) {
+        var access = containerAccess(scope, pos);
         if (access != Availability.AVAILABLE) {
             return new ProbeResult<>(access, null);
         }
+        var level = scope.level();
         var state = level.getBlockState(pos);
         var blockEntity = level.getBlockEntity(pos);
         var effectiveIn = inputSide == null ? Direction.UP : inputSide;
@@ -134,17 +130,17 @@ final class UniversalDeviceWorldProbe {
         return -1;
     }
 
-    static DeviceTelemetry probeTelemetry(
-            ServerLevel level, ServerPlayer player, BlockPos pos, Direction side) {
-        if (containerAccess(level, player, pos) != Availability.AVAILABLE) return DeviceTelemetry.UNKNOWN;
+    static DeviceTelemetry probeTelemetry(ProbeScope scope, BlockPos pos, Direction side) {
+        if (containerAccess(scope, pos) != Availability.AVAILABLE) return DeviceTelemetry.UNKNOWN;
+        var level = scope.level();
         return readings(queryCapability(level, Capabilities.ItemHandler.BLOCK, pos, false, side, null),
                 queryCapability(level, Capabilities.EnergyStorage.BLOCK, pos, false, side, null),
                 queryCapability(level, Capabilities.FluidHandler.BLOCK, pos, false, side, null));
     }
 
-    static DeviceTelemetry probeMachineTelemetry(
-            ServerLevel level, ServerPlayer player, BlockPos pos, Direction inputSide, Direction outputSide) {
-        if (containerAccess(level, player, pos) != Availability.AVAILABLE) return DeviceTelemetry.UNKNOWN;
+    static DeviceTelemetry probeMachineTelemetry(ProbeScope scope, BlockPos pos, Direction inputSide, Direction outputSide) {
+        if (containerAccess(scope, pos) != Availability.AVAILABLE) return DeviceTelemetry.UNKNOWN;
+        var level = scope.level();
         return readings(queryCapability(level, Capabilities.ItemHandler.BLOCK, pos, true, null, inputSide, outputSide),
                 queryCapability(level, Capabilities.EnergyStorage.BLOCK, pos, true, null, inputSide, outputSide),
                 queryCapability(level, Capabilities.FluidHandler.BLOCK, pos, true, null, inputSide, outputSide));
@@ -221,30 +217,29 @@ final class UniversalDeviceWorldProbe {
                 ? pos.relative(ChestBlock.getConnectedDirection(state)) : null;
     }
 
-    private static Availability containerAccess(ServerLevel level, ServerPlayer player, BlockPos pos) {
-        var access = checkAccess(level, player, pos);
+    static Availability containerAccess(ProbeScope scope, BlockPos pos) {
+        var access = scope.check(pos);
         if (access != Availability.AVAILABLE) return access;
-        if (!isBlockEntityAccessible(level.getBlockEntity(pos), player)) {
+        var level = scope.level();
+        if (!isBlockEntityAccessible(level.getBlockEntity(pos), scope)) {
             return Availability.INACCESSIBLE;
         }
         var partnerPos = connectedChestPartner(level.getBlockState(pos), pos);
         if (partnerPos != null) {
-            var partnerAccess = checkAccess(level, player, partnerPos);
+            var partnerAccess = scope.check(partnerPos);
             if (partnerAccess != Availability.AVAILABLE) return partnerAccess;
-            if (!isBlockEntityAccessible(level.getBlockEntity(partnerPos), player)) {
+            if (!isBlockEntityAccessible(level.getBlockEntity(partnerPos), scope)) {
                 return Availability.INACCESSIBLE;
             }
         }
         return Availability.AVAILABLE;
     }
 
-    private static boolean isBlockEntityAccessible(BlockEntity blockEntity, ServerPlayer player) {
+    private static boolean isBlockEntityAccessible(BlockEntity blockEntity, ProbeScope scope) {
         if (blockEntity instanceof RandomizableContainerBlockEntity lootable && lootable.getLootTable() != null) {
             return false;
         }
-        if (blockEntity instanceof BaseContainerBlockEntity lockable && !lockable.canOpen(player)) {
-            return false;
-        }
-        return true;
+        return !(blockEntity instanceof BaseContainerBlockEntity lockable)
+                || (scope.player() == null ? LockCode.NO_LOCK.equals(lockable.lockKey) : lockable.canOpen(scope.player()));
     }
 }

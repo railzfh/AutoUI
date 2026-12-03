@@ -15,7 +15,8 @@ public record HighlightTarget(String dimensionId, int x, int y, int z, Kind kind
         SOURCE(0xFF962B),
         MACHINE(0x39DBE5),
         TARGET(0x438FFF),
-        RELAY(0xB464FF);
+        RELAY(0xB464FF),
+        CONTROLLER(0x75E49B);
 
         private final int rgb;
 

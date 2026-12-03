@@ -1,6 +1,8 @@
 package dev.autoui.logistics.media;
 
-import dev.autoui.AutoUi;
+import dev.autoui.logistics.ControllerAccess;
+import dev.autoui.logistics.ControllerAccess.ProbeScope;
+import dev.autoui.logistics.FactoryScheduler;
 import dev.autoui.logistics.LiveLineData;
 import dev.autoui.logistics.LiveLineNetwork.Availability;
 import dev.autoui.logistics.LiveLineNetwork.MediaAction;
@@ -20,39 +22,27 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.energy.IEnergyStorage;
-import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.FluidUtil;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler;
 
-import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
-import java.util.UUID;
-import java.util.WeakHashMap;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
-/** Server-thread scheduling and edits for FE and fluid, independent of item transfer. */
-@EventBusSubscriber(modid = AutoUi.ID)
+/** Server-thread edits, observation and transfer for FE and fluid. */
 public final class MediaLinkService {
-    private static final int INTERVAL = 20, ATTEMPTS_PER_INTERVAL = 8;
     private static final int TELEMETRY_TANK_LIMIT = FluidTransfer.TANKS_PER_STEP / 2;
-    private static final WeakHashMap<MinecraftServer, Rotation> ROTATIONS = new WeakHashMap<>();
 
     private MediaLinkService() {}
 
     public enum Edit {
         UPDATED, STALE_LINE, UNAUTHORIZED, INVALID, INCOMPLETE, CHOOSE_BLOCK, SAME_BLOCK, OUT_OF_RANGE,
-        ENDPOINT_UNLOADED, ENDPOINT_MISSING, ENDPOINT_INACCESSIBLE, HOLD_FLUID
+        ENDPOINT_UNLOADED, ENDPOINT_MISSING, ENDPOINT_INACCESSIBLE, HOLD_FLUID, CONTROLLER_REQUIRED, CONTROLLER_RANGE
     }
 
     public static Edit apply(ServerPlayer player, MediaRequest request) {
@@ -66,17 +56,14 @@ public final class MediaLinkService {
         switch (request.action()) {
             case START -> {
                 if (spec.validate() != Validation.VALID) return Edit.INCOMPLETE;
+                if (!ControllerAccess.canStartMedia(player, request.expectedLine())) return Edit.CONTROLLER_REQUIRED;
                 link.start();
             }
             case STOP -> link.pause();
-            case CLEAR -> {
-                link.configure(null, null, spec.kind().defaultBudget(), null);
-                data.setDirty();
-            }
+            case CLEAR -> link.configure(null, null, spec.kind().defaultBudget(), null);
             case BIND_SOURCE, BIND_TARGET -> {
                 var edit = bind(player, link, request.action() == MediaAction.BIND_SOURCE);
                 if (edit != Edit.UPDATED) return edit;
-                data.setDirty();
             }
             case SET_HELD_FILTER, CLEAR_FILTER -> {
                 FluidFilter filter = null;
@@ -90,9 +77,9 @@ public final class MediaLinkService {
                     }
                 }
                 link.configure(spec.source(), spec.target(), spec.budget(), filter);
-                data.setDirty();
             }
         }
+        data.setDirty();
         return Edit.UPDATED;
     }
 
@@ -100,6 +87,8 @@ public final class MediaLinkService {
         if (!(player.pick(Math.min(5, player.blockInteractionRange()), 1, false) instanceof BlockHitResult hit)
                 || hit.getType() != HitResult.Type.BLOCK) return Edit.CHOOSE_BLOCK;
         var pos = hit.getBlockPos();
+        var issue = ControllerAccess.bindingIssue(player, pos);
+        if (issue != null) return "controller_range".equals(issue) ? Edit.CONTROLLER_RANGE : Edit.CONTROLLER_REQUIRED;
         var bound = new Endpoint(pos.getX(), pos.getY(), pos.getZ(), Side.valueOf(hit.getDirection().name()));
         var spec = link.spec;
         var from = source ? bound : spec.source();
@@ -110,10 +99,10 @@ public final class MediaLinkService {
             if (validation == Validation.OUT_OF_RANGE) return Edit.OUT_OF_RANGE;
             if (validation != Validation.VALID) return Edit.INVALID;
         }
-        var level = player.serverLevel();
+        var scope = ControllerAccess.player(player.serverLevel(), player);
         var availability = switch (spec.kind()) {
-            case ENERGY -> MediaCapabilityAdapter.probeEnergy(level, player, pos, hit.getDirection()).status();
-            case FLUID -> MediaCapabilityAdapter.probeFluid(level, player, pos, hit.getDirection()).status();
+            case ENERGY -> MediaCapabilityAdapter.probeEnergy(scope, pos, hit.getDirection()).status();
+            case FLUID -> MediaCapabilityAdapter.probeFluid(scope, pos, hit.getDirection()).status();
         };
         if (availability != Availability.AVAILABLE) return switch (availability) {
             case UNLOADED -> Edit.ENDPOINT_UNLOADED;
@@ -124,85 +113,36 @@ public final class MediaLinkService {
         return Edit.UPDATED;
     }
 
-    @SubscribeEvent
-    public static void tick(ServerTickEvent.Post event) {
-        var server = event.getServer();
-        if (server.getTickCount() % INTERVAL == 0) runScheduledLinks(server, server.getPlayerList().getPlayers());
-    }
-
     public static void runScheduledLinks(MinecraftServer server, List<ServerPlayer> players) {
-        if (players.isEmpty()) return;
-        var rotation = ROTATIONS.computeIfAbsent(server, ignored -> new Rotation());
-        var candidates = new ArrayList<Candidate>();
-        int cursor = 0;
-        for (var player : players) {
-            var owned = LiveLineData.get(player.serverLevel()).mediaSections(player.getUUID());
-            if (!LiveLineService.allowed(player)) {
-                owned.forEach(MediaLineSection::pauseAll);
-                rotation.nextLink.remove(player);
-            } else if (owned.stream().anyMatch(MediaLineSection::hasRunning)) {
-                if (player.getUUID().equals(rotation.nextPlayer)) cursor = candidates.size();
-                candidates.add(new Candidate(player, owned));
-            }
-        }
-        if (candidates.isEmpty()) return;
-        var attempted = new HashSet<Link>(ATTEMPTS_PER_INTERVAL);
-        // Give each eligible owner a turn before spending spare budget on another of their links.
-        for (int idle = 0; attempted.size() < ATTEMPTS_PER_INTERVAL && idle < candidates.size();) {
-            var candidate = candidates.get(cursor);
-            cursor = (cursor + 1) % candidates.size();
-            var link = candidate.next(rotation, attempted);
-            if (link == null) {
-                idle++;
-                continue;
-            }
-            idle = 0;
-            attempted.add(link);
-            rotation.nextPlayer = candidates.get(cursor).player().getUUID();
-            inspect(candidate.player(), link, true);
-        }
+        FactoryScheduler.runOnlineMedia(server, players);
     }
 
-    private static final class Rotation {
-        private UUID nextPlayer;
-        private final WeakHashMap<ServerPlayer, Integer> nextLink = new WeakHashMap<>();
-    }
-
-    private record Candidate(ServerPlayer player, List<MediaLineSection> sections) {
-        Link next(Rotation rotation, Set<Link> attempted) {
-            int size = sections.size() * 2;
-            int cursor = rotation.nextLink.getOrDefault(player, 0) % size;
-            for (int i = 0; i < size; i++) {
-                var link = sections.get(cursor / 2).link(cursor % 2 == 0 ? MediaKind.ENERGY : MediaKind.FLUID);
-                cursor = (cursor + 1) % size;
-                if (link.spec.enabled() && !attempted.contains(link)) {
-                    rotation.nextLink.put(player, cursor);
-                    return link;
-                }
-            }
-            return null;
-        }
+    public static void runCycle(ProbeScope scope, LiveLineData data, MediaLineSection section, MediaKind kind) {
+        var link = section.link(kind);
+        link.start();
+        inspect(scope, link, true);
+        if (!link.spec.enabled()) data.setDirty(); // A loss may have cancelled persisted resume intent.
     }
 
     /** Refresh paused endpoint readings for the selected line without taking a transfer turn. */
-    public static void inspectPaused(ServerPlayer player, MediaLineSection section) {
+    public static void inspectPaused(ProbeScope scope, MediaLineSection section) {
         for (var kind : MediaKind.values()) {
             var link = section.link(kind);
-            if (!link.spec.enabled() && (link.spec.source() != null || link.spec.target() != null)) inspect(player, link, false);
+            if (!link.spec.enabled() && (link.spec.source() != null || link.spec.target() != null)) inspect(scope, link, false);
         }
     }
 
-    private static void inspect(ServerPlayer player, Link link, boolean transfer) {
+    private static void inspect(ProbeScope scope, Link link, boolean transfer) {
         var spec = link.spec;
-        long tick = player.serverLevel().getGameTime();
+        long tick = scope.level().getGameTime();
         if (transfer && spec.validate() != Validation.VALID) {
             link.record(tick, MediaTransferStatus.UNAVAILABLE, 0, 0);
             return;
         }
         switch (spec.kind()) {
             case ENERGY -> {
-                var from = probe(player, spec.source(), MediaCapabilityAdapter::probeEnergy);
-                var to = probe(player, spec.target(), MediaCapabilityAdapter::probeEnergy);
+                var from = probe(scope, spec.source(), MediaCapabilityAdapter::probeEnergy);
+                var to = probe(scope, spec.target(), MediaCapabilityAdapter::probeEnergy);
                 if (transfer && from.handle() != null && to.handle() != null) {
                     var result = MediaCapabilityAdapter.transferEnergy(from.handle(), to.handle(), spec.budget());
                     link.record(tick, result.status(), result.moved(), result.lost());
@@ -211,8 +151,8 @@ public final class MediaLinkService {
                 link.target = to.reading(MediaLinkService::energyStorage);
             }
             case FLUID -> {
-                var from = probe(player, spec.source(), MediaCapabilityAdapter::probeFluid);
-                var to = probe(player, spec.target(), MediaCapabilityAdapter::probeFluid);
+                var from = probe(scope, spec.source(), MediaCapabilityAdapter::probeFluid);
+                var to = probe(scope, spec.target(), MediaCapabilityAdapter::probeFluid);
                 if (transfer && from.handle() != null && to.handle() != null) {
                     Predicate<FluidStack> filter = spec.fluidFilter() == null ? null : stack -> spec.fluidFilter().matches(fluidId(stack));
                     var result = MediaCapabilityAdapter.transferFluid(from.handle(), to.handle(), spec.budget(), filter, link.nextSourceTank);
@@ -228,7 +168,7 @@ public final class MediaLinkService {
     private static String fluidId(FluidStack stack) { return BuiltInRegistries.FLUID.getKey(stack.getFluid()).toString(); }
 
     private interface Probe<T> {
-        ProbeResult<T> at(ServerLevel level, ServerPlayer player, BlockPos pos, Direction side);
+        ProbeResult<T> at(ProbeScope scope, BlockPos pos, Direction side);
     }
 
     private record Observation<T>(Endpoint endpoint, Availability availability, ResourceLocation blockId, T handle) {
@@ -238,13 +178,13 @@ public final class MediaLinkService {
         }
     }
 
-    private static <T> Observation<T> probe(ServerPlayer player, Endpoint endpoint, Probe<T> probe) {
+    private static <T> Observation<T> probe(ProbeScope scope, Endpoint endpoint, Probe<T> probe) {
         if (endpoint == null) return new Observation<>(null, Availability.UNBOUND, null, null);
-        var level = player.serverLevel();
+        var level = scope.level();
         var pos = new BlockPos(endpoint.x(), endpoint.y(), endpoint.z());
-        var result = probe.at(level, player, pos, Direction.valueOf(endpoint.side().name()));
+        var result = probe.at(scope, pos, Direction.valueOf(endpoint.side().name()));
         boolean readable = result.isAvailable() || result.status() != Availability.UNLOADED
-                && UniversalDeviceAdapter.checkAccess(level, player, pos) == Availability.AVAILABLE;
+                && scope.check(pos) == Availability.AVAILABLE;
         var block = readable && level.hasChunkAt(pos) ? BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()) : null;
         return new Observation<>(endpoint, result.status(), block, result.isAvailable() ? result.value() : null);
     }
