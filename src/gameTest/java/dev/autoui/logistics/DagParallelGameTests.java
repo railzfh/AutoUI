@@ -6,6 +6,7 @@ import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.NodePolicy;
+import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -23,16 +24,21 @@ import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent;
 import net.neoforged.neoforge.energy.EnergyStorage;
 import net.neoforged.neoforge.fluids.FluidStack;
+import net.neoforged.neoforge.fluids.capability.IFluidHandler.FluidAction;
 import net.neoforged.neoforge.fluids.capability.templates.FluidTank;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import net.neoforged.neoforge.items.ItemStackHandler;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
+import static dev.autoui.logistics.LiveLineNetwork.BlockingReason.INACCESSIBLE;
 import static dev.autoui.logistics.dag.MediaType.*;
+import static dev.autoui.logistics.dag.ParallelDispatchMode.PRIORITY_FILL;
 import static dev.autoui.logistics.dag.ParallelDispatchMode.ROUND_ROBIN;
 import static net.minecraft.core.Direction.NORTH;
 
@@ -122,6 +128,39 @@ public final class DagParallelGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void priorityItemReceiverKeepsScanningWhileItsBackupTakesTheBudget(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var from = new ItemStackHandler(2);
+            var visited = new HashSet<Integer>();
+            var primary = new ItemStackHandler(16) {
+                @Override public boolean isItemValid(int slot, ItemStack stack) {
+                    visited.add(slot);
+                    return super.isItemValid(slot, stack);
+                }
+            };
+            for (int slot = 0; slot < 15; slot++) primary.setStackInSlot(slot, new ItemStack(Items.IRON_INGOT, 64));
+            var backup = new ItemStackHandler(1);
+            var s0 = f.port(2, new Ports(from, null, null));
+            var t0 = f.port(3, new Ports(primary, null, null));
+            var t1 = f.port(4, new Ports(backup, null, null));
+            f.install(ITEM, List.of(edge(0, 0, 1, ITEM)), Map.of(0, s0, 1, t0), Map.of(1, Map.of(1, t1)), PRIORITY_FILL);
+            f.start();
+            for (int turn = 0; turn < 5; turn++) {
+                from.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 8));
+                visited.clear();
+                f.turn();
+                helper.assertTrue(visited.size() <= 8, "one visit scans at most eight primary slots");
+                if (turn == 0) helper.assertValueEqual(backup.getStackInSlot(0).getCount(), 8, "backup initially fills");
+            }
+            int primaryDelivery = primary.getStackInSlot(15).getCount();
+            helper.assertTrue(primaryDelivery > 0, "the primary's only open slot must be reached despite backup throughput");
+            helper.assertValueEqual(primaryDelivery + backup.getStackInSlot(0).getCount(), 40, "items are delivered once");
+            helper.assertValueEqual(f.line.pendingCount(), 0, "no items are stranded in escrow");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void parallelFluidRespectsExactRoutesAndPerMemberThresholds(GameTestHelper helper) {
         try (var f = new Fixture(helper)) {
             var lava = tank(2000, new FluidStack(Fluids.LAVA, 2000));
@@ -201,6 +240,107 @@ public final class DagParallelGameTests {
         }
     }
 
+    @GameTest(template = "line_test")
+    public static void aFullyRefundedPowerCommitLetsPriorityTryTheBackupThenThePrimaryAgain(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var from = new EnergyStorage(12000, 12000, 12000, 12000);
+            var primary = new EnergyStorage(12000) {
+                boolean refusesCommit = true;
+
+                @Override public int receiveEnergy(int amount, boolean simulate) {
+                    return !simulate && refusesCommit ? 0 : super.receiveEnergy(amount, simulate);
+                }
+            };
+            var backup = new EnergyStorage(12000);
+            var s0 = f.port(2, new Ports(null, null, from));
+            var t0 = f.port(3, new Ports(null, null, primary));
+            var t1 = f.port(4, new Ports(null, null, backup));
+            f.install(ENERGY, List.of(edge(0, 0, 1, ENERGY)), Map.of(0, s0, 1, t0), Map.of(1, Map.of(1, t1)), PRIORITY_FILL);
+            f.start();
+            f.turn();
+            helper.assertValueEqual(from.getEnergyStored(), 12000, "refused energy was fully refunded");
+            helper.assertValueEqual(f.line.dag.turnBudget[ENERGY.ordinal()], 0, "refund did not restore the turn budget");
+            helper.assertValueEqual(backup.getEnergyStored(), 0, "no second commit in the refunded turn");
+            f.turn();
+            helper.assertValueEqual(backup.getEnergyStored(), 4096, "the next turn uses the healthy receiver");
+            primary.refusesCommit = false;
+            f.turn();
+            helper.assertValueEqual(primary.getEnergyStored(), 4096, "a repaired primary can receive next");
+            helper.assertValueEqual(from.getEnergyStored() + primary.getEnergyStored() + backup.getEnergyStored(), 12000,
+                    "energy is conserved across failover and recovery");
+            helper.assertTrue(f.line.running && f.line.dag.edge(0).fault == null, "a known refund leaves the line running");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void aFullyRefundedFluidCommitLetsPriorityTryTheBackupThenThePrimaryAgain(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var from = tank(4000, new FluidStack(Fluids.WATER, 4000));
+            var primary = new FluidTank(4000) {
+                boolean refusesCommit = true;
+
+                @Override public int fill(FluidStack stack, FluidAction action) {
+                    return action.execute() && refusesCommit ? 0 : super.fill(stack, action);
+                }
+            };
+            var backup = new FluidTank(4000);
+            var s0 = f.port(2, new Ports(null, from, null));
+            var t0 = f.port(3, new Ports(null, primary, null));
+            var t1 = f.port(4, new Ports(null, backup, null));
+            f.install(FLUID, List.of(edge(0, 0, 1, FLUID)), Map.of(0, s0, 1, t0), Map.of(1, Map.of(1, t1)), PRIORITY_FILL);
+            f.start();
+            f.turn();
+            helper.assertValueEqual(from.getFluidAmount(), 4000, "refused water was fully refunded");
+            helper.assertValueEqual(f.line.dag.turnBudget[FLUID.ordinal()], 0, "refund did not restore the turn budget");
+            helper.assertValueEqual(backup.getFluidAmount(), 0, "no second commit in the refunded turn");
+            f.turn();
+            helper.assertValueEqual(backup.getFluidAmount(), 1000, "the next turn uses the healthy receiver");
+            primary.refusesCommit = false;
+            f.turn();
+            helper.assertValueEqual(primary.getFluidAmount(), 1000, "a repaired primary can receive next");
+            helper.assertValueEqual(from.getFluidAmount() + primary.getFluidAmount() + backup.getFluidAmount(), 4000,
+                    "water is conserved across failover and recovery");
+            helper.assertTrue(f.line.running && f.line.dag.edge(0).fault == null, "a known refund leaves the line running");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void readinessDoesNotOfferAStartWhenOnlyAnOutOfRangeMemberPairSurvives(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var center = f.base.anchor.above(40);
+            var stock = new ItemStackHandler(1);
+            stock.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 8));
+            var receiver = new ItemStackHandler(1);
+            var s0 = f.port(center.west(5), new Ports(new ItemStackHandler(1), null, null));
+            var t0 = f.port(center.east(5), new Ports(new ItemStackHandler(1), null, null));
+            var s1 = f.port(center.west(100), new Ports(stock, null, null));
+            var t1 = f.port(center.east(100), new Ports(receiver, null, null));
+            f.install(ITEM, List.of(edge(0, 0, 1, ITEM)), Map.of(0, s0, 1, t0), Map.of(0, Map.of(1, s1), 1, Map.of(1, t1)));
+            var owner = f.base.owner;
+            owner.permission = 2;
+            owner.setPos(center.getX() + 0.5, center.getY(), center.getZ() + 0.5);
+            f.base.owned.controllerPos = null;
+            var direct = ControllerAccess.graph(owner, null);
+            helper.assertTrue(LiveLineService.start(direct, f.base.data, f.line).runnable(), "the nearby primaries admit a start");
+
+            f.base.level.removeBlock(s0, false);
+            f.base.level.removeBlock(t0, false);
+            DagDispatch.run(direct, f.base.data, f.line);
+            helper.assertValueEqual(stock.getStackInSlot(0).getCount(), 8, "execution cannot use the 200-block pair");
+            helper.assertTrue(receiver.getStackInSlot(0).isEmpty(), "the out-of-range receiver received nothing");
+            var snapshot = LiveLineService.snapshot(owner, f.base.owned);
+            helper.assertFalse(snapshot.runnable(), "readiness must agree with the execution pair range");
+            helper.assertValueEqual(snapshot.blockingReason(), INACCESSIBLE, "both surviving ports are individually accessible");
+            helper.assertValueEqual(snapshot.blockedEdge(), 0, "the unpairable edge is reported");
+
+            f.base.level.setBlockAndUpdate(t0, Blocks.GOLD_BLOCK.defaultBlockState());
+            helper.assertTrue(LiveLineService.snapshot(owner, f.base.owned).runnable(), "one nearby cross-member pair suffices");
+            helper.succeed();
+        }
+    }
+
     private static FluidTank tank(int capacity, FluidStack stack) {
         var tank = new FluidTank(capacity);
         tank.setFluid(stack);
@@ -214,6 +354,7 @@ public final class DagParallelGameTests {
     private static final class Fixture implements AutoCloseable {
         final FactoryControllerGameTests.Fixture base;
         final LiveLineData.Line line;
+        private final List<BlockPos> placedPorts = new ArrayList<>();
 
         Fixture(GameTestHelper helper) {
             base = new FactoryControllerGameTests.Fixture(helper);
@@ -221,14 +362,23 @@ public final class DagParallelGameTests {
         }
 
         BlockPos port(int y, Ports ports) {
-            var pos = base.anchor.above(y);
+            return port(base.anchor.above(y), ports);
+        }
+
+        BlockPos port(BlockPos pos, Ports ports) {
             base.level.setBlockAndUpdate(pos, Blocks.GOLD_BLOCK.defaultBlockState());
             PORTS.put(pos, ports);
+            placedPorts.add(pos);
             return pos;
         }
 
         void install(MediaType type, List<DagGraph.Edge> edges, Map<Integer, BlockPos> primary,
                      Map<Integer, Map<Integer, BlockPos>> extra) {
+            install(type, edges, primary, extra, ROUND_ROBIN);
+        }
+
+        void install(MediaType type, List<DagGraph.Edge> edges, Map<Integer, BlockPos> primary,
+                     Map<Integer, Map<Integer, BlockPos>> extra, ParallelDispatchMode mode) {
             var nodes = primary.keySet().stream().sorted().toList();
             var ports = nodes.stream().map(id -> new DagGraph.Port(id, type, NORTH.ordinal())).toList();
             var policies = new HashMap<Integer, NodePolicy>();
@@ -236,7 +386,7 @@ public final class DagParallelGameTests {
             var members = new HashMap<Integer, Map<Integer, DagLineState.Device>>();
             primary.forEach((id, pos) -> devices.put(id, binding(pos)));
             extra.forEach((id, positions) -> {
-                policies.put(id, new NodePolicy(false, ROUND_ROBIN, positions.keySet().stream().sorted().toList()));
+                policies.put(id, new NodePolicy(false, mode, positions.keySet().stream().sorted().toList()));
                 var bindings = new HashMap<Integer, DagLineState.Device>();
                 positions.forEach((member, pos) -> bindings.put(member, binding(pos)));
                 members.put(id, bindings);
@@ -256,10 +406,9 @@ public final class DagParallelGameTests {
         void turn() { DagDispatch.run(scope(), base.data, line); }
 
         @Override public void close() {
-            for (int y = 2; y <= 6; y++) {
-                var above = base.anchor.above(y);
-                PORTS.remove(above);
-                base.level.removeBlock(above, false);
+            for (var pos : placedPorts) {
+                PORTS.remove(pos);
+                base.level.removeBlock(pos, false);
             }
             for (int y = 2; y <= 4; y++) base.level.removeBlock(base.source.above(y), false);
             base.close();

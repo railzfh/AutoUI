@@ -58,12 +58,11 @@ final class DagItemExecution {
         int bestMove = 0, bestSource = -1, bestTarget = -1;
         int productive = cursor.productiveSource();
         boolean testedProductive = productive < 0;
-        boolean retryTargets = false;
+        boolean probedTarget = false, retryTarget = false;
         var outcome = Status.EMPTY;
         try {
             for (int attempt = 0; attempt < inputs.size() && spent < budget; attempt++) {
-                boolean fair = offset + attempt < inputs.width();
-                if (fair) inspected++;
+                if (offset + attempt < inputs.width()) inspected++;
                 int slot = inputs.sourceSlot(attempt, offset);
                 testedProductive |= slot == productive;
                 int remaining = budget - spent;
@@ -90,10 +89,11 @@ final class DagItemExecution {
                     if (outcome == Status.EMPTY) outcome = Status.REJECTED;
                     continue;
                 }
+                probedTarget = true;
                 var simulation = insert(target, outputs, offer, true, destination);
                 int room = simulation.moved();
                 if (simulation.unknown() > 0 || room <= 0) {
-                    retryTargets |= fair;
+                    retryTarget = true;
                     if (simulation.valid()) outcome = Status.BLOCKED;
                     else if (outcome == Status.EMPTY) outcome = Status.REJECTED;
                     continue;
@@ -143,7 +143,7 @@ final class DagItemExecution {
         }
         // A fair slot spending the whole allowance is not evidence that the old fallback dried up.
         if (testedProductive && bestMove > 0) cursor.remember(bestSource, bestTarget);
-        var observed = cursor.advance(inspected, retryTargets, spent > 0 ? Status.MOVED : outcome);
+        var observed = cursor.advance(inspected, probedTarget, retryTarget, spent > 0 ? Status.MOVED : outcome);
         if (outcome == Status.UNAVAILABLE) transit.state = "unavailable";
         else if (spent == 0) {
             transit.state = switch (observed) {

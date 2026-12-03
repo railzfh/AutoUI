@@ -30,13 +30,18 @@ import java.util.function.Predicate;
 final class DagDeviceAccess {
     private static final Direction[] FACES = Direction.values();
 
-    record Port(Availability status, Object handler, MachineHandle furnace) {
+    record Port(Availability status, Object handler, MachineHandle furnace, BlockPos pos) {
         boolean accepts(ProbeScope scope, ItemStack stack) {
             return furnace == null || furnace.acceptsInput(scope.level(), stack);
         }
     }
 
     private DagDeviceAccess() {}
+
+    static boolean canPair(ProbeScope scope, Port from, Port to, boolean array) {
+        return from.handler() != to.handler()
+                && (!array || ControllerAccess.inRange(from.pos(), to.pos(), scope.linkRadius()));
+    }
 
     static BlockHitResult pick(ServerPlayer player) {
         double reach = Math.min(5, player.blockInteractionRange());
@@ -97,7 +102,7 @@ final class DagDeviceAccess {
         } catch (RuntimeException unusableCapability) {
             dag.observeMember(node, member, Availability.AVAILABLE);
             dag.memberFault(node, member, edge.id(), true);
-            return new Port(Availability.MISSING, null, null);
+            return new Port(Availability.MISSING, null, null, null);
         }
     }
 
@@ -116,30 +121,30 @@ final class DagDeviceAccess {
     }
 
     private static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output, Availability status) {
-        if (status != Availability.AVAILABLE) return new Port(status, null, null);
+        if (status != Availability.AVAILABLE) return new Port(status, null, null, null);
         var level = scope.level();
         var pos = device.pos();
         if (device.relay() || !device.block().equals(BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()))) {
-            return new Port(Availability.MISSING, null, null);
+            return new Port(Availability.MISSING, null, null, null);
         }
         if (type == MediaType.FLUID) {
             var probe = MediaCapabilityAdapter.probeFluid(scope, pos, face);
-            return new Port(probe.status(), probe.value(), null);
+            return new Port(probe.status(), probe.value(), null, pos);
         }
         if (type == MediaType.ENERGY) {
             var probe = MediaCapabilityAdapter.probeEnergy(scope, pos, face);
-            return new Port(probe.status(), probe.value(), null);
+            return new Port(probe.status(), probe.value(), null, pos);
         }
         if (level.getBlockEntity(pos) instanceof AbstractFurnaceBlockEntity) {
             // The opposite side is not part of this edge; use the adapter's canonical face there.
             var handle = UniversalDeviceAdapter.probeMachine(scope, pos, output ? null : face, output ? face : null);
-            if (!handle.isAvailable()) return new Port(handle.status(), null, null);
-            return new Port(Availability.AVAILABLE, output ? handle.value().output() : handle.value().input(), handle.value());
+            if (!handle.isAvailable()) return new Port(handle.status(), null, null, null);
+            return new Port(Availability.AVAILABLE, output ? handle.value().output() : handle.value().input(), handle.value(), pos);
         }
         // Never substitute null or another side for an explicitly chosen capability face.
         IItemHandler handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, face);
-        return handler == null || handler.getSlots() <= 0 ? new Port(Availability.MISSING, null, null)
-                : new Port(Availability.AVAILABLE, handler, null);
+        return handler == null || handler.getSlots() <= 0 ? new Port(Availability.MISSING, null, null, null)
+                : new Port(Availability.AVAILABLE, handler, null, pos);
     }
 
     static Availability relayAvailability(ProbeScope scope, Device device) {

@@ -276,6 +276,7 @@ final class DagDispatch {
                     return remember(NEXT_SOURCE);
                 }
             }
+            int returned = 0;
             try {
                 spent = switch (edge.type()) {
                     case ITEM -> from < 0 ? DagItemExecution.deliverPending(data, observation, this, budget, edge.threshold())
@@ -286,8 +287,9 @@ final class DagDispatch {
                                 fluidRoute, fluidStart, fluidTarget, edge.threshold(), mediaAccess);
                         observation.source(from).nextFluidTank = result.nextSourceTank();
                         if (result.lost() > 0) failed();
+                        returned = result.returned();
                         yield observeMedia(data, line, edge, observation,
-                                result.status(), result.moved(), result.returned(), result.lost());
+                                result.status(), result.moved(), returned, result.lost());
                     }
                     case ENERGY -> {
                         var receiver = destination();
@@ -295,8 +297,9 @@ final class DagDispatch {
                         var result = MediaCapabilityAdapter.transferEnergy((IEnergyStorage) source.handler(),
                                 (IEnergyStorage) receiver, budget, edge.threshold(), mediaAccess);
                         if (result.lost() > 0) failed();
+                        returned = result.returned();
                         yield observeMedia(data, line, edge, observation,
-                                result.status(), result.moved(), result.returned(), result.lost());
+                                result.status(), result.moved(), returned, result.lost());
                     }
                 };
             } catch (RuntimeException unusableCapability) {
@@ -305,7 +308,8 @@ final class DagDispatch {
             }
             if ((accessed & SOURCE & ~faults) != 0) dag.memberFault(edge.from(), from, edge.id(), false);
             if ((accessed & TARGET & ~faults) != 0) dag.memberFault(edge.to(), to, edge.id(), false);
-            if (spent > 0) return USED;
+            // A full refund still spends the allowance but delivers nothing and loses nothing.
+            if (spent > 0) return spent == returned ? REFUNDED : USED;
             if (observation.fault != null) return remember(STOP);
             if (targetFailure != null) return remember(targetFailure);
             if ((faults & SOURCE) != 0) return remember(NEXT_SOURCE);
@@ -397,8 +401,7 @@ final class DagDispatch {
                 return null;
             }
             var handler = target.handler();
-            if (source != null && (source.handler() == handler || array && !ControllerAccess.inRange(
-                    dag.device(edge.from(), fromMember).pos(), dag.device(edge.to(), toMember).pos(), scope.linkRadius()))) {
+            if (source != null && !DagDeviceAccess.canPair(scope, source, target, array)) {
                 targetFailure = INCOMPATIBLE;
             } else if (edge.role() == EdgeRole.FEEDBACK && !BufferCapacity.present(edge.type(), handler)) {
                 targetFailure = NEXT_TARGET;

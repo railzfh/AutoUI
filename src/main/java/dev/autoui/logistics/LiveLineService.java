@@ -228,19 +228,17 @@ public final class LiveLineService {
         var targets = readyPorts(scope, dag, edge, false, (array || escrow) && edge.role() == EdgeRole.FEEDBACK);
         if (sources != null && sources.ports().isEmpty()) return blocked(sources.firstFailure(), edge.from(), edge.id());
         if (targets.ports().isEmpty()) return blocked(targets.firstFailure(), edge.to(), edge.id());
-        if (!escrow && !array) {
-            var from = sources.ports().getFirst();
-            var to = targets.ports().getFirst();
-            if (from.handler() == to.handler()) return blocked(Availability.INACCESSIBLE, edge.to(), edge.id());
+        if (!escrow && !hasPair(scope, sources.ports(), targets.ports(), array)) {
+            return blocked(Availability.INACCESSIBLE, edge.to(), edge.id());
+        }
+        if (!escrow && !array && edge.role() == EdgeRole.FEEDBACK) {
             try {
-                if (edge.role() == EdgeRole.FEEDBACK && !BufferCapacity.feedbackEligible(scope, edge, from, to)) {
+                if (!BufferCapacity.feedbackEligible(scope, edge, sources.ports().getFirst(), targets.ports().getFirst())) {
                     return blocked(Availability.MISSING, edge.to(), edge.id());
                 }
             } catch (RuntimeException unusableCapability) {
                 return blocked(Availability.MISSING, edge.to(), edge.id());
             }
-        } else if (!escrow && !distinctPorts(sources.ports(), targets.ports())) {
-            return blocked(Availability.INACCESSIBLE, edge.to(), edge.id());
         }
         if (edge.relay() != DagGraph.NO_RELAY) {
             // Power level is a runtime gate, not a condition for starting the line.
@@ -284,11 +282,15 @@ public final class LiveLineService {
         return new ReadyPorts(ports, first);
     }
 
-    private static boolean distinctPorts(List<DagDeviceAccess.Port> sources, List<DagDeviceAccess.Port> targets) {
-        // If the first pair aliases, only one side needs a different handler to make a valid pair.
-        var first = sources.getFirst().handler();
-        if (targets.stream().anyMatch(port -> port.handler() != first)) return true;
-        return sources.stream().anyMatch(port -> port.handler() != first);
+    private static boolean hasPair(ProbeScope scope, List<DagDeviceAccess.Port> sources,
+                                   List<DagDeviceAccess.Port> targets, boolean array) {
+        // At most sixteen cached ports per side; pairing never probes the world again.
+        for (var from : sources) {
+            for (var to : targets) {
+                if (DagDeviceAccess.canPair(scope, from, to, array)) return true;
+            }
+        }
+        return false;
     }
 
     static Readiness checkEdge(ProbeScope scope, Map<Integer, Device> devices, Edge edge) {
@@ -303,7 +305,7 @@ public final class LiveLineService {
             if (to.status() != Availability.AVAILABLE) return blocked(to.status(), node, edge.id());
             if (edge.type() == MediaType.ENERGY && !((IEnergyStorage) to.handler()).canReceive())
                 return blocked(Availability.MISSING, node, edge.id());
-            if (from.handler() == to.handler()) return blocked(Availability.INACCESSIBLE, node, edge.id());
+            if (!DagDeviceAccess.canPair(scope, from, to, false)) return blocked(Availability.INACCESSIBLE, node, edge.id());
             if (edge.role() == EdgeRole.FEEDBACK && !BufferCapacity.feedbackEligible(scope, edge, from, to))
                 return blocked(Availability.MISSING, node, edge.id());
             if (edge.relay() != DagGraph.NO_RELAY) {

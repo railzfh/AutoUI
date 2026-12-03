@@ -40,6 +40,23 @@ class DagParallelDispatchTest {
     }
 
     @Test
+    void roundRobinDoesNotStarveAReceiverThatOnlyOneSourceCanUse() {
+        var dispatch = new ParallelDispatch();
+        int[] sources = {0, 7}, targets = {0, 9, 3};
+        int[] delivered = new int[targets.length];
+        for (int turn = 0; turn < 12; turn++) {
+            dispatch.run(sources, ROUND_ROBIN, targets, ROUND_ROBIN, (from, to) -> {
+                if ((from == 7) != (to == 3)) return INCOMPATIBLE;
+                delivered[to == 0 ? 0 : to == 9 ? 1 : 2]++;
+                return USED;
+            });
+        }
+        assertEquals(6, delivered[2], "source 7 served its only receiver on half the turns");
+        assertEquals(6, delivered[0] + delivered[1], "source 0 served the other half");
+        assertTrue(delivered[0] > 0 && delivered[1] > 0, "both receivers compatible with source 0 must be served");
+    }
+
+    @Test
     void priorityKeepsTheEarlierMembersUntilOneSideCannotTransfer() {
         var dispatch = new ParallelDispatch();
         var pairs = new ArrayList<String>();
@@ -71,6 +88,24 @@ class DagParallelDispatchTest {
         });
         assertEquals(1, deliveries[0]);
         assertEquals(31, attempts[0], "each miss consumes a candidate on just one side");
+    }
+
+    @Test
+    void sparseRoundRobinMatrixResumesUnderTheLinearVisitLimit() {
+        var dispatch = new ParallelDispatch();
+        int[] members = IntStream.range(0, 16).toArray();
+        int[] attempts = {0}, deliveries = {0};
+        for (int turn = 0; turn < 16 && deliveries[0] == 0; turn++) {
+            attempts[0] = 0;
+            dispatch.run(members, ROUND_ROBIN, members, ROUND_ROBIN, (from, to) -> {
+                attempts[0]++;
+                if (from != 15 || to != 15) return INCOMPATIBLE;
+                deliveries[0]++;
+                return USED;
+            });
+            assertTrue(attempts[0] <= 31, "one visit must not enumerate the member matrix");
+        }
+        assertEquals(1, deliveries[0], "a search across visits reaches the only compatible pair");
     }
 
     @Test

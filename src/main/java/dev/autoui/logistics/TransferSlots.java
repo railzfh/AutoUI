@@ -34,6 +34,7 @@ record TransferSlots(int start, int width, int extra) {
 
     static final class TargetCursor {
         private int slots = -1, start, productive = -1;
+        private boolean retry;
         int deliveryStart;
 
         private boolean prepare(int count) {
@@ -41,12 +42,14 @@ record TransferSlots(int start, int width, int extra) {
             slots = count;
             start = 0;
             productive = -1;
+            retry = false;
             return true;
         }
 
-        private boolean advance(boolean retry) {
+        private boolean advance() {
             int next = start + scanWidth(slots, start);
             start = retry && next < slots ? next : 0;
+            retry = false;
             return start != 0;
         }
     }
@@ -56,14 +59,12 @@ record TransferSlots(int start, int width, int extra) {
         private int sourceStart, sourceOffset;
         private int productiveSource = -1;
         private TargetCursor target;
-        private boolean retryTargets;
         private Status outcome = Status.EMPTY;
 
         void prepareSource(int sources) {
             if (sources == sourceSlots) return;
             sourceStart = sourceOffset = 0;
             productiveSource = -1;
-            retryTargets = false;
             sourceSlots = sources;
             outcome = Status.EMPTY;
         }
@@ -71,7 +72,6 @@ record TransferSlots(int start, int width, int extra) {
         void prepareTarget(TargetCursor selected, int targets) {
             if (!selected.prepare(targets) && target == selected) return;
             target = selected;
-            retryTargets = false;
             outcome = Status.EMPTY;
         }
 
@@ -85,21 +85,20 @@ record TransferSlots(int start, int width, int extra) {
             this.target.productive = target;
         }
 
-        Status advance(int inspected, boolean retry, Status status) {
+        Status advance(int inspected, boolean probedTarget, boolean retryTarget, Status status) {
             if (status == Status.MOVED) outcome = Status.EMPTY;
             else if (status == Status.BLOCKED || (status == Status.REJECTED && outcome != Status.BLOCKED)) outcome = status;
 
             // The next turn starts at the first unprobed source in this range. Older or pinned
             // slots may spend leftovers, but cannot prevent this prefix from advancing.
-            retryTargets |= retry;
+            if (probedTarget) target.retry |= retryTarget;
             int width = scanWidth(sourceSlots, sourceStart);
             sourceOffset += inspected;
             if (sourceOffset < width) return searching(status);
 
-            // Sweep target ranges for unserved offers even if other sources transferred.
-            boolean nextWindow = target != null && target.advance(retryTargets);
+            // Only a receiver whose slots were probed can advance its own window.
+            boolean nextWindow = probedTarget && target.advance();
             sourceOffset = 0;
-            retryTargets = false;
             if (nextWindow) return searching(status);
             sourceStart += width;
             if (sourceStart < sourceSlots) return searching(status);
