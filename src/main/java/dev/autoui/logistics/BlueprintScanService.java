@@ -49,7 +49,7 @@ public final class BlueprintScanService {
 
     private record Preview(UUID token, int tick, ResourceKey<Level> dimension, BlockPos anchor,
                            WeakReference<FactoryController.Entity> controller, WeakReference<Line> line,
-                           List<Slot> slots, Map<BlockPos, Identity> identities) {}
+                           DagLineState dag, List<Slot> slots, Map<BlockPos, Identity> identities) {}
 
     static Reply scan(ServerPlayer player, ScanRequest request) {
         var id = request.requestId();
@@ -76,7 +76,7 @@ public final class BlueprintScanService {
         var slots = BlueprintScanPlanner.match(request.slots(), candidates.candidates());
         issue = BlueprintScanPlanner.layoutIssue(slots);
         var line = owned.active();
-        if (issue == null && line.pendingCount() > 0) issue = Status.PENDING_ITEMS;
+        if (issue == null && line.hasPendingItems()) issue = Status.PENDING_ITEMS;
         if (issue != null) return new Reply(id, issue, null, candidates.truncated(), slots);
 
         var token = UUID.randomUUID();
@@ -86,7 +86,7 @@ public final class BlueprintScanService {
             identities.put(pos, candidates.identities().get(pos));
         }
         session.preview = new Preview(token, now, level.dimension(), anchor, new WeakReference<>(FactoryController.loaded(level, anchor)),
-                new WeakReference<>(line), slots, Map.copyOf(identities));
+                new WeakReference<>(line), line.dag, slots, Map.copyOf(identities));
         return new Reply(id, Status.READY, token, candidates.truncated(), slots);
     }
 
@@ -115,7 +115,8 @@ public final class BlueprintScanService {
             return status(id, Status.STALE_PREVIEW);
         }
         var line = owned.active();
-        if (line.pendingCount() > 0) return status(id, Status.PENDING_ITEMS);
+        if (line.dag != preview.dag()) return status(id, Status.STALE_PREVIEW);
+        if (line.hasPendingItems()) return status(id, Status.PENDING_ITEMS);
         var scope = ControllerAccess.world(level, player.getUUID(), anchor);
         for (var slot : preview.slots()) {
             if (!BlueprintDeviceScan.stillMatches(player, scope, slot, preview.identities().get(slot.placement().pos()))) {
@@ -133,6 +134,7 @@ public final class BlueprintScanService {
     private static void install(Line line, List<Slot> slots) {
         // Every binding is replaced, including old members and roles absent from the blueprint.
         line.stop();
+        line.dag = null;
         line.source = line.target = null;
         line.additionalSources.clear();
         line.additionalTargets.clear();

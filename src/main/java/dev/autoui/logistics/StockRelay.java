@@ -93,6 +93,10 @@ public final class StockRelay extends BaseEntityBlock {
             message(owner, "off");
             return true;
         }
+        if (line != null && line.dag != null) {
+            owner.displayClientMessage(Component.translatable("autoui.dag.status.invalid"), true);
+            return false;
+        }
         var issue = ControllerAccess.bindingIssue(owner, pos);
         if (issue != null) {
             LiveLineService.feedback(owner, issue);

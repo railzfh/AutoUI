@@ -83,7 +83,7 @@ public final class FactoryScheduler {
                         || owned.all().stream().noneMatch(line -> line.autoResume && (line.desiredRunning
                         || line.running || line.media.hasResumeIntent()))) return;
                 var scope = ControllerAccess.world(level, id, pos);
-                if (scope.anchorAvailable()) candidates.add(new Candidate(new Key(level.dimension(), id), data, owned, null, scope));
+                if (scope.anchorAvailable()) candidates.add(new Candidate(new Key(level.dimension(), id), data, owned, null, scope, scope));
             });
         }
         var rotation = ROTATIONS.computeIfAbsent(server, ignored -> new Rotation());
@@ -114,8 +114,9 @@ public final class FactoryScheduler {
             var lines = candidate.owned().all();
             for (int j = 0; j < lines.size() && !timings.full(); j++) {
                 var line = lines.get(j);
-                if (line.timing == null && candidate.scope(line) != null && (line.running || line.media.hasRunning()
-                        || line.autoResume && (line.desiredRunning || line.media.hasResumeIntent()))) {
+                boolean items = candidate.itemScope(line) != null && (line.running || line.autoResume && line.desiredRunning);
+                boolean media = candidate.scope(line) != null && (line.media.hasRunning() || line.autoResume && line.media.hasResumeIntent());
+                if (line.timing == null && (items || media)) {
                     timings.bind(line, candidate.key().dimension());
                 }
             }
@@ -137,8 +138,10 @@ public final class FactoryScheduler {
                 continue;
             }
             var scope = ControllerAccess.anchored(level, player, anchor);
+            var anchored = scope.anchorAvailable() ? scope : null;
+            var graph = anchor != null ? anchored : ControllerAccess.graph(player, null);
             candidates.add(new Candidate(new Key(level.dimension(), id), data, owned, ControllerAccess.player(level, player),
-                    scope.anchorAvailable() ? scope : null));
+                    anchored, graph));
         }
         return candidates;
     }
@@ -146,11 +149,11 @@ public final class FactoryScheduler {
     private static Key runItems(List<Candidate> candidates, Key start) {
         var attempted = new HashSet<Line>(ITEM_TURNS);
         return rotate(candidates, start, ITEM_TURNS, candidate -> {
-            var line = candidate.owned().nextItem(attempted, item -> candidate.scope(item) != null
+            var line = candidate.owned().nextItem(attempted, item -> candidate.itemScope(item) != null
                     && (item.running || item.autoResume && item.desiredRunning));
             if (line == null) return false;
             attempted.add(line);
-            if (line.running || LiveLineService.start(line)) {
+            if (line.running || (line.dag == null ? LiveLineService.start(line) : DagLineService.start(line))) {
                 dispatch(candidate, line, null);
             } else {
                 line.stop();
@@ -172,11 +175,12 @@ public final class FactoryScheduler {
     }
 
     private static void dispatch(Candidate candidate, Line line, MediaKind kind) {
-        var scope = candidate.scope(line);
+        var scope = kind == null ? candidate.itemScope(line) : candidate.scope(line);
         var profiler = line.timing == null ? null : line.timing.profiler();
         long start = profiler == null ? 0 : System.nanoTime();
         try {
-            if (kind == null) LiveLineService.runCycle(scope, candidate.data(), line);
+            if (kind == null && line.dag != null) DagItemExecution.run(scope, candidate.data(), line);
+            else if (kind == null) LiveLineService.runCycle(scope, candidate.data(), line);
             else MediaLinkService.runCycle(scope, candidate.data(), line.media, kind);
         } finally {
             if (profiler != null) profiler.recordNanos(System.nanoTime() - start);
@@ -208,8 +212,9 @@ public final class FactoryScheduler {
     private record Key(ResourceKey<Level> dimension, UUID id) {}
     private record MediaTurn(Line line, MediaKind kind) {}
 
-    private record Candidate(Key key, LiveLineData data, PlayerLines owned, ProbeScope live, ProbeScope anchored) {
+    private record Candidate(Key key, LiveLineData data, PlayerLines owned, ProbeScope live, ProbeScope anchored, ProbeScope graph) {
         ProbeScope scope(Line line) { return line.autoResume ? anchored : live; }
+        ProbeScope itemScope(Line line) { return line.dag == null ? scope(line) : line.autoResume ? anchored : graph; }
 
         MediaTurn nextMedia(Set<MediaTurn> attempted) {
             int size = owned.size() * MEDIA.length;

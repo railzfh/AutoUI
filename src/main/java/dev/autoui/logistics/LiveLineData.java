@@ -101,7 +101,7 @@ public final class LiveLineData extends SavedData {
         LineSelection selection() {
             var line = active();
             return new LineSelection(line.id, line.name, activeIndex, size(),
-                    size() > 1 && !line.running && !line.media.hasRunning() && line.pendingCount() == 0 && line.relay == null);
+                    size() > 1 && !line.running && !line.media.hasRunning() && !line.hasPendingItems() && line.relay == null);
         }
 
         void selectRelative(int offset) { activeIndex = Math.floorMod(activeIndex + offset, size()); }
@@ -195,6 +195,7 @@ public final class LiveLineData extends SavedData {
         final Leg output = new Leg();
         final LineTelemetry telemetry = new LineTelemetry();
         final MediaLineSection media = new MediaLineSection(this::releaseTiming);
+        DagLineState dag;
         LineTimingRegistry.Binding timing;
         MachineState machineState = MachineState.UNKNOWN;
         Devices devices = Devices.UNKNOWN;
@@ -231,7 +232,8 @@ public final class LiveLineData extends SavedData {
             feed.result = output.result = new Result(Status.WAITING, 0);
         }
 
-        int pendingCount() { return feed.pending.getCount() + output.pending.getCount(); }
+        int pendingCount() { return feed.pending.getCount() + output.pending.getCount() + (dag == null ? 0 : dag.pendingCount()); }
+        boolean hasPendingItems() { return pendingCount() > 0 || dag != null && dag.invalidTransit != null; }
 
         int sourceCount() { return source == null ? 0 : additionalSources.size() + 1; }
         Endpoint sourceAt(int index) { return index == 0 ? source : additionalSources.get(index - 1); }
@@ -354,6 +356,7 @@ public final class LiveLineData extends SavedData {
         }
 
         private boolean hasFault() {
+            if (dag != null) return media.hasFault() || hasPendingItems() || dag.hasFault();
             return media.hasFault() || devices.source().fault() || devices.target().fault() || devices.machine().fault()
                     || lastSourceFault != null || lastTargetFault != null || lastMachineFault != null || pendingCount() > 0
                     || running && (transferFault(feed.result.status()) || transferFault(output.result.status())
@@ -385,6 +388,16 @@ public final class LiveLineData extends SavedData {
                     : route == Route.DISCONNECTED ? Status.DISCONNECTED : Status.PAUSED, 0);
             var activeTiming = selection != null && selection.index() < overview.size() && id.equals(overview.get(selection.index()).id())
                     ? overview.get(selection.index()).timing() : timingSnapshot();
+            if (dag != null) {
+                var result = new Result(running ? Status.WAITING : Status.DISCONNECTED, 0);
+                return new Snapshot(null, null, null, MachineState.UNKNOWN, running, result, result, pendingCount(), null,
+                        Devices.UNKNOWN, Route.DISCONNECTED, routeEdit, new GroupReading(0, null, Availability.UNKNOWN),
+                        new GroupReading(0, null, Availability.UNKNOWN), new GroupReading(0, null, Availability.UNKNOWN),
+                        TargetDistribution.PRIORITY, MachineKind.UNKNOWN, controlEdit, selection,
+                        new MachineBinding(null, Direction.UP, Direction.DOWN), Telemetry.UNKNOWN, ItemFilter.ALLOW_ALL,
+                        telemetry.snapshot(nowTick), null, null, overview, media.snapshot(nowTick),
+                        controllerPos, controllerAvailable, autoResume, activeTiming);
+            }
             return new Snapshot(source, target, machine, machineState, running, running ? feed.result : inactive,
                     running ? output.result : inactive, pendingCount(), relayReading, devices, route, routeEdit,
                     new GroupReading(sourceCount(), lastSourceFault, sourceFault),
@@ -583,6 +596,8 @@ public final class LiveLineData extends SavedData {
         if (tag.contains("control_compare", Tag.TAG_STRING)) {
             line.controlCompare = "AT_MOST".equals(tag.getString("control_compare")) ? ControlCompare.AT_MOST : ControlCompare.AT_LEAST;
         }
+        line.dag = DagLineStore.read(tag, registries);
+        if (line.dag != null && !line.dag.runnable()) line.desiredRunning = false;
     }
 
     @Override
@@ -645,6 +660,7 @@ public final class LiveLineData extends SavedData {
         if (!line.filter.isAllowAll()) tag.put("filter", line.filter.toTag());
         var media = line.media.write(line.autoResume);
         if (!media.isEmpty()) tag.put("media", media);
+        DagLineStore.write(tag, line.dag, registries);
         return tag;
     }
 

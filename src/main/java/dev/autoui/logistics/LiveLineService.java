@@ -38,14 +38,12 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.items.IItemHandler;
-import net.neoforged.neoforge.items.ItemHandlerHelper;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
@@ -57,9 +55,11 @@ import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.function.Predicate;
 
+import static dev.autoui.logistics.LineItemTransfer.ITEMS_PER_CYCLE;
+import static dev.autoui.logistics.LineItemTransfer.transfer;
+
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class LiveLineService {
-    private static final int ITEMS_PER_CYCLE = 8;
     private static final int SOURCE_ATTEMPTS = 4, TARGET_ATTEMPTS = 4, MACHINE_ATTEMPTS = 4;
     private static final int MAX_RANGE_SQUARED = 128 * 128;
     private static final WeakHashMap<ServerPlayer, Integer> LAST_REQUEST = new WeakHashMap<>();
@@ -94,6 +94,11 @@ public final class LiveLineService {
         var line = owned.active();
         if (action != Action.SYNC && expectedLine != null && !line.id.equals(expectedLine)) {
             feedback(player, "line_changed");
+            sendSnapshot(player, owned, RouteEdit.NONE, ControlEdit.NONE);
+            return;
+        }
+        if (line.dag != null && !DagLineService.allowsLegacy(action)) {
+            player.displayClientMessage(Component.translatable("autoui.dag.status.invalid"), true);
             sendSnapshot(player, owned, RouteEdit.NONE, ControlEdit.NONE);
             return;
         }
@@ -174,8 +179,9 @@ public final class LiveLineService {
                 if (line.pendingCount() > 0 && !line.running) {
                     boolean output = recover(player, line.output);
                     boolean feed = recover(player, line.feed);
-                    if (output || feed) data.setDirty();
-                    feedback(player, line.pendingCount() == 0 ? "recovered" : "recovery_failed");
+                    boolean graph = DagLineService.recover(player, data, line);
+                    if (output || feed || graph) data.setDirty();
+                    feedback(player, !line.hasPendingItems() ? "recovered" : "recovery_failed");
                 }
             }
         }
@@ -186,8 +192,10 @@ public final class LiveLineService {
         var line = owned.active();
         var level = player.serverLevel();
         var scope = executionScope(player, line);
-        inspect(scope, line);
-        refreshRelay(level, player, line);
+        if (line.dag == null) {
+            inspect(scope, line);
+            refreshRelay(level, player, line);
+        }
         MediaLinkService.inspectPaused(scope, line.media);
         long now = level.getGameTime();
         PacketDistributor.sendToPlayer(player, line.snapshot(now,
@@ -234,6 +242,7 @@ public final class LiveLineService {
     }
 
     static String bindEndpoint(ServerPlayer player, LiveLineData data, LiveLineData.Line line, Action action, Endpoint endpoint) {
+        if (line.dag != null) return "group_overlap";
         if (line.pendingCount() > 0) return "pending";
         var issue = ControllerAccess.bindingIssue(player, endpoint.pos());
         if (issue != null) return issue;
@@ -312,7 +321,7 @@ public final class LiveLineService {
                 var line = owned.active();
                 if (owned.size() <= 1) return "line_last";
                 if (line.running || line.media.hasRunning()) return "line_running";
-                if (line.pendingCount() > 0) return "pending";
+                if (line.hasPendingItems()) return "pending";
                 if (line.relay != null) {
                     var level = player.serverLevel();
                     var relay = relayEntity(level, line.relay);
@@ -372,7 +381,7 @@ public final class LiveLineService {
     }
 
     static boolean start(LiveLineData.Line line) {
-        if (!validRoute(line, line.route)) return false;
+        if (line.dag != null || !validRoute(line, line.route)) return false;
         line.running = line.desiredRunning = true;
         line.resetResults();
         return true;
@@ -410,6 +419,7 @@ public final class LiveLineService {
     }
 
     static void refreshMembers(ServerPlayer player, LiveLineData.Line line, GroupKind kind) {
+        if (line.dag != null) return;
         var scope = executionScope(player, line);
         if (kind == GroupKind.MACHINE) {
             int count = line.machineCount();
@@ -434,7 +444,7 @@ public final class LiveLineService {
     }
 
     static MemberEdit removeMember(LiveLineData data, LiveLineData.Line line, Endpoint endpoint, GroupKind kind) {
-        if (line == null) return MemberEdit.NOT_MEMBER;
+        if (line == null || line.dag != null) return MemberEdit.NOT_MEMBER;
         if (kind == GroupKind.MACHINE) {
             if (endpoint.side() != line.machineInputSide || !line.additionalMachines.contains(endpoint.pos())) return MemberEdit.NOT_MEMBER;
             if (line.pendingCount() > 0) return MemberEdit.PENDING;
@@ -548,7 +558,7 @@ public final class LiveLineService {
     }
 
     static RouteEdit changeRoute(ServerPlayer player, LiveLineData data, LiveLineData.Line line, Route route) {
-        if (line == null) return RouteEdit.NOT_READY;
+        if (line == null || line.dag != null) return RouteEdit.NOT_READY;
         if (line.route == route) return RouteEdit.UNCHANGED;
         if (line.pendingCount() > 0) return RouteEdit.PENDING;
         if (route != Route.DISCONNECTED) {
@@ -578,6 +588,7 @@ public final class LiveLineService {
     }
 
     static void runCycle(ProbeScope scope, LiveLineData data, LiveLineData.Line line) {
+        if (line.dag != null) return;
         if (line.route == Route.DISCONNECTED) {
             if (line.autoResume && line.desiredRunning) data.setDirty();
             line.stop();
@@ -838,52 +849,6 @@ public final class LiveLineService {
         leg.result = new Result(Status.SEARCHING, 0);
     }
 
-    private static void transfer(LiveLineData data, LiveLineData.Line line, LiveLineData.Leg leg, long tick,
-                                 BlockPos source, IItemHandler from, BlockPos target, IItemHandler to, int budget,
-                                 Predicate<ItemStack> inputFilter) {
-        if (from == to || (from == null && leg.pending.isEmpty())) {
-            leg.result = new Result(Status.UNAVAILABLE, 0);
-            return;
-        }
-        boolean delivering = !leg.pending.isEmpty();
-        int sourceSlots = delivering ? 0 : from.getSlots(), targetSlots = to.getSlots();
-        TransferSlots.Cursor cursor = null;
-        if (sourceSlots > TransferSlots.PER_STEP || targetSlots > TransferSlots.PER_STEP) {
-            cursor = delivering ? leg.pendingSlotsByTarget.computeIfAbsent(target, key -> new TransferSlots.Cursor())
-                    : leg.slotsByPair.computeIfAbsent(new LiveLineData.Leg.SlotPair(source, target), key -> new TransferSlots.Cursor());
-            cursor.prepare(sourceSlots, targetSlots);
-        }
-        int firstSource = cursor == null ? 0 : cursor.sourceStart;
-        int firstTarget = cursor == null ? 0 : cursor.targetStart;
-        var targetWindow = targetSlots <= TransferSlots.PER_STEP ? to
-                : new TransferSlots(to, firstTarget, Math.min(TransferSlots.PER_STEP, targetSlots - firstTarget));
-        var pending = leg.pending;
-        int deferred = Math.max(0, pending.getCount() - budget);
-        var result = ItemTransfer.step(Math.min(TransferSlots.PER_STEP, sourceSlots - firstSource),
-                (slot, count, simulate) -> from.extractItem(firstSource + slot, count, simulate),
-                (stack, simulate) -> ItemHandlerHelper.insertItemStacked(targetWindow, stack.copy(), simulate),
-                stack -> (inputFilter == null || inputFilter.test(stack)) && accepts(targetWindow, stack),
-                ItemStack::getCount, deferred == 0 ? pending : pending.copyWithCount(budget), budget);
-        var remainder = deferred == 0 ? result.pending() : pending.copyWithCount(deferred + result.pending().getCount());
-        if (!ItemStack.matches(pending, remainder)) {
-            leg.pending = remainder;
-            if (delivering && remainder.isEmpty()) leg.pendingSlotsByTarget.clear();
-            data.setDirty();
-        }
-        var status = switch (result.status()) {
-            case MOVED -> Status.MOVED;
-            case EMPTY -> Status.EMPTY;
-            case BLOCKED -> Status.BLOCKED;
-            case REJECTED -> Status.REJECTED;
-        };
-        if (cursor != null) status = cursor.advance(status);
-        leg.result = new Result(status, result.moved());
-        if (result.moved() > 0) {
-            if (leg == line.feed) line.telemetry.recordFeed(tick, result.moved());
-            else line.telemetry.recordOutput(tick, result.moved());
-        }
-    }
-
     static boolean accepts(IItemHandler target, ItemStack stack) {
         if (stack.isEmpty()) return false;
         int slots = target.getSlots();
@@ -1026,10 +991,7 @@ public final class LiveLineService {
     }
 
     private static boolean recover(ServerPlayer player, LiveLineData.Leg leg) {
-        if (leg.pending.isEmpty()) return false;
-        var entity = new ItemEntity(player.serverLevel(), player.getX(), player.getY(), player.getZ(), leg.pending.copy());
-        entity.setTarget(player.getUUID());
-        if (!player.serverLevel().addFreshEntity(entity)) return false;
+        if (!DagLineService.drop(player, leg.pending)) return false;
         leg.pending = ItemStack.EMPTY;
         leg.resetScans();
         return true;
@@ -1059,6 +1021,7 @@ public final class LiveLineService {
     }
 
     static void clearRequests(ServerPlayer player) {
+        DagLineService.clearRequests(player);
         LAST_REQUEST.remove(player);
         LAST_SYNC.remove(player);
         LAST_MEMBER_QUERY.remove(player);

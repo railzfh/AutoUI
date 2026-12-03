@@ -75,6 +75,12 @@ public final class ControllerAccess {
         return new ProbeScope(level, player, null, anchor, true);
     }
 
+    static ProbeScope graph(ServerPlayer player, BlockPos anchor) {
+        var level = player.serverLevel();
+        if (anchor != null) return available(level, player, anchor) ? anchored(level, player, anchor) : null;
+        return canAct(player) && free(player) ? new ProbeScope(level, player, null, null, false, true) : null;
+    }
+
     public static ProbeScope world(ServerLevel level, UUID owner, BlockPos anchor) {
         return new ProbeScope(level, null, new GameProfile(owner, "AutoUI"), anchor, true);
     }
@@ -85,13 +91,20 @@ public final class ControllerAccess {
         private final GameProfile offline;
         private final BlockPos anchor;
         private final boolean anchored;
+        private final boolean directGraph;
 
         private ProbeScope(ServerLevel level, ServerPlayer player, GameProfile offline, BlockPos anchor, boolean anchored) {
+            this(level, player, offline, anchor, anchored, false);
+        }
+
+        private ProbeScope(ServerLevel level, ServerPlayer player, GameProfile offline, BlockPos anchor,
+                           boolean anchored, boolean directGraph) {
             this.level = level;
             this.player = player;
             this.offline = offline;
             this.anchor = anchor;
             this.anchored = anchored;
+            this.directGraph = directGraph;
         }
 
         public ServerLevel level() { return level; }
@@ -104,6 +117,9 @@ public final class ControllerAccess {
             if (!level.hasChunkAt(pos)) return Availability.UNLOADED;
             if (player != null && player.serverLevel() != level) return Availability.INACCESSIBLE;
             if (anchored && (!anchorAvailable() || !inRange(anchor, pos))) return Availability.INACCESSIBLE;
+            if (directGraph && (!canAct(player) || !free(player) || !LiveLineService.inRange(player.blockPosition(), pos))) {
+                return Availability.INACCESSIBLE;
+            }
             return mayInteract(pos) ? Availability.AVAILABLE : Availability.INACCESSIBLE;
         }
 

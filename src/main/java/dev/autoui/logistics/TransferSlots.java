@@ -20,9 +20,13 @@ record TransferSlots(IItemHandler backing, int start, int size) implements IItem
     @Override public boolean isItemValid(int slot, ItemStack stack) { return backing.isItemValid(start + slot, stack); }
 
     static final class Cursor {
+        private final int width;
         int sourceStart, targetStart;
         private int sourceSlots = -1, targetSlots = -1;
         private Status outcome = Status.EMPTY;
+
+        Cursor() { this(PER_STEP); }
+        Cursor(int width) { this.width = width; }
 
         void prepare(int sources, int targets) {
             if (sources == sourceSlots && targets == targetSlots) return;
@@ -41,11 +45,11 @@ record TransferSlots(IItemHandler backing, int start, int size) implements IItem
                 // A slot in another window could accept this item. Keep the source slice until
                 // the last window and remember valid-but-full slots separately from rejection.
                 if (status == Status.BLOCKED || outcome != Status.BLOCKED) outcome = status;
-                targetStart += Math.min(PER_STEP, targetSlots - targetStart);
+                targetStart += Math.min(width, targetSlots - targetStart);
                 if (targetStart < targetSlots) return Status.SEARCHING;
             }
             targetStart = 0;
-            sourceStart += Math.min(PER_STEP, sourceSlots - sourceStart);
+            sourceStart += Math.min(width, sourceSlots - sourceStart);
             if (sourceStart < sourceSlots) return Status.SEARCHING;
             sourceStart = 0;
             var completed = outcome;

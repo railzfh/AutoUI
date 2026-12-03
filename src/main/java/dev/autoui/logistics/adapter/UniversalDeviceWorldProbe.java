@@ -218,28 +218,35 @@ final class UniversalDeviceWorldProbe {
     }
 
     static Availability containerAccess(ProbeScope scope, BlockPos pos) {
+        return containerAccess(scope, pos, false);
+    }
+
+    static Availability containerAccess(ProbeScope scope, BlockPos pos, boolean quietLocks) {
         var access = scope.check(pos);
         if (access != Availability.AVAILABLE) return access;
         var level = scope.level();
-        if (!isBlockEntityAccessible(level.getBlockEntity(pos), scope)) {
+        if (!isBlockEntityAccessible(level.getBlockEntity(pos), scope, quietLocks)) {
             return Availability.INACCESSIBLE;
         }
         var partnerPos = connectedChestPartner(level.getBlockState(pos), pos);
         if (partnerPos != null) {
             var partnerAccess = scope.check(partnerPos);
             if (partnerAccess != Availability.AVAILABLE) return partnerAccess;
-            if (!isBlockEntityAccessible(level.getBlockEntity(partnerPos), scope)) {
+            if (!isBlockEntityAccessible(level.getBlockEntity(partnerPos), scope, quietLocks)) {
                 return Availability.INACCESSIBLE;
             }
         }
         return Availability.AVAILABLE;
     }
 
-    private static boolean isBlockEntityAccessible(BlockEntity blockEntity, ProbeScope scope) {
+    private static boolean isBlockEntityAccessible(BlockEntity blockEntity, ProbeScope scope, boolean quietLocks) {
         if (blockEntity instanceof RandomizableContainerBlockEntity lootable && lootable.getLootTable() != null) {
             return false;
         }
-        return !(blockEntity instanceof BaseContainerBlockEntity lockable)
-                || (scope.player() == null ? LockCode.NO_LOCK.equals(lockable.lockKey) : lockable.canOpen(scope.player()));
+        if (!(blockEntity instanceof BaseContainerBlockEntity lockable)) return true;
+        var player = scope.player();
+        if (player == null) return LockCode.NO_LOCK.equals(lockable.lockKey);
+        // canOpen can send chat and play a sound for a bad key, even during a background probe.
+        return (!quietLocks || lockable.lockKey.unlocksWith(player.getMainHandItem())) && lockable.canOpen(player);
     }
 }

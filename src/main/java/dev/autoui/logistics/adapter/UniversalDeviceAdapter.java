@@ -198,6 +198,10 @@ public final class UniversalDeviceAdapter {
         return UniversalDeviceWorldProbe.containerAccess(scope, pos);
     }
 
+    public static Availability containerAccessQuietly(ProbeScope scope, BlockPos pos) {
+        return UniversalDeviceWorldProbe.containerAccess(scope, pos, true);
+    }
+
     /** Returns a paired chest position without fetching its chunk. */
     public static BlockPos connectedChestPartner(ServerLevel level, BlockPos pos) {
         return level.hasChunkAt(pos) ? UniversalDeviceWorldProbe.connectedChestPartner(level.getBlockState(pos), pos) : null;
