@@ -88,19 +88,25 @@ record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout,
             if (selected || hovered || blocked && matches) {
                 p.path(wire.path(), width + 1.8, c(blocked ? ALERT : TEXT), wire.dashed());
             }
-            p.path(wire.path(), width, color, wire.dashed());
+            boolean fault = sample != null && sample.state() == dev.autoui.logistics.EdgeDiagnostic.State.FAULTED;
+            p.path(wire.path(), width, color, wire.dashed() || fault);
             p.path(wire.arrow(), 1.5, color, false);
-            if (matches && sample != null && sample.cause() != null) DagXray.mark(p, wire, color);
+            if (matches && sample != null) {
+                if (sample.state() == dev.autoui.logistics.EdgeDiagnostic.State.FLOWING) pulse(wire, color);
+                else if (sample.cause() != null) DagXray.mark(p, wire, color);
+            }
             return;
         }
         if (emphasized) p.path(wire.path(), 3.8, c(blocked ? ALERT : TEXT), wire.dashed());
         int color = edge.enabled() || emphasized ? medium : (medium & 0xffffff) | 0xa0000000;
         p.path(wire.path(), emphasized ? 1.9 : edge.enabled() ? 1.5 : 1.1, color, wire.dashed());
         p.path(wire.arrow(), emphasized ? 1.8 : 1.35, color, false);
-        if (editor.flowing(edge.id(), fresh)) {
-            double phase = ((Util.getMillis() + wire.id() * 97L) % 850) / 850.0;
-            p.pulse(CanvasCable.pointAt(wire.path(), phase), (medium & 0xffffff) | 0x58000000, medium);
-        }
+        if (editor.flowing(edge.id(), fresh)) pulse(wire, medium);
+    }
+
+    private void pulse(DagLayout.Wire wire, int color) {
+        double phase = ((Util.getMillis() + wire.id() * 97L) % 850) / 850.0;
+        p.pulse(CanvasCable.pointAt(wire.path(), phase), (color & 0xffffff) | 0x58000000, color);
     }
 
     private void drawNode(DagLayout.Node node, Hit hit, boolean blocked) {

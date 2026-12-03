@@ -45,7 +45,7 @@ final class DagXray {
 
     static Controls controls(Frame frame, int width) {
         var board = frame.board();
-        int y = board.bottom() - STRIP_HEIGHT + GAP;
+        int y = board.y() + GAP;
         int filterWidth = Math.clamp(board.width() / 4, 32, 52);
         var filter = new Rect(board.x(), y, filterWidth, 16);
         var previous = new Rect(filter.right() + GAP, y, 14, 16);
@@ -62,8 +62,8 @@ final class DagXray {
         var board = frame.board();
         var graph = frame.graph();
         return new Frame(frame.toolbar(), frame.layers(), frame.recordType(),
-                new Rect(board.x(), board.y(), board.width(), board.height() - STRIP_HEIGHT),
-                new Rect(graph.x(), graph.y(), graph.width(), graph.height() - STRIP_HEIGHT),
+                new Rect(board.x(), board.y() + STRIP_HEIGHT, board.width(), board.height() - STRIP_HEIGHT),
+                new Rect(graph.x(), graph.y() + STRIP_HEIGHT, graph.width(), graph.height() - STRIP_HEIGHT),
                 frame.inspector(), frame.footer());
     }
 
@@ -82,7 +82,18 @@ final class DagXray {
         previous = screen.control(boxes.previous(), Component.literal("<"), () -> page(-1), "previous_edge");
         row = screen.control(boxes.row(), Component.empty(), () -> {
             if (!row.active) return;
-            editor.selectEdge(rowEdge);
+            var evidence = sample(rowEdge, fresh);
+            if (evidence == null) return;
+            var cause = evidence.cause();
+            if (cause != null && cause.handoff() != null) {
+                var handoff = cause.handoff();
+                var node = editor.node(handoff.viaNode());
+                if (node != null) node.peers().stream().filter(peer -> peer.nodeId() == handoff.peerNode()
+                        && peer.lineId().equals(handoff.lineId())).findFirst()
+                        .ifPresent(peer -> screen.jumpFrom(node, peer, cause));
+                return;
+            }
+            focusLocal(editor, rowEdge, cause);
             reveal.run();
         }, null);
         next = screen.control(boxes.next(), Component.literal(">"), () -> page(1), "next_edge");
@@ -109,11 +120,13 @@ final class DagXray {
         previous.active = next.active = fresh && entries.size() > 1;
         var edge = fresh ? editor.edge(rowEdge) : null;
         var sample = edge == null ? null : sample(edge.id(), true);
-        row.setMessage(sample != null ? x("entry", edge.id(), shortState(sample.state()))
+        row.setMessage(sample != null ? x("entry", sample.cause() == null ? edge.id() : sample.cause().edge(),
+                shortState(sample.cause() == null ? sample.state() : sample.cause().state()))
                 : x(!fresh || snapshot == null || snapshot.xray().isEmpty() ? "no_data" : "no_matches"));
         row.setTooltip(sample == null ? null : Tooltip.create(tooltip(edge, true)));
         row.active = sample != null && editor.mode() == DagEditor.Mode.SELECT;
-        row.selected = row.active && editor.edge() != null && editor.edge().id() == rowEdge;
+        row.selected = row.active && editor.edge() != null && (sample.cause() == null ? editor.edge().id() == rowEdge
+                : sample.cause().handoff() == null && editor.edge().id() == sample.cause().edge());
         locate.active = row.active && canLocate && sample.cause() != null;
     }
 
@@ -150,11 +163,15 @@ final class DagXray {
         return state == null ? TRACK : switch (state) {
             case FLOWING -> ACCENT;
             case STARVED -> NUMBER;
-            case BACKPRESSURED -> ENERGY;
+            case BACKPRESSURED -> ALERT;
             case THRESHOLD_IDLE -> SIGNAL;
             case GATED_OFF -> MUTED;
             case FAULTED -> ALERT;
         };
+    }
+
+    static void focusLocal(DagEditor editor, int observedEdge, Cause cause) {
+        editor.selectEdge(cause == null ? observedEdge : cause.edge());
     }
 
     double thickness(EdgeView edge, EdgeDiagnostic sample) {
@@ -183,10 +200,10 @@ final class DagXray {
         var sample = sample(edge.id(), fresh);
         var tip = edgeTitle(edge).append("\n").append(stateName(state(sample)))
                 .append("\n").append(sample == null || sample.windowUnits() < 0 ? x("rate.unobserved")
-                        : x("rate." + DagText.key(edge.type()), rateNumber(edge.type(), sample.windowUnits())))
-                .append("\n").append(edgeFaces(edge)).append("\n").append(filterSummary(edge))
+                        : x("rate." + DagText.key(edge.type()), rateNumber(edge.type(), sample.windowUnits())));
+        if (sample != null && sample.cause() != null) tip.append("\n").append(rootText(sample.cause()));
+        return tip.append("\n").append(edgeFaces(edge)).append("\n").append(filterSummary(edge))
                 .append("\n").append(thresholdSummary(edge));
-        return sample == null || sample.cause() == null ? tip : tip.append("\n").append(rootText(sample.cause()));
     }
 
     static String rateNumber(MediaType type, long units) {

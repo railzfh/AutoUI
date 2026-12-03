@@ -30,7 +30,8 @@ class DagXrayUiTest {
             int previous = frame.board().x() - 1;
             for (var cell : List.of(controls.filter(), controls.previous(), controls.row(), controls.next(), controls.locate())) {
                 assertTrue(cell.x() > previous);
-                assertTrue(cell.y() >= fitted.board().bottom());
+                assertTrue(cell.y() >= frame.board().y());
+                assertTrue(cell.bottom() <= fitted.board().y(), "diagnostics belong above the canvas");
                 assertTrue(cell.right() <= frame.board().right());
                 assertTrue(cell.bottom() < frame.footer().y());
                 previous = cell.right();
@@ -52,6 +53,34 @@ class DagXrayUiTest {
         assertEquals(List.of(2), DagXray.rows(reply, DagLayer.ITEM, null));
         assertEquals(List.of(1), DagXray.rows(reply, DagLayer.ITEM, FLOWING));
         assertEquals(List.of(), DagXray.rows(reply, DagLayer.FLUID, STARVED));
+    }
+
+    @Test
+    void clickingTheBannerTargetsTheDiagnosedEdgeInsteadOfTheSymptom() {
+        var editor = new DagEditor("line-1");
+        var symptom = new EdgeView(1, 0, 1, List.of(), true, -1, "blocked", 0);
+        var root = new EdgeView(3, 1, 2, List.of(), true, -1, "blocked", 0);
+        var cause = new EdgeDiagnostic.Cause(BACKPRESSURED, 3, 2, null);
+        editor.receive(new Reply("line-1", true, List.of(), List.of(symptom, root), "ok"));
+        DagXray.focusLocal(editor, symptom.id(), cause);
+        assertEquals(3, editor.edge().id());
+        assertEquals(dev.autoui.client.UiTheme.Color.ALERT, DagXray.color(new EdgeDiagnostic(BACKPRESSURED, 0, cause)));
+    }
+
+    @Test
+    void aPeerRootIsRecheckedAgainstItsOwnCanvasAfterTheJump() {
+        var pos = new net.minecraft.core.BlockPos(8, 20, 1);
+        var peer = new dev.autoui.logistics.DagNetwork.PeerView("line-2", "Peer", 0, "DOWNSTREAM", "BLOCKED", "NONE");
+        var root = new EdgeDiagnostic.Cause(BACKPRESSURED, 3, 2, new EdgeDiagnostic.Handoff(1, "line-2", 0, pos));
+        var jump = new DagJump(peer, root);
+        var end = new dev.autoui.logistics.DagNetwork.NodeView(2, "Sink", pos, null, null, null);
+        var edge = new EdgeView(3, 0, 2, List.of(), true, -1, "blocked", 0);
+        var fresh = new Reply("line-2", true, List.of(end), List.of(edge), "ok",
+                dev.autoui.logistics.dag.ExecutionProfile.DEFAULT, -1, -1, 0, Map.of(3,
+                new EdgeDiagnostic(BACKPRESSURED, 0, new EdgeDiagnostic.Cause(BACKPRESSURED, 3, 2, null))));
+        assertEquals(3, jump.rootEdge(fresh));
+        assertEquals(-1, jump.rootEdge(new Reply("line-2", true, List.of(end), List.of(edge), "ok",
+                fresh.profile(), -1, -1, 0, Map.of(3, new EdgeDiagnostic(FLOWING, 4, null)))));
     }
 
     @Test

@@ -234,9 +234,12 @@ public final class DagScreen extends Screen {
     }
 
     void jump(PeerView peer) {
-        var node = editor.node();
+        jumpFrom(editor.node(), peer, null);
+    }
+
+    void jumpFrom(NodeView node, PeerView peer, dev.autoui.logistics.EdgeDiagnostic.Cause root) {
         if (!ready() || !AutoUiClient.canJump() || node == null || !node.handoff() || !node.peers().contains(peer)) return;
-        jump = new DagJump(peer);
+        jump = new DagJump(peer, root);
         responseAt = ticks + RESPONSE_TICKS;
         DagNetwork.jump(lineId(), node.id(), peer.lineId(), peer.nodeId());
         updateControls();
@@ -246,6 +249,7 @@ public final class DagScreen extends Screen {
         var live = LiveLineNetwork.snapshot();
         var result = jump.receive(reply, live == null ? null : live.lineId());
         if (result == null && ticks < responseAt) return;
+        var completed = jump;
         jump = null;
         DagNetwork.clearJump();
         nextRead = ticks + READ_INTERVAL;
@@ -261,6 +265,11 @@ public final class DagScreen extends Screen {
         notice = null;
         refreshLayout();
         scroll = layout.revealNode(result.focusedNode(), 0);
+        int rootEdge = completed.rootEdge(result);
+        if (rootEdge >= 0) {
+            editor.selectEdge(rootEdge);
+            revealEdge();
+        }
         refreshQuickTooltip();
     }
 
@@ -480,6 +489,10 @@ public final class DagScreen extends Screen {
         if (tip != null) {
             g.renderTooltip(font, font.split(tip, Math.min(width - 20, 220)), x, y);
         } else if ((tip = graph.tooltip(hit, fresh)) != null) {
+            if (xray.active() && hit.edge() >= 0 && hit.node() < 0) {
+                DagXrayTooltip.draw(g, p, font, theme, tip, x, y, width, height);
+                return;
+            }
             var board = layout.frame().board();
             g.renderTooltip(font, font.split(tip, board.width() - 12), (sw, sh, mx, my, w, h) ->
                     new org.joml.Vector2i(Math.clamp(mx + 8, board.x() + 4, Math.max(board.x() + 4, board.right() - w - 5)),
