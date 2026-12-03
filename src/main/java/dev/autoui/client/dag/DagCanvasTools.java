@@ -93,7 +93,7 @@ final class DagCanvasTools {
         result.active = searching && hit != null;
         result.setMessage(hit == null ? Component.literal("—") : Component.literal(
                 "#" + (hit.edge() < 0 ? hit.node() : hit.edge()) + " " + hit.label()));
-        locate.active = result.active && screen.canLocate() && editor.node(hit.node()) != null && editor.node(hit.node()).pos() != null;
+        locate.active = result.active && screen.canLocate(hit.node());
     }
 
     void draw(UiPainter painter) {

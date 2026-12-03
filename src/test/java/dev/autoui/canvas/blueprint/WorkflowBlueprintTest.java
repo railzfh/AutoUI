@@ -126,7 +126,17 @@ class WorkflowBlueprintTest {
 
     @Test
     void bundledExampleUsesV6AndRejectsLegacyExamples() throws IOException {
+        net.neoforged.fml.loading.LoadingModList.of(List.of(), List.of(), List.of(), List.of(), java.util.Map.of());
+        net.minecraft.SharedConstants.tryDetectVersion();
+        net.minecraft.server.Bootstrap.bootStrap();
+        // A plain JUnit world has no datapack load; register the vanilla tag name for codec validation.
+        net.minecraft.core.registries.BuiltInRegistries.ITEM.getOrCreateTag(net.minecraft.tags.TagKey.create(
+                net.minecraft.core.registries.Registries.ITEM, ResourceLocation.withDefaultNamespace("iron_ores")));
         var example = decoded(Files.readString(Path.of("examples", "branched-workflow-v6.json")));
+        var filter = example.edges().getFirst().filter().selection();
+        assertTrue(filter.isExact());
+        assertEquals(List.of("#minecraft:iron_ores"), filter.selectors());
+        assertEquals(filter, example.pausedGraph().edges().getFirst().filter().selection());
         assertEquals(3, example.graph().depth());
         assertEquals(5, example.edges().getFirst().relay());
         assertTrue(example.graph().policy(3).handoff());

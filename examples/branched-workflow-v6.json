@@ -9,7 +9,8 @@
     { "id": 5, "block": "autoui:stock_relay", "ports": [], "layout": [620, 3300] }
   ],
   "edges": [
-    { "id": 1, "from": 0, "to": 2, "type": "item", "fromFace": 2, "toFace": 1, "allow": ["minecraft:iron_ore"], "enabled": true, "relay": 5,
+    { "id": 1, "from": 0, "to": 2, "type": "item", "fromFace": 2, "toFace": 1, "allow": [], "enabled": true, "relay": 5,
+      "filter": { "mode": "allowlist", "components": "exact_components", "selectors": ["#minecraft:iron_ores"], "patch": "CgAAAA==" },
       "role": "normal", "priority": 1, "threshold": { "mode": "target_below", "unit": "absolute", "value": 16 } },
     { "id": 3, "from": 0, "to": 3, "type": "item", "fromFace": 2, "toFace": 2, "allow": [], "enabled": true,
       "role": "overflow", "priority": 0, "threshold": { "mode": "source_above", "unit": "percent", "value": 80 } },

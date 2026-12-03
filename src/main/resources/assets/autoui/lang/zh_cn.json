@@ -1,5 +1,7 @@
 {
   "autoui.dag.advanced_filter.open": "过滤",
+  "autoui.dag.advanced_filter.replace_legacy": "替换旧规则",
+  "autoui.dag.advanced_filter.legacy_warning": "旧规则含有流体指纹。替换后，所有选择项共用一套组件设置。取消可保留原规则。",
   "autoui.dag.advanced_filter.tip": "编辑物料过滤",
   "autoui.dag.advanced_filter.title": "物料过滤 · 边 %s",
   "autoui.dag.advanced_filter.allow": "允许列表",

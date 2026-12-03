@@ -1,5 +1,7 @@
 {
   "autoui.dag.advanced_filter.open": "Filter",
+  "autoui.dag.advanced_filter.replace_legacy": "Replace old rules",
+  "autoui.dag.advanced_filter.legacy_warning": "These rules contain fluid fingerprints. Replacing them applies one component setting to every selector. Cancel to keep the original rules.",
   "autoui.dag.advanced_filter.tip": "Edit material filters",
   "autoui.dag.advanced_filter.title": "Material filter · Edge %s",
   "autoui.dag.advanced_filter.allow": "Allowlist",

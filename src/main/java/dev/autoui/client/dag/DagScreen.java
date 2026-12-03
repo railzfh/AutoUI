@@ -504,6 +504,7 @@ public final class DagScreen extends Screen {
     }
 
     boolean canLocate() { return editor.canLocate(currentLine(), jump != null); }
+    boolean canLocate(int id) { return editor.canLocate(currentLine(), jump != null, id); }
 
     void locateNode() {
         if (canLocate()) {

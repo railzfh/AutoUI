@@ -63,6 +63,18 @@ class CanvasProductivityTest {
     }
 
     @Test
+    void anEdgeSearchCanLocateItsSourceEvenWhenNoNodeIsSelected() {
+        var editor = new DagEditor("line-1");
+        var edge = new dev.autoui.logistics.DagNetwork.EdgeView(7, 0, 1, List.of("minecraft:iron_ore"), true, -1, "empty", 0);
+        editor.receive(new Reply("line-1", true, List.of(node(0, null), node(1, null)), List.of(edge), "ok"));
+        editor.selectEdge(7);
+        assertNull(editor.node());
+        assertTrue(editor.canLocate(true, false, 0));
+        assertFalse(editor.canLocate(false, false, 0));
+        assertFalse(editor.canLocate(true, true, 0));
+    }
+
+    @Test
     void searchFocusShowsHiddenNodesAndCentersEvenAnAlreadyVisibleMatch() {
         var editor = new DagEditor("line-1");
         var view = reply(IntStream.range(0, 16).mapToObj(id -> node(id, null)).toList());

@@ -83,7 +83,12 @@ final class DagEditor {
     }
 
     boolean canLocate(boolean currentLine, boolean switching) {
-        return currentLine && !switching && snapshot != null && node() != null && node().pos() != null;
+        return canLocate(currentLine, switching, selectedNode);
+    }
+
+    boolean canLocate(boolean currentLine, boolean switching, int id) {
+        var target = node(id);
+        return currentLine && !switching && target != null && target.pos() != null;
     }
 
     String expectedLine() { return expectedLine; }

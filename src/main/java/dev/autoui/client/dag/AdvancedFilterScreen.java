@@ -19,6 +19,7 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
@@ -252,6 +253,15 @@ final class AdvancedFilterScreen extends Screen {
 
     private void submit() {
         if (!apply.active || !current()) return;
+        if (edge.allow().stream().anyMatch(rule -> rule.indexOf('#') > 0)) {
+            minecraft.setScreen(new ConfirmScreen(replace -> {
+                minecraft.setScreen(this);
+                if (replace && current()) applyDraft();
+            }, label("replace_legacy"), label("legacy_warning"), label("replace_legacy"), label("cancel")));
+        } else applyDraft();
+    }
+
+    private void applyDraft() {
         var selection = selectors.isEmpty() ? Selection.EMPTY : new Selection(mode, components, selectors);
         boolean sent = parent.submitExternal(ticket -> {
             if (!ticket.expectedRevision().equals(snapshot.revision())) return null;
