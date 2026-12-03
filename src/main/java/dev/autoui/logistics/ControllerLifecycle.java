@@ -103,6 +103,7 @@ final class ControllerLifecycle {
         for (var line : owned.all()) {
             if (!keepResume || !line.autoResume) {
                 if (line.autoResume && (line.desiredRunning || line.media.hasResumeIntent())) data.setDirty();
+                line.releaseTiming();
                 line.stop();
                 line.media.pauseAll();
             }

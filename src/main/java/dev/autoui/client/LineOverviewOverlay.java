@@ -12,7 +12,7 @@ import static dev.autoui.client.UiTheme.Color.*;
 
 final class LineOverviewOverlay {
     static final int CAPSULE_X = 34, CAPSULE_WIDTH = 43;
-    private static final int WIDTH = 284, HEADING = 23, ROW = 24;
+    private static final int WIDTH = 284, HEADING = 23, ROW = 36;
     private final int y;
     private boolean open;
 
@@ -61,6 +61,8 @@ final class LineOverviewOverlay {
                 if (line.hasFault()) p.text(Component.literal("!"), alertX, rowY + 6, theme.get(ALERT), true);
                 p.textLine(Component.literal(line.name()), x + 26, rowY + 6, alertX - x - 32, theme.get(TEXT), true);
                 p.text(rate, rateX, rowY + 6, theme.get(line.running() ? TEXT : MUTED), false);
+                p.textLine(LineTimingText.summary(line.timing()), x + 26, rowY + 19, WIDTH - 39,
+                        theme.get(line.timing().sampled() ? TEXT : MUTED), false);
             }
         } finally {
             g.pose().popPose();

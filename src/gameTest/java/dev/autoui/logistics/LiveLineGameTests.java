@@ -17,6 +17,7 @@ import dev.autoui.logistics.LiveLineNetwork.RouteEdit;
 import dev.autoui.logistics.LiveLineNetwork.Status;
 import dev.autoui.logistics.LiveLineNetwork.TargetDistribution;
 import dev.autoui.logistics.filter.ItemFilter;
+import dev.autoui.logistics.profiling.LineTimingSnapshot;
 import dev.autoui.logistics.telemetry.LineTelemetry.RateSnapshot;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
@@ -506,9 +507,10 @@ public final class LiveLineGameTests {
             helper.setBlock(TARGET, Blocks.AIR);
             LiveLineService.runCycle(owner, data, first);
             long now = level.getGameTime();
-            var expected = List.of(new LineOverview(first.id, "Iron Works", true, true, 8),
-                    new LineOverview(second.id, "Line 2", false, false, 0),
-                    new LineOverview(third.id, "Line 3", false, false, 0));
+            var unsampled = LineTimingSnapshot.EMPTY;
+            var expected = List.of(new LineOverview(first.id, "Iron Works", true, true, 8, unsampled),
+                    new LineOverview(second.id, "Line 2", false, false, 0, unsampled),
+                    new LineOverview(third.id, "Line 3", false, false, 0, unsampled));
             helper.assertValueEqual(owned.overview(now), expected, "overview includes running, faulted off-screen line and actual delivery");
             helper.assertValueEqual(LiveLineService.renameLine(data, owned, first.id, "late request"), "line_changed",
                     "a rename from before switching cannot change either line");
@@ -522,14 +524,14 @@ public final class LiveLineGameTests {
             var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), level.registryAccess());
             try {
                 LiveLineNetwork.Snapshot.CODEC.encode(buf, snapshot);
-                helper.assertValueEqual(LiveLineNetwork.Snapshot.CODEC.decode(buf).overview(), expected, "v13 overview round trip");
-                helper.assertValueEqual(buf.readableBytes(), 0, "v13 overview fully consumed");
+                helper.assertValueEqual(LiveLineNetwork.Snapshot.CODEC.decode(buf).overview(), expected, "v16 overview round trip");
+                helper.assertValueEqual(buf.readableBytes(), 0, "v16 overview fully consumed");
                 var rename = new LiveLineNetwork.RenameLineRequest(third.id, "  Copper\u0000  ");
                 LiveLineNetwork.RenameLineRequest.CODEC.encode(buf, rename);
-                helper.assertValueEqual(LiveLineNetwork.RenameLineRequest.CODEC.decode(buf), rename, "v13 rename request round trip");
+                helper.assertValueEqual(LiveLineNetwork.RenameLineRequest.CODEC.decode(buf), rename, "v16 rename request round trip");
                 var select = new LiveLineNetwork.SelectLineRequest(first.id);
                 LiveLineNetwork.SelectLineRequest.CODEC.encode(buf, select);
-                helper.assertValueEqual(LiveLineNetwork.SelectLineRequest.CODEC.decode(buf), select, "v13 select request round trip");
+                helper.assertValueEqual(LiveLineNetwork.SelectLineRequest.CODEC.decode(buf), select, "v16 select request round trip");
             } finally {
                 buf.release();
             }
@@ -572,13 +574,15 @@ public final class LiveLineGameTests {
             helper.assertValueEqual(output.getItem(0).getCount(), 64, "eight transfers are allowed globally");
             helper.assertTrue(output.getItem(1).isEmpty(), "the ninth line waits");
             for (var player : players) {
-                helper.assertValueEqual(data.find(player.getUUID()).snapshot(helper.getLevel().getGameTime()).status(), Status.WAITING,
-                        "each owner deferred their fifth line");
+                var snap = data.find(player.getUUID()).snapshot(helper.getLevel().getGameTime());
+                helper.assertValueEqual(snap.status(), Status.WAITING, "each owner deferred their fifth line");
+                helper.assertValueEqual(snap.timing().samples(), 0L, "a deferred line has not been measured yet");
             }
             LiveLineService.runScheduledLines(players);
             for (var player : players) {
-                helper.assertValueEqual(data.find(player.getUUID()).snapshot(helper.getLevel().getGameTime()).status(), Status.MOVED,
-                        "both deferred lines get a turn on the next interval");
+                var snap = data.find(player.getUUID()).snapshot(helper.getLevel().getGameTime());
+                helper.assertValueEqual(snap.status(), Status.MOVED, "both deferred lines get a turn on the next interval");
+                helper.assertValueEqual(snap.timing().samples(), 1L, "their first scheduled turn produced exactly one sample");
             }
             helper.assertValueEqual(output.getItem(1).getCount(), 64, "the next interval is also within budget");
             helper.assertTrue(output.getItem(2).isEmpty(), "no extra cycles overrun the interval");

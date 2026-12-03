@@ -10,8 +10,12 @@ import net.minecraft.nbt.Tag;
 
 /** Per-line configuration, optional resume intent, and observations. Never stores capability handles. */
 public final class MediaLineSection {
-    private final Link energy = new Link(MediaKind.ENERGY);
-    private final Link fluid = new Link(MediaKind.FLUID);
+    private final Link energy, fluid;
+
+    public MediaLineSection(Runnable resetTiming) {
+        energy = new Link(MediaKind.ENERGY, resetTiming);
+        fluid = new Link(MediaKind.FLUID, resetTiming);
+    }
 
     Link link(MediaKind kind) { return switch (kind) { case ENERGY -> energy; case FLUID -> fluid; }; }
     public boolean hasRunning() { return energy.spec.enabled() || fluid.spec.enabled(); }
@@ -98,6 +102,7 @@ public final class MediaLineSection {
     }
 
     static final class Link {
+        private final Runnable resetTiming;
         MediaLinkSpec spec;
         private boolean desiredRunning;
         Port source, target;
@@ -106,7 +111,8 @@ public final class MediaLineSection {
         private int moved, lost;
         private MediaThroughputTracker throughput;
 
-        private Link(MediaKind kind) {
+        private Link(MediaKind kind, Runnable resetTiming) {
+            this.resetTiming = resetTiming;
             spec = new MediaLinkSpec(kind.slotId(), kind, null, null, false, kind.defaultBudget(), null);
             source = target = Port.unknown(null);
         }
@@ -119,6 +125,7 @@ public final class MediaLineSection {
             status = null;
             moved = lost = nextSourceTank = 0;
             throughput = null;
+            resetTiming.run();
         }
 
         void start() {

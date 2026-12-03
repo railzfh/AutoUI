@@ -14,6 +14,8 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.event.level.LevelEvent;
+import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
 import java.util.ArrayList;
@@ -51,6 +53,20 @@ public final class FactoryScheduler {
         if (server.getTickCount() % INTERVAL == 0) runInterval(server, server.getPlayerList().getPlayers());
     }
 
+    @SubscribeEvent
+    public static void onLevelUnload(LevelEvent.Unload event) {
+        if (event.getLevel() instanceof ServerLevel level) {
+            var rotation = ROTATIONS.get(level.getServer());
+            if (rotation != null) rotation.timings.clear(level.dimension());
+        }
+    }
+
+    @SubscribeEvent
+    public static void onServerStopped(ServerStoppedEvent event) {
+        var rotation = ROTATIONS.remove(event.getServer());
+        if (rotation != null) rotation.timings.clear(null);
+    }
+
     static void runInterval(MinecraftServer server, List<ServerPlayer> players) {
         var candidates = online(players, false);
         var onlineLevels = new HashMap<UUID, ServerLevel>();
@@ -71,15 +87,39 @@ public final class FactoryScheduler {
             });
         }
         var rotation = ROTATIONS.computeIfAbsent(server, ignored -> new Rotation());
+        prepareTimings(candidates, rotation.timings);
         rotation.nextItem = runItems(candidates, rotation.nextItem);
         rotation.nextMedia = runMedia(candidates, rotation.nextMedia);
     }
 
-    static void runAdmittedItems(List<ServerPlayer> players) { runItems(online(players, true), null); }
+    static void runAdmittedItems(List<ServerPlayer> players) {
+        if (players.isEmpty()) return;
+        var rotation = ROTATIONS.computeIfAbsent(players.getFirst().serverLevel().getServer(), ignored -> new Rotation());
+        var candidates = online(players, true);
+        prepareTimings(candidates, rotation.timings);
+        runItems(candidates, null);
+    }
 
     public static void runOnlineMedia(MinecraftServer server, List<ServerPlayer> players) {
         var rotation = ROTATIONS.computeIfAbsent(server, ignored -> new Rotation());
-        rotation.nextMedia = runMedia(online(players, false), rotation.nextMedia);
+        var candidates = online(players, false);
+        prepareTimings(candidates, rotation.timings);
+        rotation.nextMedia = runMedia(candidates, rotation.nextMedia);
+    }
+
+    // Admit bindings before dispatch so neither timed path allocates or looks up a sampler.
+    private static void prepareTimings(List<Candidate> candidates, LineTimingRegistry timings) {
+        for (int i = 0; i < candidates.size() && !timings.full(); i++) {
+            var candidate = candidates.get(i);
+            var lines = candidate.owned().all();
+            for (int j = 0; j < lines.size() && !timings.full(); j++) {
+                var line = lines.get(j);
+                if (line.timing == null && candidate.scope(line) != null && (line.running || line.media.hasRunning()
+                        || line.autoResume && (line.desiredRunning || line.media.hasResumeIntent()))) {
+                    timings.bind(line, candidate.key().dimension());
+                }
+            }
+        }
     }
 
     private static ArrayList<Candidate> online(List<ServerPlayer> players, boolean admitted) {
@@ -111,7 +151,7 @@ public final class FactoryScheduler {
             if (line == null) return false;
             attempted.add(line);
             if (line.running || LiveLineService.start(line)) {
-                LiveLineService.runCycle(candidate.scope(line), candidate.data(), line);
+                dispatch(candidate, line, null);
             } else {
                 line.stop();
                 candidate.data().setDirty();
@@ -126,9 +166,21 @@ public final class FactoryScheduler {
             var turn = candidate.nextMedia(attempted);
             if (turn == null) return false;
             attempted.add(turn);
-            MediaLinkService.runCycle(candidate.scope(turn.line()), candidate.data(), turn.line().media, turn.kind());
+            dispatch(candidate, turn.line(), turn.kind());
             return true;
         });
+    }
+
+    private static void dispatch(Candidate candidate, Line line, MediaKind kind) {
+        var scope = candidate.scope(line);
+        var profiler = line.timing == null ? null : line.timing.profiler();
+        long start = profiler == null ? 0 : System.nanoTime();
+        try {
+            if (kind == null) LiveLineService.runCycle(scope, candidate.data(), line);
+            else MediaLinkService.runCycle(scope, candidate.data(), line.media, kind);
+        } finally {
+            if (profiler != null) profiler.recordNanos(System.nanoTime() - start);
+        }
     }
 
     private static Key rotate(List<Candidate> candidates, Key next, int budget, Predicate<Candidate> turn) {
@@ -178,6 +230,7 @@ public final class FactoryScheduler {
     }
 
     private static final class Rotation {
+        private final LineTimingRegistry timings = new LineTimingRegistry();
         private Key nextItem, nextMedia;
     }
 }

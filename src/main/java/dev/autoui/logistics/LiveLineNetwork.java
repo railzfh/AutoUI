@@ -6,6 +6,7 @@ import dev.autoui.logistics.filter.ItemFilter;
 import dev.autoui.logistics.media.MediaKind;
 import dev.autoui.logistics.media.MediaLinkService;
 import dev.autoui.logistics.media.MediaSnapshot;
+import dev.autoui.logistics.profiling.LineTimingSnapshot;
 import dev.autoui.logistics.telemetry.LineTelemetry.RateSnapshot;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
@@ -30,10 +31,15 @@ import java.util.regex.Pattern;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class LiveLineNetwork {
+    private static final String PROTOCOL = "16";
     private static final int MAX_LINE_ID_LENGTH = 24;
     private static final Pattern LINE_ID = Pattern.compile("line-[1-9][0-9]{0,18}");
 
     private LiveLineNetwork() {}
+
+    private static ResourceLocation channel(String name) {
+        return ResourceLocation.fromNamespaceAndPath(AutoUi.ID, name + "_v" + PROTOCOL);
+    }
 
     public enum Action {
         SYNC, BIND_SOURCE, BIND_TARGET, BIND_MACHINE, CLEAR_MACHINE, START, STOP, RECOVER, DISARM_RELAY,
@@ -51,7 +57,7 @@ public final class LiveLineNetwork {
     public enum MediaAction { BIND_SOURCE, BIND_TARGET, CLEAR, START, STOP, SET_HELD_FILTER, CLEAR_FILTER }
 
     public record MediaRequest(MediaKind kind, MediaAction action, String expectedLine) implements CustomPacketPayload {
-        public static final Type<MediaRequest> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_media_v15"));
+        public static final Type<MediaRequest> ID = new Type<>(channel("line_media"));
         static final StreamCodec<RegistryFriendlyByteBuf, MediaRequest> CODEC = StreamCodec.of(
                 (buf, request) -> {
                     if (!request.valid()) throw new IllegalArgumentException("Invalid media request");
@@ -73,7 +79,7 @@ public final class LiveLineNetwork {
     }
 
     public record MediaReply(MediaKind kind, MediaLinkService.Edit edit) implements CustomPacketPayload {
-        private static final Type<MediaReply> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_media_reply_v15"));
+        private static final Type<MediaReply> ID = new Type<>(channel("line_media_reply"));
         static final StreamCodec<RegistryFriendlyByteBuf, MediaReply> CODEC = StreamCodec.of(
                 (buf, reply) -> buf.writeEnum(reply.kind()).writeEnum(reply.edit()),
                 buf -> new MediaReply(MediaSnapshot.readEnum(buf, MediaKind.values()),
@@ -137,7 +143,32 @@ public final class LiveLineNetwork {
             };
         }
     }
-    public record LineOverview(String id, String name, boolean running, boolean hasFault, double outputPerMin) {}
+    public record LineOverview(String id, String name, boolean running, boolean hasFault, double outputPerMin,
+                               LineTimingSnapshot timing) {}
+
+    static final StreamCodec<FriendlyByteBuf, LineTimingSnapshot> TIMING_CODEC = StreamCodec.of(
+            (buf, timing) -> {
+                buf.writeVarLong(timing.samples());
+                if (!timing.sampled()) return;
+                buf.writeVarLong(timing.lastMicros());
+                buf.writeDouble(timing.avgMicros());
+                buf.writeVarLong(timing.p95Micros()).writeVarLong(timing.maxMicros());
+                buf.writeDouble(timing.tickBudgetPercent());
+            }, buf -> {
+                long samples = buf.readVarLong();
+                if (samples == 0) return LineTimingSnapshot.EMPTY;
+                if (samples < 0) throw new DecoderException("Negative timing sample count");
+                long last = buf.readVarLong();
+                double avg = buf.readDouble();
+                long p95 = buf.readVarLong(), max = buf.readVarLong();
+                double percent = buf.readDouble();
+                if (last < 0 || p95 < 0 || last > max || p95 > max || !Double.isFinite(avg) || avg < 0
+                        || !Double.isFinite(percent) || percent < 0) {
+                    throw new DecoderException("Invalid line timing");
+                }
+                return new LineTimingSnapshot(samples, last, avg, p95, max, percent);
+            });
+
     public record MachineBinding(ResourceLocation blockId, Direction inputSide, Direction outputSide) {}
     public record Result(Status status, int moved) {}
     public record RelayReading(int occupied, int totalSlots, int threshold, boolean powered, ControlSource source,
@@ -163,7 +194,7 @@ public final class LiveLineNetwork {
     public enum MemberEdit { NONE, REMOVED, NOT_MEMBER, PENDING, UNAUTHORIZED, STALE_LINE }
 
     public record MemberRequest(Endpoint removal, String lineId, GroupKind kind) implements CustomPacketPayload {
-        public static final Type<MemberRequest> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "group_members_request_v15"));
+        public static final Type<MemberRequest> ID = new Type<>(channel("group_members_request"));
         static final StreamCodec<RegistryFriendlyByteBuf, MemberRequest> CODEC = StreamCodec.of(
                 (buf, request) -> {
                     Snapshot.encodeEndpoint(buf, request.removal());
@@ -177,7 +208,7 @@ public final class LiveLineNetwork {
 
     public record MemberDetails(List<GroupMember> members, boolean pending, MemberEdit edit, String lineId, GroupKind kind)
             implements CustomPacketPayload {
-        public static final Type<MemberDetails> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "group_members_v15"));
+        public static final Type<MemberDetails> ID = new Type<>(channel("group_members"));
         static final StreamCodec<RegistryFriendlyByteBuf, MemberDetails> CODEC = StreamCodec.of(
                 (buf, details) -> {
                     buf.writeEnum(details.kind()).writeVarInt(details.members().size())
@@ -209,7 +240,7 @@ public final class LiveLineNetwork {
     }
 
     public record Request(Action action, String lineId) implements CustomPacketPayload {
-        public static final Type<Request> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_request_v15"));
+        public static final Type<Request> ID = new Type<>(channel("line_request"));
         static final StreamCodec<RegistryFriendlyByteBuf, Request> CODEC =
                 StreamCodec.of((buf, req) -> {
                     buf.writeEnum(req.action());
@@ -223,7 +254,7 @@ public final class LiveLineNetwork {
     public record RenameLineRequest(String lineId, String name) implements CustomPacketPayload {
         // Allow whitespace and control characters to be cleaned before enforcing the saved length.
         private static final int MAX_REQUEST_NAME_LENGTH = 128;
-        public static final Type<RenameLineRequest> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "rename_line_v15"));
+        public static final Type<RenameLineRequest> ID = new Type<>(channel("rename_line"));
         static final StreamCodec<RegistryFriendlyByteBuf, RenameLineRequest> CODEC = StreamCodec.of(
                 (buf, req) -> {
                     writeLineId(buf, req.lineId());
@@ -235,7 +266,7 @@ public final class LiveLineNetwork {
     }
 
     public record SelectLineRequest(String lineId) implements CustomPacketPayload {
-        public static final Type<SelectLineRequest> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "select_line_v15"));
+        public static final Type<SelectLineRequest> ID = new Type<>(channel("select_line"));
         static final StreamCodec<RegistryFriendlyByteBuf, SelectLineRequest> CODEC =
                 StreamCodec.of((buf, req) -> writeLineId(buf, req.lineId()), buf -> new SelectLineRequest(readLineId(buf)));
 
@@ -244,7 +275,7 @@ public final class LiveLineNetwork {
     }
 
     public record OpenConsolePayload() implements CustomPacketPayload {
-        public static final Type<OpenConsolePayload> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "open_console_v15"));
+        public static final Type<OpenConsolePayload> ID = new Type<>(channel("open_console"));
         static final StreamCodec<RegistryFriendlyByteBuf, OpenConsolePayload> CODEC = StreamCodec.unit(new OpenConsolePayload());
 
         @Override
@@ -258,9 +289,9 @@ public final class LiveLineNetwork {
                            ControlEdit controlEdit, LineSelection selection, MachineBinding binding, Telemetry telemetry,
                            ItemFilter filter, RateSnapshot rates, ResourceLocation sourceBlockId, ResourceLocation targetBlockId,
                            List<LineOverview> overview, MediaSnapshot media,
-                           BlockPos controllerPos, boolean controllerAvailable, boolean autoResume)
+                           BlockPos controllerPos, boolean controllerAvailable, boolean autoResume, LineTimingSnapshot timing)
             implements CustomPacketPayload {
-        public static final Type<Snapshot> ID = new Type<>(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "line_snapshot_v15"));
+        public static final Type<Snapshot> ID = new Type<>(channel("line_snapshot"));
         static final StreamCodec<RegistryFriendlyByteBuf, Snapshot> CODEC = StreamCodec.of(
                 (buf, snap) -> {
                     encodeEndpoint(buf, snap.source());
@@ -306,10 +337,12 @@ public final class LiveLineNetwork {
                     for (var line : snap.overview()) {
                         buf.writeUtf(line.id(), MAX_LINE_ID_LENGTH).writeUtf(line.name(), LineSelection.MAX_NAME_LENGTH)
                                 .writeBoolean(line.running()).writeBoolean(line.hasFault()).writeDouble(line.outputPerMin());
+                        TIMING_CODEC.encode(buf, line.timing());
                     }
                     snap.media().write(buf);
                     buf.writeNullable(snap.controllerPos(), (buffer, pos) -> buffer.writeBlockPos(pos));
                     buf.writeBoolean(snap.controllerAvailable()).writeBoolean(snap.autoResume());
+                    TIMING_CODEC.encode(buf, snap.timing());
                 },
                 buf -> new Snapshot(decodeEndpoint(buf), decodeEndpoint(buf), buf.readBoolean() ? buf.readBlockPos() : null,
                         buf.readEnum(MachineState.class), buf.readBoolean(), decodeResult(buf), decodeResult(buf), buf.readVarInt(),
@@ -326,7 +359,7 @@ public final class LiveLineNetwork {
                         ItemFilter.streamCodec().decode(buf), new RateSnapshot(buf.readDouble(), buf.readDouble(), buf.readVarInt()),
                         buf.readNullable(FriendlyByteBuf::readResourceLocation), buf.readNullable(FriendlyByteBuf::readResourceLocation),
                         decodeOverview(buf), MediaSnapshot.read(buf),
-                        buf.readNullable(buffer -> buffer.readBlockPos()), buf.readBoolean(), buf.readBoolean()));
+                        buf.readNullable(buffer -> buffer.readBlockPos()), buf.readBoolean(), buf.readBoolean(), TIMING_CODEC.decode(buf)));
 
         public Snapshot { overview = List.copyOf(overview); }
 
@@ -340,7 +373,7 @@ public final class LiveLineNetwork {
                     Route.DISCONNECTED, RouteEdit.NONE, GroupReading.EMPTY, GroupReading.EMPTY, GroupReading.EMPTY, TargetDistribution.PRIORITY,
                     MachineKind.UNKNOWN, ControlEdit.NONE, null, new MachineBinding(null, Direction.UP, Direction.DOWN),
                     Telemetry.UNKNOWN, ItemFilter.ALLOW_ALL, RateSnapshot.EMPTY, null, null, List.of(), MediaSnapshot.EMPTY,
-                    controllerPos, false, false);
+                    controllerPos, false, false, LineTimingSnapshot.EMPTY);
         }
 
         public Status status() { return output.status(); }
@@ -404,7 +437,7 @@ public final class LiveLineNetwork {
             var lines = new ArrayList<LineOverview>(size);
             for (int i = 0; i < size; i++) {
                 lines.add(new LineOverview(buf.readUtf(MAX_LINE_ID_LENGTH), buf.readUtf(LineSelection.MAX_NAME_LENGTH),
-                        buf.readBoolean(), buf.readBoolean(), buf.readDouble()));
+                        buf.readBoolean(), buf.readBoolean(), buf.readDouble(), TIMING_CODEC.decode(buf)));
             }
             return lines;
         }
@@ -474,7 +507,7 @@ public final class LiveLineNetwork {
 
     @SubscribeEvent
     public static void register(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar("15").optional();
+        var registrar = event.registrar(PROTOCOL).optional();
         registrar.playToServer(Request.ID, Request.CODEC, (req, ctx) -> {
             if (ctx.player() instanceof ServerPlayer player) LiveLineService.handle(player, req.action(), req.lineId());
         });

@@ -71,8 +71,13 @@ final class CanvasInspector {
         p.rect(panel.edge(), HEADER, panel.screenWidth() - panel.edge(), panel.bottom() - HEADER, c(PANEL));
         p.rect(panel.edge(), HEADER, 1, panel.bottom() - HEADER, c(LINE));
         p.text(tr("inspector.title"), x, HEADER + 15, c(TEXT), true);
+        if (live) {
+            var timing = snapshot == null ? null : snapshot.timing();
+            p.textLine(LineTimingText.summary(timing), x, HEADER + 31, width,
+                    c(timing != null && timing.sampled() ? TEXT : MUTED), false);
+        }
         if (node == null) {
-            p.paragraph(tr("inspector.empty"), x, HEADER + 41, width, c(MUTED));
+            p.paragraph(tr("inspector.empty"), x, HEADER + (live ? 47 : 41), width, c(MUTED));
             return;
         }
         if (live) {

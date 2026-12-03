@@ -24,6 +24,7 @@ import dev.autoui.logistics.LiveLineNetwork.TargetDistribution;
 import dev.autoui.logistics.LiveLineNetwork.Telemetry;
 import dev.autoui.logistics.filter.ItemFilter;
 import dev.autoui.logistics.media.MediaLineSection;
+import dev.autoui.logistics.profiling.LineTimingSnapshot;
 import dev.autoui.logistics.telemetry.LineTelemetry;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -117,7 +118,7 @@ public final class LiveLineData extends SavedData {
 
         List<LineOverview> overview(long tick) {
             return lines.stream().map(line -> new LineOverview(line.id, line.name, line.running || line.media.hasRunning(), line.hasFault(),
-                    line.telemetry.snapshot(tick).outputPerMin())).toList();
+                    line.telemetry.snapshot(tick).outputPerMin(), line.timingSnapshot())).toList();
         }
 
         boolean create() {
@@ -128,7 +129,7 @@ public final class LiveLineData extends SavedData {
         }
 
         void deleteActive() {
-            lines.remove(activeIndex);
+            lines.remove(activeIndex).releaseTiming();
             if (activeIndex < cursor) cursor--;
             cursor %= size();
             activeIndex = Math.min(activeIndex, size() - 1);
@@ -193,7 +194,8 @@ public final class LiveLineData extends SavedData {
         final Leg feed = new Leg();
         final Leg output = new Leg();
         final LineTelemetry telemetry = new LineTelemetry();
-        final MediaLineSection media = new MediaLineSection();
+        final MediaLineSection media = new MediaLineSection(this::releaseTiming);
+        LineTimingRegistry.Binding timing;
         MachineState machineState = MachineState.UNKNOWN;
         Devices devices = Devices.UNKNOWN;
         Telemetry deviceTelemetry = Telemetry.UNKNOWN;
@@ -300,6 +302,15 @@ public final class LiveLineData extends SavedData {
         void resetTransferHistory() {
             resetTransferScans();
             telemetry.reset();
+            releaseTiming();
+        }
+
+        void releaseTiming() {
+            if (timing != null) timing.registry().release(this);
+        }
+
+        private LineTimingSnapshot timingSnapshot() {
+            return timing == null ? LineTimingSnapshot.EMPTY : timing.profiler().snapshot();
         }
 
         void resetTransferScans() {
@@ -372,6 +383,8 @@ public final class LiveLineData extends SavedData {
                           LineSelection selection, List<LineOverview> overview, BlockPos controllerPos, boolean controllerAvailable) {
             var inactive = new Result(source == null || target == null ? Status.UNBOUND
                     : route == Route.DISCONNECTED ? Status.DISCONNECTED : Status.PAUSED, 0);
+            var activeTiming = selection != null && selection.index() < overview.size() && id.equals(overview.get(selection.index()).id())
+                    ? overview.get(selection.index()).timing() : timingSnapshot();
             return new Snapshot(source, target, machine, machineState, running, running ? feed.result : inactive,
                     running ? output.result : inactive, pendingCount(), relayReading, devices, route, routeEdit,
                     new GroupReading(sourceCount(), lastSourceFault, sourceFault),
@@ -379,7 +392,7 @@ public final class LiveLineData extends SavedData {
                     new GroupReading(machineCount(), lastMachineFault, machineFault), distribution, machineKind, controlEdit,
                     selection, new MachineBinding(machineBlockId, machineInputSide, machineOutputSide),
                     deviceTelemetry, filter, telemetry.snapshot(nowTick), sourceBlockId, targetBlockId, overview, media.snapshot(nowTick),
-                    controllerPos, controllerAvailable, autoResume);
+                    controllerPos, controllerAvailable, autoResume, activeTiming);
         }
     }
 

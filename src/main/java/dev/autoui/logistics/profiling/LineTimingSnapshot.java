@@ -9,5 +9,7 @@ public record LineTimingSnapshot(
         long maxMicros,
         double tickBudgetPercent
 ) {
-    static final LineTimingSnapshot EMPTY = new LineTimingSnapshot(0, 0, 0, 0, 0, 0);
+    public static final LineTimingSnapshot EMPTY = new LineTimingSnapshot(0, 0, 0, 0, 0, 0);
+
+    public boolean sampled() { return samples > 0; }
 }
