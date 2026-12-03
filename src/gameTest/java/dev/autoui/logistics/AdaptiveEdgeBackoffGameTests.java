@@ -1,0 +1,314 @@
+package dev.autoui.logistics;
+
+import com.mojang.logging.LogUtils;
+import dev.autoui.AutoUi;
+import dev.autoui.logistics.FactoryControllerGameTests.Fixture;
+import dev.autoui.logistics.FactoryControllerGameTests.Owner;
+import dev.autoui.logistics.LiveLineData.Line;
+import dev.autoui.logistics.dag.DagGraph;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.capabilities.Capabilities;
+import net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent;
+import net.neoforged.neoforge.gametest.GameTestHolder;
+import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+import net.neoforged.neoforge.items.ItemStackHandler;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static dev.autoui.logistics.DagNetwork.Op.*;
+import static dev.autoui.logistics.dag.MediaType.ITEM;
+import static net.minecraft.core.Direction.NORTH;
+
+@EventBusSubscriber(modid = AutoUi.ID)
+@GameTestHolder(AutoUi.ID)
+@PrefixGameTestTemplate(false)
+public final class AdaptiveEdgeBackoffGameTests {
+    private static final Map<BlockPos, ItemStackHandler> STORAGE = new HashMap<>();
+    private static int lookups;
+
+    @SubscribeEvent
+    public static void registerCountedStorage(RegisterCapabilitiesEvent event) {
+        event.registerBlock(Capabilities.ItemHandler.BLOCK, (level, pos, state, entity, face) -> {
+            var handler = STORAGE.get(pos);
+            if (handler != null) lookups++;
+            return handler;
+        }, Blocks.GOLD_BLOCK);
+    }
+
+    @GameTest(template = "line_test")
+    public static void sixtyFourLinesCutRealCapabilityLookupsWithoutSlowingBusyLines(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            f.owner.permission = 2;
+            var scope = ControllerAccess.graph(f.owner, null);
+            var lines = new ArrayList<Line>();
+            var block = Blocks.GOLD_BLOCK.builtInRegistryHolder().key().location();
+            var graph = new DagGraph(List.of(0, 1), List.of(new DagGraph.Edge(47, 0, 1, List.of(), true, -1, ITEM,
+                    NORTH.ordinal(), NORTH.ordinal())), List.of(new DagGraph.Port(0, ITEM, NORTH.ordinal()),
+                    new DagGraph.Port(1, ITEM, NORTH.ordinal())));
+            try {
+                for (int i = 0; i < 64; i++) {
+                    var from = f.anchor.above(i + 2);
+                    var to = from.east();
+                    f.level.setBlockAndUpdate(from, Blocks.GOLD_BLOCK.defaultBlockState());
+                    f.level.setBlockAndUpdate(to, Blocks.GOLD_BLOCK.defaultBlockState());
+                    STORAGE.put(from, new ItemStackHandler(1));
+                    STORAGE.put(to, new ItemStackHandler(1));
+                    var line = new Line(i + 1, "");
+                    line.installGraph(new DagLineState(graph, Map.of(0, new DagLineState.Device(from, block, NORTH, NORTH),
+                            1, new DagLineState.Device(to, block, NORTH, NORTH))));
+                    line.running = true;
+                    lines.add(line);
+                }
+
+                lookups = 0;
+                runLoadRound(f, scope, lines, 20);
+                int noBackoff = lookups;
+                helper.assertValueEqual(noBackoff, 68, "all 64 source capabilities and four busy targets are queried initially");
+                for (int i = 2; i <= 8; i++) runLoadRound(f, scope, lines, 20L * i);
+                lookups = 0;
+                for (int i = 0; i < 64; i++) {
+                    int before = lookups;
+                    runLoadRound(f, scope, lines, 20L * (i + 9));
+                    helper.assertTrue(lookups - before <= noBackoff, "no round exceeds the cold capability lookup bound");
+                }
+                int baseline = noBackoff * 64;
+                LogUtils.getLogger().info("AutoUI 64-line backoff: {} vs {} capability lookups (60 idle, 4 busy, 64 rounds)",
+                        lookups, baseline);
+                helper.assertTrue(lookups * 10 <= baseline * 3, "actual capability lookups fall by at least 70%");
+                helper.assertValueEqual(lookups, 992, "each steady idle line probes once every eight turns");
+                assertServerBudget(f, lines);
+                helper.succeed();
+            } finally {
+                for (var line : lines) {
+                    for (var device : line.dag.devices.values()) {
+                        STORAGE.remove(device.pos());
+                        f.level.removeBlock(device.pos(), false);
+                    }
+                }
+            }
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void relayPowerAndPowerLossWakeTheGatedOrStarvedEdgeOnTheNextTurn(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var line = f.owned.active();
+            f.bindItems(line, f.source, f.target);
+            var relay = f.anchor.above(2);
+            var power = relay.relative(Direction.UP);
+            f.level.setBlockAndUpdate(relay, StockRelay.BLOCK.get().defaultBlockState());
+            try {
+                add(f, line, relay);
+                edit(f, line, BIND_RELAY, 0, 2);
+                f.start(line);
+                warmToMax(f, line, 0);
+                helper.assertValueEqual(count(f, f.target), 0, "an idle gated edge did not move stock");
+                f.level.setBlockAndUpdate(power, Blocks.REDSTONE_BLOCK.defaultBlockState());
+                turn(f);
+                helper.assertValueEqual(count(f, f.target), 8, "rising power reopens a resting gate on the next turn");
+
+                container(f, f.source).setItem(0, ItemStack.EMPTY);
+                warmToMax(f, line, 0);
+                f.level.removeBlock(power, false);
+                container(f, f.source).setItem(0, new ItemStack(Items.IRON_INGOT, 2));
+                turn(f);
+                helper.assertValueEqual(line.dag.edge(0).state, "gated", "falling power wakes the starved edge without delivering");
+                helper.assertValueEqual(count(f, f.target), 8, "depowered edge never transfers the fresh stock");
+
+                warmToMax(f, line, 0);
+                f.level.setBlockAndUpdate(power, Blocks.REDSTONE_BLOCK.defaultBlockState());
+                f.level.removeBlock(power, false);
+                turn(f);
+                helper.assertValueEqual(line.dag.backoffMultiplier(0), 1, "a power pulse between rounds is not missed");
+                helper.assertValueEqual(count(f, f.target), 8, "a past pulse does not authorize a transfer while off");
+                helper.succeed();
+            } finally {
+                f.level.removeBlock(power, false);
+                f.level.removeBlock(relay, false);
+            }
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void sameCanvasDeliveryWakesOnlyAfterTheCurrentBaselineRound(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var line = f.owned.active();
+            var buffer = f.anchor.east();
+            var relay = f.anchor.above(2);
+            var power = relay.above();
+            f.level.setBlockAndUpdate(buffer, Blocks.BARREL.defaultBlockState());
+            f.level.setBlockAndUpdate(relay, StockRelay.BLOCK.get().defaultBlockState());
+            try {
+                f.bindItems(line, f.source, buffer);
+                add(f, line, f.target);
+                add(f, line, relay);
+                edit(f, line, ADD_EDGE, 1, 2);
+                edit(f, line, BIND_RELAY, 0, 3);
+                container(f, f.source).setItem(0, new ItemStack(Items.IRON_INGOT, 2));
+                f.start(line);
+                warmToMax(f, line, 1);
+                f.level.setBlockAndUpdate(power, Blocks.REDSTONE_BLOCK.defaultBlockState());
+                turn(f);
+                helper.assertValueEqual(List.of(count(f, buffer), count(f, f.target)), List.of(2, 0),
+                        "the prior sleeping consumer does not run recursively in the triggering turn");
+                turn(f);
+                helper.assertValueEqual(List.of(count(f, buffer), count(f, f.target)), List.of(0, 2),
+                        "writing to the shared endpoint wakes its consumer on the next turn");
+                helper.succeed();
+            } finally {
+                for (var pos : List.of(buffer, power, relay)) f.level.removeBlock(pos, false);
+            }
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void aRealHandoffWriteWakesTheOtherCanvasOnTheNextBaselineRound(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var buffer = f.anchor.east();
+            f.level.setBlockAndUpdate(buffer, Blocks.BARREL.defaultBlockState());
+            try {
+                var writer = f.owned.active();
+                f.bindItems(writer, f.source, buffer);
+                edit(f, writer, TOGGLE_HANDOFF, 1, -1);
+                f.owned.create();
+                var reader = f.owned.active();
+                helper.assertValueEqual(FactoryControllerGameTests.add(f.owner, reader, buffer, Direction.SOUTH), "ok", "other buffer face");
+                add(f, reader, f.target);
+                helper.assertValueEqual(FactoryControllerGameTests.connect(f.owner, reader, 0, 1, ITEM, Direction.SOUTH, NORTH)
+                        .diagnostic(), "ok", "reader uses the same barrel through another face");
+                edit(f, reader, TOGGLE_HANDOFF, 0, -1);
+                f.start(reader);
+                warmToMax(f, reader, 0);
+
+                container(f, f.source).setItem(0, new ItemStack(Items.IRON_INGOT, 2));
+                f.start(writer);
+                turn(f);
+                helper.assertValueEqual(List.of(count(f, buffer), count(f, f.target)), List.of(2, 0),
+                        "the awake writer does not force the sleeping reader to use a second turn");
+                turn(f);
+                helper.assertValueEqual(List.of(count(f, buffer), count(f, f.target)), List.of(0, 2),
+                        "the real buffer receipt wakes the reader on its next normal turn");
+                helper.succeed();
+            } finally {
+                f.level.removeBlock(buffer, false);
+            }
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void pausingRestartingAndEditingClearAnExistingBackoff(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var line = f.owned.active();
+            f.bindItems(line, f.source, f.target);
+            container(f, f.source).clearContent();
+            f.start(line);
+            warmToMax(f, line, 0);
+            LiveLineService.stop(f.data, line);
+            helper.assertValueEqual(line.dag.backoffMultiplier(0), 1, "stop cancels the current deadline");
+            container(f, f.source).setItem(0, new ItemStack(Items.IRON_INGOT, 2));
+            f.start(line);
+            turn(f);
+            helper.assertValueEqual(count(f, f.target), 2, "restart works on the next turn");
+
+            warmToMax(f, line, 0);
+            edit(f, line, TOGGLE_EDGE, 0, -1);
+            helper.assertValueEqual(line.dag.backoffMultiplier(0), 1, "installed graph cannot inherit a stale edge deadline");
+            edit(f, line, TOGGLE_EDGE, 0, -1);
+            container(f, f.source).setItem(0, new ItemStack(Items.IRON_INGOT, 2));
+            f.start(line);
+            turn(f);
+            helper.assertValueEqual(count(f, f.target), 4, "re-enabled edge can move immediately");
+            helper.succeed();
+        }
+    }
+
+    private static void assertServerBudget(Fixture f, List<Line> templates) {
+        var players = new ArrayList<ServerPlayer>();
+        var running = new ArrayList<Line>();
+        var server = f.level.getServer();
+        try {
+            for (var template : templates) {
+                if (running.size() % LiveLineData.MAX_LINES == 0) {
+                    var player = new Owner(f.level);
+                    player.permission = 2;
+                    player.setPos(f.anchor.getX(), f.anchor.getY(), f.anchor.getZ());
+                    players.add(player);
+                }
+                var owned = f.data.editLines(players.getLast().getUUID());
+                if (running.size() % LiveLineData.MAX_LINES != 0) owned.create();
+                var line = owned.active();
+                line.installGraph(new DagLineState(template.dag.graph, template.dag.devices));
+                line.running = true;
+                running.add(line);
+            }
+            lookups = 0;
+            int peak = 0;
+            for (int i = 1; i <= 8; i++) {
+                int before = lookups;
+                FactoryScheduler.runInterval(server, players);
+                peak = Math.max(peak, lookups - before);
+                long samples = running.stream().mapToLong(line -> line.timingSnapshot().samples()).sum();
+                f.helper.assertValueEqual(samples, 8L * i, "the global scheduler admits only eight total line turns");
+            }
+            f.helper.assertTrue(peak <= 16, "at most two capability lookups per admitted single-edge line");
+            f.helper.assertTrue(running.stream().allMatch(line -> line.timingSnapshot().sampled()), "all 64 lines reached by the rotation");
+            LogUtils.getLogger().info("AutoUI 64-line global budget: peak {} capability lookups and 8 dispatched lines per round", peak);
+        } finally {
+            for (var line : running) {
+                LiveLineService.stop(f.data, line);
+                line.releaseTiming();
+            }
+        }
+    }
+
+    private static void runLoadRound(Fixture f, ControllerAccess.ProbeScope scope, List<Line> lines, long tick) {
+        for (int i = 0; i < lines.size(); i++) {
+            var line = lines.get(i);
+            var from = STORAGE.get(line.dag.devices.get(0).pos());
+            var to = STORAGE.get(line.dag.devices.get(1).pos());
+            if (i < 4) {
+                from.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 16));
+                to.setStackInSlot(0, ItemStack.EMPTY);
+            }
+            DagDispatch.run(scope, f.data, line, tick);
+            if (i < 4) {
+                f.helper.assertValueEqual(from.getStackInSlot(0).getCount(), 8, "busy source uses exactly its item budget");
+                f.helper.assertValueEqual(to.getStackInSlot(0).getCount(), 8, "busy destination receives every turn");
+            }
+        }
+    }
+
+    private static void add(Fixture f, Line line, BlockPos pos) {
+        f.helper.assertValueEqual(FactoryControllerGameTests.add(f.owner, line, pos, NORTH), "ok", "bind node");
+    }
+
+    private static void edit(Fixture f, Line line, DagNetwork.Op op, int a, int b) {
+        f.helper.assertValueEqual(FactoryControllerGameTests.edit(f.owner, line, op, a, b).diagnostic(), "ok", op.name());
+    }
+
+    private static void warmToMax(Fixture f, Line line, int edge) {
+        for (int i = 0; i < 40 && line.dag.backoffMultiplier(edge) != 8; i++) turn(f);
+        f.helper.assertValueEqual(line.dag.backoffMultiplier(edge), 8, "precondition: the edge really reached its longest sleep");
+    }
+
+    private static void turn(Fixture f) { FactoryScheduler.runInterval(f.level.getServer(), List.of(f.owner)); }
+
+    private static BaseContainerBlockEntity container(Fixture f, BlockPos pos) {
+        return (BaseContainerBlockEntity) f.level.getBlockEntity(pos);
+    }
+
+    private static int count(Fixture f, BlockPos pos) { return container(f, pos).countItem(Items.IRON_INGOT); }
+}

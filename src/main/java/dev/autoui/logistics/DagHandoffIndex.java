@@ -1,5 +1,6 @@
 package dev.autoui.logistics;
 
+import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.DagHandoffBuffer.Storage;
 import dev.autoui.logistics.DagLineState.Device;
 import dev.autoui.logistics.DagNetwork.PeerDirection;
@@ -66,6 +67,45 @@ final class DagHandoffIndex {
             if (bucket == null) continue;
             bucket.remove(line);
             if (bucket.isEmpty()) positions.remove(pos);
+        }
+    }
+
+    void written(ProbeScope scope, Line writer, Edge edge, long tick) {
+        if (!writer.dag.graph.policy(edge.to()).handoff()) return;
+        var device = writer.dag.devices.get(edge.to());
+        var bucket = positions.get(device.pos());
+        if (bucket == null || bucket.size() < 2 || !bucket.containsKey(writer)) return;
+        var face = DagDeviceAccess.side(device, edge, false);
+        Storage written = null;
+        int checkedFaces = 1 << face.ordinal(), sharedFaces = checkedFaces;
+        boolean checkedWriter = false;
+        for (var reader : bucket.values()) {
+            var line = reader.line();
+            if (line == writer || !line.running || !device.block().equals(reader.device().block())
+                    || (reader.reads() & medium(edge.type())) == 0) continue;
+            long deferred = line.dag.backoff.deferred();
+            if (deferred == 0) continue;
+            long wake = 0;
+            for (var entry : reader.ports().entrySet()) {
+                var use = entry.getKey();
+                long edges = entry.getValue() & deferred;
+                if (!use.output() || use.type() != edge.type() || edges == 0) continue;
+                int faceBit = 1 << use.face().ordinal();
+                if ((checkedFaces & faceBit) == 0) {
+                    checkedFaces |= faceBit;
+                    // Different sides may expose independent stores. Prove each face only once per real write.
+                    if (!checkedWriter) {
+                        written = DagHandoffBuffer.backing(scope, writer.dag, edge, false);
+                        checkedWriter = true;
+                    }
+                    if (written != null) {
+                        var backing = DagHandoffBuffer.backing(scope, writer.dag, device, edge.type(), use.face());
+                        if (backing != null && written.sharesBacking(backing)) sharedFaces |= faceBit;
+                    }
+                }
+                if ((sharedFaces & faceBit) != 0) wake |= edges;
+            }
+            if (wake != 0) line.dag.backoff.wakeNext(wake, tick);
         }
     }
 

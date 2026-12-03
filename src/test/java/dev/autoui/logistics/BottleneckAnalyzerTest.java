@@ -128,6 +128,24 @@ class BottleneckAnalyzerTest {
         assertEquals(-1, snapshot.get(1).windowUnits());
     }
 
+    @Test
+    void aDeferredEdgeKeepsItsLastIdleEvidenceButNeverCreditsExpiredDeliveries() {
+        var line = line(1, 2, edge(0, 0, 1));
+        line.dag.edgeTelemetry(0).record(10, FLOWING, 8, -1);
+        line.dag.edgeTelemetry(0).record(20, STARVED, 0, 0);
+        for (int i = 0; i < 8; i++) {
+            DagDispatch.run(null, null, line, (scope, data, current, edge, observation, budget) -> {
+                observation.state = "empty";
+                return 0;
+            });
+        }
+
+        var sample = BottleneckAnalyzer.analyze(line, 159, (other, node) -> List.of(), (other, edge) -> false).get(0);
+        assertEquals(STARVED, sample.state());
+        assertEquals(0, sample.windowUnits());
+        assertEquals(0, sample.cause().node());
+    }
+
     private static Map<Integer, EdgeDiagnostic> analyze(Line line) {
         return BottleneckAnalyzer.analyze(line, 10, (other, node) -> List.of(), (other, edge) -> false);
     }

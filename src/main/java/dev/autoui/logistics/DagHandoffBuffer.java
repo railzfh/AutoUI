@@ -70,18 +70,30 @@ final class DagHandoffBuffer {
     /** Snapshot-only identity check; no simulations or writes are needed to compare sided handlers. */
     static Storage backing(ProbeScope scope, DagLineState dag, Edge edge, boolean output) {
         try {
-            var port = DagDeviceAccess.port(scope, dag, edge, output);
-            if (port.status() != Availability.AVAILABLE || port.furnace() != null) return null;
-            var level = scope.level();
-            var partner = UniversalDeviceAdapter.connectedChestPartner(level, port.pos());
-            if (partner == null) return Storage.of(port.handler(), null, null);
-            if (level.getBlockEntity(port.pos()) instanceof ChestBlockEntity first
-                    && level.getBlockEntity(partner) instanceof ChestBlockEntity second && !second.isRemoved()
-                    && port.pos().equals(UniversalDeviceAdapter.connectedChestPartner(level, partner))) {
-                return Storage.of(port.handler(), first, second);
-            }
+            return backing(scope, DagDeviceAccess.port(scope, dag, edge, output));
         } catch (RuntimeException invalidCapability) {
             // Unknown backing cannot establish a causal connection.
+            return null;
+        }
+    }
+
+    static Storage backing(ProbeScope scope, DagLineState dag, Device device, MediaType type, Direction face) {
+        try {
+            return backing(scope, DagDeviceAccess.port(scope, device, type, face, true, dag.devices));
+        } catch (RuntimeException invalidCapability) {
+            return null;
+        }
+    }
+
+    private static Storage backing(ProbeScope scope, DagDeviceAccess.Port port) {
+        if (port.status() != Availability.AVAILABLE || port.furnace() != null) return null;
+        var level = scope.level();
+        var partner = UniversalDeviceAdapter.connectedChestPartner(level, port.pos());
+        if (partner == null) return Storage.of(port.handler(), null, null);
+        if (level.getBlockEntity(port.pos()) instanceof ChestBlockEntity first
+                && level.getBlockEntity(partner) instanceof ChestBlockEntity second && !second.isRemoved()
+                && port.pos().equals(UniversalDeviceAdapter.connectedChestPartner(level, partner))) {
+            return Storage.of(port.handler(), first, second);
         }
         return null;
     }

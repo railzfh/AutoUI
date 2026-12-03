@@ -1,5 +1,6 @@
 package dev.autoui.logistics;
 
+import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
@@ -12,6 +13,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -89,6 +91,12 @@ final class DagLineState {
     private final long itemOutputs;
     final Map<Integer, Transit> transit = new HashMap<>();
     private final EdgeTelemetry[] edgeTelemetry;
+    final AdaptiveEdgeBackoff backoff;
+    private final long[] fromNeighbors, toNeighbors;
+    private final int[] relayNodes, edgeMemberFaults;
+    private final long[] relayEdges, relayRevisions;
+    private final String[] relayStates;
+    private long unavailableRelays;
     final Tag invalidGraph;
     final Tag invalidTransit;
     long quietEdges;
@@ -159,6 +167,36 @@ final class DagLineState {
         ordered = graph.orderedEdges();
         edgeTelemetry = new EdgeTelemetry[ordered.stream().mapToInt(DagGraph.Edge::id).max().orElse(-1) + 1];
         for (var edge : ordered) edgeTelemetry[edge.id()] = new EdgeTelemetry();
+        int slots = edgeTelemetry.length;
+        backoff = new AdaptiveEdgeBackoff(slots);
+        edgeMemberFaults = new int[slots];
+        fromNeighbors = new long[slots];
+        toNeighbors = new long[slots];
+        long[] endpoints = new long[DagGraph.MAX_NODES * turnVisits.length], gates = new long[DagGraph.MAX_NODES];
+        int relayMask = 0;
+        for (var edge : ordered) {
+            if (!edge.enabled()) continue;
+            long bit = 1L << edge.id();
+            endpoints[endpointIndex(edge, edge.from())] |= bit;
+            endpoints[endpointIndex(edge, edge.to())] |= bit;
+            if (edge.relay() != DagGraph.NO_RELAY) {
+                gates[edge.relay()] |= bit;
+                relayMask |= 1 << edge.relay();
+            }
+        }
+        for (var edge : ordered) {
+            long others = ~(1L << edge.id());
+            fromNeighbors[edge.id()] = endpoints[endpointIndex(edge, edge.from())] & others;
+            toNeighbors[edge.id()] = endpoints[endpointIndex(edge, edge.to())] & others;
+        }
+        relayNodes = new int[Integer.bitCount(relayMask)];
+        relayEdges = new long[relayNodes.length];
+        relayRevisions = new long[relayNodes.length];
+        relayStates = new String[relayNodes.length];
+        for (int i = 0, rest = relayMask; rest != 0; i++, rest &= rest - 1) {
+            relayNodes[i] = Integer.numberOfTrailingZeros(rest);
+            relayEdges[i] = gates[relayNodes[i]];
+        }
         var portsByNode = new HashMap<Integer, List<DagGraph.Port>>();
         for (var port : graph.ports()) {
             if (devices.get(port.node()).relay()) throw new IllegalArgumentException("Relay cannot carry a media port");
@@ -181,6 +219,10 @@ final class DagLineState {
         positions = Set.of();
         ordered = List.of();
         edgeTelemetry = new EdgeTelemetry[0];
+        backoff = new AdaptiveEdgeBackoff(0);
+        fromNeighbors = toNeighbors = relayEdges = relayRevisions = new long[0];
+        relayNodes = edgeMemberFaults = new int[0];
+        relayStates = new String[0];
         ports = Map.of();
         itemOutputs = 0;
         this.invalidGraph = invalidGraph.copy();
@@ -234,9 +276,62 @@ final class DagLineState {
             if (!fault) return;
             edges = memberFaults[node] = new long[NodePolicy.MAX_MEMBER_ID + 1];
         }
-        if (fault) edges[member] |= 1L << edge;
-        else edges[member] &= ~(1L << edge);
+        long bit = 1L << edge;
+        if (((edges[member] & bit) != 0) == fault) return;
+        if (fault) {
+            edges[member] |= bit;
+        } else {
+            edges[member] &= ~bit;
+        }
+        if (edge >= 0 && edge < edgeMemberFaults.length) edgeMemberFaults[edge] += fault ? 1 : -1;
     }
+
+    boolean edgeMemberFault(int edge) { return edgeMemberFaults[edge] != 0 || (unavailableRelays & (1L << edge)) != 0; }
+
+    private static int endpointIndex(DagGraph.Edge edge, int node) {
+        return edge.type().ordinal() * DagGraph.MAX_NODES + node;
+    }
+
+    void wakeNeighbors(int edge, boolean extracted, boolean delivered, long tick) {
+        long neighbors = (extracted ? fromNeighbors[edge] : 0) | (delivered ? toNeighbors[edge] : 0);
+        if (neighbors != 0) backoff.wakeNext(neighbors, tick);
+    }
+
+    long relayChanges(ProbeScope scope) {
+        long woken = 0;
+        unavailableRelays = 0;
+        for (int i = 0; i < relayNodes.length; i++) {
+            var device = devices.get(relayNodes[i]);
+            String state;
+            long revision = 0;
+            try {
+                state = DagDeviceAccess.relayState(scope, device);
+                if (("ok".equals(state) || "gated".equals(state))
+                        && scope.level().getBlockEntity(device.pos()) instanceof StockRelay.Entity relay) {
+                    revision = relay.redstoneRevision();
+                }
+            } catch (RuntimeException unusableRelay) {
+                state = "unavailable";
+            }
+            if (!"ok".equals(state) && !"gated".equals(state)) unavailableRelays |= relayEdges[i];
+            if (!state.equals(relayStates[i]) || revision != relayRevisions[i]) woken |= relayEdges[i];
+            relayStates[i] = state;
+            relayRevisions[i] = revision;
+        }
+        backoff.wake(woken);
+        return woken;
+    }
+
+    void resetBackoff() {
+        backoff.clear();
+        Arrays.fill(relayStates, null);
+        unavailableRelays = 0;
+        quietEdges = 0;
+        nextQuietEdge = 0;
+        retryQuiet = false;
+    }
+
+    int backoffMultiplier(int edgeId) { return backoff.multiplier(edgeId); }
 
     private static boolean membersInRange(BlockPos from, Map<Integer, Device> extras, int radius) {
         return extras == null || extras.values().stream().allMatch(device -> ControllerAccess.inRange(from, device.pos(), radius));

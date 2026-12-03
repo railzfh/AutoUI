@@ -71,7 +71,7 @@ final class BottleneckAnalyzer {
     private Sample sample(Line line, Edge edge) {
         var cached = samples.computeIfAbsent(line, unused -> new Sample[DagGraph.MAX_EDGES]);
         if (cached[edge.id()] != null) return cached[edge.id()];
-        var sample = line.dag.edgeTelemetry(edge.id()).sample(tick);
+        var sample = line.dag.edgeTelemetry(edge.id()).sample(tick, line.dag.backoffMultiplier(edge.id()) > 1);
         var transit = line.dag.transit.get(edge.id());
         if (transit != null && transit.fault != null) {
             sample = new Sample(FAULTED, sample.windowUnits(),

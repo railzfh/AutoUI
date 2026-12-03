@@ -29,12 +29,16 @@ final class EdgeTelemetry {
     }
 
     Sample sample(long tick) {
+        return sample(tick, false);
+    }
+
+    Sample sample(long tick, boolean preserveIdleState) {
         advanceClock(tick);
         if (!observed) return new Sample(null, -1, -1);
         long age = tick - lastAttempt;
-        boolean recent = age >= 0 && age < WINDOW_TICKS;
-        return new Sample(recent ? state : null, tracker.totalMovedInWindow(tick), recent ? node : -1,
-                recent ? member : 0);
+        boolean current = age >= 0 && (age < WINDOW_TICKS || preserveIdleState);
+        return new Sample(current ? state : null, tracker.totalMovedInWindow(tick), current ? node : -1,
+                current ? member : 0);
     }
 
     private void advanceClock(long tick) {

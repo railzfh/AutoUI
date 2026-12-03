@@ -1,8 +1,10 @@
 package dev.autoui.logistics;
 
 import com.mojang.logging.LogUtils;
+import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.LiveLineNetwork.LineOverview;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection;
+import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.profiling.LineTimingSnapshot;
 import dev.autoui.logistics.telemetry.LineTelemetry;
@@ -22,6 +24,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 
 public final class LiveLineData extends SavedData {
@@ -39,6 +42,10 @@ public final class LiveLineData extends SavedData {
     public static LiveLineData get(ServerLevel level) {
         return level.getDataStorage().computeIfAbsent(FACTORY, FILE_ID);
     }
+
+    static LiveLineData existing(ServerLevel level) { return level.getDataStorage().get(FACTORY, FILE_ID); }
+
+    void forEachOwner(BiConsumer<UUID, PlayerLines> visitor) { players.forEach(visitor); }
 
     PlayerLines findLines(UUID player) { return players.get(player); }
 
@@ -181,6 +188,10 @@ public final class LiveLineData extends SavedData {
             }
             dag = next;
             graphRevision = UUID.randomUUID();
+        }
+
+        void handoffWritten(ProbeScope scope, DagGraph.Edge edge, long tick) {
+            if (handoffs != null) handoffs.written(scope, this, edge, tick);
         }
 
         void releaseTiming() {

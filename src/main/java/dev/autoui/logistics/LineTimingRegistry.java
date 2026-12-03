@@ -27,6 +27,11 @@ final class LineTimingRegistry {
         line.timing = null;
     }
 
+    int reset() {
+        admitted.keySet().forEach(line -> line.timing.profiler().clear());
+        return admitted.size();
+    }
+
     void clear(ResourceKey<Level> dimension) {
         admitted.entrySet().removeIf(entry -> {
             if (dimension != null && !dimension.equals(entry.getValue())) return false;

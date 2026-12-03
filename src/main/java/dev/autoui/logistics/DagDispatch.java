@@ -31,6 +31,8 @@ final class DagDispatch {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final MediaType[] MEDIA = MediaType.values();
     private static final EdgeStep WORLD = DagDispatch::worldStep;
+    // The standalone Wave 17 worktree does not yet have the ExecutionProfile accessor.
+    private static final int MAX_BACKOFF_MULTIPLIER = 8;
 
     private DagDispatch() {}
 
@@ -39,14 +41,26 @@ final class DagDispatch {
         int step(ProbeScope scope, LiveLineData data, Line line, Edge edge, Transit observation, int budget);
     }
 
+    /** A caller requesting an immediate turn does not advance the periodic scheduler. */
     static void run(ProbeScope scope, LiveLineData data, Line line) {
-        run(scope, data, line, WORLD);
+        run(scope, data, line, 0, 1, WORLD);
+    }
+
+    static void run(ProbeScope scope, LiveLineData data, Line line, long tick) {
+        run(scope, data, line, tick, MAX_BACKOFF_MULTIPLIER, WORLD);
     }
 
     static void run(ProbeScope scope, LiveLineData data, Line line, EdgeStep transfer) {
+        run(scope, data, line, line.dag.backoff.nextTick(line.profile.intervalTicks()), MAX_BACKOFF_MULTIPLIER, transfer);
+    }
+
+    private static void run(ProbeScope scope, LiveLineData data, Line line, long tick, int maxBackoff, EdgeStep transfer) {
         var dag = line.dag;
         int count = dag.ordered.size(), attempts = line.profile.maxEdgeAttempts();
         if (!line.running || count == 0) return;
+        boolean paced = maxBackoff > 1;
+        long woken = paced ? dag.backoff.begin(tick) : 0;
+        if (paced && scope != null) woken |= dag.relayChanges(scope);
         int[] visits = dag.turnVisits, remaining = dag.turnBudget;
         for (var type : MEDIA) {
             dag.feedbackReceipts[type.ordinal()] = 0;
@@ -55,9 +69,18 @@ final class DagDispatch {
         long eligible = 0;
         for (int i = 0; i < count; i++) {
             var edge = dag.ordered.get(i);
-            var observation = dag.transit.get(edge.id());
+            int id = edge.id();
+            long idBit = 1L << id;
+            if ((woken & idBit) != 0) dag.quietEdges &= ~(1L << i);
+            var observation = dag.transit.get(id);
             if (observation != null) observation.moved = 0;
-            if (edge.enabled() && remaining[edge.type().ordinal()] > 0 && (observation == null || observation.fault == null)) {
+            if (paced && (dag.backoff.deferred() & idBit) != 0 && (dag.edgeMemberFault(id)
+                    || observation != null && (observation.fault != null || !observation.pending.isEmpty()))) {
+                dag.backoff.wake(idBit);
+                dag.quietEdges &= ~(1L << i);
+            }
+            if (edge.enabled() && remaining[edge.type().ordinal()] > 0
+                    && (observation == null || observation.fault == null) && (!paced || dag.backoff.due(id))) {
                 eligible |= 1L << i;
             }
         }
@@ -107,6 +130,7 @@ final class DagDispatch {
                         int peers = visits[media]--;
                         if (remaining[media] <= 0 || feedbackBlocked(dag, edge)) continue;
                         var observation = dag.edge(edge.id());
+                        boolean hadPending = !observation.pending.isEmpty();
                         observation.state = "waiting";
                         observation.faultLocation(-1, -1);
                         int spent = 0;
@@ -115,7 +139,17 @@ final class DagDispatch {
                         } catch (RuntimeException unusableCapability) {
                             observation.state = "unavailable";
                         }
-                        if (scope != null) record(dag, edge, observation, worldTick);
+                        var state = EdgeTelemetry.classify(observation.state, observation.moved, observation.fault != null);
+                        if (scope != null) record(dag, edge, observation, state, worldTick);
+                        if (paced) {
+                            boolean canIdle = spent == 0 && observation.moved == 0 && observation.fault == null
+                                    && observation.pending.isEmpty() && !dag.edgeMemberFault(edge.id());
+                            dag.backoff.observe(edge.id(), observation.state, canIdle, maxBackoff, line.profile.intervalTicks());
+                            boolean delivered = observation.moved > 0;
+                            dag.wakeNeighbors(edge.id(), !hadPending && (delivered || !observation.pending.isEmpty()), delivered, tick);
+                            // ParallelDispatch stops at the committing pair; an array member is not the shared primary buffer.
+                            if (delivered && transfer == WORLD && dag.worldStep.toMember == 0) line.handoffWritten(scope, edge, tick);
+                        }
                         untried &= ~bit;
                         attempts--;
                         remaining[media] = Math.max(0, remaining[media] - spent);
@@ -134,8 +168,7 @@ final class DagDispatch {
         if (attempts == 0 && quiet != 0) deferQuietEdges(dag, quiet, untried);
     }
 
-    private static void record(DagLineState dag, Edge edge, Transit observation, long tick) {
-        var state = EdgeTelemetry.classify(observation.state, observation.moved, observation.fault != null);
+    private static void record(DagLineState dag, Edge edge, Transit observation, EdgeDiagnostic.State state, long tick) {
         int node = state == null ? -1 : switch (state) {
             case FLOWING -> -1;
             case STARVED -> edge.from();

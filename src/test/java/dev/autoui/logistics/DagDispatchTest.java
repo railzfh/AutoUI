@@ -10,6 +10,8 @@ import dev.autoui.logistics.media.MediaCapabilityAdapter;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.material.Fluids;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.capability.templates.FluidTank;
@@ -235,6 +237,46 @@ class DagDispatchTest {
         var oneUnit = line(2, 0, 0, 1, List.of(
                 edge(1, 0, 1, ENERGY, 0, 0, NORMAL, 0), edge(4, 0, 2, ENERGY, 0, 0, NORMAL, 0)));
         tryEachTurn(oneUnit, 4, List.of(1), List.of(4), List.of(1), List.of(4));
+    }
+
+    @Test
+    void inTransitItemsAreRetriedEvenBeforeThePriorIdleDeadline() {
+        var line = line(1, 8, 0, 0, List.of(edge(47, 0, 1, ITEM, 0, 0, NORMAL, 0)));
+        for (int turn = 0; turn < 8; turn++) {
+            DagDispatch.run(null, null, line, (scope, data, current, edge, observation, budget) -> {
+                observation.state = "empty";
+                return 0;
+            });
+        }
+        assertEquals(8, line.dag.backoffMultiplier(47));
+        line.dag.edge(47).pending = new ItemStack(Items.IRON_INGOT, 2);
+        for (int i = 0; i < 8; i++) {
+            DagDispatch.run(null, null, line, (scope, data, current, edge, observation, budget) -> {
+                observation.state = "held";
+                return 0;
+            });
+            assertEquals(1, line.dag.backoffMultiplier(47));
+            assertEquals(2, line.dag.edge(47).pending.getCount());
+            assertEquals("held", line.dag.edge(47).state);
+            line.dag.edge(47).state = "waiting";
+        }
+    }
+
+    @Test
+    void incompleteSearchesAndFaultsNeitherEnterNorInheritSleep() {
+        var line = line(1, 8, 0, 0, List.of(edge(3, 0, 1, ITEM, 0, 0, NORMAL, 0)));
+        var tried = new ArrayList<String>();
+        for (var state : List.of("waiting", "unavailable")) {
+            for (int i = 0; i < 8; i++) {
+                DagDispatch.run(null, null, line, (scope, data, current, edge, observation, budget) -> {
+                    tried.add(state);
+                    observation.state = state;
+                    return 0;
+                });
+                assertEquals(1, line.dag.backoffMultiplier(3));
+            }
+        }
+        assertEquals(16, tried.size(), "each inconclusive or failed attempt is retried at base frequency");
     }
 
     @SafeVarargs
