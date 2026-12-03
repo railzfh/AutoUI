@@ -38,7 +38,8 @@ class ZeroMixinArchitectureTest {
             """);
     private static final Pattern SOURCE_FILE = Pattern.compile("\\.(?:java|groovy|kt)$");
     private static final Pattern PRIVATE_ACCESS = Pattern.compile(
-            "\\b(?:ObfuscationReflectionHelper|getDeclaredFields?|privateLookupIn|(?:tryS|s)etAccessible)\\b");
+            "\\b(?:ObfuscationReflectionHelper|getDeclared(?:Fields?|Methods?|Constructors?)|privateLookupIn|(?:tryS|s)etAccessible)\\b");
+    private static final Pattern OPTIONAL_MOD_CLASS = Pattern.compile("(?<![\\w.])mekanism\\.(?:api|common)\\.");
     private static final Pattern TRANSFORM_PACKAGE = Pattern.compile("/(?:mixins?|asm|accesstransformers?|coremods?)/");
     private static final Pattern MIXIN_CONFIG = Pattern.compile("(?:mixins?(?:\\..+)?|.+\\.(?:mixins?|refmap))\\.json");
     private static final String MANIFEST_KEYS = "(?:MixinConfigs|MixinConnector|FMLAT|FMLCorePlugin)";
@@ -91,6 +92,12 @@ class ZeroMixinArchitectureTest {
         return Stream.of(
                 Arguments.of("src/main/java/a/Read.java", "class Read { Object f = PatchedDataComponentMap.class.getDeclaredField(\"patch\"); }"),
                 Arguments.of("src/main/java/a/Read.java", "class Read { Object l = MethodHandles.privateLookupIn(PatchedDataComponentMap.class, lookup); }"),
+                Arguments.of("src/main/java/a/Read.java", "class Read { void load() { field.setAccessible(true); } }"),
+                Arguments.of("src/main/java/a/Read.java", "class Read { boolean load() { return field.trySetAccessible(); } }"),
+                Arguments.of("src/main/java/dev/autoui/compat/mekanism/Bridge.java", "import mekanism.api.chemical.ChemicalStack;"),
+                Arguments.of("src/main/java/dev/autoui/compat/mekanism/Bridge.java",
+                        "class Bridge { Object type = mekanism.api.chemical.ChemicalStack.class; }"),
+                Arguments.of("src/main/java/a/Read.java", "class Read { String type = \"mekanism.api.chemical.IChemicalHandler\"; }"),
                 Arguments.of("src/main/java/a/Read.java", "import net.neoforged.fml.util.ObfuscationReflectionHelper;"),
                 Arguments.of("build.gradle", "plugins { id 'org.spongepowered.mixin' version '0.7-SNAPSHOT' }"),
                 Arguments.of("build.gradle", "dependencies { implementation 'org.ow2.asm:asm:9.7' }"),
@@ -185,6 +192,9 @@ class ZeroMixinArchitectureTest {
                 /** No org.spongepowered.asm.mixin.Mixin is needed. */
                 class FastRender { String label = "SDF without Mixin or ASM"; }
                 """);
+        writeFixture(project, "src/main/java/dev/autoui/compat/mekanism/Bridge.java", """
+                class Bridge { String handler = "mekanism.api.chemical.IChemicalHandler"; }
+                """);
         writeFixture(project, "src/main/templates/META-INF/neoforge.mods.toml", """
                 # [[accessTransformers]]
                 description = '''
@@ -264,6 +274,11 @@ class ZeroMixinArchitectureTest {
             var code = withoutComments(Files.readString(file));
             if (TRANSFORM_API.matcher(code).find()) return "bytecode transform API";
             if (PRIVATE_ACCESS.matcher(code).find()) return "private field access";
+            if (OPTIONAL_MOD_CLASS.matcher(code).find()) {
+                if (!path.startsWith("src/main/java/dev/autoui/compat/mekanism/")) return "Mekanism type outside optional bridge";
+                if (OPTIONAL_MOD_CLASS.matcher(COMMENT_OR_LITERAL.matcher(code).replaceAll(" ")).find())
+                    return "compile-time Mekanism linkage";
+            }
         } else if (name.equals("accesstransformer.cfg") || name.endsWith("_at.cfg") || name.endsWith(".at.cfg")) {
             return "access transformer configuration";
         } else if (name.endsWith(".cfg") && accessRules(file).stream().anyMatch(ACCESS_RULE.asMatchPredicate())) {
