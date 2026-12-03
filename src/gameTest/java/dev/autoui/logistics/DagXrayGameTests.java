@@ -163,7 +163,12 @@ public final class DagXrayGameTests {
                 helper.assertValueEqual(idle.windowUnits(), 0L, "refusal and gating deliver nothing");
 
                 container(f, f.source).clearContent();
-                for (int i = 0; i < 8; i++) turn(f, line);
+                // Immediate/manual dispatch bypasses pacing. Observe real base rounds until two
+                // completed inventory sweeps, regardless of the source slot cursor at setup.
+                var periodicScope = ControllerAccess.graph(f.owner, f.anchor);
+                for (int i = 0; i < 32 && line.dag.backoffMultiplier(0) == 1; i++) {
+                    DagDispatch.run(periodicScope, f.data, line, line.dag.backoff.nextTick(line.profile.intervalTicks()));
+                }
                 var empty = view(f, line).xray().get(0);
                 helper.assertValueEqual(empty.state(), STARVED, "the empty source was scanned");
                 helper.assertValueEqual(empty.cause().node(), 0, "trace starts at the source");
@@ -173,7 +178,7 @@ public final class DagXrayGameTests {
                 helper.assertValueEqual(restored.dag.backoffMultiplier(0), 1, "the SavedData does not restore a runtime tier");
 
                 container(f, f.source).lockKey = new LockCode("xray_test_key");
-                turn(f, line);
+                DagDispatch.run(periodicScope, f.data, line, line.dag.backoff.nextTick(line.profile.intervalTicks()));
                 helper.assertValueEqual(view(f, line).xray().get(0).state(), STARVED, "a sleeping edge does not probe permission");
                 line.dag.resetBackoff();
                 turn(f, line);

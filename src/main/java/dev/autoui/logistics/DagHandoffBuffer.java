@@ -6,6 +6,7 @@ import dev.autoui.logistics.DagHandoffIndex.PortUse;
 import dev.autoui.logistics.DagLineState.Device;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
+import dev.autoui.logistics.chemical.ChemicalPort;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.model.Availability;
@@ -33,6 +34,7 @@ final class DagHandoffBuffer {
         }
 
         static Storage of(Object handler, Container first, Container second) {
+            if (handler instanceof ChemicalPort chemical) return new Storage(chemical.backingIdentity(), null, null);
             // Subclasses can change the slot mapping; only unwrap implementations we know.
             var inventory = handler.getClass() == InvWrapper.class || handler.getClass() == VanillaHopperItemHandler.class
                     ? ((InvWrapper) handler).getInv() : null;

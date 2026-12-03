@@ -11,7 +11,9 @@ public final class ChemicalStorage {
     private ChemicalStorage() {}
 
     public static boolean present(ChemicalPort port) {
-        for (int tank = 0, count = Math.min(tanks(port), ChemicalTransfer.TANKS_PER_STEP); tank < count; tank++) {
+        int count = tanks(port);
+        if (count > ChemicalTransfer.TANKS_PER_STEP) return true; // The rotating transfer window decides.
+        for (int tank = 0; tank < count; tank++) {
             if (capacity(port, tank, 0) > 0) return true;
         }
         return false;
@@ -34,6 +36,7 @@ public final class ChemicalStorage {
             }
         }
         int targetCount = tanks(target);
+        if (targetCount > ChemicalTransfer.TANKS_PER_STEP) return true;
         for (int tank = 0; tank < Math.min(targetCount, ChemicalTransfer.TANKS_PER_STEP); tank++) {
             if (capacity(target, tank, 0) > 0 && (only.isEmpty() || target.accepts(tank, only))) return true;
         }

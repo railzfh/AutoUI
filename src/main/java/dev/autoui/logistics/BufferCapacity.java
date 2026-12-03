@@ -2,6 +2,8 @@ package dev.autoui.logistics;
 
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.DagDeviceAccess.Port;
+import dev.autoui.logistics.chemical.ChemicalPort;
+import dev.autoui.logistics.chemical.ChemicalStorage;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.EdgeFilter;
 import dev.autoui.logistics.dag.MediaType;
@@ -33,6 +35,7 @@ final class BufferCapacity {
                 case FLUID -> handler instanceof IFluidHandler fluid
                         && possibleStorage(fluid.getTanks(), FluidTransfer.TANKS_PER_STEP, tank -> fluid.getTankCapacity(tank) > 0);
                 case ENERGY -> handler instanceof IEnergyStorage energy && energy.canReceive() && energy.getMaxEnergyStored() > 0;
+                case CHEMICAL -> handler instanceof ChemicalPort chemical && ChemicalStorage.present(chemical);
             };
         } catch (RuntimeException unreadableCapacity) {
             return false;
@@ -45,6 +48,9 @@ final class BufferCapacity {
             case ITEM -> acceptsItems(scope, edge.allow(), edge.filter(), (IItemHandler) source.handler(), target);
             case FLUID -> acceptsFluid(scope, edge.allow(), edge.filter(), (IFluidHandler) source.handler(), (IFluidHandler) target.handler());
             case ENERGY -> present(edge.type(), target.handler());
+            case CHEMICAL -> ChemicalStorage.feedbackEligible((ChemicalPort) source.handler(), (ChemicalPort) target.handler(),
+                    stack -> (edge.filter().isEmpty() || edge.filter().matches(stack))
+                            && (edge.allow().isEmpty() || edge.allow().contains(stack.id().toString())));
         };
     }
 
