@@ -34,6 +34,35 @@ class DagDispatchTest {
     }
 
     @Test
+    void mixedSixtyFourLineLoadRespectsProfileCapAndPreservesEveryBusyTurn() {
+        var unrestricted = measureLoad(1);
+        var adaptive = measureLoad(8);
+        assertEquals(64 * 64, unrestricted[0], "the control profile must attempt every turn");
+        assertTrue(adaptive[0] * 10 <= unrestricted[0] * 3, "at least 70% fewer attempted transfers");
+        assertEquals(4 * 64, unrestricted[1]);
+        assertEquals(unrestricted[1], adaptive[1], "no productive turn is deferred");
+    }
+
+    private static int[] measureLoad(int cap) {
+        var profile = new ExecutionProfile(32, 48, 8, ExecutionProfile.DEFAULT.allowedMedia(), true, false,
+                8, 8, 1000, 4096, 20, 64, 128, 1, 0, 1000, cap);
+        var totals = new int[2];
+        for (int n = 0; n < 64; n++) {
+            var line = line(profile, List.of(edge(0, 0, 1, ITEM, 0, 0, NORMAL, 0)));
+            boolean busy = n < 4;
+            DagDispatch.EdgeStep attempt = (scope, data, current, edge, observation, budget) -> {
+                totals[0]++;
+                observation.state = busy ? "moved" : "empty";
+                observation.moved = busy ? 1 : 0;
+                totals[1] += observation.moved;
+                return observation.moved;
+            };
+            for (int i = 0; i < 64; i++) DagDispatch.run(null, null, line, attempt);
+        }
+        return totals;
+    }
+
+    @Test
     void rotatingWindowsNeverServeLowerPriorityBeforeAProductiveHigherBucket() {
         var line = line(1, 0, 0, 1, List.of(
                 edge(9, 3, 2, ENERGY, 1, 0, FEEDBACK, 0),
