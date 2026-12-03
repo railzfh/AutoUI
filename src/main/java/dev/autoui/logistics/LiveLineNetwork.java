@@ -4,6 +4,7 @@ import dev.autoui.AutoUi;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.dag.ExecutionProfile;
+import dev.autoui.logistics.productivity.CanvasEditNetwork;
 import dev.autoui.logistics.profiling.LineTimingSnapshot;
 import dev.autoui.logistics.telemetry.LineTelemetry.RateSnapshot;
 import io.netty.handler.codec.DecoderException;
@@ -21,22 +22,23 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class LiveLineNetwork {
-    static final String PROTOCOL = "21";
-    static final int MAX_LINE_ID_LENGTH = 24;
+    static final String PROTOCOL = "22";
+    public static final int MAX_LINE_ID_LENGTH = 24;
     private static final int MAX_LINE_ID_BYTES = 2 + MAX_LINE_ID_LENGTH;
     private static final Pattern LINE_ID = Pattern.compile("line-[1-9][0-9]{0,18}");
 
     private LiveLineNetwork() {}
 
-    static ResourceLocation channel(String name) {
+    public static ResourceLocation channel(String name) {
         return ResourceLocation.fromNamespaceAndPath(AutoUi.ID, name + "_v" + PROTOCOL);
     }
 
-    static boolean validLineId(String line) {
+    public static boolean validLineId(String line) {
         return line != null && LINE_ID.matcher(line).matches();
     }
 
@@ -156,7 +158,8 @@ public final class LiveLineNetwork {
     public record Snapshot(LineSelection selection, boolean running, boolean runnable, BlockingReason blockingReason,
                            int blockedNode, int blockedEdge, List<NodeView> nodes, List<EdgeView> edges, int pending,
                            RateSnapshot rates, List<LineOverview> overview, ExecutionProfile profile, BlockPos controllerPos,
-                           boolean controllerAvailable, boolean autoResume, boolean resumePending) implements CustomPacketPayload {
+                           boolean controllerAvailable, boolean autoResume, boolean resumePending, UUID graphRevision)
+            implements CustomPacketPayload {
         public static final Type<Snapshot> ID = new Type<>(channel("line_snapshot"));
         static final StreamCodec<FriendlyByteBuf, Snapshot> CODEC = StreamCodec.of(Snapshot::encode,
                 buf -> DagNetwork.decodeBounded(buf, DagNetwork.MAX_GRAPH_PACKET_BYTES, "line snapshot", Snapshot::decode));
@@ -165,6 +168,14 @@ public final class LiveLineNetwork {
             nodes = List.copyOf(nodes);
             edges = List.copyOf(edges);
             overview = List.copyOf(overview);
+        }
+
+        public Snapshot(LineSelection selection, boolean running, boolean runnable, BlockingReason blockingReason,
+                        int blockedNode, int blockedEdge, List<NodeView> nodes, List<EdgeView> edges, int pending,
+                        RateSnapshot rates, List<LineOverview> overview, ExecutionProfile profile, BlockPos controllerPos,
+                        boolean controllerAvailable, boolean autoResume, boolean resumePending) {
+            this(selection, running, runnable, blockingReason, blockedNode, blockedEdge, nodes, edges, pending,
+                    rates, overview, profile, controllerPos, controllerAvailable, autoResume, resumePending, null);
         }
 
         static Snapshot empty(BlockingReason reason, BlockPos controllerPos) {
@@ -200,6 +211,8 @@ public final class LiveLineNetwork {
             }
             buf.writeNullable(snap.controllerPos, (buffer, pos) -> buffer.writeBlockPos(pos));
             buf.writeBoolean(snap.controllerAvailable).writeBoolean(snap.autoResume).writeBoolean(snap.resumePending);
+            buf.writeBoolean(snap.graphRevision != null);
+            if (snap.graphRevision != null) buf.writeUUID(snap.graphRevision);
         }
 
         private static Snapshot decode(FriendlyByteBuf buf) {
@@ -224,7 +237,8 @@ public final class LiveLineNetwork {
             var snap = new Snapshot(selection, running, runnable, reason, node, edge, topology.nodes(), topology.edges(),
                     pending, rates, lines, profile, DagNetwork.readFlag(buf, "controller presence") ? buf.readBlockPos() : null,
                     DagNetwork.readFlag(buf, "controller available"), DagNetwork.readFlag(buf, "auto-resume"),
-                    DagNetwork.readFlag(buf, "resume pending"));
+                    DagNetwork.readFlag(buf, "resume pending"),
+                    DagNetwork.readFlag(buf, "line graph revision") ? buf.readUUID() : null);
             snap.validate();
             return snap;
         }
@@ -239,7 +253,8 @@ public final class LiveLineNetwork {
                 throw new IllegalArgumentException("Invalid line snapshot state");
             }
             if (selection == null) {
-                if (running || runnable || autoResume || pending != 0 || !overview.isEmpty() || !nodes.isEmpty() || !edges.isEmpty()) {
+                if (running || runnable || autoResume || pending != 0 || graphRevision != null
+                        || !overview.isEmpty() || !nodes.isEmpty() || !edges.isEmpty()) {
                     throw new IllegalArgumentException("Line state without a selection");
                 }
                 return;
@@ -306,6 +321,7 @@ public final class LiveLineNetwork {
     public static void register(RegisterPayloadHandlersEvent event) {
         var registrar = event.registrar(PROTOCOL).optional();
         DagNetwork.register(registrar);
+        CanvasEditNetwork.register(registrar, CanvasEditService::handle, LiveLineService::syncGraph);
         registrar.playToServer(Request.ID, Request.CODEC, (req, ctx) -> {
             if (ctx.player() instanceof ServerPlayer player) LiveLineService.handle(player, req.action(), req.lineId());
         });

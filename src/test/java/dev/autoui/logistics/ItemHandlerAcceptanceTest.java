@@ -239,6 +239,26 @@ class ItemHandlerAcceptanceTest {
     }
 
     @Test
+    void simulatedOfferThatVanishesOnExtractionIsNotEvidenceAgainstTheTarget() {
+        var source = new ItemStackHandler(1) {
+            @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                return simulate ? super.extractItem(slot, amount, true) : ItemStack.EMPTY;
+            }
+        };
+        source.setStackInSlot(0, new ItemStack(Items.COBBLESTONE, 8));
+        var target = new ItemStackHandler(1);
+        var transit = new DagLineState.Transit();
+        assertEquals(0, limitedStep(new LiveLineData(), transit, source, target, ThresholdRule.NONE));
+        assertEquals(EdgeDiagnostic.State.STARVED, EdgeTelemetry.classify(transit.state, transit.moved, transit.fault != null));
+        assertTrue(target.getStackInSlot(0).isEmpty());
+        assertTrue(transit.pending.isEmpty());
+        assertEquals(8, source.getStackInSlot(0).getCount());
+
+        target.setStackInSlot(0, new ItemStack(Items.COBBLESTONE, 64));
+        assertEquals("blocked", transfer(source, target).state, "a real refusal still belongs to the target");
+    }
+
+    @Test
     void targetThresholdClipsHeldDeliveryWithoutConsumingOrLosingTheRemainder() {
         var transit = new DagLineState.Transit();
         transit.pending = new ItemStack(Items.COBBLESTONE, 6);

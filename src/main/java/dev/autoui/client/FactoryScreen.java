@@ -16,7 +16,7 @@ final class FactoryScreen extends LiveLineScreen {
             return;
         }
         var json = blueprint.toCompactJson();
-        var result = WorkflowBlueprint.decode(json);
+        var result = WorkflowBlueprint.decode(json, minecraft.level.registryAccess());
         if (!result.isSuccess()) {
             var error = result.errors().getFirst();
             hint(Component.translatable("autoui.blueprint.invalid", error.code().name(), error.path(), error.message()));

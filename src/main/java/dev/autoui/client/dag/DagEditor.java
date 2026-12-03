@@ -15,6 +15,7 @@ import net.minecraft.resources.ResourceLocation;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 
 final class DagEditor {
     private static final ResourceLocation STOCK_RELAY = ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "stock_relay");
@@ -72,8 +73,27 @@ final class DagEditor {
         deselect();
     }
 
+    boolean focusNode(int id) {
+        var match = node(id);
+        if (match == null) return false;
+        if (!layer.includes(match)) layer(DagLayer.ALL);
+        cancel();
+        pickNode(id);
+        return true;
+    }
+
+    boolean canLocate(boolean currentLine, boolean switching) {
+        return canLocate(currentLine, switching, selectedNode);
+    }
+
+    boolean canLocate(boolean currentLine, boolean switching, int id) {
+        var target = node(id);
+        return currentLine && !switching && target != null && target.pos() != null;
+    }
+
     String expectedLine() { return expectedLine; }
     Reply snapshot() { return snapshot; }
+    boolean revisionChanged(Reply next) { return snapshot != null && !Objects.equals(snapshot.revision(), next.revision()); }
     String diagnostic() { return diagnostic; }
     Mode mode() { return mode; }
     DagLayer layer() { return layer; }
@@ -329,7 +349,8 @@ final class DagEditor {
             case REMOVE_EDGE, TOGGLE_EDGE -> selectedEdge >= 0 ? send(op, selectedEdge, -1) : null;
             case SET_POLICY -> updatePolicy();
             case SET_HELD -> selectedEdge >= 0 && edge().type() != MediaType.ENERGY ? send(op, selectedEdge, -1) : null;
-            case CLEAR_FILTER -> selectedEdge >= 0 && !edge().allow().isEmpty() ? send(op, selectedEdge, -1) : null;
+            case CLEAR_FILTER -> selectedEdge >= 0 && (!edge().allow().isEmpty() || !edge().filter().isEmpty())
+                    ? send(op, selectedEdge, -1) : null;
             case CLEAR_RELAY -> selectedEdge >= 0 && edge().relay() >= 0 ? send(op, selectedEdge, -1) : null;
             default -> null;
         };

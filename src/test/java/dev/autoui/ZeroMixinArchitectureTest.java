@@ -37,6 +37,8 @@ class ZeroMixinArchitectureTest {
             ) \\b
             """);
     private static final Pattern SOURCE_FILE = Pattern.compile("\\.(?:java|groovy|kt)$");
+    private static final Pattern PRIVATE_ACCESS = Pattern.compile(
+            "\\b(?:ObfuscationReflectionHelper|getDeclaredFields?|privateLookupIn|(?:tryS|s)etAccessible)\\b");
     private static final Pattern TRANSFORM_PACKAGE = Pattern.compile("/(?:mixins?|asm|accesstransformers?|coremods?)/");
     private static final Pattern MIXIN_CONFIG = Pattern.compile("(?:mixins?(?:\\..+)?|.+\\.(?:mixins?|refmap))\\.json");
     private static final String MANIFEST_KEYS = "(?:MixinConfigs|MixinConnector|FMLAT|FMLCorePlugin)";
@@ -87,6 +89,9 @@ class ZeroMixinArchitectureTest {
 
     private static Stream<Arguments> prohibitedDeclarations() {
         return Stream.of(
+                Arguments.of("src/main/java/a/Read.java", "class Read { Object f = PatchedDataComponentMap.class.getDeclaredField(\"patch\"); }"),
+                Arguments.of("src/main/java/a/Read.java", "class Read { Object l = MethodHandles.privateLookupIn(PatchedDataComponentMap.class, lookup); }"),
+                Arguments.of("src/main/java/a/Read.java", "import net.neoforged.fml.util.ObfuscationReflectionHelper;"),
                 Arguments.of("build.gradle", "plugins { id 'org.spongepowered.mixin' version '0.7-SNAPSHOT' }"),
                 Arguments.of("build.gradle", "dependencies { implementation 'org.ow2.asm:asm:9.7' }"),
                 Arguments.of("build.gradle", "dependencies { implementation('net.fabricmc:sponge-mixin:1') }"),
@@ -256,7 +261,9 @@ class ZeroMixinArchitectureTest {
             }
         } else if (SOURCE_FILE.matcher(name).find()) {
             if (TRANSFORM_PACKAGE.matcher(lowerPath).find()) return "bytecode transform source package";
-            if (TRANSFORM_API.matcher(withoutComments(Files.readString(file))).find()) return "bytecode transform API";
+            var code = withoutComments(Files.readString(file));
+            if (TRANSFORM_API.matcher(code).find()) return "bytecode transform API";
+            if (PRIVATE_ACCESS.matcher(code).find()) return "private field access";
         } else if (name.equals("accesstransformer.cfg") || name.endsWith("_at.cfg") || name.endsWith(".at.cfg")) {
             return "access transformer configuration";
         } else if (name.endsWith(".cfg") && accessRules(file).stream().anyMatch(ACCESS_RULE.asMatchPredicate())) {

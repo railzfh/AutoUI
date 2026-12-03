@@ -32,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class BlueprintWorldMatcherTest {
     @Test
     void sameNodeNeedsAllDeclaredPortsEvenIfAnEdgeIsDisabledOrAPortIsUnused() {
-        var blueprint = new WorkflowBlueprint(5, "Mixed", List.of(
+        var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Mixed", List.of(
                 new NodeSpec(2, id("test:processor"), List.of(port(2, ITEM, DOWN), port(2, FLUID, WEST),
                         port(2, FLUID, EAST), port(2, ENERGY, NORTH))),
                 new NodeSpec(7, null, List.of(port(7, ITEM, UP), port(7, FLUID, UP))),
@@ -61,7 +61,7 @@ class BlueprintWorldMatcherTest {
 
     @Test
     void duplexPortRequiresBothDirectionsOnTheSameFace() {
-        var blueprint = new WorkflowBlueprint(5, "Duplex", List.of(
+        var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Duplex", List.of(
                 new NodeSpec(0, null, List.of(port(0, ENERGY, NORTH))),
                 new NodeSpec(1, null, List.of(port(1, ENERGY, NORTH))),
                 new NodeSpec(2, null, List.of(port(2, ENERGY, NORTH)))),
@@ -76,7 +76,7 @@ class BlueprintWorldMatcherTest {
 
     @Test
     void aDisabledFeedbackEdgeStillRequiresCapacityOnItsDestinationFace() {
-        var blueprint = new WorkflowBlueprint(5, "Return", List.of(
+        var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Return", List.of(
                 new NodeSpec(0, id("test:exact_hint"), List.of(port(0, FLUID, UP), port(0, FLUID, NORTH))),
                 new NodeSpec(1, null, List.of(port(1, FLUID, WEST)))),
                 List.of(new DagGraph.Edge(7, 1, 0, List.of(), false, DagGraph.NO_RELAY, FLUID,
@@ -148,7 +148,7 @@ class BlueprintWorldMatcherTest {
     @Test
     void arrayMatchesTheFullRelativeFormationWithTheSameBlockAndEveryFace() {
         var members = List.of(new MemberSpec(9, new BlockPos(2, 0, 0)), new MemberSpec(3, new BlockPos(0, -1, 0)));
-        var blueprint = new WorkflowBlueprint(5, "Parallel", List.of(new NodeSpec(4, id("test:press"),
+        var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Parallel", List.of(new NodeSpec(4, id("test:press"),
                 List.of(port(4, ITEM, NORTH), port(4, FLUID, WEST)), false, ParallelDispatchMode.PRIORITY_FILL, members)), List.of());
         var ports = new Need[]{in(ITEM, NORTH), in(FLUID, WEST)};
         var near = candidate(1, "test:press", ports);

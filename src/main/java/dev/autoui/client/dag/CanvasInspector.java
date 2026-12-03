@@ -57,7 +57,8 @@ record CanvasInspector(UiPainter p, Font font, UiTheme theme, Rect box, DagEdito
         line(movement(edge), 47, mediaColor(type), false);
         line(status(edge.state()), 59, blocked ? ALERT : statusColor(edge.state()), true);
         if (type != MediaType.ENERGY) {
-            var filter = edge.allow().isEmpty() ? t("fallback") : edge.allow().size() == 1
+            var filter = !edge.filter().isEmpty() ? DagXray.filterSummary(edge)
+                    : edge.allow().isEmpty() ? t("fallback") : edge.allow().size() == 1
                     ? t("filter", filterResource(type, edge.allow().getFirst(), false)) : t("filter_count", edge.allow().size());
             line(filter, 71, mediaColor(type), false);
         }
@@ -66,6 +67,7 @@ record CanvasInspector(UiPainter p, Font font, UiTheme theme, Rect box, DagEdito
         line(relayLine, 81, relay == null ? MUTED : SIGNAL, false);
         if (over(x, y, 34, 12)) return edgeFaces(edge);
         if (over(x, y, 80, 11)) return relayLine;
+        if (over(x, y, 70, 10) && !edge.filter().isEmpty()) return DagXray.filterSummary(edge);
         if (over(x, y, 70, 10) && !edge.allow().isEmpty()) {
             var rules = t("filter_count", edge.allow().size());
             for (var rule : edge.allow()) {
@@ -78,16 +80,22 @@ record CanvasInspector(UiPainter p, Font font, UiTheme theme, Rect box, DagEdito
         return null;
     }
 
+    enum DeviceRow {
+        NAME, LINKS, POSITION, PORTS;
+        int y(boolean tabs) { return (tabs ? 43 : 23) + ordinal() * 12; }
+    }
+
     private Component drawNode(NodeView node, int x, int y, boolean blocked) {
-        int top = nodes.hasTabs() ? 38 : 23;
-        line(t("node_title", node.id()), top, blocked ? ALERT : DagEditor.isRelay(node) ? SIGNAL : NUMBER, true);
-        line(nodeName(node), top + 10, TEXT, false);
+        boolean tabs = nodes.hasTabs();
+        var name = t("node_tooltip", node.id(), nodeName(node));
+        line(name, DeviceRow.NAME.y(tabs), blocked ? ALERT : DagEditor.isRelay(node) ? SIGNAL : NUMBER, true);
         var edges = editor.snapshot().edges().stream().filter(edge -> editor.layer().includes(edge.type())).toList();
         line(t("node_links", edges.stream().filter(e -> e.to() == node.id()).count(),
-                edges.stream().filter(e -> e.from() == node.id()).count()), top + 20, MUTED, false);
+                edges.stream().filter(e -> e.from() == node.id()).count()), DeviceRow.LINKS.y(tabs), MUTED, false);
         var pos = node.pos();
         if (pos != null) {
-            line(Component.translatable("autoui.live.machine_position", pos.getX(), pos.getY(), pos.getZ()), top + 30, MUTED, false);
+            line(Component.translatable("autoui.live.machine_position", pos.getX(), pos.getY(), pos.getZ()),
+                    DeviceRow.POSITION.y(tabs), MUTED, false);
         }
         var ports = Component.empty();
         int count = 0;
@@ -97,11 +105,11 @@ record CanvasInspector(UiPainter p, Font font, UiTheme theme, Rect box, DagEdito
             if (count++ > 0) ports.append("\n");
             ports.append(t("port_faces", media(type), sides(faces)));
         }
-        if (count == 0) return over(x, y, top + 10, 10) ? nodeName(node) : null;
+        if (count == 0) return over(x, y, DeviceRow.NAME.y(tabs), 12) ? name : null;
         var typedFaces = DagEditor.faces(node, editor.activeMedia());
         line(typedFaces.isEmpty() ? t("port_count", count) : t("port_faces", media(editor.activeMedia()), sides(typedFaces)),
-                top + 40, typedFaces.isEmpty() ? MUTED : mediaColor(editor.activeMedia()), false);
-        return over(x, y, top + 40, 11) ? ports : over(x, y, top + 10, 10) ? nodeName(node) : null;
+                DeviceRow.PORTS.y(tabs), typedFaces.isEmpty() ? MUTED : mediaColor(editor.activeMedia()), false);
+        return over(x, y, DeviceRow.PORTS.y(tabs), 12) ? ports : over(x, y, DeviceRow.NAME.y(tabs), 12) ? name : null;
     }
 
     private void line(Component label, int y, UiTheme.Color color, boolean bold) {

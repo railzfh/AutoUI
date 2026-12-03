@@ -60,12 +60,12 @@ public final class BlueprintScanService {
         session.preview = null;
         if (!request.valid()) return status(id, Status.INVALID_REQUIREMENTS);
         if (!ControllerAccess.canAct(player)) return status(id, Status.UNAUTHORIZED);
-        var decoded = WorkflowBlueprint.decode(request.blueprintJson());
+        var level = player.serverLevel();
+        var decoded = WorkflowBlueprint.decode(request.blueprintJson(), level.registryAccess());
         if (!decoded.isSuccess()) {
             return status(id, decoded.errors().getFirst().code() == WorkflowBlueprint.ErrorCode.LEGACY_VERSION
                     ? Status.LEGACY_VERSION : Status.INVALID_REQUIREMENTS);
         }
-        var level = player.serverLevel();
         var owned = LiveLineData.get(level).findLines(player.getUUID());
         var anchor = owned == null ? null : owned.controllerPos;
         if (!BlueprintDeviceScan.loaded(level, anchor) || !ControllerAccess.available(level, player, anchor)) {

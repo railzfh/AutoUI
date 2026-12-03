@@ -66,10 +66,7 @@ public final class FluidTransfer {
             int sampledAmount = amount(stacks, sample);
             if (sampledAmount == 0) continue;
             F identity = stacks.withAmount(sample, sampledAmount);
-            if (filter != null && !filter.test(identity)) {
-                outcome = MediaTransferStatus.merge(outcome, REJECTED);
-                continue;
-            }
+            if (filter != null && !filter.test(identity)) continue;
             if (to == null) {
                 to = destination.get();
                 if (to == null || to == from) return new Result(UNAVAILABLE, 0, 0, 0, next);

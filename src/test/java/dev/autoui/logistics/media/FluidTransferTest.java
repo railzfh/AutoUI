@@ -12,6 +12,7 @@ import static dev.autoui.logistics.dag.ThresholdRule.Mode.*;
 import static dev.autoui.logistics.dag.ThresholdRule.Unit.*;
 import static dev.autoui.logistics.media.MediaTransferStatus.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.fail;
 
 class FluidTransferTest {
     private static final Fluid EMPTY_STACK = new Fluid("", "", 0);
@@ -112,13 +113,12 @@ class FluidTransferTest {
     }
 
     @Test
-    void excludedFluidIsRejectedAndStaysInTheSource() {
+    void excludedFluidStarvesOnlyThisRouteAndNeverOpensTheReceiver() {
         var from = new Tanks(1, 100).put(0, WATER);
-        var to = new Tanks(1, 100);
-        assertEquals(new FluidTransfer.Result(REJECTED, 0, 0, 0, 0),
-                step(from, to, 100, fluid -> fluid.id().equals("example:brine"), 0));
+        assertEquals(new FluidTransfer.Result(EMPTY, 0, 0, 0, 0),
+                FluidTransfer.step(from, STACKS, 100, fluid -> fluid.id().equals("example:brine"), 0,
+                        () -> fail("No routed fluid reached the receiver"), ThresholdRule.NONE));
         assertEquals(WATER, from.contents.getFirst());
-        assertEquals(EMPTY_STACK, to.contents.getFirst());
     }
 
     @Test

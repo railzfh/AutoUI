@@ -146,7 +146,7 @@ final class BlueprintPreviewScreen extends Screen {
         page = 0;
         blueprint = null;
         showPolicies = false;
-        var decoded = WorkflowBlueprint.decode(minecraft.keyboardHandler.getClipboard());
+        var decoded = WorkflowBlueprint.decode(minecraft.keyboardHandler.getClipboard(), minecraft.level.registryAccess());
         if (!decoded.isSuccess()) {
             feedback = clipboardError(decoded);
             clipboardInvalid = true;

@@ -90,8 +90,14 @@ class EnergyTransferTest {
     }
 
     @Test
-    void nonReceivingTargetIsBlockedBeforeExtraction() {
-        assertStopped(BLOCKED, 100, true, false);
+    void nonReceivingTargetIsBlockedOnlyWhenThereIsASourceOffer() {
+        for (int offered : new int[] {0, 40}) {
+            var status = offered == 0 ? EMPTY : BLOCKED;
+            assertEquals(new EnergyTransfer.Result(status, 0, 0, 0), EnergyTransfer.step(
+                    100, true, false, (amount, simulate) -> simulate ? offered : fail("No actual extraction is safe"),
+                    (amount, simulate) -> fail("Nonreceiving target was written"),
+                    (amount, simulate) -> fail("There is nothing to refund")));
+        }
     }
 
     @Test

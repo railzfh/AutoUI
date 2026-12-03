@@ -19,6 +19,8 @@ import java.util.HexFormat;
 
 /** Stable fingerprints identify the original component patch, independent of fluid quantity. */
 public final class FluidIdentity {
+    private static final String EMPTY_COMPONENT_HASH = hash(new CompoundTag());
+
     private FluidIdentity() {}
 
     public static String id(FluidStack stack) {
@@ -26,12 +28,20 @@ public final class FluidIdentity {
     }
 
     public static String componentHash(FluidStack stack, HolderLookup.Provider registries) {
-        var patch = stack.getComponentsPatch();
+        return componentHash(stack.getComponentsPatch(), registries);
+    }
+
+    public static String componentHash(DataComponentPatch patch, HolderLookup.Provider registries) {
+        if (patch.isEmpty()) return EMPTY_COMPONENT_HASH;
         if (patch.entrySet().stream().anyMatch(entry -> entry.getKey().isTransient())) {
             throw new IllegalArgumentException("Fluid has components that cannot be saved");
         }
         var tag = DataComponentPatch.CODEC.encodeStart(registries.createSerializationContext(NbtOps.INSTANCE), patch)
                 .getOrThrow(IllegalArgumentException::new);
+        return hash(tag);
+    }
+
+    private static String hash(Tag tag) {
         try {
             var digest = MessageDigest.getInstance("SHA-256");
             try (var output = new DataOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), digest))) {

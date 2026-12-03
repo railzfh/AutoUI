@@ -1,5 +1,8 @@
 package dev.autoui.logistics.dag;
 
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.RegistryAccess;
+
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -12,10 +15,10 @@ import java.util.HashMap;
 
 /**
  * Versioned binary form for logical graphs; world bindings and transit are stored separately.
- * Version 5 stores nodes and ports, then edges with their filters and policies, and a sparse node-policy table.
+ * Version 6 adds a sparse table of canvas coordinates after the node policies.
  */
 public final class DagGraphCodec {
-    private static final int VERSION = 5;
+    private static final int VERSION = 6;
     private static final MediaType[] MEDIA = MediaType.values();
     private static final EdgeRole[] ROLES = EdgeRole.values();
     private static final ThresholdRule.Mode[] MODES = ThresholdRule.Mode.values();
@@ -24,8 +27,10 @@ public final class DagGraphCodec {
     private static final int MAX_EXTRA_MEMBERS = NodePolicy.MAX_MEMBER_ID;
     private static final int MAX_PORTS = DagGraph.MAX_NODES * DagGraph.MAX_PORTS_PER_NODE;
     private static final int EDGE_POLICY_BYTES = 4 + Integer.BYTES;
-    private static final int MAX_PAYLOAD_BYTES = 6 + DagGraph.MAX_NODES * (5 + MAX_EXTRA_MEMBERS) + 3 * MAX_PORTS
-            + DagGraph.MAX_EDGES * (9 + EDGE_POLICY_BYTES + DagGraph.MAX_ALLOW * (Short.BYTES + DagGraph.MAX_FLUID_RULE_LENGTH));
+    private static final int MAX_FILTER_BYTES = 1 + Math.max(DagGraph.MAX_ALLOW * (Short.BYTES + DagGraph.MAX_FLUID_RULE_LENGTH),
+            EdgeFilterCodec.MAX_SELECTION_BYTES + Short.BYTES + EdgeFilter.MAX_PATCH_BYTES);
+    private static final int MAX_PAYLOAD_BYTES = 7 + DagGraph.MAX_NODES * (10 + MAX_EXTRA_MEMBERS) + 3 * MAX_PORTS
+            + DagGraph.MAX_EDGES * (8 + EDGE_POLICY_BYTES + MAX_FILTER_BYTES);
 
     private DagGraphCodec() {}
 
@@ -54,10 +59,15 @@ public final class DagGraphCodec {
                 output.writeByte(edge.toFace());
                 output.writeBoolean(edge.enabled());
                 output.writeByte(edge.relay());
-                output.writeByte(edge.allow().size());
-                for (var filter : edge.allow()) {
-                    output.writeShort(filter.length());
-                    output.writeBytes(filter);
+                if (edge.filter().isEmpty()) {
+                    output.writeByte(edge.allow().size());
+                    for (var filter : edge.allow()) {
+                        output.writeShort(filter.length());
+                        output.writeBytes(filter);
+                    }
+                } else {
+                    output.writeByte(EdgeFilterCodec.MARKER);
+                    EdgeFilterCodec.write(output, edge.filter());
                 }
                 output.writeByte(edge.role().ordinal());
                 output.writeByte(edge.priority());
@@ -75,6 +85,14 @@ public final class DagGraphCodec {
                 output.writeByte(policy.members().size());
                 for (int member : policy.members()) output.writeByte(member);
             }
+            output.writeByte(graph.layout().size());
+            for (int id : graph.nodes()) {
+                var position = graph.position(id);
+                if (position == null) continue;
+                output.writeByte(id);
+                output.writeShort(position.x());
+                output.writeShort(position.y());
+            }
         } catch (IOException error) {
             throw new UncheckedIOException(error);
         }
@@ -83,6 +101,10 @@ public final class DagGraphCodec {
 
     /** Rejects unknown, malformed or invalid graph data, without supplying a fallback graph. */
     public static DagGraph decode(byte[] bytes) {
+        return decode(bytes, RegistryAccess.EMPTY);
+    }
+
+    public static DagGraph decode(byte[] bytes, HolderLookup.Provider registries) {
         if (bytes == null) throw new IllegalArgumentException("Missing graph payload");
         if (bytes.length > MAX_PAYLOAD_BYTES) throw new IllegalArgumentException("Graph payload exceeds size limit");
         try (var input = new DataInputStream(new ByteArrayInputStream(bytes))) {
@@ -102,7 +124,7 @@ public final class DagGraphCodec {
             }
             int edgeCount = readCount(input, DagGraph.MAX_EDGES, "Edge");
             var edges = new ArrayList<DagGraph.Edge>(edgeCount);
-            for (int i = 0; i < edgeCount; i++) edges.add(readEdge(input));
+            for (int i = 0; i < edgeCount; i++) edges.add(readEdge(input, registries));
             int policyCount = readCount(input, nodeCount, "Node policy");
             var policies = new HashMap<Integer, NodePolicy>(policyCount);
             for (int i = 0; i < policyCount; i++) {
@@ -118,14 +140,23 @@ public final class DagGraphCodec {
                 for (int member = 0; member < count; member++) members.add(input.readUnsignedByte());
                 policies.put(id, new NodePolicy(handoff == 1, mode, members));
             }
+            int positioned = readCount(input, nodeCount, "Canvas position");
+            var layout = new HashMap<Integer, CanvasPosition>(positioned);
+            for (int i = 0; i < positioned; i++) {
+                int id = input.readUnsignedByte();
+                if (!nodes.contains(id) || layout.containsKey(id)) {
+                    throw new IllegalArgumentException("Unknown or duplicate canvas position");
+                }
+                layout.put(id, new CanvasPosition(input.readUnsignedShort(), input.readUnsignedShort()));
+            }
             if (input.read() != -1) throw new IllegalArgumentException("Trailing bytes in graph payload");
-            return new DagGraph(nodes, edges, ports, policies, ExecutionProfile.DEFAULT);
+            return new DagGraph(nodes, edges, ports, policies, layout, ExecutionProfile.DEFAULT);
         } catch (IOException error) {
             throw new IllegalArgumentException("Malformed graph payload", error);
         }
     }
 
-    private static DagGraph.Edge readEdge(DataInputStream input) throws IOException {
+    private static DagGraph.Edge readEdge(DataInputStream input, HolderLookup.Provider registries) throws IOException {
         int id = input.readUnsignedByte();
         int from = input.readUnsignedByte();
         int to = input.readUnsignedByte();
@@ -134,21 +165,26 @@ public final class DagGraphCodec {
         int enabled = input.readUnsignedByte();
         if (enabled > 1) throw new IllegalArgumentException("Invalid enabled flag on edge " + id);
         int relay = input.readByte();
-        int count = readCount(input, type == MediaType.ENERGY ? 0 : DagGraph.MAX_ALLOW, "Allowlist");
-        var allow = new ArrayList<String>(count);
-        for (int i = 0; i < count; i++) {
-            int length = input.readUnsignedShort();
-            if (length > DagGraph.maxFilterLength(type)) throw new IllegalArgumentException("Filter exceeds size limit");
-            byte[] ascii = new byte[length];
-            input.readFully(ascii);
-            allow.add(new String(ascii, StandardCharsets.US_ASCII));
+        int count = input.readUnsignedByte();
+        var allow = new ArrayList<String>();
+        var filter = EdgeFilter.NONE;
+        if (count == EdgeFilterCodec.MARKER) filter = EdgeFilterCodec.read(input, type, registries);
+        else {
+            if (count > (type == MediaType.ENERGY ? 0 : DagGraph.MAX_ALLOW)) throw new IllegalArgumentException("Allowlist exceeds limit");
+            for (int i = 0; i < count; i++) {
+                int length = input.readUnsignedShort();
+                if (length > DagGraph.maxFilterLength(type)) throw new IllegalArgumentException("Filter exceeds size limit");
+                byte[] ascii = new byte[length];
+                input.readFully(ascii);
+                allow.add(new String(ascii, StandardCharsets.US_ASCII));
+            }
         }
         var role = readEnum(input, ROLES, "edge role");
         int priority = readCount(input, DagGraph.MAX_PRIORITY, "Edge priority");
         var mode = readEnum(input, MODES, "threshold mode");
         var unit = readEnum(input, UNITS, "threshold unit");
         return new DagGraph.Edge(id, from, to, allow, enabled == 1, relay, type, fromFace, toFace,
-                role, priority, new ThresholdRule(mode, unit, input.readInt()));
+                role, priority, new ThresholdRule(mode, unit, input.readInt()), filter);
     }
 
     private static MediaType readMedia(DataInputStream input) throws IOException {

@@ -40,6 +40,18 @@ class DagLanguageTest {
     }
 
     @Test
+    void canvasIconsAndEditRejectionsHaveLabelsInBothLanguages() throws Exception {
+        for (var locale : List.of("en_us", "zh_cn")) {
+            var catalog = catalog(locale);
+            for (var control : List.of("undo", "redo", "auto_layout", "copy_rules", "paste_rules", "search",
+                    "search_previous", "search_next", "search_locate")) label(catalog, "canvas." + control);
+            for (var state : List.of("edit_conflict", "clipboard_stale", "clipboard_medium", "rules_copied", "rules_pasted")) {
+                label(catalog, "status." + state);
+            }
+        }
+    }
+
+    @Test
     void bothLanguagesNamePeerDirectionsStatesAndMemberHealth() throws Exception {
         for (var locale : List.of("en_us", "zh_cn")) {
             var catalog = catalog(locale);

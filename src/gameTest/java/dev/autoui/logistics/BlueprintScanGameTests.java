@@ -14,14 +14,17 @@ import dev.autoui.logistics.BlueprintScanNetwork.ScanRequest;
 import dev.autoui.logistics.BlueprintScanNetwork.Status;
 import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.Request;
+import dev.autoui.logistics.dag.CanvasPosition;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
+import dev.autoui.logistics.dag.EdgeFilter;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.media.FluidIdentity;
+import dev.autoui.logistics.productivity.CanvasEditNetwork;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -205,10 +208,13 @@ public final class BlueprintScanGameTests {
             var v4 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
                     {"schemaVersion":4,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
                     """);
-            var forged = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
-                    {"schemaVersion":5,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
+            var v5 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+                    {"schemaVersion":5,"name":"Previous release","nodes":[],"edges":[]}
                     """);
-            for (var legacy : List.of(v1, v2, v3, v4)) {
+            var forged = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+                    {"schemaVersion":6,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
+                    """);
+            for (var legacy : List.of(v1, v2, v3, v4, v5)) {
                 var connection = fixture.otherConnection();
                 var result = BlueprintScanService.scan(connection, legacy);
                 helper.assertValueEqual(result.status(), Status.LEGACY_VERSION, "legacy format has a distinct rejection");
@@ -223,6 +229,125 @@ public final class BlueprintScanGameTests {
                     "rejected input leaves the old line untouched");
             helper.assertValueEqual(fixture.data.save(new CompoundTag(), fixture.level.registryAccess()), tag,
                     "legacy and forged blueprints change no persistent data");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void canvasEditsKeepAtomicHistoryAndRequireTheActiveRevision(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper)) {
+            var before = fixture.bindRunningPair();
+            var line = fixture.line;
+            var expected = line.graphRevision;
+            var move = new CanvasEditNetwork.Move(0, new CanvasPosition(2048, 3000));
+            var wrongOwner = CanvasEditService.apply(new Owner(fixture.level),
+                    new CanvasEditNetwork.Request(UUID.randomUUID(), line.id, expected, move));
+            helper.assertValueEqual(wrongOwner.view().diagnostic(), "denied", "foreign revision grants no authority");
+            before.edge(0).pending = new ItemStack(Items.IRON_INGOT, 6);
+            var held = fixture.canvas(expected, move);
+            helper.assertValueEqual(held.view().diagnostic(), "held", "layout cannot discard held stock");
+            helper.assertTrue(line.dag == before && line.running && held.step() == null, "held rejection writes nothing");
+            before.edge(0).pending = ItemStack.EMPTY;
+
+            var result = fixture.canvas(expected, move);
+            helper.assertValueEqual(result.view().nodes().getFirst().layout(), move.position(), "confirmed layout on the wire view");
+            helper.assertFalse(line.running || line.desiredRunning, "layout transaction follows edit pause rules");
+            var stale = fixture.canvas(expected, new CanvasEditNetwork.AutoLayout());
+            helper.assertValueEqual(stale.view().diagnostic(), "edit_conflict", "old revision cannot replace the layout");
+            helper.assertValueEqual(line.dag.graph.position(0), move.position(), "rejected edit preserves the acknowledged position");
+
+            var remove = fixture.canvas(line.graphRevision, new CanvasEditNetwork.Apply(new Request(line.id, Op.REMOVE_EDGE, 0, -1)));
+            helper.assertTrue(line.dag.graph.edges().isEmpty() && remove.step() != null, "ordinary removal has an undo receipt");
+            fixture.owner.denied = before.devices.get(0).pos();
+            var denied = fixture.canvas(line.graphRevision, new CanvasEditNetwork.Restore(remove.step().before()));
+            helper.assertValueEqual(denied.view().diagnostic(), "denied", "restoring an edge rechecks current world permissions");
+            helper.assertTrue(line.dag.graph.edges().isEmpty(), "denied undo writes nothing");
+            fixture.owner.denied = null;
+            var undo = fixture.canvas(line.graphRevision, new CanvasEditNetwork.Restore(remove.step().before()));
+            helper.assertValueEqual(undo.view().diagnostic(), "ok", "undo restores a non-layout edit");
+            helper.assertValueEqual(line.dag.graph.edges(), before.graph.edges(), "undo restores edge topology");
+            var redo = fixture.canvas(line.graphRevision, new CanvasEditNetwork.Restore(remove.step().after()));
+            helper.assertValueEqual(redo.view().diagnostic(), "ok", "redo removes the edge again");
+            helper.assertTrue(line.dag.graph.edges().isEmpty(), "redo restored the removed configuration");
+            helper.assertValueEqual(line.dag.graph.position(0), move.position(), "edge history preserves layout");
+
+            var auto = fixture.canvas(line.graphRevision, new CanvasEditNetwork.AutoLayout());
+            helper.assertTrue(line.dag.graph.layout().isEmpty() && auto.step() != null, "auto layout clears all overrides in one step");
+            fixture.canvas(line.graphRevision, new CanvasEditNetwork.Restore(auto.step().before()));
+            helper.assertValueEqual(line.dag.graph.position(0), move.position(), "undo restores the manual layout");
+
+            var preSwitch = line.graphRevision;
+            fixture.owned.create();
+            fixture.owned.select(line.id);
+            helper.assertValueEqual(fixture.canvas(preSwitch, new CanvasEditNetwork.AutoLayout()).view().diagnostic(),
+                    "edit_conflict", "switching away and back invalidates captured packets");
+            helper.assertTrue(result.step() != null, "successful layout edit is recorded");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void canvasPasteUsesAnAuthoritativeCopyAndKeepsTheTargetWireIdentity(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper)) {
+            var original = fixture.bindRunningPair();
+            var line = fixture.line;
+            var target = fixture.put(fixture.anchor.above(14), Blocks.BARREL);
+            var devices = new HashMap<>(original.devices);
+            devices.put(2, Fixture.device(target, Blocks.BARREL));
+            var threshold = new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.ABSOLUTE, 19);
+            var source = new Edge(0, 0, 1, List.of("minecraft:iron_ore"), true, -1, ITEM, 2, 2,
+                    EdgeRole.OVERFLOW, 2, threshold);
+            var destination = new Edge(1, 0, 2, List.of(), false, -1, ITEM, 2, 2);
+            LiveLineService.replaceGraph(fixture.data, line, new DagLineState(new DagGraph(List.of(0, 1, 2),
+                    List.of(source, destination), List.of(port(0, ITEM, NORTH), port(1, ITEM, NORTH), port(2, ITEM, NORTH))), devices));
+            var copy = fixture.canvas(line.graphRevision, new CanvasEditNetwork.Copy(0));
+            helper.assertTrue(copy.clipboard() != null && copy.step() == null, "copy is not counted as an edit");
+            fixture.canvas(line.graphRevision, new CanvasEditNetwork.Apply(new Request(line.id, Op.CLEAR_FILTER, 0, -1)));
+            var forged = fixture.canvas(line.graphRevision, new CanvasEditNetwork.Paste(1, UUID.randomUUID()));
+            helper.assertValueEqual(forged.view().diagnostic(), "clipboard_stale", "unknown clipboard token rejected");
+            var paste = fixture.canvas(line.graphRevision, new CanvasEditNetwork.Paste(1, copy.clipboard()));
+            var pasted = new Edge(1, 0, 2, source.allow(), false, -1, ITEM, 2, 2, source.role(), source.priority(), threshold);
+            helper.assertValueEqual(line.dag.graph.edges().getLast(), pasted, "copy preserves the full rule group and target identity");
+            helper.assertTrue(paste.step() != null && !line.running, "paste is a single paused history step");
+            fixture.canvas(line.graphRevision, new CanvasEditNetwork.Restore(paste.step().before()));
+            helper.assertValueEqual(line.dag.graph.edges().getLast(), destination, "undo restores the entire old rule group");
+
+            var feedback = new Edge(2, 1, 0, List.of(), false, -1, ITEM, 2, 2, EdgeRole.FEEDBACK, 0, ThresholdRule.NONE);
+            var beforeCycle = new DagLineState(new DagGraph(List.of(0, 1, 2), List.of(source, destination, feedback),
+                    line.dag.graph.ports()), devices);
+            LiveLineService.replaceGraph(fixture.data, line, beforeCycle);
+            var forward = fixture.canvas(line.graphRevision, new CanvasEditNetwork.Copy(0));
+            var denied = fixture.canvas(line.graphRevision, new CanvasEditNetwork.Paste(2, forward.clipboard()));
+            helper.assertValueEqual(denied.view().diagnostic(), "cycle", "pasting a normal role cannot introduce a cycle");
+            helper.assertTrue(line.dag == beforeCycle && denied.step() == null, "invalid rules change no state");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void featureSpecificCanvasEditsShareGuardsReceiptsAndNoOpSemantics(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper)) {
+            var old = fixture.bindRunningPair();
+            var line = fixture.line;
+            var revision = line.graphRevision;
+            var stale = new CanvasEditNetwork.Ticket(UUID.randomUUID(), line.id, UUID.randomUUID());
+            var mismatch = CanvasEditService.applyExternal(fixture.otherConnection(), stale,
+                    (scope, current, profile) -> { throw new AssertionError("stale mutation ran"); });
+            helper.assertValueEqual(mismatch.view().diagnostic(), "edit_conflict", "feature packets check revision before mutation");
+            helper.assertTrue(mismatch.id().equals(stale.id()) && mismatch.step() == null, "rejection is correlated and does not create a step");
+
+            var exact = new CanvasEditNetwork.Ticket(UUID.randomUUID(), line.id, revision);
+            var noOp = CanvasEditService.applyExternal(fixture.otherConnection(), exact,
+                    (scope, current, profile) -> new DagLineState(current.graph, current.devices, current.members));
+            helper.assertTrue("ok".equals(noOp.view().diagnostic()) && noOp.step() == null && line.dag == old && line.running,
+                    "an unchanged configuration does not publish, pause or append");
+
+            var changed = CanvasEditService.applyExternal(fixture.owner, exact, (scope, current, profile) ->
+                    DagGraphEditing.edit(scope, scope.player(), current, new Request(line.id, Op.TOGGLE_EDGE, 0, -1), profile));
+            helper.assertTrue(changed.id().equals(exact.id()) && changed.step() != null && !line.running
+                    && !line.dag.graph.edges().getFirst().enabled(), "external mutation publishes once and receives an undo step");
+            fixture.canvas(line.graphRevision, new CanvasEditNetwork.Restore(changed.step().before()));
+            helper.assertTrue(line.dag.graph.edges().getFirst().enabled() && !line.running, "shared undo restores the edit without restarting");
             helper.succeed();
         }
     }
@@ -404,7 +529,7 @@ public final class BlueprintScanGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void v5BlueprintHandoffAndArrayStayPausedThenResumeThroughTheFactoryScheduler(GameTestHelper helper) {
+    public static void v6BlueprintHandoffAndArrayStayPausedThenResumeThroughTheFactoryScheduler(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var primary = fixture.put(fixture.anchor.west(4), Blocks.BEACON);
             var member = fixture.put(primary.south(2), Blocks.BEACON);
@@ -418,13 +543,13 @@ public final class BlueprintScanGameTests {
             ITEMS.put(primary, new ItemPort(NORTH, gold));
             ITEMS.put(member, new ItemPort(NORTH, iron));
 
-            var producer = new WorkflowBlueprint(5, "Producer", List.of(arrayNode(0, new BlockPos(0, 0, 2)),
+            var producer = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Producer", List.of(arrayNode(0, new BlockPos(0, 0, 2)),
                     handoffNode(1, Blocks.BARREL), node(2, Blocks.DISPENSER)), List.of(
                     new Edge(3, 0, 1, List.of("minecraft:iron_ingot"), true, -1, ITEM, NORTH.ordinal(), NORTH.ordinal()),
                     new Edge(5, 0, 2, List.of("minecraft:gold_ingot"), true, -1, ITEM, NORTH.ordinal(), NORTH.ordinal())));
             fixture.line.autoResume = true;
             var preview = fixture.scan(producer);
-            helper.assertValueEqual(preview.status(), Status.READY, "v5 producer has a physical match for every member");
+            helper.assertValueEqual(preview.status(), Status.READY, "v6 producer has a physical match for every member");
             helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "producer confirmed");
             helper.assertTrue(fixture.line.dag.graph.policy(1).handoff(), "shared buffer marking was applied");
             helper.assertValueEqual(fixture.line.dag.members.get(0).get(7).pos(), member, "extra physical binding was applied");
@@ -435,7 +560,7 @@ public final class BlueprintScanGameTests {
             helper.assertTrue(fixture.owned.create(), "create a separate consumer canvas");
             var receiverLine = fixture.owned.active();
             receiverLine.autoResume = true;
-            var consumer = new WorkflowBlueprint(5, "Consumer", List.of(handoffNode(0, Blocks.BARREL),
+            var consumer = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Consumer", List.of(handoffNode(0, Blocks.BARREL),
                     node(1, Blocks.TRAPPED_CHEST)), List.of(edge(2, 0, 1, ITEM, NORTH, NORTH)));
             var second = fixture.otherConnection();
             var receiverPreview = BlueprintScanService.scan(second, ScanRequest.forBlueprint(UUID.randomUUID(), receiverLine.id, consumer));
@@ -455,10 +580,10 @@ public final class BlueprintScanGameTests {
                 var restoredConsumer = lines.byId(receiverLine.id);
                 for (var line : List.of(restoredProducer, restoredConsumer)) {
                     helper.assertTrue(line.autoResume && !line.running && !line.desiredRunning
-                            && line.dag.graph.edges().stream().noneMatch(Edge::enabled), "confirmed v5 bindings survived in a fully paused state");
+                            && line.dag.graph.edges().stream().noneMatch(Edge::enabled), "confirmed v6 bindings survived in a fully paused state");
                 }
                 FactoryScheduler.runInterval(level.getServer(), List.of());
-                helper.assertValueEqual(iron.getStackInSlot(0).getCount(), 8, "paused v5 import does not transfer offline");
+                helper.assertValueEqual(iron.getStackInSlot(0).getCount(), 8, "paused v6 import does not transfer offline");
 
                 lines.select(restoredProducer.id);
                 LiveLineService.applyGraph(fixture.owner, new Request(restoredProducer.id, Op.TOGGLE_EDGE, 3, -1));
@@ -824,7 +949,8 @@ public final class BlueprintScanGameTests {
                             port(0, FLUID, UP), port(0, ENERGY, EAST)),
                     node(1, Blocks.BARREL, port(1, ITEM, SOUTH)),
                     node(2, Blocks.TRAPPED_CHEST, port(2, FLUID, WEST), port(2, FLUID, NORTH)),
-                    node(3, Blocks.DISPENSER, port(3, ENERGY, NORTH)),
+                    new NodeSpec(3, id(Blocks.DISPENSER), List.of(port(3, ENERGY, NORTH)), false,
+                            ParallelDispatchMode.ROUND_ROBIN, List.of(), new CanvasPosition(3300, 777)),
                     new NodeSpec(5, WorkflowBlueprint.RELAY_BLOCK, List.of())),
                     List.of(new Edge(1, 0, 1, List.of("minecraft:iron_ore"), true, 5, ITEM, 2, 3, EdgeRole.NORMAL, 1, refill),
                             new Edge(3, 0, 2, List.of("minecraft:water"), true, DagGraph.NO_RELAY, FLUID, 4, 4,
@@ -848,6 +974,7 @@ public final class BlueprintScanGameTests {
             helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "explicit confirm binds the plan");
             var graph = fixture.line.dag.graph;
             helper.assertValueEqual(graph.ports(), blueprint.graph().ports(), "all declared ports are installed");
+            helper.assertValueEqual(graph.layout(), Map.of(3, new CanvasPosition(3300, 777)), "v6 canvas layout is installed");
             helper.assertValueEqual(graph.edges(), List.of(
                     new Edge(1, 0, 1, List.of("minecraft:iron_ore"), false, 5, ITEM, 2, 3, EdgeRole.NORMAL, 1, refill),
                     new Edge(3, 0, 2, List.of("minecraft:water"), false, DagGraph.NO_RELAY, FLUID, 4, 4,
@@ -865,7 +992,7 @@ public final class BlueprintScanGameTests {
             helper.assertFalse(json.contains(fixture.owner.getUUID().toString()) || json.contains("\"pos\""),
                     "export omits the owner and coordinates");
             var decoded = WorkflowBlueprint.decode(json);
-            helper.assertTrue(decoded.isSuccess(), "the actual line exports portable v5 JSON");
+            helper.assertTrue(decoded.isSuccess(), "the actual line exports portable v6 JSON");
             helper.assertValueEqual(decoded.blueprint().graph(), graph, "re-export keeps the paused routes and ports");
 
             var registries = fixture.level.registryAccess();
@@ -885,6 +1012,61 @@ public final class BlueprintScanGameTests {
                 helper.assertValueEqual(northTarget.getFluidAmount(), 0, "no fluid was delivered to the second face");
             } finally {
                 storage.set(LiveLineData.FILE_ID, fixture.data);
+            }
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void advancedFilterBlueprintConfirmsAndReloadsPaused(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var previous = f.bindRunningPair();
+            f.line.autoResume = true;
+            var source = f.put(f.anchor.west(4), Blocks.BEACON);
+            var target = f.put(f.anchor.east(4), Blocks.TRAPPED_CHEST);
+            var sourceFluid = fluid(source, NORTH, new FluidTank(2000));
+            var targetFluid = fluid(target, SOUTH, new FluidTank(2000));
+            var sample = new FluidStack(WATER, 750);
+            sample.set(DataComponents.DAMAGE, 7);
+            sourceFluid.setFluid(sample);
+            var registries = f.level.registryAccess();
+            var filter = EdgeFilter.create(FLUID, new EdgeFilter.Selection(EdgeFilter.Mode.ALLOWLIST,
+                    EdgeFilter.ComponentMode.EXACT_COMPONENTS, List.of("#minecraft:water")), sample.getComponentsPatch(), registries);
+            var sourcePosition = new CanvasPosition(750, 1536);
+            var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Filtered", List.of(
+                    new NodeSpec(0, id(Blocks.BEACON), List.of(port(0, FLUID, NORTH)), false,
+                            ParallelDispatchMode.ROUND_ROBIN, List.of(), sourcePosition),
+                    node(1, Blocks.TRAPPED_CHEST, port(1, FLUID, SOUTH))),
+                    List.of(new Edge(5, 0, 1, List.of(), true, -1, FLUID, NORTH.ordinal(), SOUTH.ordinal(),
+                            EdgeRole.NORMAL, 1, ThresholdRule.NONE, filter)));
+            var preview = f.scan(blueprint);
+            helper.assertValueEqual(preview.status(), Status.READY, "real fluid tag survives blueprint decoding");
+            helper.assertTrue(f.line.dag == previous && f.line.running, "preview is read-only");
+            helper.assertValueEqual(f.confirm(preview), Status.APPLIED, "explicit confirmation");
+            var installed = f.line.dag.graph.edges().getFirst();
+            helper.assertTrue(!installed.enabled() && !f.line.running && !f.line.desiredRunning, "line and edge are paused");
+            helper.assertValueEqual(installed.filter(), filter, "confirmation retains selector and sample");
+            var exported = WorkflowBlueprint.fromSnapshot("Exported exact rule", LiveLineService.snapshot(f.owner, f.owned));
+            helper.assertValueEqual(exported.edges().getFirst(), installed, "snapshot exports the complete paused rule");
+            helper.assertValueEqual(exported.graph().position(0), sourcePosition, "snapshot exports the same custom layout");
+
+            var reloaded = LiveLineData.load(f.data.save(new CompoundTag(), registries), registries);
+            var loaded = reloaded.find(f.owner.getUUID());
+            var edge = loaded.dag.graph.edges().getFirst();
+            helper.assertTrue(!edge.enabled() && !loaded.running && !loaded.desiredRunning, "pause also survives SavedData reload");
+            helper.assertValueEqual(edge.filter(), filter, "actual component patch survives SavedData and registry re-resolution");
+            helper.assertValueEqual(loaded.dag.graph.position(0), sourcePosition, "custom layout survives with the filtered edge");
+            helper.assertTrue(loaded.dag.graph.routesTo(edge, sample, null), "a paused reloaded rule still reserves the sample");
+            helper.assertFalse(loaded.dag.graph.routesTo(edge, new FluidStack(WATER, 25), null), "unpatched fluid is not reserved");
+            var storage = f.level.getDataStorage();
+            storage.set(LiveLineData.FILE_ID, reloaded);
+            try {
+                FactoryScheduler.runInterval(f.level.getServer(), List.of());
+                FactoryScheduler.runInterval(f.level.getServer(), List.of(f.owner));
+                helper.assertValueEqual(sourceFluid.getFluidAmount(), 750, "reload never extracts from the paused source");
+                helper.assertValueEqual(targetFluid.getFluidAmount(), 0, "reload never feeds the paused target");
+            } finally {
+                storage.set(LiveLineData.FILE_ID, f.data);
             }
             helper.succeed();
         }
@@ -1031,6 +1213,10 @@ public final class BlueprintScanGameTests {
 
         Reply scan(Owner player, WorkflowBlueprint blueprint) {
             return BlueprintScanService.scan(player, ScanRequest.forBlueprint(UUID.randomUUID(), line.id, blueprint));
+        }
+
+        CanvasEditNetwork.Result canvas(UUID revision, CanvasEditNetwork.Change edit) {
+            return CanvasEditService.apply(owner, new CanvasEditNetwork.Request(UUID.randomUUID(), line.id, revision, edit));
         }
 
         Status confirm(Reply preview) {

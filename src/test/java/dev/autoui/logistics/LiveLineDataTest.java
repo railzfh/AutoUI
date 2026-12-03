@@ -50,7 +50,7 @@ class LiveLineDataTest {
         var original = new LiveLineData();
         assertNotNull(original.editLines(OWNER).active().dag, "new lines must have a graph");
         var tag = original.save(new CompoundTag(), RegistryAccess.EMPTY);
-        assertEquals(5, tag.getInt("version"));
+        assertEquals(6, tag.getInt("version"));
         var reloaded = LiveLineData.load(tag, RegistryAccess.EMPTY);
         var line = reloaded.find(OWNER);
         assertEquals("line-1", line.id);
@@ -61,7 +61,7 @@ class LiveLineDataTest {
 
     @Test
     void unsupportedTablesResetInsteadOfImportingSavedOwnersOrResumeIntent() {
-        for (int version : new int[] {0, 1, 2, 3, 4, 6}) {
+        for (int version : new int[] {0, 1, 2, 3, 4, 5, 7}) {
             var root = new CompoundTag();
             if (version != 0) root.putInt("version", version);
             var player = new CompoundTag();
@@ -197,7 +197,7 @@ class LiveLineDataTest {
     }
 
     @Test
-    void malformedV5PolicyCannotRestartALineAndIsQuarantined() {
+    void malformedV6PolicyCannotRestartALineAndIsQuarantined() {
         var original = new LiveLineData();
         var line = original.editLines(OWNER).active();
         line.dag = feedbackLoop();
@@ -233,7 +233,7 @@ class LiveLineDataTest {
     }
 
     @Test
-    void policyAndFilterEditsDoNotEraseOtherEdgeFields() {
+    void policyEditsDoNotEraseOtherEdgeFields() {
         var filter = List.of("minecraft:iron_ingot");
         var graph = new DagGraph(List.of(0, 1, 2),
                 List.of(new DagGraph.Edge(7, 0, 1, filter, false, 2, MediaType.ITEM, 5, 4)),
@@ -256,11 +256,6 @@ class LiveLineDataTest {
         assertEquals(before.devices, candidate.devices);
         assertEquals("rejected", candidate.edge(7).fault);
         assertEquals(EdgeRole.NORMAL, before.graph.edges().getFirst().role());
-
-        var cleared = DagGraphEditing.edit(null, null, candidate,
-                new DagNetwork.Request(line.id, DagNetwork.Op.CLEAR_FILTER, 7, -1), line.profile);
-        assertEquals(new DagGraph.Edge(7, 0, 1, List.of(), false, 2, MediaType.ITEM,
-                5, 4, EdgeRole.OVERFLOW, 2, threshold), cleared.graph.edges().getFirst());
     }
 
     private static DagLineState feedbackLoop() {

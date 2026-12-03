@@ -40,10 +40,10 @@ class BlueprintScanTest {
 
     @Test
     void packetsRoundTripGraphInAndServerCoordinatesOut() {
-        assertEquals("autoui:blueprint_scan_v21", ScanRequest.ID.id().toString());
-        assertEquals("autoui:blueprint_confirm_v21", ConfirmRequest.ID.id().toString());
-        assertEquals("autoui:blueprint_preview_v21", Reply.ID.id().toString());
-        var blueprint = new WorkflowBlueprint(5, "Test", List.of(
+        assertEquals("autoui:blueprint_scan_v22", ScanRequest.ID.id().toString());
+        assertEquals("autoui:blueprint_confirm_v22", ConfirmRequest.ID.id().toString());
+        assertEquals("autoui:blueprint_preview_v22", Reply.ID.id().toString());
+        var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Test", List.of(
                 new NodeSpec(1, CHEST, List.of(new DagGraph.Port(1, ITEM, 1)))), List.of());
         var request = ScanRequest.forBlueprint(REQUEST, "line-3", blueprint);
         assertEquals(blueprint, WorkflowBlueprint.decode(request.blueprintJson()).blueprint());
@@ -194,7 +194,7 @@ class BlueprintScanTest {
                     EdgeRole.OVERFLOW, 3,
                     new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.ABSOLUTE, Integer.MAX_VALUE)));
         }
-        var blueprint = new WorkflowBlueprint(5, "Full graph", nodes, edges);
+        var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Full graph", nodes, edges);
         var request = ScanRequest.forBlueprint(REQUEST, "line-9223372036854775807", blueprint);
         assertTrue(request.blueprintJson().length() > 32_767, "covers the full graph beyond vanilla's unknown-payload cap");
         assertTrue(request.valid());

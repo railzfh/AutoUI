@@ -10,11 +10,9 @@ import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ThresholdRule;
-import dev.autoui.logistics.media.FluidIdentity;
 import dev.autoui.logistics.media.MediaCapabilityAdapter;
 import dev.autoui.logistics.media.MediaTransferStatus;
 import dev.autoui.logistics.model.Availability;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.energy.IEnergyStorage;
 import net.neoforged.neoforge.fluids.FluidStack;
@@ -64,6 +62,7 @@ final class DagDispatch {
             }
         }
         if (eligible == 0 || attempts == 0) return;
+        long worldTick = scope == null ? 0 : scope.level().getGameTime();
         long awake = includeQuietProbe(dag, eligible, attempts);
         long untried = eligible, quiet = 0;
         for (int pass = 0; pass < 2 && attempts > 0 && line.running; pass++) {
@@ -109,12 +108,14 @@ final class DagDispatch {
                         if (remaining[media] <= 0 || feedbackBlocked(dag, edge)) continue;
                         var observation = dag.edge(edge.id());
                         observation.state = "waiting";
+                        observation.faultLocation(-1, -1);
                         int spent = 0;
                         try {
                             spent = transfer.step(scope, data, line, edge, observation, Math.max(1, remaining[media] / peers));
                         } catch (RuntimeException unusableCapability) {
                             observation.state = "unavailable";
                         }
+                        if (scope != null) record(dag, edge, observation, worldTick);
                         untried &= ~bit;
                         attempts--;
                         remaining[media] = Math.max(0, remaining[media] - spent);
@@ -131,6 +132,20 @@ final class DagDispatch {
             awake = untried;
         }
         if (attempts == 0 && quiet != 0) deferQuietEdges(dag, quiet, untried);
+    }
+
+    private static void record(DagLineState dag, Edge edge, Transit observation, long tick) {
+        var state = EdgeTelemetry.classify(observation.state, observation.moved, observation.fault != null);
+        int node = state == null ? -1 : switch (state) {
+            case FLOWING -> -1;
+            case STARVED -> edge.from();
+            case BACKPRESSURED -> edge.to();
+            case THRESHOLD_IDLE -> edge.threshold().mode() == ThresholdRule.Mode.SOURCE_ABOVE ? edge.from() : edge.to();
+            case GATED_OFF -> edge.relay();
+            case FAULTED -> observation.telemetryFaultNode >= 0 ? observation.telemetryFaultNode : edge.to();
+        };
+        dag.edgeTelemetry(edge.id()).record(tick, state, observation.moved, node,
+                state == EdgeDiagnostic.State.FAULTED ? observation.telemetryFaultMember : 0);
     }
 
     private static long before(int index) { return (1L << index) - 1; }
@@ -224,8 +239,10 @@ final class DagDispatch {
         private Transit observation;
         private DagDeviceAccess.Port source, target;
         private int fromMember, toMember, cachedFrom, cachedTo, budget, spent, fluidStart, accessed, faults;
-        private boolean lastAccessSource, array;
+        private boolean lastAccessSource, array, fluidHashPending;
+        private LegacyFluidFingerprints fluidHashes;
         private String gate, bestState;
+        private int bestFaultNode, bestFaultMember;
         private ParallelDispatch.Outcome targetFailure;
 
         private int transfer(ProbeScope scope, LiveLineData data, Line line, Edge edge, Transit observation, int budget) {
@@ -238,6 +255,7 @@ final class DagDispatch {
             this.budget = budget;
             spent = 0;
             bestState = gate = null;
+            bestFaultNode = bestFaultMember = -1;
             cachedFrom = cachedTo = -1;
             array = dag.members.containsKey(edge.from()) || dag.members.containsKey(edge.to());
             try {
@@ -245,7 +263,10 @@ final class DagDispatch {
                 var inputs = observation.pending.isEmpty() ? dag.memberIds(edge.from()) : ESCROW;
                 observation.dispatch.run(inputs, dag.graph.policy(edge.from()).mode(),
                         dag.memberIds(edge.to()), dag.graph.policy(edge.to()).mode(), pair);
-                if (spent == 0 && bestState != null) observation.state = bestState;
+                if (spent == 0 && bestState != null) {
+                    observation.state = bestState;
+                    observation.faultLocation(bestFaultNode, bestFaultMember);
+                }
                 return spent;
             } finally {
                 this.scope = null;
@@ -262,6 +283,7 @@ final class DagDispatch {
             fromMember = from;
             toMember = to;
             observation.state = "waiting";
+            observation.faultLocation(-1, -1);
             accessed = faults = 0;
             targetFailure = null;
             lastAccessSource = from >= 0;
@@ -273,6 +295,7 @@ final class DagDispatch {
                 }
                 if (source.status() != Availability.AVAILABLE) {
                     observation.state = DagDeviceAccess.diagnostic(source.status());
+                    observation.faultLocation(edge.from(), fromMember);
                     return remember(NEXT_SOURCE);
                 }
             }
@@ -283,13 +306,14 @@ final class DagDispatch {
                             : DagItemExecution.transfer(data, observation, (IItemHandler) source.handler(), this,
                                     itemRoute, budget, edge.threshold(), observation.source(from).slots);
                     case FLUID -> {
+                        fluidHashPending = false;
                         var result = MediaCapabilityAdapter.transferFluid((IFluidHandler) source.handler(), budget,
                                 fluidRoute, fluidStart, fluidTarget, edge.threshold(), mediaAccess);
                         observation.source(from).nextFluidTank = result.nextSourceTank();
+                        if (fluidHashPending && result.status() == MediaTransferStatus.EMPTY) yield 0; // Stock exists, but its route is unresolved.
                         if (result.lost() > 0) failed();
                         returned = result.returned();
-                        yield observeMedia(data, line, edge, observation,
-                                result.status(), result.moved(), returned, result.lost());
+                        yield observeMedia(result.status(), result.moved(), returned, result.lost());
                     }
                     case ENERGY -> {
                         var receiver = destination();
@@ -298,8 +322,7 @@ final class DagDispatch {
                                 (IEnergyStorage) receiver, budget, edge.threshold(), mediaAccess);
                         if (result.lost() > 0) failed();
                         returned = result.returned();
-                        yield observeMedia(data, line, edge, observation,
-                                result.status(), result.moved(), returned, result.lost());
+                        yield observeMedia(result.status(), result.moved(), returned, result.lost());
                     }
                 };
             } catch (RuntimeException unusableCapability) {
@@ -326,7 +349,11 @@ final class DagDispatch {
         }
 
         private ParallelDispatch.Outcome remember(ParallelDispatch.Outcome outcome) {
-            if (bestState == null || stateRank(observation.state) > stateRank(bestState)) bestState = observation.state;
+            if (bestState == null || stateRank(observation.state) > stateRank(bestState)) {
+                bestState = observation.state;
+                bestFaultNode = observation.telemetryFaultNode;
+                bestFaultMember = observation.telemetryFaultMember;
+            }
             return outcome;
         }
 
@@ -345,19 +372,20 @@ final class DagDispatch {
         }
 
         private boolean routesItem(ItemStack stack) {
-            return dag.graph.routesTo(edge, BuiltInRegistries.ITEM.getKey(stack.getItem()).toString(), null);
+            return dag.graph.routesTo(edge, stack);
         }
 
         private boolean routesFluid(FluidStack sample) {
             String hash = null;
-            if (dag.needsFluidFingerprint(edge)) {
-                try {
-                    hash = FluidIdentity.componentHash(sample, scope.level().registryAccess());
-                } catch (IllegalArgumentException unsavableComponent) {
-                    // ID-wide filters can still handle variants with transient components.
+            if (dag.graph.needsLegacyFluidHash(edge, sample)) {
+                if (fluidHashes == null) fluidHashes = new LegacyFluidFingerprints();
+                hash = fluidHashes.resolve(sample.getComponentsPatch(), scope.level().registryAccess(), scope.level().getGameTime());
+                if (hash == null) {
+                    fluidHashPending = true;
+                    return false;
                 }
             }
-            return dag.graph.routesTo(edge, FluidIdentity.id(sample), hash);
+            return dag.graph.routesTo(edge, sample, hash);
         }
 
         private IFluidHandler fluidTarget() { return (IFluidHandler) destination(); }
@@ -374,8 +402,14 @@ final class DagDispatch {
         @Override
         public void failed() {
             faults |= lastAccessSource ? SOURCE : TARGET;
+            pointToAccessedMember();
             if (lastAccessSource) dag.memberFault(edge.from(), fromMember, edge.id(), true);
             else dag.memberFault(edge.to(), toMember, edge.id(), true);
+        }
+
+        private void pointToAccessedMember() {
+            if (lastAccessSource) observation.faultLocation(edge.from(), fromMember);
+            else observation.faultLocation(edge.to(), toMember);
         }
 
         private boolean relayOpen() {
@@ -383,6 +417,7 @@ final class DagDispatch {
             if (gate == null) gate = DagDeviceAccess.relayState(scope, dag.devices.get(edge.relay()));
             if ("ok".equals(gate)) return true;
             observation.state = gate;
+            observation.faultLocation(edge.relay(), 0);
             return false;
         }
 
@@ -397,6 +432,7 @@ final class DagDispatch {
             }
             if (target.status() != Availability.AVAILABLE) {
                 observation.state = DagDeviceAccess.diagnostic(target.status());
+                observation.faultLocation(edge.to(), toMember);
                 targetFailure = NEXT_TARGET;
                 return null;
             }
@@ -411,27 +447,27 @@ final class DagDispatch {
             observation.state = "unavailable";
             return null;
         }
-    }
 
-    private static int observeMedia(LiveLineData data, Line line, Edge edge, Transit observation,
-                                    MediaTransferStatus status, int moved, int returned, int lost) {
-        if ("waiting".equals(observation.state)) observation.state = switch (status) {
-            case MOVED -> "running";
-            case EMPTY -> "empty";
-            case BLOCKED -> "blocked";
-            case REJECTED -> "rejected";
-            case UNAVAILABLE -> "unavailable";
-            case THRESHOLD_MET -> "threshold_met";
-        };
-        observation.moved = moved;
-        if (lost > 0) {
-            observation.fault = "lost";
-            observation.lost = lost;
-            line.running = line.desiredRunning = false;
-            data.setDirty();
-            LOGGER.warn("Stopped AutoUI {}: edge {} lost or could not account for {} {} units",
-                    line.id, edge.id(), lost, edge.type());
+        private int observeMedia(MediaTransferStatus status, int moved, int returned, int lost) {
+            if ("waiting".equals(observation.state)) observation.state = switch (status) {
+                case MOVED -> "running";
+                case EMPTY -> "empty";
+                case BLOCKED -> "blocked";
+                case REJECTED -> "rejected";
+                case UNAVAILABLE -> "unavailable";
+                case THRESHOLD_MET -> "threshold_met";
+            };
+            if (status == MediaTransferStatus.UNAVAILABLE && observation.telemetryFaultNode < 0) pointToAccessedMember();
+            observation.moved = moved;
+            if (lost > 0) {
+                observation.fault = "lost";
+                observation.lost = lost;
+                line.running = line.desiredRunning = false;
+                data.setDirty();
+                LOGGER.warn("Stopped AutoUI {}: edge {} lost or could not account for {} {} units",
+                        line.id, edge.id(), lost, edge.type());
+            }
+            return moved + returned + lost;
         }
-        return moved + returned + lost;
     }
 }

@@ -137,7 +137,7 @@ final class DagNodeInspector {
 
     private void locate(MemberView member) {
         var node = editor.node();
-        if (node == null || !node.members().contains(member)) return;
+        if (!screen.canLocate() || node == null || !node.members().contains(member)) return;
         AutoUiClient.locateGraphMember(editor.expectedLine(), member,
                 t("node_tooltip", node.id(), nodeName(node)).append(" / ").append(memberTitle(member)));
     }

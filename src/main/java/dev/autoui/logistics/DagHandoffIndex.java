@@ -24,7 +24,9 @@ final class DagHandoffIndex {
 
     record Endpoint(Line line, int node, Device device, List<Edge> edges, Map<PortUse, Long> ports, int reads, int writes) {}
 
-    record Link(Endpoint endpoint, long downstream, long upstream) {
+    record Link(Endpoint endpoint, long downstream, long upstream, Map<PortUse, Long> matchesBySource) {
+        Link { matchesBySource = Map.copyOf(matchesBySource); }
+
         PeerDirection direction() {
             if (downstream != 0 && upstream != 0) return PeerDirection.BIDIRECTIONAL;
             return downstream != 0 ? PeerDirection.DOWNSTREAM : PeerDirection.UPSTREAM;
@@ -84,26 +86,23 @@ final class DagHandoffIndex {
             }
             var targetPorts = probe.apply(target);
             long downstream = 0, upstream = 0;
+            var matches = new HashMap<PortUse, Long>();
             for (var entry : targetPorts.entrySet()) {
                 var use = entry.getKey();
-                if (!matches(sourcePorts, use, entry.getValue())) continue;
                 long matchingEdges = target.ports().get(use);
-                if (use.output()) downstream |= matchingEdges;
-                else upstream |= matchingEdges;
+                for (var local : sourcePorts.entrySet()) {
+                    var localUse = local.getKey();
+                    if (localUse.type() != use.type() || localUse.output() == use.output()
+                            || localUse.face() != use.face() && !entry.getValue().sharesBacking(local.getValue())) continue;
+                    matches.merge(localUse, matchingEdges, (left, right) -> left | right);
+                    if (use.output()) downstream |= matchingEdges;
+                    else upstream |= matchingEdges;
+                }
             }
-            if (downstream != 0 || upstream != 0) peers.add(new Link(target, downstream, upstream));
+            if (downstream != 0 || upstream != 0) peers.add(new Link(target, downstream, upstream, matches));
         }
         peers.sort(Comparator.comparing(peer -> peer.endpoint().line().id));
         return List.copyOf(peers.subList(0, Math.min(peers.size(), line.profile.maxHandoffPeersPerBuffer())));
-    }
-
-    private static boolean matches(Map<PortUse, Storage> source, PortUse target, Storage storage) {
-        for (var entry : source.entrySet()) {
-            var use = entry.getKey();
-            if (use.type() == target.type() && use.output() != target.output()
-                    && (use.face() == target.face() || storage.sharesBacking(entry.getValue()))) return true;
-        }
-        return false;
     }
 
     private static int medium(MediaType type) { return 1 << type.ordinal(); }

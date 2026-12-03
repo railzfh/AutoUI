@@ -46,6 +46,12 @@ final class DagLineState {
         int lost;
         String state = "waiting";
         int moved;
+        int telemetryFaultNode = -1, telemetryFaultMember = -1;
+
+        void faultLocation(int node, int member) {
+            telemetryFaultNode = node;
+            telemetryFaultMember = member;
+        }
 
         SourceCursor source(int member) {
             if (member == 0) return mainSource;
@@ -76,13 +82,13 @@ final class DagLineState {
     private final long[][] memberFaults = new long[DagGraph.MAX_NODES][];
     final List<DagGraph.Edge> ordered;
     final Map<Integer, List<DagGraph.Port>> ports;
-    private final int[] fluidFingerprintFaces = new int[DagGraph.MAX_NODES];
     final int[] turnVisits = new int[MediaType.values().length], turnBudget = new int[turnVisits.length];
     final int[] feedbackReceipts = new int[turnVisits.length];
     final int[] bucketCursors = new int[DagGraph.SCHEDULE_BUCKETS];
     final DagDispatch.WorldStep worldStep = new DagDispatch.WorldStep();
     private final long itemOutputs;
     final Map<Integer, Transit> transit = new HashMap<>();
+    private final EdgeTelemetry[] edgeTelemetry;
     final Tag invalidGraph;
     final Tag invalidTransit;
     long quietEdges;
@@ -151,6 +157,8 @@ final class DagLineState {
         this.members = Map.copyOf(bindings);
         this.positions = Set.copyOf(positions);
         ordered = graph.orderedEdges();
+        edgeTelemetry = new EdgeTelemetry[ordered.stream().mapToInt(DagGraph.Edge::id).max().orElse(-1) + 1];
+        for (var edge : ordered) edgeTelemetry[edge.id()] = new EdgeTelemetry();
         var portsByNode = new HashMap<Integer, List<DagGraph.Port>>();
         for (var port : graph.ports()) {
             if (devices.get(port.node()).relay()) throw new IllegalArgumentException("Relay cannot carry a media port");
@@ -161,9 +169,6 @@ final class DagLineState {
         long outputs = 0;
         for (var edge : ordered) {
             if (edge.type() == MediaType.ITEM) outputs |= 1L << edge.from();
-            if (edge.type() == MediaType.FLUID && edge.allow().stream().anyMatch(rule -> rule.indexOf('#') >= 0)) {
-                fluidFingerprintFaces[edge.from()] |= 1 << edge.fromFace();
-            }
         }
         itemOutputs = outputs;
         invalidGraph = invalidTransit = null;
@@ -175,6 +180,7 @@ final class DagLineState {
         members = Map.of();
         positions = Set.of();
         ordered = List.of();
+        edgeTelemetry = new EdgeTelemetry[0];
         ports = Map.of();
         itemOutputs = 0;
         this.invalidGraph = invalidGraph.copy();
@@ -237,9 +243,6 @@ final class DagLineState {
     }
 
     boolean itemOutput(int node) { return (itemOutputs & (1L << node)) != 0; }
-    boolean needsFluidFingerprint(DagGraph.Edge edge) {
-        return (fluidFingerprintFaces[edge.from()] & (1 << edge.fromFace())) != 0;
-    }
 
     int lossEdge() {
         for (var edge : ordered) {
@@ -257,6 +260,7 @@ final class DagLineState {
     }
 
     Transit edge(int id) { return transit.computeIfAbsent(id, ignored -> new Transit()); }
+    EdgeTelemetry edgeTelemetry(int id) { return edgeTelemetry[id]; }
     int pendingCount() {
         long held = transit.values().stream().mapToLong(t -> t.pending.getCount()).sum();
         return (int) Math.min(Integer.MAX_VALUE, held);
