@@ -10,6 +10,8 @@ import dev.autoui.logistics.media.MediaCapabilityAdapter;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.material.Fluids;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.capability.templates.FluidTank;
@@ -29,6 +31,35 @@ class DagDispatchTest {
     @BeforeAll
     static void bootstrapItems() {
         ItemHandlerAcceptanceTest.bootstrapItems();
+    }
+
+    @Test
+    void mixedSixtyFourLineLoadRespectsProfileCapAndPreservesEveryBusyTurn() {
+        var unrestricted = measureLoad(1);
+        var adaptive = measureLoad(8);
+        assertEquals(64 * 64, unrestricted[0], "the control profile must attempt every turn");
+        assertTrue(adaptive[0] * 10 <= unrestricted[0] * 3, "at least 70% fewer attempted transfers");
+        assertEquals(4 * 64, unrestricted[1]);
+        assertEquals(unrestricted[1], adaptive[1], "no productive turn is deferred");
+    }
+
+    private static int[] measureLoad(int cap) {
+        var profile = new ExecutionProfile(32, 48, 8, ExecutionProfile.DEFAULT.allowedMedia(), true, false,
+                8, 8, 1000, 4096, 20, 64, 128, 1, 0, 1000, cap);
+        var totals = new int[2];
+        for (int n = 0; n < 64; n++) {
+            var line = line(profile, List.of(edge(0, 0, 1, ITEM, 0, 0, NORMAL, 0)));
+            boolean busy = n < 4;
+            DagDispatch.EdgeStep attempt = (scope, data, current, edge, observation, budget) -> {
+                totals[0]++;
+                observation.state = busy ? "moved" : "empty";
+                observation.moved = busy ? 1 : 0;
+                totals[1] += observation.moved;
+                return observation.moved;
+            };
+            for (int i = 0; i < 64; i++) DagDispatch.run(null, null, line, attempt);
+        }
+        return totals;
     }
 
     @Test
@@ -235,6 +266,46 @@ class DagDispatchTest {
         var oneUnit = line(2, 0, 0, 1, List.of(
                 edge(1, 0, 1, ENERGY, 0, 0, NORMAL, 0), edge(4, 0, 2, ENERGY, 0, 0, NORMAL, 0)));
         tryEachTurn(oneUnit, 4, List.of(1), List.of(4), List.of(1), List.of(4));
+    }
+
+    @Test
+    void inTransitItemsAreRetriedEvenBeforeThePriorIdleDeadline() {
+        var line = line(1, 8, 0, 0, List.of(edge(47, 0, 1, ITEM, 0, 0, NORMAL, 0)));
+        for (int turn = 0; turn < 8; turn++) {
+            DagDispatch.run(null, null, line, (scope, data, current, edge, observation, budget) -> {
+                observation.state = "empty";
+                return 0;
+            });
+        }
+        assertEquals(8, line.dag.backoffMultiplier(47));
+        line.dag.edge(47).pending = new ItemStack(Items.IRON_INGOT, 2);
+        for (int i = 0; i < 8; i++) {
+            DagDispatch.run(null, null, line, (scope, data, current, edge, observation, budget) -> {
+                observation.state = "held";
+                return 0;
+            });
+            assertEquals(1, line.dag.backoffMultiplier(47));
+            assertEquals(2, line.dag.edge(47).pending.getCount());
+            assertEquals("held", line.dag.edge(47).state);
+            line.dag.edge(47).state = "waiting";
+        }
+    }
+
+    @Test
+    void incompleteSearchesAndFaultsNeitherEnterNorInheritSleep() {
+        var line = line(1, 8, 0, 0, List.of(edge(3, 0, 1, ITEM, 0, 0, NORMAL, 0)));
+        var tried = new ArrayList<String>();
+        for (var state : List.of("waiting", "unavailable")) {
+            for (int i = 0; i < 8; i++) {
+                DagDispatch.run(null, null, line, (scope, data, current, edge, observation, budget) -> {
+                    tried.add(state);
+                    observation.state = state;
+                    return 0;
+                });
+                assertEquals(1, line.dag.backoffMultiplier(3));
+            }
+        }
+        assertEquals(16, tried.size(), "each inconclusive or failed attempt is retried at base frequency");
     }
 
     @SafeVarargs

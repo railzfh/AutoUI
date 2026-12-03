@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 import java.util.stream.IntStream;
 
@@ -207,6 +208,66 @@ class ItemHandlerAcceptanceTest {
     }
 
     @Test
+    void thousandSlotPortsReachTheTailAndBoundEveryIndexedCall() {
+        var extracts = new AtomicInteger();
+        var insertions = new AtomicInteger();
+        var validations = new AtomicInteger();
+        var source = new ItemStackHandler(4096) {
+            @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                extracts.incrementAndGet();
+                return super.extractItem(slot, amount, simulate);
+            }
+        };
+        var target = new ItemStackHandler(4096) {
+            @Override public boolean isItemValid(int slot, ItemStack stack) {
+                validations.incrementAndGet();
+                return slot == 4095;
+            }
+            @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+                insertions.incrementAndGet();
+                return super.insertItem(slot, stack, simulate);
+            }
+        };
+        source.setStackInSlot(4095, new ItemStack(Items.COBBLESTONE, 8));
+        var transit = new DagLineState.Transit();
+        var data = new LiveLineData();
+        for (int turn = 0; turn < 1300 && transit.moved == 0; turn++) {
+            extracts.set(0);
+            insertions.set(0);
+            validations.set(0);
+            step(data, transit, source, target, 8);
+            assertTrue(extracts.get() <= 16);
+            assertTrue(insertions.get() <= 128);
+            assertTrue(validations.get() <= 128);
+            if (transit.moved == 0) assertEquals("waiting", transit.state, "unseen slots cannot prove refusal");
+        }
+        assertEquals(8, target.getStackInSlot(4095).getCount());
+        assertTrue(source.getStackInSlot(4095).isEmpty());
+        assertTrue(transit.pending.isEmpty());
+    }
+
+    @Test
+    void unreadableTargetStopsTheAttemptWithoutTryingItsOtherSlots() {
+        var attempts = new AtomicInteger();
+        var source = new ItemStackHandler(2);
+        source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 8));
+        source.setStackInSlot(1, new ItemStack(Items.GOLD_INGOT, 8));
+        var target = new ItemStackHandler(2) {
+            @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+                if (attempts.getAndIncrement() == 0) throw new IllegalStateException("Broken receiver");
+                return super.insertItem(slot, stack, simulate);
+            }
+        };
+        var result = transfer(source, target);
+        assertEquals("unavailable", result.state);
+        assertEquals(1, attempts.get());
+        assertEquals(8, source.getStackInSlot(0).getCount());
+        assertEquals(8, source.getStackInSlot(1).getCount());
+        assertTrue(target.getStackInSlot(0).isEmpty());
+        assertNull(result.fault, "an unreadable simulation never spends real stock");
+    }
+
+    @Test
     void anEmptySourceAndALaterValidOfferAreDistinguishedFromRejection() {
         var source = new ItemStackHandler(2);
         var target = new ItemStackHandler(1);
@@ -217,7 +278,7 @@ class ItemHandlerAcceptanceTest {
         source.setStackInSlot(0, new ItemStack(Items.COBBLESTONE, 8));
         source.setStackInSlot(1, new ItemStack(Items.RAW_IRON, 16));
         DagItemExecution.transfer(data, transit, source, destination(transit, target, stack -> stack.is(Items.RAW_IRON)),
-                stack -> true, 8, ThresholdRule.NONE, transit.source(0).slots);
+                stack -> true, 8, ThresholdRule.NONE, transit.target(0).pair(0));
         assertEquals(8, source.getStackInSlot(0).getCount());
         assertEquals(8, source.getStackInSlot(1).getCount());
         assertEquals(8, target.getStackInSlot(0).getCount());
@@ -233,7 +294,7 @@ class ItemHandlerAcceptanceTest {
             @Override public TransferSlots.TargetCursor slots() { return fail("No destination should be open"); }
         };
         int spent = DagItemExecution.transfer(new LiveLineData(), transit, source, destination, s -> false, 8,
-                new ThresholdRule(TARGET_BELOW, ABSOLUTE, 1), transit.source(0).slots);
+                new ThresholdRule(TARGET_BELOW, ABSOLUTE, 1), transit.target(0).pair(0));
         assertEquals(0, spent);
         assertEquals(8, source.getStackInSlot(0).getCount());
     }
@@ -344,7 +405,7 @@ class ItemHandlerAcceptanceTest {
                                 int budget, ThresholdRule rule) {
         var destination = destination(transit, to, stack -> true);
         return transit.pending.isEmpty()
-                ? DagItemExecution.transfer(data, transit, from, destination, stack -> true, budget, rule, transit.source(0).slots)
+                ? DagItemExecution.transfer(data, transit, from, destination, stack -> true, budget, rule, transit.target(0).pair(0))
                 : DagItemExecution.deliverPending(data, transit, destination, budget, rule);
     }
 

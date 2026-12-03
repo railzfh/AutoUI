@@ -14,6 +14,7 @@ import dev.autoui.logistics.dag.EdgeFilter;
 import dev.autoui.logistics.dag.EdgeFilter.Selection;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.media.FluidIdentity;
+import dev.autoui.logistics.media.IndexedFluidHandler;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
@@ -443,7 +444,7 @@ public final class MediaTransportGameTests {
 
             var registries = helper.getLevel().registryAccess();
             var tag = fixture.data.save(new CompoundTag(), registries);
-            helper.assertValueEqual(tag.getInt("version"), 6, "saved port graph uses v6");
+            helper.assertValueEqual(tag.getInt("version"), 7, "saved port graph uses v7");
             var loaded = LiveLineData.load(tag, registries).find(fixture.player.getUUID());
             helper.assertValueEqual(loaded.dag.graph, fixture.line().dag.graph, "both ports and the exact filter persisted");
             helper.assertValueEqual(loaded.dag.devices, fixture.line().dag.devices, "world positions, block identity and faces persisted");
@@ -452,7 +453,7 @@ public final class MediaTransportGameTests {
             helper.assertFalse(loaded.running || loaded.desiredRunning, "a non-resuming graph reloads paused");
             helper.assertTrue(loaded.dag.transit.isEmpty(), "transient movement is not reloaded");
             helper.assertValueEqual(loaded.timingSnapshot().samples(), 0L, "profiler history is not persisted");
-            tag.putInt("version", 3);
+            tag.putInt("version", 6);
             helper.assertTrue(LiveLineData.load(tag, registries).find(fixture.player.getUUID()) == null, "reject the old sidecar table");
             helper.succeed();
         }
@@ -662,6 +663,134 @@ public final class MediaTransportGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void indexedFluidTransferReachesTheLastOf4096TanksOnBothSides(GameTestHelper helper) {
+        var source = new TailTank(4096, 4095);
+        var target = new TailTank(4096, 4095);
+        target.tank.setFluid(FluidStack.EMPTY);
+        try (var fixture = new Fixture(helper, null, null, source, target)) {
+            fixture.bind(FLUID);
+            fixture.start();
+            for (int turn = 0; turn < 130 && target.tank.isEmpty(); turn++) {
+                int sourceReads = source.reads, targetReads = target.reads, targetFills = target.fills;
+                fixture.cycle();
+                helper.assertTrue(source.reads - sourceReads <= 64, "source window has a fixed read bound");
+                helper.assertTrue(target.reads - targetReads <= 64, "refusal diagnostics have a fixed read bound");
+                helper.assertTrue(target.fills - targetFills <= 65, "all simulations share one receiver window");
+            }
+            helper.assertValueEqual(source.tank.getFluidAmount(), 2000, "only the selected last source tank was drained");
+            helper.assertValueEqual(target.tank.getFluidAmount(), 1000, "only the selected last target tank was filled");
+            helper.assertValueEqual(fixture.edge(0).moved(), 1000, "actual delivery is credited");
+
+            source.tank.setFluid(FluidStack.EMPTY);
+            for (int round = 1; round <= 128; round++) {
+                fixture.cycle();
+                helper.assertValueEqual(fixture.line().dag.edge(0).state, round % 64 == 0 ? "empty" : "waiting",
+                        "only the last window of a 4096-tank sweep proves starvation");
+                helper.assertValueEqual(fixture.line().dag.backoffMultiplier(0), round == 128 ? 2 : 1,
+                        "starvation can defer after repeated complete sweeps");
+            }
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void anIncompleteFeedbackSweepReservesOnlyItsSharedReceiver(GameTestHelper helper) {
+        var source = new TailTank(65, 64);
+        source.tank.setFluid(new FluidStack(Fluids.WATER, 600));
+        var target = new FluidTank(1000);
+        var normal = tank(2000, Fluids.WATER, 1500);
+        var unrelatedSource = tank(1000, Fluids.WATER, 100);
+        var unrelatedTarget = new FluidTank(1000);
+        try (var fixture = new Fixture(helper, null, null, source, target)) {
+            fixture.addPort(fixture.source(), NORTH, FLUID);
+            fixture.addPort(fixture.target(), SOUTH, FLUID);
+            for (var pos : List.of(fixture.source().above(2), fixture.source().above(3), fixture.target().above(3))) {
+                var port = pos.equals(fixture.source().above(2)) ? normal
+                        : pos.equals(fixture.source().above(3)) ? unrelatedSource : unrelatedTarget;
+                fixture.port(pos, NORTH, null, port, null);
+                fixture.addPort(pos, NORTH, FLUID);
+            }
+            fixture.policy(FLUID, 0, 1, NORTH, SOUTH, EdgeRole.FEEDBACK, 0, ThresholdRule.NONE);
+            helper.assertValueEqual(fixture.connect(FLUID, 2, 1, NORTH, SOUTH), "ok", "bind competing normal delivery");
+            helper.assertValueEqual(fixture.connect(FLUID, 3, 4, NORTH, NORTH), "ok", "bind an independent fluid edge");
+            fixture.start();
+
+            fixture.cycle();
+            helper.assertValueEqual(source.reads, 64, "the first attempt visits exactly one source window");
+            helper.assertValueEqual(target.getFluidAmount(), 0, "lower priority must not consume unobserved headroom");
+            helper.assertValueEqual(unrelatedTarget.getFluidAmount(), 100, "unrelated fluid moves in the same round");
+            helper.assertValueEqual(fixture.line().dag.backoffMultiplier(0), 1, "feedback scan stays awake");
+
+            fixture.cycle();
+            helper.assertValueEqual(fixture.line().dag.edge(0).moved, 600, "feedback receives first after finding the tail");
+            int normalMoved = fixture.line().dag.edge(1).moved;
+            helper.assertTrue(normalMoved > 0 && normalMoved <= 400, "normal edge can use the remaining budget");
+            helper.assertValueEqual(target.getFluidAmount(), 600 + normalMoved, "the two deliveries are conserved");
+
+            target.setFluid(FluidStack.EMPTY);
+            fixture.cycle();
+            helper.assertValueEqual(target.getFluidAmount(), 0, "an empty prefix still leaves the feedback tail unknown");
+            fixture.cycle();
+            helper.assertValueEqual(fixture.line().dag.edge(0).state, "empty", "the last source tank proves starvation");
+            helper.assertTrue(fixture.line().dag.edge(1).moved > 0, "a completed empty sweep releases the competitor");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void aRejectingArrayMemberDoesNotHideTheUnobservedFluidTail(GameTestHelper helper) {
+        var source = new TailTank(257, 256);
+        var reject = tank(1000, Fluids.LAVA, 1000);
+        var target = new FluidTank(1000, stack -> stack.is(Fluids.WATER));
+        try (var fixture = new Fixture(helper, null, null, source, target)) {
+            fixture.bind(FLUID);
+            var extra = fixture.source().above(2);
+            fixture.port(extra, NORTH, null, reject, null);
+            fixture.player.aim(extra, NORTH);
+            fixture.edit(ADD_MEMBER, 0, -1);
+            fixture.start();
+
+            for (int turn = 0; turn < 4; turn++) {
+                fixture.cycle();
+                helper.assertValueEqual(fixture.line().dag.edge(0).state, "waiting", "the rejecting member is not whole-array proof");
+                helper.assertValueEqual(fixture.line().dag.backoffMultiplier(0), 1, "the array stays at base cadence");
+            }
+            fixture.cycle();
+            var observation = fixture.line().dag.edge(0);
+            helper.assertValueEqual(observation.moved, 1000, "tail delivery keeps the full turn budget");
+            helper.assertValueEqual(EdgeTelemetry.classify(observation.state, observation.moved, false),
+                    EdgeDiagnostic.State.FLOWING, "positive delivery is observed");
+            helper.assertValueEqual(target.getFluidAmount(), 1000, "only the accepted member delivered");
+            helper.assertValueEqual(reject.getFluidAmount(), 1000, "rejection did not drain the other member");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void indexedFluidProbeFailureIsLocalAndNeverCommits(GameTestHelper helper) {
+        var source = new TailTank(4096, 0);
+        var failed = new TailTank(4096, 0);
+        failed.tank.setFluid(FluidStack.EMPTY);
+        failed.rejectProbe = true;
+        var energy = new EnergyStorage(10000);
+        try (var fixture = new Fixture(helper, battery(9000), energy, source, failed)) {
+            fixture.bind(FLUID);
+            fixture.bind(ENERGY);
+            fixture.start();
+            fixture.cycle();
+            helper.assertValueEqual(fixture.edge(0).state(), "unavailable", "broken simulation stays a local fault");
+            helper.assertValueEqual(fixture.line().dag.memberStatus(1, 0), "fault", "fault is on the throwing receiver");
+            helper.assertValueEqual(fixture.line().dag.memberStatus(0, 0), "healthy", "source was not faulted");
+            helper.assertValueEqual(failed.fills, 1, "no other tank was attempted after the exception");
+            helper.assertValueEqual(source.tank.getFluidAmount(), 3000, "simulation failure never drains the source");
+            helper.assertTrue(failed.tank.isEmpty(), "simulation never delivers fluid");
+            helper.assertValueEqual(energy.getEnergyStored(), 4096, "healthy sibling continues in the same turn");
+            helper.assertTrue(fixture.line().running, "a read-only failure is not a loss");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void eightMixedLineTurnsRotateByOwnerWithoutMultiplyingBudgets(GameTestHelper helper) {
         var from = new EnergyStorage(200000, 200000, 200000, 200000);
         var to = new EnergyStorage(200000);
@@ -822,6 +951,8 @@ public final class MediaTransportGameTests {
         var reserved = new FluidTank(8000);
         var fallback = new FluidTank(8000);
         var f = new Fixture(helper, null, null, source, reserved);
+        // Exercise the cache's world clock independently of the server's global line quota.
+        Runnable dispatch = () -> DagDispatch.run(ControllerAccess.graph(f.player, null), f.data, f.line());
         try {
             var accepted = new LegacyProbe("selected");
             var other = new LegacyProbe("other");
@@ -829,17 +960,17 @@ public final class MediaTransportGameTests {
             installLegacyWaterFilter(f, fallback, accepted);
             legacyPatchEncodes = 0;
             f.start();
-            f.cycle();
+            dispatch.run();
             int firstDelivery = reserved.getFluidAmount();
-            helper.assertTrue(firstDelivery > 0, "a non-empty legacy patch still routes after loading v6 data");
+            helper.assertTrue(firstDelivery > 0, "a non-empty legacy patch still routes after loading v7 data");
             helper.assertValueEqual(legacyPatchEncodes, 1, "each edge on the port shares the same resolution");
-            f.cycle();
+            dispatch.run();
             int selected = reserved.getFluidAmount();
             helper.assertTrue(selected > firstDelivery, "changing only the quantity still routes to the owner");
             helper.assertValueEqual(legacyPatchEncodes, 1, "an unchanged patch is not encoded on later turns");
             var live = source.getFluid();
             live.set(LEGACY_PROBE, other);
-            f.cycle();
+            dispatch.run();
             helper.assertValueEqual(legacyPatchEncodes, 1, "cold patches are rate limited");
             helper.assertValueEqual(reserved.getFluidAmount(), selected, "same Java hash does not make another patch selected");
             helper.assertValueEqual(fallback.getFluidAmount(), 0, "an unresolved patch cannot escape via fallback");
@@ -848,15 +979,15 @@ public final class MediaTransportGameTests {
                 try (f) {
                     // Other GameTests may use the codec while this test is waiting.
                     int encodes = legacyPatchEncodes;
-                    f.cycle();
+                    dispatch.run();
                     helper.assertValueEqual(legacyPatchEncodes - encodes, 1, "the changed patch is resolved once");
                     helper.assertValueEqual(reserved.getFluidAmount(), selected, "the changed patch never entered the reserved tank");
                     helper.assertTrue(fallback.getFluidAmount() > 0, "the confirmed mismatch reaches fallback");
-                    f.cycle();
+                    dispatch.run();
                     helper.assertValueEqual(legacyPatchEncodes - encodes, 1, "mismatches are also cached");
                     source.getFluid().set(LEGACY_PROBE, new LegacyProbe("selected"));
                     int received = fallback.getFluidAmount();
-                    f.cycle();
+                    dispatch.run();
                     helper.assertTrue(reserved.getFluidAmount() > selected, "the original patch matches even on a new component value");
                     helper.assertValueEqual(fallback.getFluidAmount(), received, "the exact owner still reserves the original patch");
                     helper.assertValueEqual(legacyPatchEncodes - encodes, 1, "cached matches survive intervening variants");
@@ -1117,43 +1248,46 @@ public final class MediaTransportGameTests {
         }
     }
 
-    private record TankBank(FluidTank... tanksInOrder) implements IFluidHandler {
+    private record TankBank(FluidTank... tanksInOrder) implements IndexedFluidHandler {
         @Override public int getTanks() { return tanksInOrder.length; }
         @Override public int getTankCapacity(int index) { return tanksInOrder[index].getCapacity(); }
         @Override public FluidStack getFluidInTank(int index) { return tanksInOrder[index].getFluid(); }
         @Override public boolean isFluidValid(int index, FluidStack stack) { return tanksInOrder[index].isFluidValid(stack); }
+        @Override public int fillTank(int index, FluidStack stack, FluidAction action) { return tanksInOrder[index].fill(stack, action); }
+        @Override public FluidStack drainTank(int index, FluidStack stack, FluidAction action) { return tanksInOrder[index].drain(stack, action); }
         @Override public int fill(FluidStack stack, FluidAction action) {
-            for (var tank : tanksInOrder) {
-                int filled = tank.fill(stack, action);
-                if (filled > 0) return filled;
-            }
-            return 0;
+            throw new AssertionError("Graph transfers must fill an indexed tank");
         }
         @Override public FluidStack drain(FluidStack stack, FluidAction action) {
-            for (var tank : tanksInOrder) {
-                var drained = tank.drain(stack, action);
-                if (!drained.isEmpty()) return drained;
-            }
-            return FluidStack.EMPTY;
+            throw new AssertionError("Graph transfers must drain an indexed tank");
         }
         @Override public FluidStack drain(int amount, FluidAction action) {
             throw new AssertionError("Graph transfers must drain the selected variant, not an amount alone");
         }
     }
 
-    private static final class TailTank implements IFluidHandler {
+    private static final class TailTank implements IndexedFluidHandler {
         private final FluidTank tank = tank(4000, Fluids.WATER, 3000);
         private final int tanks, tail;
-        int reads;
+        int reads, fills;
+        boolean rejectProbe;
 
         TailTank(int tanks, int tail) { this.tanks = tanks; this.tail = tail; }
         @Override public int getTanks() { return tanks; }
-        @Override public int getTankCapacity(int index) { return 4000; }
+        @Override public int getTankCapacity(int index) { return index == tail ? tank.getCapacity() : 0; }
         @Override public FluidStack getFluidInTank(int index) { reads++; return index == tail ? tank.getFluid() : FluidStack.EMPTY; }
-        @Override public boolean isFluidValid(int index, FluidStack stack) { return tank.isFluidValid(stack); }
-        @Override public int fill(FluidStack stack, FluidAction action) { return tank.fill(stack, action); }
-        @Override public FluidStack drain(FluidStack stack, FluidAction action) { return tank.drain(stack, action); }
-        @Override public FluidStack drain(int amount, FluidAction action) { return tank.drain(amount, action); }
+        @Override public boolean isFluidValid(int index, FluidStack stack) { return index == tail && tank.isFluidValid(stack); }
+        @Override public int fillTank(int index, FluidStack stack, FluidAction action) {
+            fills++;
+            if (rejectProbe && action.simulate()) throw new IllegalStateException("Broken tank");
+            return index == tail ? tank.fill(stack, action) : 0;
+        }
+        @Override public FluidStack drainTank(int index, FluidStack stack, FluidAction action) {
+            return index == tail ? tank.drain(stack, action) : FluidStack.EMPTY;
+        }
+        @Override public int fill(FluidStack stack, FluidAction action) { throw new AssertionError("Aggregate fill"); }
+        @Override public FluidStack drain(FluidStack stack, FluidAction action) { throw new AssertionError("Aggregate drain"); }
+        @Override public FluidStack drain(int amount, FluidAction action) { throw new AssertionError("Untyped aggregate drain"); }
     }
 
     private static final class MediaPlayer extends ServerPlayer {

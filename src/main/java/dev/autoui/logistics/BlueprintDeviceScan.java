@@ -5,8 +5,11 @@ import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Need;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Requirement;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Slot;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint;
+import dev.autoui.compat.mekanism.ChemicalCapabilities;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
+import dev.autoui.logistics.chemical.ChemicalPort;
+import dev.autoui.logistics.chemical.ChemicalStorage;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.BlockPos;
@@ -192,9 +195,17 @@ final class BlueprintDeviceScan {
                 output = handler != null && handler.canExtract();
                 receiver = handler;
             }
+            case CHEMICAL -> {
+                var handler = ChemicalCapabilities.block(level, pos, side);
+                input = output = handler != null && handler.tanks() > 0;
+                receiver = handler;
+            }
             default -> throw new IllegalStateException("Unhandled media type " + type);
         }
-        return input || output ? new Need(type, side, input, output, buffer && input && BufferCapacity.present(type, receiver)) : null;
+        if (!input && !output) return null;
+        boolean storage = buffer && input && (receiver instanceof ChemicalPort chemical
+                ? ChemicalStorage.present(chemical) : BufferCapacity.present(type, receiver));
+        return new Need(type, side, input, output, storage);
     }
 
     static boolean stillMatches(ServerPlayer player, ProbeScope scope, Slot slot, Identity identity) {

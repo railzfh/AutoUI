@@ -146,7 +146,7 @@ public final class DagXrayGameTests {
                 helper.assertValueEqual(edit(f.owner, line, BIND_RELAY, 1, 3).diagnostic(), "ok", "gated branch");
                 fill(f, f.target);
                 f.start(line);
-                turn(f, line);
+                scanBlockedChest(f, line);
                 var loaded = view(f, line).xray();
                 helper.assertValueEqual(loaded.get(0).state(), BACKPRESSURED, "full receiver refuses the offered stock");
                 helper.assertValueEqual(loaded.get(1).state(), GATED_OFF, "relay gate is not a full receiver");
@@ -163,12 +163,24 @@ public final class DagXrayGameTests {
                 helper.assertValueEqual(idle.windowUnits(), 0L, "refusal and gating deliver nothing");
 
                 container(f, f.source).clearContent();
-                for (int i = 0; i < 8; i++) turn(f, line);
+                // Immediate/manual dispatch bypasses pacing. Observe real base rounds until two
+                // completed inventory sweeps, regardless of the source slot cursor at setup.
+                var periodicScope = ControllerAccess.graph(f.owner, f.anchor);
+                for (int i = 0; i < 32 && line.dag.backoffMultiplier(0) == 1; i++) {
+                    DagDispatch.run(periodicScope, f.data, line, line.dag.backoff.nextTick(line.profile.intervalTicks()));
+                }
                 var empty = view(f, line).xray().get(0);
                 helper.assertValueEqual(empty.state(), STARVED, "the empty source was scanned");
                 helper.assertValueEqual(empty.cause().node(), 0, "trace starts at the source");
+                helper.assertValueEqual(empty.backoffMultiplier(), 2, "the live snapshot exposes the current idle tier");
+                var saved = f.data.save(new CompoundTag(), f.level.registryAccess());
+                var restored = LiveLineData.load(saved, f.level.registryAccess()).find(f.owner.getUUID(), line.id);
+                helper.assertValueEqual(restored.dag.backoffMultiplier(0), 1, "the SavedData does not restore a runtime tier");
 
                 container(f, f.source).lockKey = new LockCode("xray_test_key");
+                DagDispatch.run(periodicScope, f.data, line, line.dag.backoff.nextTick(line.profile.intervalTicks()));
+                helper.assertValueEqual(view(f, line).xray().get(0).state(), STARVED, "a sleeping edge does not probe permission");
+                line.dag.resetBackoff();
                 turn(f, line);
                 var fault = view(f, line).xray().get(0);
                 helper.assertValueEqual(fault.state(), FAULTED, "denied access is not a stock shortage");
@@ -198,8 +210,8 @@ public final class DagXrayGameTests {
                 f.start(downstream);
                 fill(f, buffer);
                 fill(f, f.target);
-                turn(f, downstream);
-                turn(f, upstream);
+                scanBlockedChest(f, downstream);
+                scanBlockedChest(f, upstream);
                 LiveLineService.selectLine(f.data, f.owned, upstream.id);
 
                 var visible = view(f, upstream).xray().get(0);
@@ -292,6 +304,11 @@ public final class DagXrayGameTests {
 
     private static void turn(FactoryControllerGameTests.Fixture f, Line line) {
         DagDispatch.run(ControllerAccess.graph(f.owner, f.anchor), f.data, line);
+    }
+
+    private static void scanBlockedChest(FactoryControllerGameTests.Fixture f, Line line) {
+        for (int probe = 0; probe < 16 && !"blocked".equals(line.dag.edge(0).state); probe++) turn(f, line);
+        f.helper.assertValueEqual(line.dag.edge(0).state, "blocked", "completed the bounded chest scan");
     }
 
     private static DagNetwork.Reply view(FactoryControllerGameTests.Fixture f, Line line) {

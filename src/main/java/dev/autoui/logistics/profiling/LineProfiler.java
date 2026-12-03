@@ -39,7 +39,7 @@ public final class LineProfiler {
                 averageMicros * (100.0 / TICK_MICROS));
     }
 
-    private void clear() {
+    public void clear() {
         samples = 0;
         next = 0;
     }

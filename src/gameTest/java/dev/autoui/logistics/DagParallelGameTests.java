@@ -31,6 +31,7 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import net.neoforged.neoforge.items.ItemStackHandler;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -150,12 +151,55 @@ public final class DagParallelGameTests {
                 visited.clear();
                 f.turn();
                 helper.assertTrue(visited.size() <= 8, "one visit scans at most eight primary slots");
-                if (turn == 0) helper.assertValueEqual(backup.getStackInSlot(0).getCount(), 8, "backup initially fills");
+                if (turn == 0) {
+                    var observed = f.line.dag.edge(0);
+                    helper.assertValueEqual(backup.getStackInSlot(0).getCount(), 8, "backup initially fills");
+                    helper.assertValueEqual(EdgeTelemetry.classify(observed.state, observed.moved, false),
+                            EdgeDiagnostic.State.FLOWING, "a backup delivery supersedes the primary's incomplete scan");
+                    helper.assertFalse(observed.partialScan, "an actual delivery does not reserve a later turn");
+                }
             }
             int primaryDelivery = primary.getStackInSlot(15).getCount();
             helper.assertTrue(primaryDelivery > 0, "the primary's only open slot must be reached despite backup throughput");
             helper.assertValueEqual(primaryDelivery + backup.getStackInSlot(0).getCount(), 40, "items are delivered once");
             helper.assertValueEqual(f.line.pendingCount(), 0, "no items are stranded in escrow");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void fullLargeItemReceiverBacksOffOnlyAfterCompleteSweeps(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var from = new ItemStackHandler(1);
+            from.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 8));
+            var visited = new BitSet();
+            var full = new ItemStackHandler(4096) {
+                @Override public boolean isItemValid(int slot, ItemStack stack) {
+                    visited.set(slot);
+                    return super.isItemValid(slot, stack);
+                }
+            };
+            for (int slot = 0; slot < full.getSlots(); slot++) full.setStackInSlot(slot, new ItemStack(Items.IRON_INGOT, 64));
+            var s0 = f.port(2, new Ports(from, null, null));
+            var t0 = f.port(3, new Ports(full, null, null));
+            f.install(ITEM, List.of(edge(0, 0, 1, ITEM)), Map.of(0, s0, 1, t0), Map.of());
+            f.start();
+            int completed = 0;
+            for (int turn = 1; turn <= 1200 && completed < 2; turn++) {
+                DagDispatch.run(f.scope(), f.base.data, f.line, turn * 20L);
+                var state = f.line.dag.edge(0).state;
+                if ("blocked".equals(state)) {
+                    helper.assertValueEqual(visited.cardinality(), 4096, "backpressure requires the entire receiver");
+                    visited.clear();
+                    completed++;
+                } else {
+                    helper.assertValueEqual(state, "waiting", "a partial receiver is still being searched");
+                    helper.assertValueEqual(f.line.dag.backoffMultiplier(0), 1, "partial room probes do not defer the edge");
+                }
+            }
+            helper.assertValueEqual(completed, 2, "the bounded receiver sweep completes repeatedly");
+            helper.assertValueEqual(f.line.dag.backoffMultiplier(0), 2, "complete backpressure proofs can defer");
+            helper.assertValueEqual(from.getStackInSlot(0).getCount(), 8, "nothing drained while the bank was full");
             helper.succeed();
         }
     }

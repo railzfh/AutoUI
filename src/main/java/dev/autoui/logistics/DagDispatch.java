@@ -4,11 +4,15 @@ import com.mojang.logging.LogUtils;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.DagLineState.Transit;
 import dev.autoui.logistics.LiveLineData.Line;
+import dev.autoui.logistics.chemical.ChemicalPort;
+import dev.autoui.logistics.chemical.ChemicalStack;
+import dev.autoui.logistics.chemical.ChemicalTransfer;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.NodePolicy;
 import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.media.MediaCapabilityAdapter;
 import dev.autoui.logistics.media.MediaTransferStatus;
@@ -39,14 +43,26 @@ final class DagDispatch {
         int step(ProbeScope scope, LiveLineData data, Line line, Edge edge, Transit observation, int budget);
     }
 
+    /** A caller requesting an immediate turn does not advance the periodic scheduler. */
     static void run(ProbeScope scope, LiveLineData data, Line line) {
-        run(scope, data, line, WORLD);
+        run(scope, data, line, 0, 0, WORLD);
+    }
+
+    static void run(ProbeScope scope, LiveLineData data, Line line, long tick) {
+        run(scope, data, line, tick, line.profile.maxBackoffMultiplier(), WORLD);
     }
 
     static void run(ProbeScope scope, LiveLineData data, Line line, EdgeStep transfer) {
+        run(scope, data, line, line.dag.backoff.nextTick(line.profile.intervalTicks()), line.profile.maxBackoffMultiplier(), transfer);
+    }
+
+    private static void run(ProbeScope scope, LiveLineData data, Line line, long tick, int maxBackoff, EdgeStep transfer) {
         var dag = line.dag;
         int count = dag.ordered.size(), attempts = line.profile.maxEdgeAttempts();
         if (!line.running || count == 0) return;
+        boolean paced = maxBackoff > 0;
+        long woken = paced ? dag.backoff.begin(tick) : 0;
+        if (paced && scope != null) woken |= dag.relayChanges(scope);
         int[] visits = dag.turnVisits, remaining = dag.turnBudget;
         for (var type : MEDIA) {
             dag.feedbackReceipts[type.ordinal()] = 0;
@@ -55,16 +71,25 @@ final class DagDispatch {
         long eligible = 0;
         for (int i = 0; i < count; i++) {
             var edge = dag.ordered.get(i);
-            var observation = dag.transit.get(edge.id());
+            int id = edge.id();
+            long idBit = 1L << id;
+            if ((woken & idBit) != 0) dag.quietEdges &= ~(1L << i);
+            var observation = dag.transit.get(id);
             if (observation != null) observation.moved = 0;
-            if (edge.enabled() && remaining[edge.type().ordinal()] > 0 && (observation == null || observation.fault == null)) {
+            if (paced && (dag.backoff.deferred() & idBit) != 0 && (dag.edgeMemberFault(id)
+                    || observation != null && (observation.fault != null || !observation.pending.isEmpty()))) {
+                dag.backoff.wake(idBit);
+                dag.quietEdges &= ~(1L << i);
+            }
+            if (edge.enabled() && remaining[edge.type().ordinal()] > 0
+                    && (observation == null || observation.fault == null) && (!paced || dag.backoff.due(id))) {
                 eligible |= 1L << i;
             }
         }
         if (eligible == 0 || attempts == 0) return;
         long worldTick = scope == null ? 0 : scope.level().getGameTime();
         long awake = includeQuietProbe(dag, eligible, attempts);
-        long untried = eligible, quiet = 0;
+        long untried = eligible, quiet = 0, partial = 0;
         for (int pass = 0; pass < 2 && attempts > 0 && line.running; pass++) {
             for (int bucket = 0; bucket < DagGraph.SCHEDULE_BUCKETS && attempts > 0 && line.running; bucket++) {
                 int start = dag.graph.bucketStart(bucket), end = dag.graph.bucketStart(bucket + 1);
@@ -84,7 +109,7 @@ final class DagDispatch {
                         var edge = dag.ordered.get(index);
                         int media = edge.type().ordinal();
                         if (remaining[media] == 0 || feedbackBlocked(dag, edge)
-                                || waitsForCompetitor(dag, index, media, untried)) continue;
+                                || waitsForCompetitor(dag, index, media, untried | partial)) continue;
                         if (slots == 0 || visits[media] >= remaining[media]) {
                             if (next < 0) next = index;
                             if (slots == 0) break;
@@ -107,19 +132,38 @@ final class DagDispatch {
                         int peers = visits[media]--;
                         if (remaining[media] <= 0 || feedbackBlocked(dag, edge)) continue;
                         var observation = dag.edge(edge.id());
+                        boolean hadPending = !observation.pending.isEmpty();
                         observation.state = "waiting";
+                        observation.partialScan = false;
                         observation.faultLocation(-1, -1);
                         int spent = 0;
+                        long started = System.nanoTime();
                         try {
                             spent = transfer.step(scope, data, line, edge, observation, Math.max(1, remaining[media] / peers));
                         } catch (RuntimeException unusableCapability) {
                             observation.state = "unavailable";
+                        } finally {
+                            observation.lastAttemptNanos = System.nanoTime() - started;
                         }
-                        if (scope != null) record(dag, edge, observation, worldTick);
+                        var state = EdgeTelemetry.classify(observation.state, observation.moved, observation.fault != null);
+                        if (scope != null) record(dag, edge, observation, state, worldTick);
+                        if (paced) {
+                            boolean canIdle = spent == 0 && observation.moved == 0 && observation.fault == null
+                                    && observation.pending.isEmpty() && !dag.edgeMemberFault(edge.id());
+                            dag.backoff.observe(edge.id(), observation.state, canIdle, maxBackoff, line.profile.intervalTicks());
+                            boolean delivered = observation.moved > 0;
+                            dag.wakeNeighbors(edge.id(), !hadPending && (delivered || !observation.pending.isEmpty()), delivered, tick);
+                            // ParallelDispatch stops at the committing pair; an array member is not the shared primary buffer.
+                            if (delivered && transfer == WORLD && dag.worldStep.toMember == 0) line.handoffWritten(scope, edge, tick);
+                        }
                         untried &= ~bit;
                         attempts--;
                         remaining[media] = Math.max(0, remaining[media] - spent);
-                        if (spent == 0) quiet |= bit;
+                        if (spent == 0 && observation.partialScan) {
+                            // Protect competing routes for this turn without re-admitting the scanned edge.
+                            partial |= bit;
+                            dag.quietEdges &= ~bit;
+                        } else if (spent == 0) quiet |= bit;
                         else dag.quietEdges &= ~bit;
                         if (edge.role() == EdgeRole.FEEDBACK && observation.moved > 0) {
                             dag.feedbackReceipts[media] |= 1 << edge.to();
@@ -134,8 +178,7 @@ final class DagDispatch {
         if (attempts == 0 && quiet != 0) deferQuietEdges(dag, quiet, untried);
     }
 
-    private static void record(DagLineState dag, Edge edge, Transit observation, long tick) {
-        var state = EdgeTelemetry.classify(observation.state, observation.moved, observation.fault != null);
+    private static void record(DagLineState dag, Edge edge, Transit observation, EdgeDiagnostic.State state, long tick) {
         int node = state == null ? -1 : switch (state) {
             case FLOWING -> -1;
             case STARVED -> edge.from();
@@ -208,6 +251,7 @@ final class DagDispatch {
             case ITEM -> profile.maxItems();
             case FLUID -> profile.maxFluid();
             case ENERGY -> profile.maxEnergy();
+            case CHEMICAL -> profile.chemicalBudgetPerTurn();
         };
     }
 
@@ -228,7 +272,9 @@ final class DagDispatch {
         private static final int SOURCE = 1, TARGET = 2;
         private final Predicate<ItemStack> itemRoute = this::routesItem;
         private final Predicate<FluidStack> fluidRoute = this::routesFluid;
+        private final Predicate<ChemicalStack> chemicalRoute = this::routesChemical;
         private final Supplier<IFluidHandler> fluidTarget = this::fluidTarget;
+        private final Supplier<ChemicalPort> chemicalTarget = this::chemicalTarget;
         private final Consumer<Boolean> mediaAccess = this::accessing;
         private final ParallelDispatch.Attempt pair = this::tryPair;
         private ProbeScope scope;
@@ -238,9 +284,10 @@ final class DagDispatch {
         private Edge edge;
         private Transit observation;
         private DagDeviceAccess.Port source, target;
-        private int fromMember, toMember, cachedFrom, cachedTo, budget, spent, fluidStart, accessed, faults;
-        private boolean lastAccessSource, array, fluidHashPending;
+        private int fromMember, toMember, cachedFrom, cachedTo, budget, spent, accessed, faults;
+        private boolean lastAccessSource, array, fluidHashPending, foundPartial;
         private LegacyFluidFingerprints fluidHashes;
+        private ChemicalTransfer.Cursor[][] chemicalCursors;
         private String gate, bestState;
         private int bestFaultNode, bestFaultMember;
         private ParallelDispatch.Outcome targetFailure;
@@ -254,18 +301,21 @@ final class DagDispatch {
             this.observation = observation;
             this.budget = budget;
             spent = 0;
+            foundPartial = false;
             bestState = gate = null;
             bestFaultNode = bestFaultMember = -1;
             cachedFrom = cachedTo = -1;
             array = dag.members.containsKey(edge.from()) || dag.members.containsKey(edge.to());
             try {
-                if (edge.type() == MediaType.ENERGY && !relayOpen()) return 0;
+                if ((edge.type() == MediaType.ENERGY || edge.type() == MediaType.CHEMICAL) && !relayOpen()) return 0;
                 var inputs = observation.pending.isEmpty() ? dag.memberIds(edge.from()) : ESCROW;
                 observation.dispatch.run(inputs, dag.graph.policy(edge.from()).mode(),
                         dag.memberIds(edge.to()), dag.graph.policy(edge.to()).mode(), pair);
                 if (spent == 0 && bestState != null) {
-                    observation.state = bestState;
-                    observation.faultLocation(bestFaultNode, bestFaultMember);
+                    observation.partialScan = foundPartial && !"gated".equals(bestState);
+                    observation.state = observation.partialScan ? "waiting" : bestState;
+                    if (observation.partialScan) observation.faultLocation(-1, -1);
+                    else observation.faultLocation(bestFaultNode, bestFaultMember);
                 }
                 return spent;
             } finally {
@@ -283,6 +333,7 @@ final class DagDispatch {
             fromMember = from;
             toMember = to;
             observation.state = "waiting";
+            observation.partialScan = false;
             observation.faultLocation(-1, -1);
             accessed = faults = 0;
             targetFailure = null;
@@ -291,7 +342,6 @@ final class DagDispatch {
                 if (cachedFrom != from) {
                     cachedFrom = from;
                     source = DagDeviceAccess.probeMember(scope, dag, edge, true, from);
-                    if (edge.type() == MediaType.FLUID) fluidStart = observation.source(from).nextFluidTank;
                 }
                 if (source.status() != Availability.AVAILABLE) {
                     observation.state = DagDeviceAccess.diagnostic(source.status());
@@ -299,18 +349,21 @@ final class DagDispatch {
                     return remember(NEXT_SOURCE);
                 }
             }
-            int returned = 0;
+            long returned = 0;
             try {
                 spent = switch (edge.type()) {
                     case ITEM -> from < 0 ? DagItemExecution.deliverPending(data, observation, this, budget, edge.threshold())
                             : DagItemExecution.transfer(data, observation, (IItemHandler) source.handler(), this,
-                                    itemRoute, budget, edge.threshold(), observation.source(from).slots);
+                                    itemRoute, budget, edge.threshold(), observation.target(to).pair(from));
                     case FLUID -> {
                         fluidHashPending = false;
+                        var cursor = observation.target(to).pair(from).fluid();
                         var result = MediaCapabilityAdapter.transferFluid((IFluidHandler) source.handler(), budget,
-                                fluidRoute, fluidStart, fluidTarget, edge.threshold(), mediaAccess);
-                        observation.source(from).nextFluidTank = result.nextSourceTank();
-                        if (fluidHashPending && result.status() == MediaTransferStatus.EMPTY) yield 0; // Stock exists, but its route is unresolved.
+                                fluidRoute, cursor.nextSourceTank(), fluidTarget, edge.threshold(), mediaAccess, cursor);
+                        if (cursor.searching() || fluidHashPending && result.status() == MediaTransferStatus.EMPTY) {
+                            observation.partialScan = true;
+                            yield 0;
+                        }
                         if (result.lost() > 0) failed();
                         returned = result.returned();
                         yield observeMedia(result.status(), result.moved(), returned, result.lost());
@@ -320,6 +373,17 @@ final class DagDispatch {
                         if (receiver == null) yield 0;
                         var result = MediaCapabilityAdapter.transferEnergy((IEnergyStorage) source.handler(),
                                 (IEnergyStorage) receiver, budget, edge.threshold(), mediaAccess);
+                        if (result.lost() > 0) failed();
+                        returned = result.returned();
+                        yield observeMedia(result.status(), result.moved(), returned, result.lost());
+                    }
+                    case CHEMICAL -> {
+                        var result = ChemicalTransfer.step((ChemicalPort) source.handler(), chemicalTarget, budget,
+                                chemicalRoute, chemicalCursor(), edge.threshold(), mediaAccess);
+                        if (result.unobserved()) {
+                            observation.partialScan = true;
+                            yield 0;
+                        }
                         if (result.lost() > 0) failed();
                         returned = result.returned();
                         yield observeMedia(result.status(), result.moved(), returned, result.lost());
@@ -337,6 +401,7 @@ final class DagDispatch {
             if (targetFailure != null) return remember(targetFailure);
             if ((faults & SOURCE) != 0) return remember(NEXT_SOURCE);
             if ((faults & TARGET) != 0) return remember(NEXT_TARGET);
+            if (observation.partialScan) return remember((accessed & TARGET) == 0 ? NEXT_SOURCE : INCOMPATIBLE);
             return remember(switch (observation.state) {
                 case "threshold_met" -> from >= 0 && edge.threshold().mode() == ThresholdRule.Mode.SOURCE_ABOVE
                         ? NEXT_SOURCE : NEXT_TARGET;
@@ -349,6 +414,7 @@ final class DagDispatch {
         }
 
         private ParallelDispatch.Outcome remember(ParallelDispatch.Outcome outcome) {
+            foundPartial |= observation.partialScan;
             if (bestState == null || stateRank(observation.state) > stateRank(bestState)) {
                 bestState = observation.state;
                 bestFaultNode = observation.telemetryFaultNode;
@@ -389,6 +455,19 @@ final class DagDispatch {
         }
 
         private IFluidHandler fluidTarget() { return (IFluidHandler) destination(); }
+        private ChemicalPort chemicalTarget() { return (ChemicalPort) destination(); }
+        private boolean routesChemical(ChemicalStack sample) { return dag.graph.routesTo(edge, sample); }
+
+        private ChemicalTransfer.Cursor chemicalCursor() {
+            if (chemicalCursors == null) chemicalCursors = new ChemicalTransfer.Cursor[DagGraph.MAX_EDGES][];
+            int width = NodePolicy.MAX_MEMBER_ID + 1;
+            int index = array ? fromMember * width + toMember : 0;
+            var pairs = chemicalCursors[edge.id()];
+            if (pairs == null) pairs = chemicalCursors[edge.id()] = new ChemicalTransfer.Cursor[array ? width * width : 1];
+            if (pairs[index] == null) pairs[index] = new ChemicalTransfer.Cursor();
+            return pairs[index];
+        }
+
         @Override public IItemHandler open() { return (IItemHandler) destination(); }
         @Override public boolean accepts(ItemStack stack) { return target.accepts(scope, stack); }
         @Override public TransferSlots.TargetCursor slots() { return observation.target(toMember); }
@@ -439,16 +518,18 @@ final class DagDispatch {
             var handler = target.handler();
             if (source != null && !DagDeviceAccess.canPair(scope, source, target, array)) {
                 targetFailure = INCOMPATIBLE;
-            } else if (edge.role() == EdgeRole.FEEDBACK && !BufferCapacity.present(edge.type(), handler)) {
+            } else if (edge.role() == EdgeRole.FEEDBACK && edge.type() != MediaType.CHEMICAL
+                    && !BufferCapacity.present(edge.type(), handler)) {
                 targetFailure = NEXT_TARGET;
             } else {
+                // The chemical simulation itself proves positive capacity on the selected tank.
                 return handler;
             }
             observation.state = "unavailable";
             return null;
         }
 
-        private int observeMedia(MediaTransferStatus status, int moved, int returned, int lost) {
+        private int observeMedia(MediaTransferStatus status, long moved, long returned, long lost) {
             if ("waiting".equals(observation.state)) observation.state = switch (status) {
                 case MOVED -> "running";
                 case EMPTY -> "empty";
@@ -458,16 +539,16 @@ final class DagDispatch {
                 case THRESHOLD_MET -> "threshold_met";
             };
             if (status == MediaTransferStatus.UNAVAILABLE && observation.telemetryFaultNode < 0) pointToAccessedMember();
-            observation.moved = moved;
+            observation.moved = (int) moved;
             if (lost > 0) {
                 observation.fault = "lost";
-                observation.lost = lost;
+                observation.lost = (int) Math.min(Integer.MAX_VALUE, lost);
                 line.running = line.desiredRunning = false;
                 data.setDirty();
                 LOGGER.warn("Stopped AutoUI {}: edge {} lost or could not account for {} {} units",
                         line.id, edge.id(), lost, edge.type());
             }
-            return moved + returned + lost;
+            return (int) Math.min(Integer.MAX_VALUE, moved + returned + lost);
         }
     }
 }

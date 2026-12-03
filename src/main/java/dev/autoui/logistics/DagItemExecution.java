@@ -22,35 +22,52 @@ final class DagItemExecution {
     static int deliverPending(LiveLineData data, Transit transit, Destination destination, int budget, ThresholdRule rule) {
         transit.moved = 0;
         if (budget <= 0) return 0;
-        var target = destination.open();
-        if (target == null) return 0;
         destination.accessing(false);
-        if (!destination.accepts(transit.pending)) {
-            transit.state = "rejected";
+        try {
+            var target = destination.open();
+            if (target == null) return 0;
+            if (!destination.accepts(transit.pending)) {
+                transit.state = "rejected";
+                return 0;
+            }
+            // A source reserve only constrains extraction, not delivery from the existing escrow.
+            if (rule.mode() == ThresholdRule.Mode.TARGET_BELOW) {
+                budget = BufferCapacity.clipItems(target, rule, budget);
+                if (budget <= 0) return waitForThreshold(transit, budget);
+            }
+            var cursor = destination.slots();
+            int slots = target.getSlots();
+            if (slots <= 0) return waitForThreshold(transit, -1);
+            cursor.prepareDelivery(slots);
+            int start = cursor.deliveryStart;
+            var outputs = TransferSlots.contiguous(slots, start);
+            var delivered = deliver(data, transit, target, outputs, budget, destination);
+            int next = start + outputs.width();
+            if (transit.pending.isEmpty()) cursor.deliveryStart = 0;
+            else cursor.deliveryStart = delivered.moved() > 0 ? start : next == slots ? 0 : next;
+            return delivered.moved() + delivered.unknown();
+        } catch (RuntimeException unusableProbe) {
+            destination.failed();
+            transit.state = "unavailable";
             return 0;
         }
-        // A source reserve only constrains extraction, not delivery from the existing escrow.
-        if (rule.mode() == ThresholdRule.Mode.TARGET_BELOW) {
-            budget = BufferCapacity.clipItems(target, rule, budget);
-            if (budget <= 0) return waitForThreshold(transit, budget);
-        }
-        var cursor = destination.slots();
-        int slots = target.getSlots();
-        int start = cursor.deliveryStart < slots ? cursor.deliveryStart : 0;
-        var outputs = TransferSlots.contiguous(slots, start);
-        var delivered = deliver(data, transit, target, outputs, budget, destination);
-        int next = start + outputs.width();
-        if (transit.pending.isEmpty()) cursor.deliveryStart = 0;
-        else cursor.deliveryStart = delivered.moved() > 0 ? start : next == slots ? 0 : next;
-        return delivered.moved() + delivered.unknown();
     }
 
     static int transfer(LiveLineData data, Transit transit, IItemHandler source, Destination destination,
                         Predicate<ItemStack> routed, int budget, ThresholdRule rule, TransferSlots.Cursor cursor) {
         transit.moved = 0;
+        transit.partialScan = false;
         if (budget <= 0) return 0;
         destination.accessing(true);
-        cursor.prepareSource(source.getSlots());
+        try {
+            int slots = source.getSlots();
+            if (slots <= 0) return waitForThreshold(transit, -1);
+            cursor.prepareSource(slots);
+        } catch (RuntimeException unusableProbe) {
+            destination.failed();
+            transit.state = "unavailable";
+            return 0;
+        }
         var inputs = cursor.sources();
         IItemHandler target = null;
         TransferSlots outputs = null;
@@ -68,8 +85,12 @@ final class DagItemExecution {
                 int remaining = budget - spent;
                 destination.accessing(true);
                 var offer = source.extractItem(slot, remaining, true);
-                if (offer == null || offer.isEmpty() || offer.getCount() > remaining || !routed.test(offer)) continue;
+                if (offer == null || offer.getCount() > remaining) {
+                    throw new IllegalStateException("Invalid simulated item extraction");
+                }
+                if (offer.isEmpty() || !routed.test(offer)) continue;
                 if (target == null) {
+                    destination.accessing(false);
                     target = destination.open();
                     if (target == null || target == source) return 0;
                     if (rule.mode() != ThresholdRule.Mode.NONE) {
@@ -80,7 +101,9 @@ final class DagItemExecution {
                         remaining = budget;
                     }
                     destination.accessing(false);
-                    cursor.prepareTarget(destination.slots(), target.getSlots());
+                    int slots = target.getSlots();
+                    if (slots <= 0) return waitForThreshold(transit, -1);
+                    cursor.prepareTarget(slots);
                     outputs = cursor.targets();
                 }
                 if (offer.getCount() > remaining) offer = offer.copyWithCount(remaining);
@@ -92,7 +115,7 @@ final class DagItemExecution {
                 probedTarget = true;
                 var simulation = insert(target, outputs, offer, true, destination);
                 int room = simulation.moved();
-                if (simulation.unknown() > 0 || room <= 0) {
+                if (room <= 0) {
                     retryTarget = true;
                     if (simulation.valid()) outcome = Status.BLOCKED;
                     else if (outcome == Status.EMPTY) outcome = Status.REJECTED;
@@ -115,7 +138,7 @@ final class DagItemExecution {
                 if (extracted.isEmpty()) continue;
                 transit.pending = extracted.copy();
                 data.setDirty();
-                if (!ItemStack.isSameItemSameComponents(expected, extracted) || extracted.getCount() > room) {
+                if (!matchesExtraction(expected, extracted, room)) {
                     // The real extraction disagreed with simulation. Never deliver it under a different rule.
                     destination.failed();
                     spent += room;
@@ -143,6 +166,7 @@ final class DagItemExecution {
         var observed = cursor.advance(inspected, probedTarget, retryTarget, spent > 0 ? Status.MOVED : outcome);
         if (outcome == Status.UNAVAILABLE) transit.state = "unavailable";
         else if (spent == 0) {
+            transit.partialScan = observed == Status.SEARCHING;
             transit.state = switch (observed) {
                 case BLOCKED -> "blocked";
                 case REJECTED -> "rejected";
@@ -151,6 +175,14 @@ final class DagItemExecution {
             };
         }
         return spent;
+    }
+
+    private static boolean matchesExtraction(ItemStack expected, ItemStack extracted, int limit) {
+        try {
+            return extracted.getCount() <= limit && ItemStack.isSameItemSameComponents(expected, extracted);
+        } catch (RuntimeException unreadableVariant) {
+            return false;
+        }
     }
 
     private static int waitForThreshold(Transit transit, int allowance) {
@@ -191,29 +223,32 @@ final class DagItemExecution {
             try {
                 if (!target.isItemValid(slot, stack)) continue;
             } catch (RuntimeException unavailableSlot) {
+                if (simulate) throw unavailableSlot;
                 destination.failed();
                 break;
             }
-            ItemStack rest;
+            int leftover;
             try {
-                rest = target.insertItem(slot, stack.copyWithCount(remaining), simulate);
+                var rest = target.insertItem(slot, stack.copyWithCount(remaining), simulate);
+                if (rest == null || !rest.isEmpty() && (!ItemStack.isSameItemSameComponents(stack, rest)
+                        || rest.getCount() > remaining)) {
+                    throw new IllegalStateException("Invalid item insertion remainder");
+                }
+                leftover = rest.getCount();
             } catch (RuntimeException unknownCommit) {
-                rest = null;
-            }
-            if (rest == null || !rest.isEmpty() && (!ItemStack.isSameItemSameComponents(stack, rest)
-                    || rest.getCount() > remaining)) {
+                if (simulate) throw unknownCommit;
                 // A mutating call may already have accepted these items. They cannot be retried safely.
                 destination.failed();
                 return new Delivery(stack.getCount() - remaining, remaining, valid, productiveSlot);
             }
             // Some sided wrappers defer recipe validation to insertion even for an empty slot.
-            int inserted = remaining - rest.getCount();
+            int inserted = remaining - leftover;
             valid |= !simulate || inserted > 0 || !target.getStackInSlot(slot).isEmpty() || target.getSlotLimit(slot) <= 0;
             if (!simulate && inserted > bestCount) {
                 bestCount = inserted;
                 productiveSlot = slot;
             }
-            remaining = rest.getCount();
+            remaining = leftover;
         }
         return new Delivery(stack.getCount() - remaining, 0, valid, productiveSlot);
     }

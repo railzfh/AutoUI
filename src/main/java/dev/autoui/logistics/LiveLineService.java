@@ -345,6 +345,7 @@ public final class LiveLineService {
     }
 
     private static void resetMoves(Line line) {
+        line.dag.resetBackoff();
         for (var transit : line.dag.transit.values()) {
             transit.state = "waiting";
             transit.moved = 0;

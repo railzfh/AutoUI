@@ -140,6 +140,8 @@ class DagXrayUiTest {
         assertEquals("1.60", DagXray.rateNumber(ITEM, 8));
         assertEquals("10.00", DagXray.rateNumber(FLUID, 1000));
         assertEquals("40.96", DagXray.rateNumber(ENERGY, 4096));
+        assertEquals("6.25", DagXray.rateNumber(CHEMICAL, 625));
+        assertEquals(dev.autoui.client.UiTheme.Color.CHEMICAL, DagText.mediaColor(CHEMICAL));
     }
 
     @Test
@@ -153,7 +155,7 @@ class DagXrayUiTest {
                     assertFalse(keys.get("autoui.dag.xray.state." + name).getAsString().isBlank());
                     assertFalse(keys.get("autoui.dag.xray.short." + name).getAsString().isBlank());
                 }
-                for (var unit : List.of("item", "fluid", "energy")) {
+                for (var unit : List.of("item", "fluid", "energy", "chemical")) {
                     assertTrue(keys.get("autoui.dag.xray.rate." + unit).getAsString().contains("%1$s"));
                 }
             }

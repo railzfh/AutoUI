@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static dev.autoui.logistics.dag.MediaType.CHEMICAL;
 import static dev.autoui.logistics.dag.MediaType.ENERGY;
 import static dev.autoui.logistics.dag.MediaType.FLUID;
 import static dev.autoui.logistics.dag.MediaType.ITEM;
@@ -14,11 +15,25 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ExecutionProfileTest {
     @Test
-    void defaultProfileEnablesHandoffWithoutIncreasingAnyMediaLimit() {
+    void defaultProfileEnablesChemicalAndHandoffWithoutIncreasingExistingMediaLimits() {
         assertTrue(ExecutionProfile.DEFAULT.allowCrossCanvasHandoff());
-        var expected = new ExecutionProfile(32, 48, 8, Set.of(ITEM, FLUID, ENERGY), true, true,
-                8, 8, 1000, 4096, 20, 64, 128, 16, 8);
+        var expected = new ExecutionProfile(32, 48, 8, Set.of(ITEM, FLUID, ENERGY, CHEMICAL), true, true,
+                8, 8, 1000, 4096, 20, 64, 128, 16, 8, 1000, 8);
         assertEquals(expected, ExecutionProfile.DEFAULT);
+        assertEquals(24, expected.maxPortsPerNode());
+        var legacy = new ExecutionProfile(32, 48, 8, Set.of(ITEM, FLUID, ENERGY, CHEMICAL), true, true,
+                8, 8, 1000, 4096, 20, 64, 128, 16, 8);
+        assertEquals(expected, legacy);
+    }
+
+    @Test
+    void chemicalBudgetAndBackoffHaveIndependentHardLimits() {
+        assertEquals(0, chemistry(0, 1).chemicalBudgetPerTurn());
+        assertEquals(1, chemistry(0, 1).maxBackoffMultiplier());
+        assertThrows(IllegalArgumentException.class, () -> chemistry(-1, 8));
+        assertThrows(IllegalArgumentException.class, () -> chemistry(1001, 8));
+        assertThrows(IllegalArgumentException.class, () -> chemistry(1000, 0));
+        assertThrows(IllegalArgumentException.class, () -> chemistry(1000, 9));
     }
 
     @Test
@@ -98,6 +113,11 @@ class ExecutionProfileTest {
 
     private static ExecutionProfile profile(int nodes, int edges, int depth, Set<MediaType> media) {
         return new ExecutionProfile(nodes, edges, depth, media, false, false, 2, 2, 100, 128, 40, 16, 32);
+    }
+
+    private static ExecutionProfile chemistry(int budget, int backoff) {
+        return new ExecutionProfile(32, 48, 8, Set.of(CHEMICAL), false, false,
+                8, 0, 0, 0, 20, 64, 128, 1, 0, budget, backoff);
     }
 
     private static ExecutionProfile arrayLimits(int members, int peers) {

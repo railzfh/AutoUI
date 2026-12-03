@@ -64,7 +64,7 @@ final class AdvancedFilterScreen extends Screen {
         components = selection.components();
         for (var rule : edge.allow()) {
             int hash = rule.indexOf('#');
-            if (hash >= 0) {
+            if (edge.type() == MediaType.FLUID && hash > 0) {
                 components = ComponentMode.EXACT_COMPONENTS;
                 capture = true;
                 rule = rule.substring(0, hash);
@@ -81,7 +81,7 @@ final class AdvancedFilterScreen extends Screen {
         top = Math.max(0, (height - 205) / 2);
         int body = panelWidth - 24, mid = body / 2;
         String input = manual == null ? "" : manual.getValue();
-        modeButton = button(12, 24, mid - 3, 19, Component.empty(), () -> {
+        modeButton = button(12, 24, chemical() ? body : mid - 3, 19, Component.empty(), () -> {
             mode = mode == Mode.ALLOWLIST ? Mode.DENYLIST : Mode.ALLOWLIST;
             refresh();
         });
@@ -97,18 +97,21 @@ final class AdvancedFilterScreen extends Screen {
             rows[i] = button(12, 66 + i * 18, body - 22, 16, Component.empty(), () -> pick(row));
             remove[i] = icon(body - 4, 66 + i * 18, 16, 16, "-", "remove", () -> remove(row));
         }
-        manual = addRenderableWidget(new EditBox(font, left + 12, top + 124, body - 146, 19, label("selector")));
+        manual = addRenderableWidget(new EditBox(font, left + 12, top + 124,
+                body - (chemical() ? 22 : 146), 19, label("selector")));
         manual.setMaxLength(EdgeFilter.MAX_SELECTOR_LENGTH);
         manual.setHint(Component.literal("namespace:id / #namespace:tag"));
         manual.setValue(input);
         manual.setResponder(value -> refresh());
-        add = icon(body - 132, 124, 18, 19, "+", "add", this::addManual);
+        add = icon(body - (chemical() ? 6 : 132), 124, 18, 19, "+", "add", this::addManual);
         heldId = button(body - 111, 124, 54, 19, label("held_id"), this::addHeld);
         tags = button(body - 54, 124, 66, 19, label("held_tags"), this::toggleTags);
         sample = button(12, 149, body, 19, Component.empty(), () -> {
             capture = !capture;
+            notice = null;
             refresh();
         });
+        if (chemical()) sample.setTooltip(Tooltip.create(label("held_chemical_tip")));
         apply = button(body - 45, 177, 57, 19, label("apply"), this::submit);
         cancel = button(body - 105, 177, 56, 19, label("cancel"), this::onClose);
         refresh();
@@ -129,7 +132,9 @@ final class AdvancedFilterScreen extends Screen {
     private void refresh() {
         if (cancel == null) return;
         boolean editable = waiting == null && !conflicted;
-        modeButton.active = componentButton.active = editable;
+        boolean editingRules = editable && !(chemical() && capture);
+        modeButton.active = componentButton.active = editingRules;
+        componentButton.visible = !chemical();
         modeButton.setMessage(label(mode == Mode.ALLOWLIST ? "allow" : "deny"));
         componentButton.setMessage(label(components == ComponentMode.EXACT_COMPONENTS ? "exact" : "ignore"));
         var visible = choosingTag ? heldTags : selectors;
@@ -137,30 +142,34 @@ final class AdvancedFilterScreen extends Screen {
             int index = offset + i;
             rows[i].visible = index < visible.size();
             remove[i].visible = rows[i].visible && !choosingTag;
-            remove[i].active = editable;
+            remove[i].active = editingRules;
             if (!rows[i].visible) continue;
             var name = Component.literal(visible.get(index));
             rows[i].setMessage(name);
             rows[i].setTooltip(Tooltip.create(name));
-            rows[i].active = choosingTag && editable && !selectors.contains(visible.get(index)) && selectors.size() < DagGraph.MAX_ALLOW;
+            rows[i].active = choosingTag && editingRules && !selectors.contains(visible.get(index)) && selectors.size() < DagGraph.MAX_ALLOW;
         }
         previous.active = offset > 0;
         next.active = offset + ROWS < visible.size();
-        manual.active = editable && !choosingTag;
+        manual.active = editingRules && !choosingTag;
         manual.setEditable(manual.active);
         manual.setVisible(!choosingTag);
         if (!manual.active && getFocused() == manual) setFocused(null);
         add.active = manual.active && selectors.size() < DagGraph.MAX_ALLOW && validSelector(manual.getValue());
-        add.visible = heldId.visible = !choosingTag;
-        heldId.active = editable && selectors.size() < DagGraph.MAX_ALLOW;
-        tags.active = editable;
+        add.visible = !choosingTag;
+        heldId.visible = !chemical() && !choosingTag;
+        heldId.active = heldId.visible && editable && selectors.size() < DagGraph.MAX_ALLOW;
+        tags.active = tags.visible = !chemical();
+        tags.active &= editable;
         tags.setMessage(label(choosingTag ? "back" : "held_tags"));
-        sample.visible = !choosingTag && components == ComponentMode.EXACT_COMPONENTS;
-        sample.active = editable && edge.filter().selection().isExact();
-        sample.setMessage(label(capture ? "use_sample" : "keep_sample"));
+        sample.visible = chemical() || !choosingTag && components == ComponentMode.EXACT_COMPONENTS;
+        sample.active = editable && (chemical() || edge.filter().selection().isExact());
+        sample.setMessage(label(chemical() ? capture ? "cancel_sample" : "held_chemical" : capture ? "use_sample" : "keep_sample"));
         apply.active = editable && !choosingTag && current();
         cancel.active = waiting == null;
     }
+
+    private boolean chemical() { return edge.type() == MediaType.CHEMICAL; }
 
     private boolean current() {
         var live = LiveLineNetwork.snapshot();
@@ -262,12 +271,13 @@ final class AdvancedFilterScreen extends Screen {
     }
 
     private void applyDraft() {
-        var selection = selectors.isEmpty() ? Selection.EMPTY : new Selection(mode, components, selectors);
+        boolean heldChemical = chemical() && capture;
+        var selection = heldChemical || selectors.isEmpty() ? Selection.EMPTY : new Selection(mode, components, selectors);
         boolean sent = parent.submitExternal(ticket -> {
             if (!ticket.expectedRevision().equals(snapshot.revision())) return null;
             waiting = ticket.id();
             return new DagFilterNetwork.Request(ticket.id(), ticket.line(), edge.id(), edge.type(),
-                    ticket.expectedRevision(), selection, capture && selection.isExact());
+                    ticket.expectedRevision(), selection, heldChemical || capture && selection.isExact());
         });
         timeout = PAGE_TIMEOUT;
         conflicted = !sent;

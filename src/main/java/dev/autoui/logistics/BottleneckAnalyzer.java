@@ -61,9 +61,10 @@ final class BottleneckAnalyzer {
         var result = new HashMap<Integer, EdgeDiagnostic>();
         for (var edge : line.dag.graph.edges()) {
             var sample = analyzer.sample(line, edge);
-            if (sample.state() == null && sample.windowUnits() < 0) continue;
+            int backoff = line.dag.backoffMultiplier(edge.id());
+            if (sample.state() == null && sample.windowUnits() < 0 && backoff == 1) continue;
             var root = analyzer.root(new Step(line, edge, sample, null, 0));
-            result.put(edge.id(), new EdgeDiagnostic(sample.state(), sample.windowUnits(), root));
+            result.put(edge.id(), new EdgeDiagnostic(sample.state(), sample.windowUnits(), root, backoff));
         }
         return result;
     }
@@ -71,7 +72,7 @@ final class BottleneckAnalyzer {
     private Sample sample(Line line, Edge edge) {
         var cached = samples.computeIfAbsent(line, unused -> new Sample[DagGraph.MAX_EDGES]);
         if (cached[edge.id()] != null) return cached[edge.id()];
-        var sample = line.dag.edgeTelemetry(edge.id()).sample(tick);
+        var sample = line.dag.edgeTelemetry(edge.id()).sample(tick, line.dag.backoffMultiplier(edge.id()) > 1);
         var transit = line.dag.transit.get(edge.id());
         if (transit != null && transit.fault != null) {
             sample = new Sample(FAULTED, sample.windowUnits(),

@@ -5,6 +5,7 @@ import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
 import dev.autoui.logistics.dag.ExecutionProfile;
+import dev.autoui.logistics.profiling.LineProfiler;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
@@ -53,6 +54,7 @@ public final class FactoryScheduler {
     @SubscribeEvent
     public static void onLevelUnload(LevelEvent.Unload event) {
         if (event.getLevel() instanceof ServerLevel level) {
+            LiveLineData.forget(level);
             var rotation = ROTATIONS.get(level.getServer());
             if (rotation != null) rotation.timings.clear(level.dimension());
         }
@@ -84,7 +86,21 @@ public final class FactoryScheduler {
         }
         var rotation = ROTATIONS.computeIfAbsent(server, ignored -> new Rotation());
         rotation.tick += INTERVAL;
+        rotation.intervalNanos = 0;
         runLines(candidates, rotation);
+        rotation.intervalCosts.recordNanos(rotation.intervalNanos);
+    }
+
+    static double dispatchMicrosPerTick(MinecraftServer server) {
+        var rotation = ROTATIONS.get(server);
+        return rotation == null ? 0 : rotation.intervalCosts.snapshot().avgMicros() / INTERVAL;
+    }
+
+    static int resetTiming(MinecraftServer server) {
+        var rotation = ROTATIONS.get(server);
+        if (rotation == null) return 0;
+        rotation.intervalCosts.clear();
+        return rotation.timings.reset();
     }
 
     private static ArrayList<Candidate> online(List<ServerPlayer> players) {
@@ -119,19 +135,21 @@ public final class FactoryScheduler {
             // A missing chunk or device may return; do not erase saved run intent on a refused resume.
             if (line.running || LiveLineService.start(scope, candidate.data(), line).runnable()) {
                 rotation.timings.bind(line, candidate.key().dimension());
-                dispatch(scope, candidate.data(), line);
+                dispatch(scope, candidate.data(), line, rotation);
             }
             return true;
         });
     }
 
-    private static void dispatch(ProbeScope scope, LiveLineData data, Line line) {
+    private static void dispatch(ProbeScope scope, LiveLineData data, Line line, Rotation rotation) {
         var profiler = line.timing == null ? null : line.timing.profiler();
-        long start = profiler == null ? 0 : System.nanoTime();
+        long start = System.nanoTime();
         try {
-            DagDispatch.run(scope, data, line);
+            DagDispatch.run(scope, data, line, rotation.tick);
         } finally {
-            if (profiler != null) profiler.recordNanos(System.nanoTime() - start);
+            long elapsed = System.nanoTime() - start;
+            rotation.intervalNanos += elapsed;
+            if (profiler != null) profiler.recordNanos(elapsed);
         }
     }
 
@@ -162,7 +180,9 @@ public final class FactoryScheduler {
 
     private static final class Rotation {
         private final LineTimingRegistry timings = new LineTimingRegistry();
+        // Sum actual dispatch cost per base interval, including intervals with no dispatches.
+        private final LineProfiler intervalCosts = new LineProfiler();
         private Key next;
-        private long tick;
+        private long tick, intervalNanos;
     }
 }

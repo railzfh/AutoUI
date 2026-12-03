@@ -46,8 +46,12 @@ class DagLayoutTest {
             assertTrue(frame.inspector().bottom() < frame.footer().y());
             assertTrue(frame.footer().bottom() < 240);
             assertTrue(frame.layers().bottom() < frame.graph().y());
+            assertTrue(frame.layers().right() < frame.recordType().x());
             assertTrue(frame.recordType().bottom() < frame.inspector().y());
             assertTrue(frame.inspectorRow(125).getFirst().bottom() < frame.inspector().bottom());
+            var tabs = frame.layerControls();
+            assertEquals(5, tabs.size(), "All plus the four media fit in the layer strip");
+            assertEquals(frame.layers().right(), tabs.getLast().right());
             var parts = frame.toolbarControls();
             for (int i = 0; i < parts.size(); i++) {
                 var button = parts.get(i);
@@ -62,19 +66,27 @@ class DagLayoutTest {
     @Test
     void layerFilteringKeepsAnchorsAndPathsButExcludesHiddenHits() {
         var from = new NodeView(3, "Pump", new BlockPos(3, 64, 0), ResourceLocation.withDefaultNamespace("chest"),
-                Direction.UP, Direction.DOWN, List.of(new Port(3, MediaType.FLUID, 2), new Port(3, MediaType.ENERGY, 4)));
+                Direction.UP, Direction.DOWN, List.of(new Port(3, MediaType.FLUID, 2), new Port(3, MediaType.ENERGY, 4),
+                        new Port(3, MediaType.CHEMICAL, 2)));
         var to = new NodeView(7, "Tank", new BlockPos(7, 64, 0), ResourceLocation.withDefaultNamespace("chest"),
-                Direction.UP, Direction.DOWN, List.of(new Port(7, MediaType.FLUID, 3), new Port(7, MediaType.ENERGY, 5)));
+                Direction.UP, Direction.DOWN, List.of(new Port(7, MediaType.FLUID, 3), new Port(7, MediaType.ENERGY, 5),
+                        new Port(7, MediaType.CHEMICAL, 3)));
         var layout = DagLayout.create(DagLayout.frame(427, 240), reply(List.of(from, to, node(4)), List.of(
                 new EdgeView(11, 3, 7, List.of(), true, -1, "paused", 0, MediaType.FLUID, 2, 3),
-                new EdgeView(19, 3, 7, List.of(), true, -1, "paused", 0, MediaType.ENERGY, 4, 5))));
+                new EdgeView(19, 3, 7, List.of(), true, -1, "paused", 0, MediaType.ENERGY, 4, 5),
+                new EdgeView(20, 3, 7, List.of(), true, -1, "paused", 0, MediaType.CHEMICAL, 2, 3))));
         var fluid = layout.wires().getFirst();
-        var energy = layout.wires().getLast();
+        var energy = layout.wires().get(1);
+        var chemical = layout.wires().getLast();
         var midpoint = fluid.path().get(fluid.path().size() / 2);
         assertEquals(11, layout.edgeAt(midpoint.x(), midpoint.y(), 0, DagLayer.ALL));
         assertEquals(11, layout.edgeAt(midpoint.x(), midpoint.y(), 0, DagLayer.FLUID));
         assertEquals(-1, layout.edgeAt(midpoint.x(), midpoint.y(), 0, DagLayer.ITEM));
         assertTrue(fluid.path().getFirst().y() < energy.path().getFirst().y());
+        var chemicalMidpoint = chemical.path().get(chemical.path().size() / 2);
+        assertEquals(20, layout.edgeAt(chemicalMidpoint.x(), chemicalMidpoint.y(), 0, DagLayer.CHEMICAL));
+        assertEquals(20, layout.edgeAt(chemicalMidpoint.x(), chemicalMidpoint.y(), 0, DagLayer.ALL));
+        assertEquals(-1, layout.edgeAt(chemicalMidpoint.x(), chemicalMidpoint.y(), 0, DagLayer.FLUID));
 
         var anchor = fluid.path().getFirst();
         var group = layout.portAt(anchor.x(), anchor.y(), 0, DagLayer.FLUID);
@@ -114,12 +126,13 @@ class DagLayoutTest {
 
         assertEquals(8, layout.layers());
         for (var node : layout.nodes()) {
-            assertEquals(6, node.ports().size(), "three media groups on each side");
+            assertEquals(8, node.ports().size(), "four media groups on each side");
             for (var port : node.ports()) {
                 assertEquals(List.of(0, 1, 2, 3, 4, 5), port.faces());
                 for (int face : port.faces()) {
                     var anchor = port.anchor(face);
                     assertTrue(frame.graph().contains(anchor.x(), anchor.y()));
+                    assertTrue(anchor.y() >= node.box().y() && anchor.y() < node.box().bottom());
                     assertEquals(port, layout.portAt(anchor.x(), anchor.y(), 0, DagLayer.ALL));
                 }
             }

@@ -9,7 +9,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class CanvasLayoutBlueprintTest {
     @Test
-    void v6KeepsOptionalCanvasCoordinatesWithoutWorldBindings() {
+    void keepsOptionalCanvasCoordinatesWithoutWorldBindings() {
         var json = blueprint("[0,4096]");
         var result = WorkflowBlueprint.decode(json);
         assertTrue(result.isSuccess(), () -> result.errors().toString());
@@ -21,7 +21,7 @@ class CanvasLayoutBlueprintTest {
     }
 
     @Test
-    void v6RefusesMalformedLayoutInsteadOfSilentlyResettingIt() {
+    void refusesMalformedLayoutInsteadOfSilentlyResettingIt() {
         for (var coordinates : List.of("null", "[]", "[1]", "[1,2,3]", "[-1,0]", "[0,4097]", "[1.5,2]", "[\"1\",2]")) {
             var result = WorkflowBlueprint.decode(blueprint(coordinates));
             assertEquals(WorkflowBlueprint.ErrorCode.INVALID_NODE, result.firstError().orElseThrow().code(), coordinates);
@@ -31,10 +31,10 @@ class CanvasLayoutBlueprintTest {
 
     private static String blueprint(String coordinates) {
         return """
-                {"schemaVersion":6,"nodes":[
+                {"schemaVersion":%d,"nodes":[
                     {"id":1,"layout":%s,"ports":[{"type":"item","face":2}]},
                     {"id":0,"ports":[{"type":"item","face":3}]}
                 ],"edges":[]}
-                """.formatted(coordinates);
+                """.formatted(WorkflowBlueprint.SCHEMA_VERSION, coordinates);
     }
 }

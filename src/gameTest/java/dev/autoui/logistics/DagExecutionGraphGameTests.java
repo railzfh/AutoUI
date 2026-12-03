@@ -195,8 +195,9 @@ public final class DagExecutionGraphGameTests {
             fixture.edit(SET_HELD, 1, 0);
             fixture.edit(TOGGLE_LINE, 0, 0);
             fixture.turn();
-            helper.assertValueEqual(fixture.view().edges().get(1).state(), "blocked", "full exact port is blocked");
             helper.assertValueEqual(fixture.count(fallback, Items.GOLD_INGOT), 4, "fallback receives only unmatched stock");
+            for (int turn = 0; turn < 16 && !"blocked".equals(fixture.line.dag.edge(1).state); turn++) fixture.turn();
+            helper.assertValueEqual(fixture.view().edges().get(1).state(), "blocked", "the complete scan proves backpressure");
             helper.assertValueEqual(fixture.count(fixture.base.source, Items.IRON_INGOT), 32, "iron stays at the source");
 
             fixture.edit(TOGGLE_EDGE, 1, 0);

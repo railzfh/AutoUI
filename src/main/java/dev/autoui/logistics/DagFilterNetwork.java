@@ -60,9 +60,13 @@ public final class DagFilterNetwork {
         }));
 
         boolean valid() {
-            return id != null && LiveLineNetwork.validLineId(line) && edge >= 0 && edge < DagGraph.MAX_EDGES
-                    && (media == MediaType.ITEM || media == MediaType.FLUID) && expected != null
-                    && selection != null && (!captureHeld || selection.isExact());
+            if (id == null || !LiveLineNetwork.validLineId(line) || edge < 0 || edge >= DagGraph.MAX_EDGES
+                    || media == null || expected == null || selection == null) return false;
+            return switch (media) {
+                case ITEM, FLUID -> !captureHeld || selection.isExact();
+                case CHEMICAL -> !selection.isExact() && (!captureHeld || selection.isEmpty());
+                case ENERGY -> false;
+            };
         }
 
         @Override public Type<Request> type() { return ID; }

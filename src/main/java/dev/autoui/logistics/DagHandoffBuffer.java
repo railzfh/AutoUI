@@ -6,6 +6,8 @@ import dev.autoui.logistics.DagHandoffIndex.PortUse;
 import dev.autoui.logistics.DagLineState.Device;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
+import dev.autoui.logistics.chemical.ChemicalPort;
+import dev.autoui.logistics.chemical.ChemicalTransfer;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.model.Availability;
@@ -18,29 +20,47 @@ import net.neoforged.neoforge.energy.IEnergyStorage;
 import net.neoforged.neoforge.items.VanillaHopperItemHandler;
 import net.neoforged.neoforge.items.wrapper.InvWrapper;
 
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Only a real, permission-checked storage face can be marked as a shared buffer. */
 final class DagHandoffBuffer {
     private DagHandoffBuffer() {}
 
-    record Storage(Object handler, Container inventory, Container partner) {
+    record Storage(Object handler, Container inventory, Container partner, Set<Object> chemicalTanks) {
         boolean sharesBacking(Storage other) {
-            return handler == other.handler
-                    || inventory != null && inventory == other.inventory && partner == other.partner;
+            if (handler == other.handler || inventory != null && inventory == other.inventory && partner == other.partner) return true;
+            if (!other.chemicalTanks.isEmpty()) {
+                for (var tank : chemicalTanks) {
+                    if (other.chemicalTanks.contains(tank)) return true;
+                }
+            }
+            return false;
         }
 
         static Storage of(Object handler, Container first, Container second) {
+            if (handler instanceof ChemicalPort chemical) {
+                var identities = Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>());
+                // A wider face can prove overlap within this window but is never scanned to exhaustion.
+                int limit = Math.min(chemical.tanks(), ChemicalTransfer.TANKS_PER_STEP);
+                for (int tank = 0; tank < limit; tank++) {
+                    var identity = chemical.tankIdentity(tank);
+                    if (identity != null) identities.add(identity);
+                }
+                return new Storage(chemical.backingIdentity(), null, null, identities);
+            }
             // Subclasses can change the slot mapping; only unwrap implementations we know.
             var inventory = handler.getClass() == InvWrapper.class || handler.getClass() == VanillaHopperItemHandler.class
                     ? ((InvWrapper) handler).getInv() : null;
             if (first != null && second != null && inventory != null && inventory.getClass() == CompoundContainer.class) {
                 var compound = (CompoundContainer) inventory;
-                if (compound.contains(first) && compound.contains(second)) return new Storage(handler, first, second);
+                if (compound.contains(first) && compound.contains(second)) return new Storage(handler, first, second, Set.of());
             }
-            return new Storage(handler, inventory, null);
+            return new Storage(handler, inventory, null, Set.of());
         }
     }
 
@@ -62,7 +82,12 @@ final class DagHandoffBuffer {
         var found = new HashMap<PortUse, Storage>();
         for (var use : endpoint.ports().keySet()) {
             var handler = storageHandler(scope, dag, device, use.type(), use.face(), use.output());
-            if (handler != null) found.put(use, Storage.of(handler, first, second));
+            if (handler == null) continue;
+            try {
+                found.put(use, Storage.of(handler, first, second));
+            } catch (RuntimeException invalidCapability) {
+                // This face cannot prove a connection; other faces remain available.
+            }
         }
         return found;
     }
@@ -70,18 +95,30 @@ final class DagHandoffBuffer {
     /** Snapshot-only identity check; no simulations or writes are needed to compare sided handlers. */
     static Storage backing(ProbeScope scope, DagLineState dag, Edge edge, boolean output) {
         try {
-            var port = DagDeviceAccess.port(scope, dag, edge, output);
-            if (port.status() != Availability.AVAILABLE || port.furnace() != null) return null;
-            var level = scope.level();
-            var partner = UniversalDeviceAdapter.connectedChestPartner(level, port.pos());
-            if (partner == null) return Storage.of(port.handler(), null, null);
-            if (level.getBlockEntity(port.pos()) instanceof ChestBlockEntity first
-                    && level.getBlockEntity(partner) instanceof ChestBlockEntity second && !second.isRemoved()
-                    && port.pos().equals(UniversalDeviceAdapter.connectedChestPartner(level, partner))) {
-                return Storage.of(port.handler(), first, second);
-            }
+            return backing(scope, DagDeviceAccess.port(scope, dag, edge, output));
         } catch (RuntimeException invalidCapability) {
             // Unknown backing cannot establish a causal connection.
+            return null;
+        }
+    }
+
+    static Storage backing(ProbeScope scope, DagLineState dag, Device device, MediaType type, Direction face) {
+        try {
+            return backing(scope, DagDeviceAccess.port(scope, device, type, face, true, dag.devices));
+        } catch (RuntimeException invalidCapability) {
+            return null;
+        }
+    }
+
+    private static Storage backing(ProbeScope scope, DagDeviceAccess.Port port) {
+        if (port.status() != Availability.AVAILABLE || port.furnace() != null) return null;
+        var level = scope.level();
+        var partner = UniversalDeviceAdapter.connectedChestPartner(level, port.pos());
+        if (partner == null) return Storage.of(port.handler(), null, null);
+        if (level.getBlockEntity(port.pos()) instanceof ChestBlockEntity first
+                && level.getBlockEntity(partner) instanceof ChestBlockEntity second && !second.isRemoved()
+                && port.pos().equals(UniversalDeviceAdapter.connectedChestPartner(level, partner))) {
+            return Storage.of(port.handler(), first, second);
         }
         return null;
     }

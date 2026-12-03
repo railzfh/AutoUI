@@ -43,6 +43,7 @@ import java.util.Map;
 
 import static dev.autoui.logistics.EdgeDiagnostic.State.BACKPRESSURED;
 import static dev.autoui.logistics.EdgeDiagnostic.State.STARVED;
+import static dev.autoui.logistics.dag.MediaType.ENERGY;
 import static dev.autoui.logistics.dag.MediaType.FLUID;
 import static dev.autoui.logistics.dag.MediaType.ITEM;
 import static net.minecraft.core.Direction.NORTH;
@@ -81,11 +82,11 @@ public final class DagHandoffStorageGameTests {
             putStorage(f, buffer, new Compartments(), new Compartments());
             try {
                 var upstream = f.owned.active();
-                bind(f, upstream, f.source, NORTH, buffer, NORTH, MediaType.values());
+                bind(f, upstream, f.source, NORTH, buffer, NORTH, ITEM, FLUID, ENERGY);
                 expect(f, upstream, Op.TOGGLE_HANDOFF, 1);
                 helper.assertTrue(f.owned.create(), "downstream canvas created");
                 var downstream = f.owned.active();
-                bind(f, downstream, buffer, SOUTH, f.target, NORTH, MediaType.values());
+                bind(f, downstream, buffer, SOUTH, f.target, NORTH, ITEM, FLUID, ENERGY);
                 expect(f, downstream, Op.TOGGLE_HANDOFF, 0);
                 f.start(upstream);
                 f.start(downstream);
@@ -187,11 +188,11 @@ public final class DagHandoffStorageGameTests {
             putStorage(f, buffer, shared, shared);
             try {
                 var upstream = f.owned.active();
-                bind(f, upstream, f.source, NORTH, buffer, NORTH, MediaType.values());
+                bind(f, upstream, f.source, NORTH, buffer, NORTH, ITEM, FLUID, ENERGY);
                 expect(f, upstream, Op.TOGGLE_HANDOFF, 1);
                 helper.assertTrue(f.owned.create(), "downstream canvas created");
                 var downstream = f.owned.active();
-                bind(f, downstream, buffer, SOUTH, f.target, NORTH, MediaType.values());
+                bind(f, downstream, buffer, SOUTH, f.target, NORTH, ITEM, FLUID, ENERGY);
                 expect(f, downstream, Op.TOGGLE_HANDOFF, 0);
                 helper.assertValueEqual(peers(f, f.owner, 0).getFirst().state(), "PAUSED", "verified paused peer is visible");
                 assertJump(f, f.owner, downstream, 0, upstream, 1);

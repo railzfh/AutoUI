@@ -78,7 +78,7 @@ public final class LiveLineGameTests {
             var target = container(fixture, fixture.target);
             for (int slot = 0; slot < target.getContainerSize(); slot++) target.setItem(slot, new ItemStack(Items.STONE, 64));
             helper.assertTrue(startItems(fixture.owner, fixture.data, line), "backpressure does not disqualify valid ports");
-            turn(fixture);
+            for (int probe = 0; probe < 16 && !"blocked".equals(line.dag.edge(0).state); probe++) turn(fixture);
             var blocked = LiveLineService.snapshot(fixture.owner, fixture.owned);
             helper.assertValueEqual(blocked.edges().getFirst().state(), "blocked", "the edge reports destination backpressure");
             helper.assertValueEqual(blocked.rates().outputPerMin(), 0.0, "simulation does not count as throughput");

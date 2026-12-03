@@ -82,8 +82,13 @@ abstract class LiveLineScreen extends Screen {
         recover = button(t("recover"), x + runWidth + 4, 141, runWidth, () -> send(Action.RECOVER));
         locateFault = button(t("locate_fault"), x + 2 * (runWidth + 4), 141, runWidth, this::locateFault);
 
-        for (var type : MediaType.values()) {
-            layerButtons.put(type, button(DagText.media(type), x + (actionWidth + 4) * type.ordinal(), 179, actionWidth,
+        var media = MediaType.values();
+        int layerRoom = end - x - 4 * (media.length - 1);
+        for (int i = 0; i < media.length; i++) {
+            var type = media[i];
+            int offset = layerRoom * i / media.length;
+            int layerWidth = layerRoom * (i + 1) / media.length - offset;
+            layerButtons.put(type, button(DagText.media(type), x + offset + 4 * i, 179, layerWidth,
                     () -> AutoUiClient.openDag(this, selection(), -1, type)));
         }
         AutoUiClient.send(Action.SYNC);
@@ -199,8 +204,13 @@ abstract class LiveLineScreen extends Screen {
                     if (edge.enabled()) enabled++;
                 }
             }
-            button.setMessage(t("media_edges", DagText.media(type), total));
-            button.setTooltip(button.active ? Tooltip.create(t("media_enabled", enabled, total)) : null);
+            var label = t("media_edges", DagText.media(type), total);
+            if (type == MediaType.CHEMICAL && UiPainter.width(font, label, true) > button.getWidth() - 6) {
+                label = t("media_edges", DagText.t("layer.chemical.short"), total);
+            }
+            button.setMessage(label);
+            button.setTooltip(button.active ? Tooltip.create(Component.empty().append(DagText.media(type))
+                    .append(": ").append(t("media_enabled", enabled, total))) : null);
         }
     }
 

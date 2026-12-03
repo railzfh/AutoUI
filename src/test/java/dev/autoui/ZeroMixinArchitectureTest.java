@@ -1,5 +1,8 @@
 package dev.autoui;
 
+import com.electronwill.nightconfig.core.UnmodifiableConfig;
+import com.electronwill.nightconfig.toml.TomlParser;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -38,7 +41,9 @@ class ZeroMixinArchitectureTest {
             """);
     private static final Pattern SOURCE_FILE = Pattern.compile("\\.(?:java|groovy|kt)$");
     private static final Pattern PRIVATE_ACCESS = Pattern.compile(
-            "\\b(?:ObfuscationReflectionHelper|getDeclaredFields?|privateLookupIn|(?:tryS|s)etAccessible)\\b");
+            "\\b(?:ObfuscationReflectionHelper|getDeclared(?:Fields?|Methods?|Constructors?)|privateLookupIn|(?:tryS|s)etAccessible)\\b");
+    private static final Pattern OPTIONAL_MOD_CLASS = Pattern.compile("(?<![\\w.])mekanism\\.(?:api|common)\\.");
+    private static final Pattern MEKANISM_ARTIFACT = Pattern.compile("(?i)['\"][^'\"\\r\\n]*(?:mekanism[^'\"\\r\\n]*:[^'\"\\r\\n]+|:mekanism[^'\"\\r\\n]*|mekanism[^'\"\\r\\n]*\\.jar)['\"]");
     private static final Pattern TRANSFORM_PACKAGE = Pattern.compile("/(?:mixins?|asm|accesstransformers?|coremods?)/");
     private static final Pattern MIXIN_CONFIG = Pattern.compile("(?:mixins?(?:\\..+)?|.+\\.(?:mixins?|refmap))\\.json");
     private static final String MANIFEST_KEYS = "(?:MixinConfigs|MixinConnector|FMLAT|FMLCorePlugin)";
@@ -91,9 +96,21 @@ class ZeroMixinArchitectureTest {
         return Stream.of(
                 Arguments.of("src/main/java/a/Read.java", "class Read { Object f = PatchedDataComponentMap.class.getDeclaredField(\"patch\"); }"),
                 Arguments.of("src/main/java/a/Read.java", "class Read { Object l = MethodHandles.privateLookupIn(PatchedDataComponentMap.class, lookup); }"),
+                Arguments.of("src/main/java/a/Read.java", "class Read { void load() { field.setAccessible(true); } }"),
+                Arguments.of("src/main/java/a/Read.java", "class Read { boolean load() { return field.trySetAccessible(); } }"),
+                Arguments.of("src/main/java/dev/autoui/compat/mekanism/Bridge.java", "import mekanism.api.chemical.ChemicalStack;"),
+                Arguments.of("src/main/java/dev/autoui/compat/mekanism/Bridge.java",
+                        "class Bridge { Object type = mekanism.api.chemical.ChemicalStack.class; }"),
+                Arguments.of("src/main/java/a/Read.java", "class Read { String type = \"mekanism.api.chemical.IChemicalHandler\"; }"),
                 Arguments.of("src/main/java/a/Read.java", "import net.neoforged.fml.util.ObfuscationReflectionHelper;"),
                 Arguments.of("build.gradle", "plugins { id 'org.spongepowered.mixin' version '0.7-SNAPSHOT' }"),
                 Arguments.of("build.gradle", "dependencies { implementation 'org.ow2.asm:asm:9.7' }"),
+                Arguments.of("build.gradle", "dependencies { implementation 'mekanism:Mekanism:1.21.1-10.7.19.85' }"),
+                Arguments.of("build.gradle", "dependencies { compileOnly group: 'mekanism', name: 'Mekanism', version: '10.7' }"),
+                Arguments.of("src/main/resources/META-INF/neoforge.mods.toml",
+                        "[[dependencies.autoui]]\ntype='required'\nmodId=\"mekanism\""),
+                Arguments.of("src/main/resources/META-INF/neoforge.mods.toml",
+                        "[[ 'dependencies' . \"autoui\" ]]\n\"modId\" = 'mekanism'\n\"type\" = 'required'"),
                 Arguments.of("build.gradle", "dependencies { implementation('net.fabricmc:sponge-mixin:1') }"),
                 Arguments.of("build.gradle", "dependencies { implementation group: 'org.ow2.asm', name: 'asm-tree' }"),
                 Arguments.of("build.gradle", "dependencies { implementation name: 'at-parser', version: '13.0.1', "
@@ -185,12 +202,18 @@ class ZeroMixinArchitectureTest {
                 /** No org.spongepowered.asm.mixin.Mixin is needed. */
                 class FastRender { String label = "SDF without Mixin or ASM"; }
                 """);
+        writeFixture(project, "src/main/java/dev/autoui/compat/mekanism/Bridge.java", """
+                class Bridge { String handler = "mekanism.api.chemical.IChemicalHandler"; }
+                """);
         writeFixture(project, "src/main/templates/META-INF/neoforge.mods.toml", """
                 # [[accessTransformers]]
                 description = '''
                 [[mixins]]
                 is not needed.
                 '''
+                [[dependencies.autoui]]
+                "modId" = "mekanism"
+                'type' = 'optional'
                 """);
         writeFixture(project, "src/main/resources/assets/autoui/lang/en_us.json", """
                 { "autoui.compat.mixin_status": "Zero Mixin, ASM or Access Transformer dependencies" }
@@ -228,8 +251,13 @@ class ZeroMixinArchitectureTest {
         if (!Files.isRegularFile(project.resolve(CONTAINER_LOCK_AT_PATH))) {
             violations.add(CONTAINER_LOCK_AT_PATH + ": missing audited container lock rule");
         }
-        if (declaresGradleTransform(withoutComments(Files.readString(project.resolve("build.gradle"))))) {
+        var build = withoutComments(Files.readString(project.resolve("build.gradle")));
+        if (declaresGradleTransform(build)) {
             violations.add("build.gradle: bytecode transform dependency, plugin, or registration");
+        }
+        if (MEKANISM_ARTIFACT.matcher(build).find()
+                || Pattern.compile("(?i)\\b(?:group|name)\\s*:\\s*['\"]mekanism['\"]").matcher(build).find()) {
+            violations.add("build.gradle: Mekanism build dependency");
         }
         try (var files = Files.walk(project.resolve("src/main"))) {
             for (var file : files.filter(Files::isRegularFile).sorted().toList()) {
@@ -264,6 +292,11 @@ class ZeroMixinArchitectureTest {
             var code = withoutComments(Files.readString(file));
             if (TRANSFORM_API.matcher(code).find()) return "bytecode transform API";
             if (PRIVATE_ACCESS.matcher(code).find()) return "private field access";
+            if (OPTIONAL_MOD_CLASS.matcher(code).find()) {
+                if (!path.startsWith("src/main/java/dev/autoui/compat/mekanism/")) return "Mekanism type outside optional bridge";
+                if (OPTIONAL_MOD_CLASS.matcher(COMMENT_OR_LITERAL.matcher(code).replaceAll(" ")).find())
+                    return "compile-time Mekanism linkage";
+            }
         } else if (name.equals("accesstransformer.cfg") || name.endsWith("_at.cfg") || name.endsWith(".at.cfg")) {
             return "access transformer configuration";
         } else if (name.endsWith(".cfg") && accessRules(file).stream().anyMatch(ACCESS_RULE.asMatchPredicate())) {
@@ -280,6 +313,16 @@ class ZeroMixinArchitectureTest {
             // Match loader keys without requiring placeholders in metadata templates to be expanded.
             var metadata = TOML_MULTILINE_LITERAL.matcher(Files.readString(file)).replaceAll(" ");
             if (TRANSFORM_MOD_METADATA.matcher(metadata).find()) return "bytecode transform mod metadata";
+            var parsed = new TomlParser().parse(Files.readString(file).replace("${mod_id}", "autoui"));
+            if (parsed.get("dependencies") instanceof UnmodifiableConfig dependencies) {
+                for (var group : dependencies.entrySet()) {
+                    if (!(group.getValue() instanceof List<?> entries)) continue;
+                    for (var entry : entries) {
+                        if (entry instanceof UnmodifiableConfig dep && "mekanism".equals(dep.get("modId"))
+                                && !"optional".equals(dep.get("type"))) return "Mekanism must be optional";
+                    }
+                }
+            }
         }
         return null;
     }

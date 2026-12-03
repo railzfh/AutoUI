@@ -3,8 +3,12 @@ package dev.autoui.logistics;
 import net.minecraft.core.BlockPos;
 
 /** Viewer-scoped, nonpersistent evidence for one edge in a graph reply. */
-public record EdgeDiagnostic(State state, long windowUnits, Cause cause) {
+public record EdgeDiagnostic(State state, long windowUnits, Cause cause, int backoffMultiplier) {
     public static final int WINDOW_TICKS = 100;
+
+    public EdgeDiagnostic(State state, long windowUnits, Cause cause) {
+        this(state, windowUnits, cause, 1);
+    }
 
     // Null state means no conclusive recent attempt; -1 units means never observed.
     public enum State { FLOWING, STARVED, BACKPRESSURED, THRESHOLD_IDLE, GATED_OFF, FAULTED }

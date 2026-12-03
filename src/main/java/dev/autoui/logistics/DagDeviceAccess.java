@@ -1,9 +1,11 @@
 package dev.autoui.logistics;
 
+import dev.autoui.compat.mekanism.ChemicalCapabilities;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.DagLineState.Device;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.MachineHandle;
+import dev.autoui.logistics.chemical.ChemicalPort;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.media.MediaCapabilityAdapter;
@@ -30,7 +32,11 @@ import java.util.function.Predicate;
 final class DagDeviceAccess {
     private static final Direction[] FACES = Direction.values();
 
-    record Port(Availability status, Object handler, MachineHandle furnace, BlockPos pos) {
+    record Port(Availability status, Object handler, MachineHandle furnace, BlockPos pos, Object singleChemicalTank) {
+        Port(Availability status, Object handler, MachineHandle furnace, BlockPos pos) {
+            this(status, handler, furnace, pos, null);
+        }
+
         boolean accepts(ProbeScope scope, ItemStack stack) {
             return furnace == null || furnace.acceptsInput(scope.level(), stack);
         }
@@ -40,6 +46,9 @@ final class DagDeviceAccess {
 
     static boolean canPair(ProbeScope scope, Port from, Port to, boolean array) {
         return from.handler() != to.handler()
+                && !(from.handler() instanceof ChemicalPort a && to.handler() instanceof ChemicalPort b
+                && a.backingIdentity() == b.backingIdentity())
+                && (from.singleChemicalTank() == null || from.singleChemicalTank() != to.singleChemicalTank())
                 && (!array || ControllerAccess.inRange(from.pos(), to.pos(), scope.linkRadius()));
     }
 
@@ -134,6 +143,12 @@ final class DagDeviceAccess {
         if (type == MediaType.ENERGY) {
             var probe = MediaCapabilityAdapter.probeEnergy(scope, pos, face);
             return new Port(probe.status(), probe.value(), null, pos);
+        }
+        if (type == MediaType.CHEMICAL) {
+            var handler = ChemicalCapabilities.block(level, pos, face);
+            int tanks = handler == null ? 0 : handler.tanks();
+            return tanks <= 0 ? new Port(Availability.MISSING, null, null, null)
+                    : new Port(Availability.AVAILABLE, handler, null, pos, tanks == 1 ? handler.tankIdentity(0) : null);
         }
         if (level.getBlockEntity(pos) instanceof AbstractFurnaceBlockEntity) {
             // The opposite side is not part of this edge; use the adapter's canonical face there.

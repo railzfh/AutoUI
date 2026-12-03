@@ -26,7 +26,7 @@ public final class UiTheme {
         GRID(0xff26384a, 0xff34425a), TEXT(0xffedf3f7, 0xffffffff), MUTED(0xff9aafbf, 0xffc9d5ea),
         ACCENT(0xff68e1cc, 0xff7fffe1), ITEM(0xffedb077, 0xffffc078), NUMBER(0xff8eadf2, 0xffb8c8ff),
         SIGNAL(0xffbc9cfc, 0xffddb6ff), ALERT(0xffff897f, 0xffff917f), TRACK(0xff2b3b49, 0xff4b5873),
-        ENERGY(0xfff2c14e, 0xfff2c14e), FLUID(0xff39c6d8, 0xff39c6d8);
+        ENERGY(0xfff2c14e, 0xfff2c14e), FLUID(0xff39c6d8, 0xff39c6d8), CHEMICAL(0xfff47ecc, 0xffff9be0);
 
         final int industrial;
         final int contrast;

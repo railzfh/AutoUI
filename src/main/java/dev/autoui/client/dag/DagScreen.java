@@ -111,7 +111,7 @@ public final class DagScreen extends Screen {
         var top = layout.frame().toolbarControls();
         aim = control(top.get(0), t("aim"), () -> worldAim.accept(this), "aim_tooltip",
                 AutoUiClient.portKey(MediaType.ITEM), AutoUiClient.portKey(MediaType.FLUID),
-                AutoUiClient.portKey(MediaType.ENERGY), opener.getTranslatedKeyMessage());
+                AutoUiClient.portKey(MediaType.ENERGY), AutoUiClient.portKey(MediaType.CHEMICAL), opener.getTranslatedKeyMessage());
         aim.crosshair = true;
         edit(top.get(1), "add_node", Op.ADD_NODE, "add_node_tooltip");
         connect = control(top.get(2), t("connect"), () -> pick(Mode.EDGE_TARGET), "connect_tooltip");
@@ -124,12 +124,13 @@ public final class DagScreen extends Screen {
 
         var tabs = layout.frame().layerControls();
         for (var layer : DagLayer.values()) {
-            var label = layer == DagLayer.ALL ? t("layer.all") : media(layer.type());
+            var label = layer == DagLayer.CHEMICAL ? t("layer.chemical.short")
+                    : layer == DagLayer.ALL ? t("layer.all") : media(layer.type());
             var tab = control(tabs.get(layer.ordinal()), label, () -> {
                 editor.layer(layer);
                 refreshQuickTooltip();
                 updateControls();
-            }, null);
+            }, layer == DagLayer.CHEMICAL ? "layer.chemical" : null);
             tab.layerTab = layer;
             layerTabs.put(layer, tab);
         }

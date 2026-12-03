@@ -45,13 +45,14 @@ class LogisticsModelArchitectureTest {
     }
 
     @Test
-    void eachTransferKernelIsIndependent() throws IOException {
-        assertIndependent(EnergyTransfer.class, FluidTransfer.class);
-        assertIndependent(FluidTransfer.class, EnergyTransfer.class);
-        assertIndependent(EnergyTransfer.class, DagItemExecution.class);
-        assertIndependent(FluidTransfer.class, DagItemExecution.class);
-        assertIndependent(DagItemExecution.class, FluidTransfer.class);
-        assertIndependent(DagItemExecution.class, EnergyTransfer.class);
+    void eachTransferKernelIsIndependent() throws IOException, ClassNotFoundException {
+        var kernels = List.of(DagItemExecution.class, FluidTransfer.class, EnergyTransfer.class,
+                Class.forName("dev.autoui.logistics.chemical.ChemicalTransfer", false, getClass().getClassLoader()));
+        for (var transfer : kernels) {
+            for (var other : kernels) {
+                if (transfer != other) assertIndependent(transfer, other);
+            }
+        }
     }
 
     private static void assertIndependent(Class<?> transfer, Class<?> other) throws IOException {
