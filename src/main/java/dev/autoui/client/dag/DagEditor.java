@@ -7,7 +7,9 @@ import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.DagNetwork.Request;
 import dev.autoui.logistics.dag.DagGraph.Port;
+import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.resources.ResourceLocation;
 
 import java.util.Arrays;
@@ -15,7 +17,7 @@ import java.util.List;
 
 final class DagEditor {
     private static final ResourceLocation STOCK_RELAY = ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "stock_relay");
-    enum Mode { SELECT, EDGE_TARGET, EDGE_CONFIRM, RELAY_TARGET }
+    enum Mode { SELECT, EDGE_TARGET, EDGE_CONFIRM, EDGE_POLICY, RELAY_TARGET }
 
     private final String expectedLine;
     private Reply snapshot;
@@ -24,6 +26,7 @@ final class DagEditor {
     private Mode mode = Mode.SELECT;
     private DagLayer layer = DagLayer.ALL;
     private MediaType recordType = MediaType.ITEM;
+    private DagPolicyDraft policy;
 
     DagEditor(String expectedLine) { this.expectedLine = expectedLine; }
 
@@ -65,6 +68,7 @@ final class DagEditor {
     int sourceFace() { return sourceFace; }
     int targetFace() { return targetFace; }
     NodeView target() { return node(targetNode); }
+    DagPolicyDraft policy() { return policy; }
 
     void layer(DagLayer next) {
         if (layer == next) return;
@@ -103,13 +107,15 @@ final class DagEditor {
         }
         if ((mode == Mode.EDGE_TARGET || mode == Mode.EDGE_CONFIRM) && !canBegin(Mode.EDGE_TARGET)
                 || mode == Mode.EDGE_CONFIRM && (!canTarget(target()) || !faces(target(), activeMedia(), false).contains(targetFace))
-                || mode == Mode.RELAY_TARGET && !canBegin(Mode.RELAY_TARGET)) cancel();
+                || mode == Mode.RELAY_TARGET && !canBegin(Mode.RELAY_TARGET)
+                || mode == Mode.EDGE_POLICY && edge() == null) cancel();
     }
 
     boolean cancel() {
         boolean wasPicking = mode != Mode.SELECT;
         mode = Mode.SELECT;
         targetNode = targetFace = -1;
+        policy = null;
         return wasPicking;
     }
 
@@ -149,7 +155,7 @@ final class DagEditor {
     }
 
     void selectEdge(int id) {
-        if (edge(id) == null) return;
+        if (edge(id) == null || mode == Mode.EDGE_POLICY && id == selectedEdge) return;
         selectedEdge = id;
         selectedNode = sourceFace = -1;
         cancel();
@@ -172,9 +178,10 @@ final class DagEditor {
         return switch (pick) {
             case SELECT, EDGE_CONFIRM -> false;
             case EDGE_TARGET -> sourceFace >= 0 && allows(activeMedia())
-                    && snapshot.profile().maxDepth() >= 2
+                    && !policyRoles().isEmpty()
                     && snapshot.edges().size() < snapshot.profile().maxEdges()
                     && snapshot.nodes().stream().anyMatch(this::canTarget);
+            case EDGE_POLICY -> edge() != null;
             case RELAY_TARGET -> selectedEdge >= 0 && snapshot.nodes().stream().anyMatch(DagEditor::isRelay);
         };
     }
@@ -182,7 +189,21 @@ final class DagEditor {
     boolean begin(Mode pick) {
         if (!canBegin(pick)) return false;
         mode = pick;
+        policy = pick == Mode.EDGE_POLICY ? new DagPolicyDraft(edge()) : null;
         return true;
+    }
+
+    private List<EdgeRole> policyRoles() {
+        var profile = snapshot.profile();
+        if (profile.maxDepth() < 2) return profile.allowFeedbackEdges() ? List.of(EdgeRole.FEEDBACK) : List.of();
+        return profile.allowFeedbackEdges() ? List.of(EdgeRole.NORMAL, EdgeRole.FEEDBACK, EdgeRole.OVERFLOW)
+                : List.of(EdgeRole.NORMAL, EdgeRole.OVERFLOW);
+    }
+
+    boolean hasRoleChoice() { return policy != null && policyRoles().size() > 1; }
+
+    void cyclePolicyRole() {
+        if (policy != null) policy.cycleRole(policyRoles());
     }
 
     boolean canTarget(NodeView node) {
@@ -191,7 +212,7 @@ final class DagEditor {
 
     Request pickPort(DagLayout.PortGroup port) {
         if (!layer.includes(port.type())) return null;
-        if (mode == Mode.SELECT) changeRecordType(port.type());
+        if (mode == Mode.SELECT || mode == Mode.EDGE_POLICY) changeRecordType(port.type());
         else if ((mode != Mode.EDGE_TARGET && mode != Mode.EDGE_CONFIRM) || port.output() || port.type() != activeMedia()) return null;
         return pickNode(port.node());
     }
@@ -204,15 +225,17 @@ final class DagEditor {
                 if (!canTarget(picked) || !canBegin(Mode.EDGE_TARGET)) yield null;
                 targetNode = id;
                 targetFace = preferredFace(picked, activeMedia(), false);
+                if (policy == null) policy = new DagPolicyDraft(policyRoles().getFirst());
                 mode = Mode.EDGE_CONFIRM;
-                yield faces(picked, activeMedia(), false).size() == 1 ? confirmEdge() : null;
+                yield null;
             }
             case RELAY_TARGET -> {
                 if (!isRelay(picked) || !canBegin(mode)) yield null;
                 cancel();
                 yield send(Op.BIND_RELAY, selectedEdge, id);
             }
-            case SELECT -> {
+            case SELECT, EDGE_POLICY -> {
+                if (mode == Mode.EDGE_POLICY) cancel();
                 if (selectedNode != id) sourceFace = preferredFace(picked, activeMedia(), true);
                 selectedNode = id;
                 selectedEdge = -1;
@@ -232,9 +255,22 @@ final class DagEditor {
 
     Request confirmEdge() {
         if (mode != Mode.EDGE_CONFIRM || !canBegin(Mode.EDGE_TARGET) || !canTarget(target()) || targetFace < 0) return null;
-        var request = new Request(expectedLine, Op.ADD_EDGE, selectedNode, targetNode, activeMedia(), sourceFace, targetFace);
-        cancel();
-        return request;
+        var rule = draftRule();
+        return rule == null ? null : new Request(expectedLine, Op.ADD_EDGE, selectedNode, targetNode,
+                activeMedia(), sourceFace, targetFace, policy.role(), policy.priority(), rule);
+    }
+
+    private ThresholdRule draftRule() {
+        return policy == null || !policyRoles().contains(policy.role()) ? null : policy.threshold();
+    }
+
+    private Request updatePolicy() {
+        var edge = edge();
+        var rule = draftRule();
+        if (mode != Mode.EDGE_POLICY || edge == null || rule == null
+                || policy.role() == edge.role() && policy.priority() == edge.priority() && rule.equals(edge.threshold())) return null;
+        return new Request(expectedLine, Op.SET_POLICY, edge.id(), -1, edge.type(), -1, -1,
+                policy.role(), policy.priority(), rule);
     }
 
     static List<Integer> faces(NodeView node, MediaType type) {
@@ -277,6 +313,7 @@ final class DagEditor {
             case TOGGLE_LINE -> snapshot.running() || snapshot.edges().stream().anyMatch(EdgeView::enabled)
                     ? send(op, -1, -1) : null;
             case REMOVE_EDGE, TOGGLE_EDGE -> selectedEdge >= 0 ? send(op, selectedEdge, -1) : null;
+            case SET_POLICY -> updatePolicy();
             case SET_HELD -> selectedEdge >= 0 && edge().type() != MediaType.ENERGY ? send(op, selectedEdge, -1) : null;
             case CLEAR_FILTER -> selectedEdge >= 0 && !edge().allow().isEmpty() ? send(op, selectedEdge, -1) : null;
             case CLEAR_RELAY -> selectedEdge >= 0 && edge().relay() >= 0 ? send(op, selectedEdge, -1) : null;

@@ -72,9 +72,9 @@ record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout,
         int medium = c(mediaColor(wire.type()));
         boolean blocked = blockedEdge == edge.id() || "lost".equals(edge.state());
         boolean emphasized = selected || hovered || blocked;
-        if (emphasized) p.path(wire.path(), 3.8, c(blocked ? ALERT : TEXT), false);
+        if (emphasized) p.path(wire.path(), 3.8, c(blocked ? ALERT : TEXT), wire.dashed());
         int color = edge.enabled() || emphasized ? medium : (medium & 0xffffff) | 0xa0000000;
-        p.path(wire.path(), emphasized ? 1.9 : edge.enabled() ? 1.5 : 1.1, color, false);
+        p.path(wire.path(), emphasized ? 1.9 : edge.enabled() ? 1.5 : 1.1, color, wire.dashed());
         p.path(wire.arrow(), emphasized ? 1.8 : 1.35, color, false);
         if (editor.flowing(edge.id(), fresh)) {
             double phase = ((Util.getMillis() + wire.id() * 97L) % 850) / 850.0;
@@ -151,7 +151,8 @@ record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout,
         }
         var edge = editor.edge(hit.edge());
         return edge == null ? null : edgeTitle(edge).append("\n").append(movement(edge))
-                .append("\n").append(edgeFaces(edge)).append("\n").append(status(edge.state()));
+                .append("\n").append(edgeFaces(edge)).append("\n").append(policySummary(edge))
+                .append("\n").append(thresholdSummary(edge)).append("\n").append(status(edge.state()));
     }
 
     private int c(UiTheme.Color role) { return theme.get(role); }

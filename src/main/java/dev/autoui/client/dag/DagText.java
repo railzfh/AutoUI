@@ -3,7 +3,10 @@ package dev.autoui.client.dag;
 import dev.autoui.client.UiTheme.Color;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.NodeView;
+import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.ThresholdRule.Mode;
+import dev.autoui.logistics.dag.ThresholdRule.Unit;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.resources.language.I18n;
 import net.minecraft.core.Direction;
@@ -45,8 +48,8 @@ public final class DagText {
         return switch (state) {
             case "running", "moved", "ok", "quick_connected", "port_recorded" -> ACCENT;
             case "held", "gated" -> SIGNAL;
-            case "paused", "connecting", "waiting", "empty", "unknown" -> MUTED;
-            case "edge_target", "edge_confirm", "relay_target", "applying" -> NUMBER;
+            case "paused", "connecting", "waiting", "empty", "threshold_met", "unknown" -> MUTED;
+            case "edge_target", "edge_confirm", "edge_policy", "relay_target", "applying" -> NUMBER;
             default -> ALERT;
         };
     }
@@ -60,6 +63,26 @@ public final class DagText {
     }
 
     static MutableComponent edgeTitle(EdgeView edge) { return t("edge_title", edge.id(), edge.from(), edge.to()); }
+
+    static Component policyRole(EdgeRole role) { return t("policy.role." + role.name().toLowerCase(Locale.ROOT)); }
+
+    static Component policyMode(Mode mode) { return t("policy.mode." + mode.name().toLowerCase(Locale.ROOT)); }
+
+    static Component policyModeTip(Mode mode) { return t("policy.mode_tip." + mode.name().toLowerCase(Locale.ROOT)); }
+
+    static Component policyUnit(Unit unit, MediaType type) {
+        return t(unit == Unit.PERCENT ? "policy.percent" : "unit." + key(type));
+    }
+
+    static MutableComponent policySummary(EdgeView edge) {
+        return t("policy.summary", policyRole(edge.role()), edge.priority());
+    }
+
+    static Component thresholdSummary(EdgeView edge) {
+        var rule = edge.threshold();
+        return rule.mode() == Mode.NONE ? policyModeTip(rule.mode())
+                : t("policy.threshold_summary", policyMode(rule.mode()), rule.value(), policyUnit(rule.unit(), edge.type()));
+    }
 
     static Component side(Direction direction) {
         return Component.translatable("autoui.live.side." + direction.getName());

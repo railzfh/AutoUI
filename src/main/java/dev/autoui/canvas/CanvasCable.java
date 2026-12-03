@@ -181,6 +181,10 @@ public final class CanvasCable {
         return points;
     }
 
+    public static List<Point> roundedPath(List<Point> knots, double radius) {
+        return List.copyOf(roundTurns(knots, radius, 1));
+    }
+
     private static List<Point> wrap(Point a, Point b, double y, double scale) {
         double bend = 24 * scale;
         return roundTurns(List.of(a, new Point(a.x() + bend, a.y()), new Point(a.x() + bend, y),

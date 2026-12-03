@@ -6,6 +6,7 @@ import dev.autoui.logistics.DagNetwork;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.DagNetwork.Reply;
+import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
 
 import java.util.ArrayList;
@@ -37,10 +38,18 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
     record Frame(Rect toolbar, Rect layers, Rect recordType, Rect board, Rect graph, Rect inspector, Rect footer) {
         List<Rect> toolbarControls() { return toolbar.split(21, 32, 32, 64, 36, 62, 33); }
         List<Rect> layerControls() { return layers.split(5, 6, 6, 7); }
-        List<Rect> inspectorRow(int y) {
-            return new Rect(inspector.x() + 6, inspector.y() + y, inspector.width() - 12, 16).split(1, 1);
+        Rect inspectorControl(int y) {
+            return new Rect(inspector.x() + 6, inspector.y() + y, inspector.width() - 12, 16);
+        }
+        List<Rect> inspectorRow(int y) { return inspectorControl(y).split(1, 1); }
+        PolicyControls policyControls() {
+            return new PolicyControls(inspectorRow(35), inspectorControl(52).split(3, 2),
+                    inspectorControl(69).split(3, 2), inspectorControl(86).split(1, 5, 1),
+                    inspectorControl(103).split(1, 1, 1), inspectorControl(125));
         }
     }
+    record PolicyControls(List<Rect> faces, List<Rect> role, List<Rect> mode, List<Rect> amount,
+                          List<Rect> presets, Rect apply) {}
     record Node(NodeView view, int layer, Rect box, List<PortGroup> ports) {
         int id() { return view.id(); }
     }
@@ -49,7 +58,9 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
             return face < 0 ? center : new Point(center.x(), center.y() + (face - 2.5) * 0.72);
         }
     }
-    record Wire(int id, MediaType type, List<Point> path, List<Point> arrow) {}
+    record Wire(int id, MediaType type, EdgeRole role, List<Point> path, List<Point> arrow) {
+        boolean dashed() { return role == EdgeRole.OVERFLOW; }
+    }
     private record Parallel(int from, int to, MediaType type) {}
 
     static Frame frame(int width, int height) {
@@ -72,9 +83,12 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
         var layersById = new int[DagNetwork.MAX_NODES];
         for (int layer = 0; layer < layers; layer++) for (int id : groups.get(layer)) layersById[id] = layer;
         int rows = groups.stream().mapToInt(List::size).max().orElse(1);
-        int bypassCount = (int) edges.stream().filter(e -> layersById[e.to()] - layersById[e.from()] > 1).count();
-        int topBand = bypassCount == 0 ? 0 : 16;
-        int contentHeight = Math.max(graph.height(), topBand + rows * ROW + 8);
+        int bypassCount = (int) edges.stream().filter(e -> e.role() != EdgeRole.FEEDBACK
+                && layersById[e.to()] - layersById[e.from()] > 1).count();
+        int returns = (int) edges.stream().filter(e -> e.role() == EdgeRole.FEEDBACK).count();
+        int upperBand = feedbackBand((returns + 1) / 2), lowerBand = feedbackBand(returns / 2);
+        int topBand = upperBand + (bypassCount == 0 ? 0 : 16);
+        int contentHeight = Math.max(graph.height(), topBand + rows * ROW + 8 + lowerBand);
         int columnWidth = (graph.width() - 2 * SIDE) / layers;
         int nodeWidth = Math.max(1, Math.min(88, columnWidth - Math.clamp(columnWidth / 3, 8, 16)));
         var nodes = new ArrayList<Node>(reply.nodes().size());
@@ -84,7 +98,8 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
         for (int layer = 0; layer < layers; layer++) {
             var group = groups.get(layer);
             int center = columnX(graph, layers, layer);
-            int top = graph.y() + topBand + (contentHeight - topBand - group.size() * ROW) / 2 + (ROW - NODE_H) / 2;
+            int top = graph.y() + topBand + (contentHeight - topBand - lowerBand - group.size() * ROW) / 2
+                    + (ROW - NODE_H) / 2;
             for (int row = 0; row < group.size(); row++) {
                 int id = group.get(row);
                 var box = new Rect(center - nodeWidth / 2, top + row * ROW, nodeWidth, NODE_H);
@@ -95,13 +110,21 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
         }
         var totals = new HashMap<Parallel, Integer>();
         var used = new HashMap<Parallel, Integer>();
-        edges.forEach(e -> totals.merge(new Parallel(e.from(), e.to(), e.type()), 1, Integer::sum));
-        int bypass = 0;
+        edges.stream().filter(e -> e.role() != EdgeRole.FEEDBACK)
+                .forEach(e -> totals.merge(new Parallel(e.from(), e.to(), e.type()), 1, Integer::sum));
+        int bypass = 0, feedback = 0;
+        double turn = Math.min(6, (columnWidth - nodeWidth) / 2.0 - 1);
         var wires = new ArrayList<Wire>(edges.size());
         for (var edge : edges) {
             int a = edge.from(), b = edge.to();
             var start = anchor(byId[a], edge.type(), true, edge.fromFace());
             var end = anchor(byId[b], edge.type(), false, edge.toFace());
+            if (edge.role() == EdgeRole.FEEDBACK) {
+                int offset = 5 + feedback / 2 * 6;
+                double lane = graph.y() + (feedback++ % 2 == 0 ? offset : contentHeight - offset);
+                wires.add(feedbackWire(edge, start, end, turn * .65, lane));
+                continue;
+            }
             List<Point> path;
             if (layersById[b] - layersById[a] == 1) {
                 var key = new Parallel(a, b, edge.type());
@@ -109,19 +132,39 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
                 double spread = (index - (count - 1) / 2.0) * Math.min(4, 20.0 / Math.max(1, count - 1));
                 path = curve(start, end, spread);
             } else {
-                double lane = graph.y() + 3 + 10.0 * bypass++ / Math.max(1, bypassCount - 1);
+                double lane = graph.y() + upperBand + 3 + 10.0 * bypass++ / Math.max(1, bypassCount - 1);
                 // Long wires travel outside the node columns.
-                double turn = Math.min(6, (columnWidth - nodeWidth) / 2.0 - 1);
                 double startX = start.x() + turn, endX = end.x() - turn;
                 path = List.of(start, new Point(startX, start.y()), new Point(startX, lane),
                         new Point(endX, lane), new Point(endX, end.y()), end);
             }
             double arrowWidth = Math.clamp((end.x() - start.x()) / 2.0, 1, 5);
-            var arrow = List.of(new Point(end.x() - arrowWidth, end.y() - 2), end,
-                    new Point(end.x() - arrowWidth, end.y() + 2));
-            wires.add(new Wire(edge.id(), edge.type(), path, arrow));
+            wires.add(new Wire(edge.id(), edge.type(), edge.role(), path, arrow(end, arrowWidth)));
         }
         return new DagLayout(frame, layers, List.copyOf(nodes), List.copyOf(wires), contentHeight - graph.height());
+    }
+
+    private static int feedbackBand(int count) { return count == 0 ? 0 : 5 + 6 * count; }
+
+    private static Wire feedbackWire(EdgeView edge, Point start, Point end, double turn, double lane) {
+        double gap = end.x() - start.x();
+        if (gap > 0) turn = Math.min(turn, gap / 3.0);
+        double startX = start.x() + turn, endX = end.x() - turn;
+        var path = CanvasCable.roundedPath(List.of(start, new Point(startX, start.y()), new Point(startX, lane),
+                new Point(endX, lane), new Point(endX, end.y()), end), 9);
+        double span = endX - startX;
+        // On the return run, the arrow follows the upstream direction, not the final turn into the input.
+        var marker = Math.abs(span) >= 26 ? arrow(new Point((startX + endX) / 2, lane), Math.copySign(5, span))
+                : verticalArrow(new Point(startX, (start.y() + lane) / 2), Math.copySign(5, lane - start.y()));
+        return new Wire(edge.id(), edge.type(), edge.role(), path, marker);
+    }
+
+    private static List<Point> arrow(Point tip, double reach) {
+        return List.of(new Point(tip.x() - reach, tip.y() - 2), tip, new Point(tip.x() - reach, tip.y() + 2));
+    }
+
+    private static List<Point> verticalArrow(Point tip, double reach) {
+        return List.of(new Point(tip.x() - 2, tip.y() - reach), tip, new Point(tip.x() + 2, tip.y() - reach));
     }
 
     int columnX(int layer) { return columnX(frame.graph(), layers, layer); }

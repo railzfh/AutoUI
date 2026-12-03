@@ -1,13 +1,16 @@
 package dev.autoui.client.dag;
 
+import dev.autoui.client.UiTheme.Color;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.DagNetwork.Request;
 import dev.autoui.logistics.dag.DagGraph.Port;
+import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
@@ -75,9 +78,10 @@ class DagEditorTest {
         assertEquals(new Request("line-2", Op.REMOVE_NODE, 8, -1), editor.request(Op.REMOVE_NODE));
         assertTrue(editor.begin(DagEditor.Mode.EDGE_TARGET));
         assertNull(editor.pickNode(8));
-        assertEquals(new Request("line-2", Op.ADD_EDGE, 8, 1, MediaType.ITEM, 1, 1), editor.pickNode(1));
+        assertNull(editor.pickNode(1), "a single face must still allow the role to be chosen before sending");
+        assertEquals(DagEditor.Mode.EDGE_CONFIRM, editor.mode());
+        assertEquals(new Request("line-2", Op.ADD_EDGE, 8, 1, MediaType.ITEM, 1, 1), editor.confirmEdge());
         assertTrue(editor.snapshot().edges().isEmpty(), "no optimistic edge is added");
-        assertEquals(DagEditor.Mode.SELECT, editor.mode());
     }
 
     @Test
@@ -99,6 +103,64 @@ class DagEditorTest {
         editor.cycleFace(false, 1);
         assertEquals(new Request("line-2", Op.ADD_EDGE, 5, 7, MediaType.FLUID, 2, 4), editor.confirmEdge());
         assertTrue(editor.snapshot().edges().isEmpty(), "the server is authoritative");
+    }
+
+    @Test
+    void closesALoopBySendingFeedbackInTheFirstAddRequest() {
+        var editor = new DagEditor("line-2");
+        editor.receive(reply(List.of(EDGE), "ok"));
+        editor.pickNode(1);
+        assertTrue(editor.begin(DagEditor.Mode.EDGE_TARGET));
+        assertNull(editor.pickNode(8));
+        editor.cyclePolicyRole();
+        editor.policy().cyclePriority();
+        editor.policy().cycleMode();
+        editor.policy().adjust(-1);
+
+        var threshold = new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.PERCENT, 49);
+        assertEquals(new Request("line-2", Op.ADD_EDGE, 1, 8, MediaType.ITEM, 1, 1, EdgeRole.FEEDBACK, 1, threshold),
+                editor.confirmEdge());
+        assertEquals(List.of(EDGE), editor.snapshot().edges());
+    }
+
+    @Test
+    void changesAnExistingPolicyInOneRequestAndKeepsTheDraftOnRejection() {
+        var editor = new DagEditor("line-2");
+        var rule = new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.ABSOLUTE, 500);
+        var edge = new EdgeView(5, 5, 7, List.of("minecraft:water"), false, -1, "paused", 0,
+                MediaType.FLUID, 0, 2, EdgeRole.OVERFLOW, 2, rule);
+        var nodes = List.of(fluidDevice(5, 0), fluidDevice(7, 2));
+        editor.receive(new Reply("line-2", true, nodes, List.of(edge), "ok"));
+        editor.selectEdge(5);
+        assertTrue(editor.begin(DagEditor.Mode.EDGE_POLICY));
+        assertNull(editor.request(Op.SET_POLICY), "unchanged policies do not make an edit");
+        editor.policy().cyclePriority();
+        editor.policy().adjust(1);
+        var expected = new Request("line-2", Op.SET_POLICY, 5, -1, MediaType.FLUID, -1, -1, EdgeRole.OVERFLOW, 3,
+                new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.ABSOLUTE, 501));
+        assertEquals(expected, editor.request(Op.SET_POLICY));
+
+        editor.receive(new Reply("line-2", true, nodes, List.of(edge), "invalid"));
+        assertEquals(DagEditor.Mode.EDGE_POLICY, editor.mode());
+        assertEquals(expected, editor.request(Op.SET_POLICY));
+        assertEquals(edge, editor.edge());
+        assertTrue(editor.snapshot().running());
+        editor.layer(DagLayer.ITEM);
+        assertNull(editor.policy());
+        assertNull(editor.request(Op.SET_POLICY));
+    }
+
+    @Test
+    void profileWithoutFeedbackOnlyOffersForwardRoles() {
+        var editor = new DagEditor("line-2");
+        var profile = new ExecutionProfile(5, 8, 2, Set.of(MediaType.ITEM), false, false, 2, 1, 0, 0, 20, 64, 128);
+        editor.receive(new Reply("line-2", false, NODES, List.of(EDGE), "ok", profile));
+        editor.selectEdge(23);
+        assertTrue(editor.begin(DagEditor.Mode.EDGE_POLICY));
+        editor.cyclePolicyRole();
+        assertEquals(EdgeRole.OVERFLOW, editor.policy().role());
+        editor.cyclePolicyRole();
+        assertEquals(EdgeRole.NORMAL, editor.policy().role());
     }
 
     @Test
@@ -262,6 +324,17 @@ class DagEditorTest {
         assertFalse(editor.flowing(8, true));
         editor.receive(reply(List.of(EDGE), "ok"));
         assertFalse(editor.flowing(23, true));
+    }
+
+    @Test
+    void meetingATransferThresholdIsStandbyEvenWithAnOldMovementSample() {
+        var editor = new DagEditor("line-2");
+        var standby = new EdgeView(7, 8, 3, List.of(), true, -1, "threshold_met", 5);
+        editor.receive(new Reply("line-2", true, NODES, List.of(standby), "ok"));
+        assertEquals(Color.MUTED, DagText.statusColor(standby.state()));
+        assertFalse(editor.flowing(7, true));
+        assertTrue(editor.snapshot().running());
+        assertTrue(editor.edge(7).enabled());
     }
 
     private static Reply reply(List<EdgeView> edges, String diagnostic) {

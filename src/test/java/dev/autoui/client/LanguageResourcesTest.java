@@ -40,8 +40,8 @@ class LanguageResourcesTest {
                 assertTrue(catalog.has(key) && !catalog.get(key).getAsString().isBlank(), locale + ": " + key);
             }
             var legacy = "autoui.blueprint.legacy_version";
-            assertTrue(catalog.has(legacy) && catalog.get(legacy).getAsString().contains("v1")
-                    && catalog.get(legacy).getAsString().contains("v2") && catalog.get(legacy).getAsString().contains("v3"),
+            assertTrue(catalog.has(legacy) && catalog.get(legacy).getAsString().contains("v4")
+                    && !catalog.get(legacy).getAsString().matches(".*v[123].*"),
                     locale + ": " + legacy);
         }
     }
