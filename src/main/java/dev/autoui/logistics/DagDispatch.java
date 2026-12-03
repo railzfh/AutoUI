@@ -31,16 +31,29 @@ final class DagDispatch {
         if (!line.running || count == 0) return;
         dag.transit.values().forEach(transit -> transit.moved = 0);
         int start = dag.nextEdge, window = Math.min(count, line.profile.maxEdgeAttempts());
-        dag.nextEdge = (start + window) % count;
-        int[] visits = new int[MEDIA.length], remaining = new int[MEDIA.length];
-        for (var type : MEDIA) remaining[type.ordinal()] = budget(line.profile, type);
-        for (int i = 0; i < window; i++) {
-            var edge = dag.ordered.get((start + i) % count);
-            if (eligible(dag, edge)) visits[edge.type().ordinal()]++;
+        int[] visits = dag.turnVisits, remaining = dag.turnBudget;
+        for (var type : MEDIA) {
+            visits[type.ordinal()] = 0;
+            remaining[type.ordinal()] = budget(line.profile, type);
         }
+        long admitted = 0;
+        boolean contended = false;
+        for (int i = 0; i < window; i++) {
+            int index = (start + i) % count;
+            var edge = dag.ordered.get(index);
+            int media = edge.type().ordinal();
+            if (remaining[media] == 0 || !eligible(dag, edge)) continue;
+            if (visits[media] >= remaining[media]) {
+                contended = true;
+                continue;
+            }
+            admitted |= 1L << index;
+            visits[media]++;
+        }
+        dag.nextEdge = (start + (contended ? 1 : window)) % count;
         // The window rotates, but a downstream edge sees upstream delivery in the same turn.
         for (int i = 0; i < count && line.running; i++) {
-            if (Math.floorMod(i - start, count) >= window) continue;
+            if ((admitted & 1L << i) == 0) continue;
             var edge = dag.ordered.get(i);
             int media = edge.type().ordinal();
             if (remaining[media] <= 0 || !eligible(dag, edge)) continue;
@@ -61,12 +74,7 @@ final class DagDispatch {
 
     private static boolean eligible(DagLineState dag, Edge edge) {
         var observation = dag.transit.get(edge.id());
-        return ownsEnergyRoute(dag, edge) && edge.enabled() && (observation == null || observation.fault == null);
-    }
-
-    static boolean ownsEnergyRoute(DagLineState dag, Edge edge) {
-        return edge.type() != MediaType.ENERGY
-                || dag.graph.route(edge.from(), MediaType.ENERGY, edge.fromFace(), null, null) == edge.id();
+        return edge.enabled() && (observation == null || observation.fault == null);
     }
 
     static int budget(ExecutionProfile profile, MediaType type) {

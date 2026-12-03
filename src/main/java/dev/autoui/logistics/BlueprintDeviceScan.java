@@ -147,6 +147,15 @@ final class BlueprintDeviceScan {
     }
 
     private static Need probe(ProbeScope scope, BlockPos pos, BlockEntity entity, MediaType type, Direction side) {
+        try {
+            return inspectFace(scope, pos, entity, type, side);
+        } catch (RuntimeException unavailableFace) {
+            // A third-party device may be loading or reconfiguring. Never bind an unverified port.
+            return null;
+        }
+    }
+
+    private static Need inspectFace(ProbeScope scope, BlockPos pos, BlockEntity entity, MediaType type, Direction side) {
         boolean input, output;
         var level = scope.level();
         switch (type) {

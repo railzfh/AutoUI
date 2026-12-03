@@ -53,6 +53,7 @@ public final class DagGraph {
             for (long ids = structure.outgoing()[from]; ids != 0; ids &= ids - 1) {
                 var edge = structure.byId()[Long.numberOfTrailingZeros(ids)];
                 schedule.add(edge);
+                if (edge.type() == MediaType.ENERGY) continue; // FE has no material to classify.
                 int index = routeIndex(from, edge.type(), edge.fromFace());
                 if (routes[index] == null) routes[index] = new Routing();
                 routes[index].add(edge);
@@ -211,7 +212,6 @@ public final class DagGraph {
         }
         var routing = routes[routeIndex(from, type, face)];
         if (routing == null) return -1;
-        if (type == MediaType.ENERGY) return routing.fallback;
         if (id == null || id.isBlank()) return -1;
         return routing.select(id, type == MediaType.FLUID ? componentHash : null);
     }

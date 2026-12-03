@@ -16,6 +16,7 @@ import dev.autoui.logistics.LiveLineNetwork.LineSelection;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
+import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -24,6 +25,7 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.energy.IEnergyStorage;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
@@ -206,7 +208,7 @@ public final class LiveLineService {
         }
         Readiness first = null;
         for (var edge : dag.ordered) {
-            if (!edge.enabled() || DagDispatch.budget(line.profile, edge.type()) == 0 || !DagDispatch.ownsEnergyRoute(dag, edge)) continue;
+            if (!edge.enabled() || DagDispatch.budget(line.profile, edge.type()) == 0) continue;
             var transit = dag.transit.get(edge.id());
             var result = transit != null && transit.fault != null ? new Readiness(BlockingReason.EDGE_FAULT, -1, edge.id())
                     : checkEdge(scope, dag.devices, edge);
@@ -221,9 +223,13 @@ public final class LiveLineService {
         try {
             var from = DagDeviceAccess.port(scope, devices, edge, true);
             if (from.status() != Availability.AVAILABLE) return blocked(from.status(), node, edge.id());
+            if (edge.type() == MediaType.ENERGY && !((IEnergyStorage) from.handler()).canExtract())
+                return blocked(Availability.MISSING, node, edge.id());
             node = edge.to();
             var to = DagDeviceAccess.port(scope, devices, edge, false);
             if (to.status() != Availability.AVAILABLE) return blocked(to.status(), node, edge.id());
+            if (edge.type() == MediaType.ENERGY && !((IEnergyStorage) to.handler()).canReceive())
+                return blocked(Availability.MISSING, node, edge.id());
             if (from.handler() == to.handler()) return blocked(Availability.INACCESSIBLE, node, edge.id());
             if (edge.relay() != DagGraph.NO_RELAY) {
                 // A relay may be unpowered when a line starts. Only inaccessible or missing relays block readiness.

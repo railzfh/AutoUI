@@ -268,7 +268,7 @@ class DagGraphTest {
         assertEquals(45, graph.route(0, FLUID, 2, "minecraft:water", a));
         assertEquals(-1, graph.route(0, FLUID, 1, "minecraft:water", a));
         assertEquals(2, graph.route(0, ITEM, 2, "minecraft:stone", null));
-        assertEquals(3, graph.route(0, ENERGY, 0, null, null));
+        assertEquals(-1, graph.route(0, ENERGY, 0, null, null));
         assertEquals(-1, graph.route(32, ENERGY, 0, null, null));
     }
 
@@ -288,12 +288,13 @@ class DagGraphTest {
     }
 
     @Test
-    void energyKeepsItsLowestFallbackOnTheSamePortEvenWhenPaused() {
+    void energyEdgesShareAPortWithoutElectingAMaterialRoute() {
         var ports = List.of(port(0, ENERGY, 0), port(1, ENERGY, 1), port(1, ENERGY, 2));
         var paused = new DagGraph.Edge(5, 0, 1, List.of(), false, -1, ENERGY, 0, 2);
         var graph = new DagGraph(List.of(0, 1), List.of(typedEdge(12, 0, 1, ENERGY, 0, 1), paused), ports);
         assertFalse(paused.isOpen(true, null));
-        assertEquals(5, graph.route(0, ENERGY, 0, null, null));
+        assertEquals(-1, graph.route(0, ENERGY, 0, null, null));
+        assertTrue(graph.orderedEdges().getLast().isOpen(true, null));
     }
 
     private static DagGraph.Port port(int node, MediaType type, int face) {

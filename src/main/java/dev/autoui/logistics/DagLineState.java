@@ -15,7 +15,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 
 /** Server-owned world bindings and edge observations; no capability handles survive a turn. */
 final class DagLineState {
@@ -47,7 +46,8 @@ final class DagLineState {
     final Map<Integer, Device> devices;
     final List<DagGraph.Edge> ordered;
     final Map<Integer, List<DagGraph.Port>> ports;
-    private final Set<DagGraph.Port> fluidComponentRoutes;
+    private final int[] fluidFingerprintFaces = new int[DagGraph.MAX_NODES];
+    final int[] turnVisits = new int[MediaType.values().length], turnBudget = new int[turnVisits.length];
     private final long itemOutputs;
     final Map<Integer, Transit> transit = new HashMap<>();
     final Tag invalidGraph;
@@ -88,15 +88,13 @@ final class DagLineState {
         }
         portsByNode.replaceAll((id, nodePorts) -> List.copyOf(nodePorts));
         ports = Map.copyOf(portsByNode);
-        var exactPorts = new HashSet<DagGraph.Port>();
         long outputs = 0;
         for (var edge : ordered) {
             if (edge.type() == MediaType.ITEM) outputs |= 1L << edge.from();
             if (edge.type() == MediaType.FLUID && edge.allow().stream().anyMatch(rule -> rule.indexOf('#') >= 0)) {
-                exactPorts.add(new DagGraph.Port(edge.from(), MediaType.FLUID, edge.fromFace()));
+                fluidFingerprintFaces[edge.from()] |= 1 << edge.fromFace();
             }
         }
-        fluidComponentRoutes = Set.copyOf(exactPorts);
         itemOutputs = outputs;
         invalidGraph = invalidTransit = null;
     }
@@ -106,7 +104,6 @@ final class DagLineState {
         devices = Map.of();
         ordered = List.of();
         ports = Map.of();
-        fluidComponentRoutes = Set.of();
         itemOutputs = 0;
         this.invalidGraph = invalidGraph.copy();
         this.invalidTransit = invalidTransit == null ? null : invalidTransit.copy();
@@ -115,7 +112,7 @@ final class DagLineState {
     boolean valid() { return invalidGraph == null; }
     boolean itemOutput(int node) { return (itemOutputs & (1L << node)) != 0; }
     boolean needsFluidFingerprint(DagGraph.Edge edge) {
-        return fluidComponentRoutes.contains(new DagGraph.Port(edge.from(), MediaType.FLUID, edge.fromFace()));
+        return (fluidFingerprintFaces[edge.from()] & (1 << edge.fromFace())) != 0;
     }
 
     int lossEdge() {
