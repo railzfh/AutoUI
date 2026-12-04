@@ -3,6 +3,8 @@ package dev.autoui.client.dag;
 import dev.autoui.client.dag.DagEditor.Mode;
 import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.Reply;
+import dev.autoui.logistics.DagNetwork.EdgeView;
+import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.productivity.CanvasEditNetwork.*;
 
@@ -108,11 +110,15 @@ final class DagRefresh {
     }
 
     String phase(Snapshot live) {
-        if (ticks < noticeUntil && notice != null && !"ok".equals(notice)
+        var snapshot = editor.snapshot();
+        live = currentLive(snapshot, live);
+        boolean blockedNotice = ticks < noticeUntil && edgeToggleNotice(notice) && (startBlocker(snapshot, live) != BlockingReason.NONE
+                || restartNotice(notice) && (live == null || !live.runnable()));
+        if (!blockedNotice && ticks < noticeUntil && notice != null && !"ok".equals(notice)
                 && (editor.mode() == Mode.SELECT || "timeout".equals(notice) || edgeToggleNotice(notice))) return notice;
         if (!"ok".equals(editor.diagnostic())) return editor.diagnostic();
-        var snapshot = editor.snapshot();
         if (awaitingSnapshot || snapshot == null) return "connecting";
+        if (blockedNotice && !snapshot.running()) return "paused";
         return switch (editor.mode()) {
             case EDGE_POLICY -> "edge_policy";
             case RELAY_TARGET -> "relay_target";
@@ -123,10 +129,21 @@ final class DagRefresh {
     static boolean edgeToggleNotice(String key) { return RESTART_REQUIRED.equals(key) || EDGE_UPDATED.equals(key); }
     static boolean restartNotice(String key) { return RESTART_REQUIRED.equals(key); }
 
+    static Snapshot currentLive(Reply graph, Snapshot live) {
+        return graph != null && graph.revision() != null && live != null && Objects.equals(graph.lineId(), live.lineId())
+                && graph.revision().equals(live.graphRevision()) ? live : null;
+    }
+
+    static BlockingReason startBlocker(Reply graph, Snapshot live) {
+        if (live != null) return live.runnable() ? BlockingReason.NONE : live.blockingReason();
+        if (graph == null || graph.running()) return BlockingReason.NONE;
+        if (graph.edges().isEmpty()) return BlockingReason.EMPTY_GRAPH;
+        return graph.edges().stream().noneMatch(EdgeView::enabled) ? BlockingReason.NO_ENABLED_EDGE : BlockingReason.NONE;
+    }
+
     static boolean lineWasActive(Reply graph, Snapshot live) {
-        // The live snapshot can lag the confirmed edit and still show the previous run state.
-        return graph != null && (graph.running() || live != null && live.canStop()
-                && Objects.equals(graph.lineId(), live.lineId()) && Objects.equals(graph.revision(), live.graphRevision()));
+        var current = currentLive(graph, live);
+        return current != null ? current.canStop() : graph != null && graph.running();
     }
 
     private static String editNotice(Change change, Result result, boolean wasActive) {

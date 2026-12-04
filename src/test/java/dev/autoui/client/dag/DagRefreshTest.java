@@ -29,12 +29,29 @@ class DagRefreshTest {
     private static final UUID BEFORE = new UUID(0, 1), AFTER = new UUID(0, 2);
 
     @Test
-    void enablingOrDisablingAnEdgeOfAnActiveLineWarnsToStartItAgain() {
-        for (boolean edgeEnabled : new boolean[] {true, false}) {
-            var before = reply("ok", true, !edgeEnabled, BEFORE);
-            assertEquals("edge_restart_required",
-                    phaseAfterEdit(before, result("ok", false, edgeEnabled, true)));
-        }
+    void turningOffTheLastEnabledEdgeMustNotSuggestAnImpossibleRestart() {
+        var refresh = freshCanvas();
+        refresh.receive(reply("ok", true, true, BEFORE));
+        var staleRunning = live(LINE, BEFORE, true, false);
+        refresh.beginEdit(TOGGLE, staleRunning);
+        var result = result("ok", false, false, true);
+        refresh.receive(result.view());
+        refresh.edited(TOGGLE, result);
+        assertEquals("paused", refresh.phase(staleRunning));
+        assertNull(DagRefresh.currentLive(result.view(), staleRunning));
+        assertEquals(BlockingReason.NO_ENABLED_EDGE, DagRefresh.startBlocker(result.view(), null));
+    }
+
+    @Test
+    void restartHintWaitsForTheConsoleSnapshotThatCanActuallyStartTheLine() {
+        var refresh = freshCanvas();
+        refresh.receive(reply("ok", true, true, BEFORE));
+        refresh.beginEdit(TOGGLE, null);
+        var result = result("ok", false, true, true);
+        refresh.receive(result.view());
+        refresh.edited(TOGGLE, result);
+        assertEquals("paused", refresh.phase(live(LINE, BEFORE, true, false)));
+        assertEquals("edge_restart_required", refresh.phase(live(LINE, AFTER, false, false)));
     }
 
     @Test
@@ -56,6 +73,7 @@ class DagRefreshTest {
     void onlyTheSameLineAndRevisionCanSupplyPendingResumeToEdgeToggleFeedback() {
         var paused = reply("ok", false, true, BEFORE);
         assertTrue(DagRefresh.lineWasActive(reply("ok", true, true, BEFORE), null));
+        assertFalse(DagRefresh.lineWasActive(reply("ok", true, true, BEFORE), live(LINE, BEFORE, false, false)));
         assertTrue(DagRefresh.lineWasActive(paused, live(LINE, BEFORE, false, true)));
         assertFalse(DagRefresh.lineWasActive(paused, live("line-2", BEFORE, false, true)));
         assertFalse(DagRefresh.lineWasActive(paused, live(LINE, AFTER, true, false)));
@@ -116,10 +134,14 @@ class DagRefreshTest {
                 viewport.layout().wires().getFirst().path().getFirst());
     }
 
-    private static String phaseAfterEdit(Reply before, Result result) {
+    private static DagRefresh freshCanvas() {
         var viewport = new DagViewport();
         viewport.resize(DagLayout.frame(320, 240), null);
-        var refresh = new DagRefresh(new DagEditor(LINE), viewport, -1);
+        return new DagRefresh(new DagEditor(LINE), viewport, -1);
+    }
+
+    private static String phaseAfterEdit(Reply before, Result result) {
+        var refresh = freshCanvas();
         refresh.receive(before);
         refresh.beginEdit(TOGGLE, null);
         refresh.receive(result.view());

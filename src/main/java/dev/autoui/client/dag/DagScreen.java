@@ -127,8 +127,7 @@ public final class DagScreen extends Screen {
     }
 
     private Snapshot liveState() {
-        var live = LiveLineNetwork.snapshot();
-        return live != null && currentLine() ? live : null;
+        return level == minecraft.level ? DagRefresh.currentLive(editor.snapshot(), LiveLineNetwork.snapshot()) : null;
     }
 
     private boolean canRequest() { return history.pending() == null && jump == null && AutoUiClient.hasDag() && currentLine(); }
@@ -143,9 +142,10 @@ public final class DagScreen extends Screen {
             PacketDistributor.sendToServer(operation);
         } else if (ready()) {
             var live = liveState();
-            Change change = operation.op() == Op.TOGGLE_LINE
-                    ? new Run(!(live == null ? editor.snapshot().running() : live.canStop())) : new Apply(operation);
-            submit(history.begin(change));
+            if (operation.op() == Op.TOGGLE_LINE) {
+                boolean canStop = DagRefresh.lineWasActive(editor.snapshot(), live);
+                if (canStop || live != null && live.runnable()) submit(history.begin(new Run(!canStop)));
+            } else submit(history.begin(new Apply(operation)));
         }
     }
 
@@ -452,7 +452,7 @@ public final class DagScreen extends Screen {
         var phase = phase(live);
         var blocker = "paused".equals(phase) ? blockingMessage(live, blockedNode, blockedEdge) : null;
         var feedback = DagRefresh.edgeToggleNotice(phase) ? status(phase) : RegistrarClient.feedback();
-        var footerTip = feedback != null ? feedback : blocker;
+        var footerTip = blocker != null ? blocker : feedback;
         boolean restart = DagRefresh.restartNotice(phase);
         p.textLine(footerTip != null ? footerTip : status(phase), footer.x(), footer.y(), footer.width(),
                 c(blocker != null ? ALERT : statusColor(phase)), restart);
@@ -496,9 +496,10 @@ public final class DagScreen extends Screen {
         return graph != null && graph.blockedEdge() >= 0 ? graph.blockedEdge() : live == null ? -1 : live.blockedEdge();
     }
 
-    private static Component blockingMessage(Snapshot live, int node, int edge) {
-        if (live == null || live.runnable() || live.blockingReason() == BlockingReason.NONE) return null;
-        var message = AutoUiClient.blockingText(live.blockingReason()).copy();
+    private Component blockingMessage(Snapshot live, int node, int edge) {
+        var reason = DagRefresh.startBlocker(editor.snapshot(), live);
+        if (reason == BlockingReason.NONE) return null;
+        var message = AutoUiClient.blockingText(reason).copy();
         if (node >= 0) message.append(" ").append(Component.translatable("autoui.live.blocked_node", node));
         if (edge >= 0) message.append(" ").append(Component.translatable("autoui.live.blocked_edge", edge));
         return message;

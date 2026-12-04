@@ -99,11 +99,11 @@ final class DagControls {
         boolean nodeDetails = node != null && nodes.details();
 
         boolean running = graph != null && graph.running();
-        boolean canStop = live != null ? live.canStop() : running;
+        boolean canStop = DagRefresh.lineWasActive(graph, live);
         run.setMessage(t(canStop ? "stop" : "start"));
         editState(run, Op.TOGGLE_LINE, true, ready && (canStop || live != null && live.runnable()));
-        run.tooltip(!running && live != null && live.blockingReason() != BlockingReason.NONE
-                ? AutoUiClient.blockingText(live.blockingReason()) : null);
+        var blocker = DagRefresh.startBlocker(graph, live);
+        run.tooltip(!running && blocker != BlockingReason.NONE ? AutoUiClient.blockingText(blocker) : null);
         devices.active = canRequest && registrar;
 
         var roles = editor.wireRoles();
