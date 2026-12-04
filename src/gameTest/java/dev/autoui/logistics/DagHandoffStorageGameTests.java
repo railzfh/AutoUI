@@ -54,6 +54,7 @@ import static net.minecraft.core.Direction.SOUTH;
 @PrefixGameTestTemplate(false)
 public final class DagHandoffStorageGameTests {
     private static final Map<BlockPos, Map<Direction, Compartments>> STORAGE = new HashMap<>();
+    private static final Map<BlockPos, Integer> SOUTH_LOOKUPS = new HashMap<>();
 
     private record Compartments(ItemStackHandler items, FluidTank fluid, EnergyStorage energy) {
         Compartments() { this(new ItemStackHandler(1), new FluidTank(4000), new EnergyStorage(16000)); }
@@ -62,6 +63,7 @@ public final class DagHandoffStorageGameTests {
     @SubscribeEvent
     public static void registerStorage(RegisterCapabilitiesEvent event) {
         event.registerBlock(Capabilities.ItemHandler.BLOCK, (level, pos, state, entity, face) -> {
+            if (face == SOUTH) SOUTH_LOOKUPS.computeIfPresent(pos, (ignored, count) -> count + 1);
             var storage = compartments(pos, face);
             return storage == null ? null : storage.items();
         }, Blocks.CONDUIT);
@@ -73,6 +75,61 @@ public final class DagHandoffStorageGameTests {
             var storage = compartments(pos, face);
             return storage == null ? null : storage.energy();
         }, Blocks.CONDUIT);
+    }
+
+    @GameTest(template = "line_test")
+    public static void scheduledHandoffWakesWithoutCallingTheOtherFaceDuringSettlement(GameTestHelper helper) {
+        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var buffer = f.anchor.above(2);
+            var shared = new Compartments();
+            putStorage(f, buffer, shared, shared);
+            try {
+                var writer = f.owned.active();
+                bind(f, writer, f.source, NORTH, buffer, NORTH, ITEM);
+                expect(f, writer, Op.TOGGLE_HANDOFF, 1);
+                helper.assertTrue(f.owned.create(), "reader canvas created");
+                var reader = f.owned.active();
+                bind(f, reader, buffer, SOUTH, f.target, NORTH, ITEM);
+                expect(f, reader, Op.TOGGLE_HANDOFF, 0);
+                f.start(writer);
+                f.start(reader);
+                var edge = reader.dag.ordered.getFirst();
+                int at = reader.dag.graph.scheduleIndex(edge.id());
+                for (int tick : new int[]{20, 40}) {
+                    reader.dag.backoff.advance(tick);
+                    reader.dag.backoff.observe(at, "empty", true, 8, 20);
+                }
+                reader.dag.edge(edge.id());
+                f.seedItems(2);
+                f.level.invalidateCapabilities(buffer);
+                SOUTH_LOOKUPS.put(buffer, 0);
+                var governor = new WorkBudgetGovernor(WorkBudgetGovernor.Limits.DEFAULT, () -> 0);
+                var scope = ControllerAccess.graph(f.owner, f.anchor);
+                String dimension = f.level.dimension().location().toString();
+                governor.beginTick(40);
+                try (var work = governor.work(new WorkBudgetGovernor.Context(f.owner.getUUID(), dimension, writer.id))) {
+                    helper.assertTrue(DagDispatch.resume(scope, f.data, writer, 40, work, 64, null), "writer settled");
+                }
+                helper.assertValueEqual(shared.items().getStackInSlot(0).getCount(), 2, "writer delivered to the actual north store");
+                helper.assertValueEqual(SOUTH_LOOKUPS.get(buffer), 0, "no unmetered cross-face call in the writer's work");
+                try (var work = governor.work(new WorkBudgetGovernor.Context(f.owner.getUUID(), dimension, reader.id))) {
+                    DagDispatch.resume(scope, f.data, reader, 40, work, 64, null);
+                }
+                f.assertStock(0, 0);
+                helper.assertValueEqual(shared.items().getStackInSlot(0).getCount(), 2, "same-tick reader does not consume the hint");
+                governor.beginTick(41);
+                try (var work = governor.work(new WorkBudgetGovernor.Context(f.owner.getUUID(), dimension, reader.id))) {
+                    DagDispatch.resume(scope, f.data, reader, 41, work, 64, null);
+                }
+                f.assertDelivery(0, 0);
+                helper.assertTrue(shared.items().getStackInSlot(0).isEmpty(), "an authorized reader woke before its usual deadline");
+                helper.assertTrue(SOUTH_LOOKUPS.get(buffer) > 0, "the reader performs its own authorized probes");
+                helper.succeed();
+            } finally {
+                SOUTH_LOOKUPS.remove(buffer);
+                removeStorage(f, buffer);
+            }
+        }
     }
 
     @GameTest(template = "line_test")

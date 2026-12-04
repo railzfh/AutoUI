@@ -121,6 +121,24 @@ final class DagHandoffIndex {
         }
     }
 
+    void hintWritten(Line writer, Edge edge, long tick) {
+        var dag = writer.dag;
+        if (dag.graph.edgeById(edge.id()) != edge || !dag.graph.policy(edge.to()).handoff()) return;
+        var device = dag.devices.get(edge.to());
+        var bucket = positions.get(device.pos());
+        if (bucket == null || bucket.size() < 2 || !bucket.containsKey(writer)) return;
+        // At most one hint per peer, independent of its fanout. A hint cannot assert shared stock or authorize a probe.
+        for (var reader : bucket.values()) {
+            var line = reader.line();
+            var binding = line.dag.devices.get(reader.node());
+            if (line != writer && line.running && binding != null && !binding.lost()
+                    && device.block().equals(reader.device().block()) && sameIdentity(device, reader.device())
+                    && (reader.reads() & medium(edge.type())) != 0) {
+                line.dag.handoffHint(reader.node(), edge.type(), tick);
+            }
+        }
+    }
+
     List<Link> peers(Line line, int node, Function<Endpoint, Map<PortUse, Storage>> probe) {
         var device = line.dag.devices.get(node);
         var bucket = device == null ? null : positions.get(device.pos());

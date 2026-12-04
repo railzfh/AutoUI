@@ -260,6 +260,10 @@ public final class LiveLineData extends SavedData {
             if (handoffs != null) handoffs.written(scope, this, edge, tick);
         }
 
+        void handoffHint(DagGraph.Edge edge, long tick) {
+            if (handoffs != null) handoffs.hintWritten(this, edge, tick);
+        }
+
         void releaseTiming() {
             if (timing != null) timing.registry().release(this);
         }

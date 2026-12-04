@@ -388,7 +388,10 @@ final class DagDispatch {
             if (maxBackoff > 0) {
                 dag.wakeNeighbors(edge, !hadPending && (moved > 0 || !observation.pending.isEmpty()), moved > 0, tick);
                 // Array members are not the shared primary buffer.
-                if (moved > 0 && step == null && dag.worldStep.toMember == 0) line.handoffWritten(scope, edge, tick);
+                if (moved > 0 && step == null && dag.worldStep.toMember == 0) {
+                    if (slice.work == Work.UNLIMITED) line.handoffWritten(scope, edge, tick);
+                    else line.handoffHint(edge, tick);
+                }
             }
             observation.moved = edgeMoved;
             if (edgeMoved > 0) {

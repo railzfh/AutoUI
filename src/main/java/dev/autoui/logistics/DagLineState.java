@@ -70,6 +70,7 @@ final class DagLineState {
         int moved;
         boolean partialScan, committedDuringPause;
         long lastAttemptNanos = -1;
+        long lastHandoffHint = Long.MIN_VALUE;
         int telemetryFaultNode = -1, telemetryFaultMember = -1;
 
         void faultLocation(int node, int member) {
@@ -123,6 +124,7 @@ final class DagLineState {
     private final Relay[] edgeRelays;
     private final long[] relayRevisions;
     private final ArrayDeque<NeighborWake> neighborWakes = new ArrayDeque<>();
+    private final Map<Output, HandoffPulse> handoffWakes = new HashMap<>();
     private final Transit[] moved = new Transit[ExecutionProfile.DEFAULT.maxEdgeAttempts()];
     private int movedCount;
     final Tag invalidGraph;
@@ -133,6 +135,7 @@ final class DagLineState {
 
     private record MemberKey(int nodeIndex, int member) {}
     private record Output(int nodeIndex, MediaType media, int face) {}
+    private record HandoffPulse(long latest, long previous) {}
 
     private static final class NeighborWake {
         final DagGraph.Edge writer;
@@ -447,8 +450,32 @@ final class DagLineState {
             backoff.wake(index);
             woken = true;
         }
+        if (!handoffWakes.isEmpty() && waitingFor(index)) {
+            var edge = ordered.get(index);
+            var pulse = handoffWakes.get(handoffKey(edge.from(), edge.type()));
+            var observation = transit.get(edge.id());
+            if (pulse != null && observation != null) {
+                long due = pulse.latest() < tick ? pulse.latest() : pulse.previous();
+                if (due < tick && due > observation.lastHandoffHint) {
+                    observation.lastHandoffHint = due;
+                    backoff.wake(index);
+                    woken = true;
+                }
+            }
+        }
         if (woken) quietSchedule.remove(index);
     }
+
+    void handoffHint(int node, MediaType type, long tick) {
+        handoffWakes.compute(handoffKey(node, type), (key, pulse) -> {
+            if (pulse == null) return new HandoffPulse(tick, Long.MIN_VALUE);
+            // A same-tick write cannot hide an earlier wake already owed to the next reader.
+            if (tick > pulse.latest()) return new HandoffPulse(tick, pulse.latest());
+            return tick < pulse.latest() && tick > pulse.previous() ? new HandoffPulse(pulse.latest(), tick) : pulse;
+        });
+    }
+
+    private Output handoffKey(int node, MediaType type) { return new Output(graph.nodeIndex(node), type, DagGraph.DEFAULT_FACE); }
 
     int nextEnabled(int start) { return enabledNext[start]; }
 
@@ -470,6 +497,7 @@ final class DagLineState {
         backoff.clear();
         for (var gate : relays) gate.state = null;
         neighborWakes.clear();
+        handoffWakes.clear();
         clearMoved();
         quietSchedule.clear();
         nextQuietScheduleIndex = 0;
