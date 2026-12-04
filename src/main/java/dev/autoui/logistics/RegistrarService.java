@@ -24,7 +24,6 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 
 import java.util.LinkedHashMap;
@@ -64,7 +63,7 @@ final class RegistrarService {
     private static String editBinding(Context ctx, BlockPos pos, Direction face, boolean sneak) {
         requireAvailable(ctx.access(), pos);
         var level = ctx.access().level();
-        var block = block(level, pos);
+        var block = UniversalDeviceAdapter.blockId(level, pos);
         require(block != null, "unavailable");
         var at = ctx.data().registrar.at(pos);
         require(at == null || at.library() == ctx.library(), "occupied");
@@ -313,11 +312,6 @@ final class RegistrarService {
         return owner == null ? null : new Context(target.data(), owner, target.scope());
     }
 
-    static ResourceLocation block(ServerLevel level, BlockPos pos) {
-        var state = level.getBlockState(pos);
-        return state.isAir() ? null : BuiltInRegistries.BLOCK.getKey(state.getBlock());
-    }
-
     private static boolean visible(Context ctx, String scope, Device device) {
         List<Ref> refs = device.shared() && !GLOBAL.equals(scope)
                 ? RegistrarGraphEdits.refs(ctx.owner()).getOrDefault(device.id(), List.of()) : List.of();
@@ -334,7 +328,7 @@ final class RegistrarService {
 
     private static void requireActive(ProbeScope scope, Device device) {
         requireAvailable(scope, device.pos());
-        require(!device.lost() && device.block().equals(block(scope.level(), device.pos())), "unavailable");
+        require(!device.lost() && device.block().equals(UniversalDeviceAdapter.blockId(scope.level(), device.pos())), "unavailable");
     }
 
     static Availability access(ProbeScope scope, BlockPos pos) {

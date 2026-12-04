@@ -2,10 +2,9 @@ package dev.autoui.logistics;
 
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.DagGraphEditing.Refused;
-import dev.autoui.logistics.DagLineState.Device;
+import dev.autoui.logistics.CanvasGraphEdits.Configuration;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
-import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.productivity.CanvasEditNetwork.*;
@@ -149,10 +148,6 @@ final class CanvasEditService {
     }
 
     static void clear(ServerPlayer player) { SESSIONS.remove(player); }
-
-    record Configuration(DagGraph graph, Map<Integer, Device> devices, Map<Integer, Map<Integer, Device>> members) {
-        Configuration(DagLineState dag) { this(dag.graph, dag.devices, dag.members); }
-    }
 
     private record Checkpoint(UUID id, Configuration configuration) {
         Checkpoint(DagLineState dag) { this(UUID.randomUUID(), new Configuration(dag)); }

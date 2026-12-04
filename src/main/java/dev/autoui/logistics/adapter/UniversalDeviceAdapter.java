@@ -5,6 +5,8 @@ import dev.autoui.logistics.media.FluidTransfer;
 import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.AbstractCookingRecipe;
@@ -156,6 +158,12 @@ public final class UniversalDeviceAdapter {
 
     public static Availability containerAccessQuietly(ProbeScope scope, BlockPos pos) {
         return UniversalDeviceWorldProbe.containerAccess(scope, pos, true);
+    }
+
+    /** Looks up a block at a previously checked, loaded location; air has no device ID. */
+    public static ResourceLocation blockId(ServerLevel level, BlockPos pos) {
+        var state = level.getBlockState(pos);
+        return state.isAir() ? null : BuiltInRegistries.BLOCK.getKey(state.getBlock());
     }
 
     /** Returns a paired chest position without fetching its chunk. */

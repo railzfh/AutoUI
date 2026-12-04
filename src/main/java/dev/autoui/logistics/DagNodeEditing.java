@@ -141,7 +141,7 @@ final class DagNodeEditing {
         if (binding.lost()) return;
         // The registrar has staged the binding but has not published its identity yet.
         DagGraphEditing.requireAvailable(DagDeviceAccess.access(scope, binding.pos(), dag));
-        if (!binding.block().equals(RegistrarService.block(scope.level(), binding.pos()))) throw new Refused("unavailable");
+        if (!binding.block().equals(UniversalDeviceAdapter.blockId(scope.level(), binding.pos()))) throw new Refused("unavailable");
         var primary = dag.devices.get(node);
         for (int member : dag.memberIds(node)) {
             if (slot.member() == 0 || member == slot.member()) requireDistance(scope, profile, primary.pos(), dag.device(node, member).pos());

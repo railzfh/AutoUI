@@ -1,6 +1,6 @@
 package dev.autoui.logistics;
 
-import dev.autoui.logistics.CanvasEditService.Configuration;
+import dev.autoui.logistics.DagLineState.Device;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.DagGraphEditing.Refused;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
@@ -17,6 +17,10 @@ import java.util.Map;
 import java.util.Objects;
 
 final class CanvasGraphEdits {
+    record Configuration(DagGraph graph, Map<Integer, Device> devices, Map<Integer, Map<Integer, Device>> members) {
+        Configuration(DagLineState dag) { this(dag.graph, dag.devices, dag.members); }
+    }
+
     private CanvasGraphEdits() {}
 
     static DagLineState move(DagLineState current, ExecutionProfile profile, int node, CanvasPosition position) {

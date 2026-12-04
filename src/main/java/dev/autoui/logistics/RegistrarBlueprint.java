@@ -27,7 +27,7 @@ final class RegistrarBlueprint {
 
     static BlueprintBinding candidate(ProbeScope scope, String expectedLine, BlockPos pos, ResourceLocation block) {
         if (scope == null || scope.player() == null || RegistrarService.access(scope, pos) != Availability.AVAILABLE
-                || block == null || !block.equals(RegistrarService.block(scope.level(), pos))) return null;
+                || block == null || !block.equals(UniversalDeviceAdapter.blockId(scope.level(), pos))) return null;
         var data = LiveLineData.get(scope.level());
         var owner = data.findLines(scope.player().getUUID());
         if (owner == null || !owner.active().id.equals(expectedLine)) return null;
