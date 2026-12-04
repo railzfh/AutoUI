@@ -66,7 +66,8 @@ public final class BlueprintScanService {
             return status(id, decoded.errors().getFirst().code() == WorkflowBlueprint.ErrorCode.LEGACY_VERSION
                     ? Status.LEGACY_VERSION : Status.INVALID_REQUIREMENTS);
         }
-        var owned = LiveLineData.get(level).findLines(player.getUUID());
+        var data = LiveLineData.get(level);
+        var owned = data.findLines(player.getUUID());
         var anchor = owned == null ? null : owned.controllerPos;
         if (!BlueprintDeviceScan.loaded(level, anchor) || !ControllerAccess.available(level, player, anchor)) {
             return status(id, Status.CONTROLLER_REQUIRED);
@@ -82,7 +83,13 @@ public final class BlueprintScanService {
         } catch (IllegalArgumentException error) {
             return status(id, Status.INVALID_REQUIREMENTS);
         }
-        var requirements = BlueprintWorldMatcher.requirementsFrom(blueprint);
+        List<Requirement> requirements;
+        try {
+            requirements = BlueprintWorldMatcher.requirementsFrom(blueprint).stream()
+                    .map(requirement -> RegistrarBlueprint.pin(requirement, line.dag)).toList();
+        } catch (IllegalArgumentException incompatible) {
+            return status(id, Status.INVALID_REQUIREMENTS);
+        }
         var candidates = BlueprintDeviceScan.collect(player, anchor, line.profile.controllerRadius(), line.id, requirements);
         var plan = BlueprintWorldMatcher.match(requirements, candidates.candidates());
         boolean truncated = candidates.truncated() || plan.truncated();
@@ -91,6 +98,7 @@ public final class BlueprintScanService {
         DagLineState pausedDag;
         try {
             pausedDag = prepare(pausedGraph, requirements, plan.slots(), candidates.identities(), line.dag);
+            RegistrarBlueprint.validate(ControllerAccess.graph(player, anchor), data, line, pausedDag);
         } catch (IllegalArgumentException error) {
             return new Reply(id, Status.INVALID_REQUIREMENTS, null, truncated, plan.slots());
         }

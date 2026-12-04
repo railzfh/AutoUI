@@ -226,7 +226,6 @@ public final class RegistrarService {
                 if (!value.isEmpty()) {
                     var device = device(ctx, value);
                     require(device.lost() && visible(ctx, target, device), "stale");
-                    requireAvailable(ctx.access(), device.pos());
                     id = device.id();
                 }
                 config.select(target);

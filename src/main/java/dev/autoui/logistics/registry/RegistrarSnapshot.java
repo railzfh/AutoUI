@@ -75,7 +75,8 @@ public final class RegistrarSnapshot {
         tag.put("scopes", scopes);
         var devices = new ListTag();
         for (var device : owner.devices()) {
-            if (!accessible.test(device)) continue;
+            // A tombstone describes its owner's saved binding, not the new contents of that location.
+            if (!device.lost() && !accessible.test(device)) continue;
             var refs = references.apply(device);
             devices.add(writeDevice(device, dimension, refs));
             if (device.lost() && device.id().equals(state.rebind()) && visibleIn(device, target, refs)) {

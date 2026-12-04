@@ -1,6 +1,7 @@
 package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
+import dev.autoui.canvas.blueprint.WorkflowBlueprint;
 import dev.autoui.logistics.dag.MediaType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -31,7 +32,9 @@ import net.neoforged.neoforge.items.ItemStackHandler;
 
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static net.minecraft.core.Direction.*;
 
@@ -165,6 +168,50 @@ public final class DeviceRegistrarGameTests {
                 f.level.removeBlock(buffer, false);
                 f.level.removeBlock(replacement, false);
             }
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void lostIdentityCanMoveAwayFromAnInaccessibleFormerPosition(GameTestHelper helper) {
+        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            hold(f);
+            var line = f.owned.active();
+            apply(f, "SELECT_SCOPE", line.id, "", 0);
+            click(f, f.target, WEST, false);
+            String id = deviceAt(f, f.target).getString("id");
+            f.level.removeBlock(f.target, false);
+            RegistrarService.observeMissing(f.level, f.target);
+            f.level.setBlockAndUpdate(f.target, Blocks.BARREL.defaultBlockState());
+            ((BaseContainerBlockEntity) f.level.getBlockEntity(f.target)).lockKey = new net.minecraft.world.LockCode("unrelated");
+            helper.assertValueEqual(device(f, id).getString("status"), "LOST", "old lock does not hide owner's lost identity");
+            apply(f, "REBIND_SELECT", line.id, id, 0);
+            click(f, f.source, EAST, false);
+            helper.assertValueEqual(device(f, id).getLong("pos"), f.source.asLong(), "authorized new site is enough to rebind");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void blueprintPreviewKeepsRegisteredSlotsEvenWhenDistancesSuggestASwap(GameTestHelper helper) {
+        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            hold(f);
+            var line = f.owned.active();
+            apply(f, "SELECT_SCOPE", line.id, "", 0);
+            click(f, f.target, WEST, false); // farther from the controller, registered first
+            click(f, f.source, EAST, false);
+            var block = BuiltInRegistries.BLOCK.getKey(Blocks.CHEST);
+            var first = node(deviceAt(f, f.target), line.id);
+            var second = node(deviceAt(f, f.source), line.id);
+            var blueprint = new WorkflowBlueprint(8, "Two chests",
+                    List.of(new WorkflowBlueprint.NodeSpec(first, block, List.of()),
+                            new WorkflowBlueprint.NodeSpec(second, block, List.of())), List.of());
+            var request = BlueprintScanNetwork.ScanRequest.forBlueprint(UUID.randomUUID(), line.id, blueprint);
+            var reply = BlueprintScanService.scan(f.owner, request);
+            helper.assertValueEqual(reply.status(), BlueprintScanNetwork.Status.READY, "unchanged bindings can be previewed");
+            helper.assertValueEqual(reply.slots().getFirst().placement().pos(), f.target, "nearest candidate cannot take another slot");
+            var result = BlueprintScanService.confirm(f.owner, new BlueprintScanNetwork.ConfirmRequest(UUID.randomUUID(), line.id, reply.token()));
+            helper.assertValueEqual(result.status(), BlueprintScanNetwork.Status.APPLIED, "an unchanged ready preview can be applied");
+            helper.succeed();
         }
     }
 

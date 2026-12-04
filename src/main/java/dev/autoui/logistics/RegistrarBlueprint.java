@@ -5,6 +5,7 @@ import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.RegistrarService.BlueprintBinding;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
 import dev.autoui.logistics.model.Availability;
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Requirement;
 import dev.autoui.logistics.registry.RegistrarRegistry;
 import dev.autoui.logistics.registry.RegistrarRegistry.Device;
 import net.minecraft.core.BlockPos;
@@ -12,6 +13,7 @@ import net.minecraft.resources.ResourceLocation;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -48,7 +50,21 @@ final class RegistrarBlueprint {
                 ? new BlueprintBinding(device.id(), device.front(), device.shared()) : null;
     }
 
-    static void apply(ProbeScope scope, LiveLineData data, Line line, DagLineState graph) {
+    static Requirement pin(Requirement requirement, DagLineState current) {
+        var primary = current.device(requirement.id(), 0);
+        BlockPos pos = primary != null && primary.deviceId() != null ? primary.pos() : null;
+        for (var member : requirement.members()) {
+            var bound = current.device(requirement.id(), member.id());
+            if (bound == null || bound.deviceId() == null) continue;
+            var needed = bound.pos().subtract(member.offset());
+            require(pos == null || pos.equals(needed), "occupied");
+            pos = needed;
+        }
+        return pos == null ? requirement : new Requirement(requirement.id(), requirement.block(),
+                requirement.ports(), requirement.members(), pos);
+    }
+
+    static List<Device> validate(ProbeScope scope, LiveLineData data, Line line, DagLineState graph) {
         var ctx = scope == null || scope.player() == null ? null : RegistrarService.context(scope.player(), false);
         require(ctx != null && ctx.data() == data && ctx.owner().active() == line, "denied");
         require(graph.valid() && !line.hasPendingItems() && graph.pendingCount() == 0, "held");
@@ -73,6 +89,12 @@ final class RegistrarBlueprint {
             additions.add(device);
         });
         require(ctx.library().devices().size() + additions.size() <= RegistrarRegistry.MAX_DEVICES, "limit");
+        return additions;
+    }
+
+    static void apply(ProbeScope scope, LiveLineData data, Line line, DagLineState graph) {
+        var additions = validate(scope, data, line, graph);
+        var ctx = RegistrarService.context(scope.player(), false);
         LiveLineService.replaceGraph(data, line, graph);
         additions.forEach(ctx.library()::put);
         ctx.dirty();

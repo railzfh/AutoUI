@@ -70,7 +70,11 @@ public final class BlueprintWorldMatcher {
         Need resolve(Direction front) { return new Need(type, face.resolve(front), input, output, buffer); }
     }
 
-    public record Requirement(int id, ResourceLocation block, List<RelativeNeed> ports, List<MemberSpec> members) {
+    public record Requirement(int id, ResourceLocation block, List<RelativeNeed> ports, List<MemberSpec> members,
+                              BlockPos pinnedPrimary) {
+        public Requirement(int id, ResourceLocation block, List<RelativeNeed> ports, List<MemberSpec> members) {
+            this(id, block, ports, members, null);
+        }
         public Requirement(int id, ResourceLocation block, List<RelativeNeed> ports) {
             this(id, block, ports, List.of());
         }
@@ -78,6 +82,7 @@ public final class BlueprintWorldMatcher {
         public Requirement {
             ports = List.copyOf(ports);
             members = List.copyOf(members);
+            if (pinnedPrimary != null) pinnedPrimary = pinnedPrimary.immutable();
         }
 
         public boolean relay() { return WorkflowBlueprint.RELAY_BLOCK.equals(block); }
@@ -309,7 +314,7 @@ public final class BlueprintWorldMatcher {
             if (candidates == null) return List.of();
             Placement found = null;
             for (var candidate : candidates) {
-                if (candidate.block().equals(primary.block()) && (found = placement(requirement, candidate)) != null) break;
+                if (candidate.block().equals(primary.block()) && (found = compatiblePlacement(requirement, candidate)) != null) break;
             }
             if (found == null) return List.of();
             group.add(found);
@@ -369,6 +374,11 @@ public final class BlueprintWorldMatcher {
     }
 
     private static Placement placement(Requirement requirement, Candidate device) {
+        if (requirement.pinnedPrimary() != null && !requirement.pinnedPrimary().equals(device.pos())) return null;
+        return compatiblePlacement(requirement, device);
+    }
+
+    private static Placement compatiblePlacement(Requirement requirement, Candidate device) {
         if (requirement.relay() != WorkflowBlueprint.RELAY_BLOCK.equals(device.block())) return null;
         if (requirement.ports().isEmpty() && !Objects.equals(requirement.block(), device.block())) return null;
         if (device.frontFace() != null) return placement(requirement, device, device.frontFace());
