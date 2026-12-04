@@ -8,15 +8,14 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 
 import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.Map;
 import java.util.List;
 import java.util.UUID;
 
 /** Read-only graph observations and timing controls for the operator command. */
 public final class FactoryProfiles {
     public record LineView(ResourceLocation dimension, UUID owner, BlockPos anchor, String id, String name,
-                           boolean ownerOnline, boolean running, int activeEdges, int deferredEdges,
-                           EdgeDiagnostic.State bottleneck, LineTimingSnapshot timing) {
+                           boolean ownerOnline, boolean running, int edgeCount, int deferredEdges, LineTimingSnapshot timing) {
         public String qualifiedId() { return dimension + "/" + owner + "/" + id; }
     }
 
@@ -34,18 +33,8 @@ public final class FactoryProfiles {
             data.forEachOwner((owner, owned) -> {
                 boolean online = server.getPlayerList().getPlayer(owner) != null;
                 for (var line : owned.all()) {
-                    int active = 0;
-                    EdgeDiagnostic.State worst = null;
-                    for (var edge : line.dag.graph.edges()) {
-                        var transit = line.dag.transit.get(edge.id());
-                        var state = transit != null && transit.fault != null ? EdgeDiagnostic.State.FAULTED
-                                : !line.running || !edge.enabled() ? EdgeDiagnostic.State.GATED_OFF
-                                : line.dag.edgeTelemetry(edge.id()).sample(level.getGameTime(), line.dag.backoffMultiplier(edge.id()) > 1).state();
-                        if (state == EdgeDiagnostic.State.FLOWING) active++;
-                        else if (severity(state) > severity(worst)) worst = state;
-                    }
                     lines.add(new LineView(dimension, owner, owned.controllerPos, line.id, line.name, online, line.running,
-                            active, line.dag.backoff.deferredCount(), worst, line.timingSnapshot()));
+                            line.dag.graph.edges().size(), line.dag.backoff.deferredCount(), line.timingSnapshot()));
                 }
             });
         }
@@ -64,21 +53,42 @@ public final class FactoryProfiles {
         };
     }
 
-    public static List<EdgeView> edges(MinecraftServer server, LineView view) {
+    public static final int PAGE_SIZE = 50;
+
+    public record EdgePage(List<EdgeView> rows, int number, int totalPages, int active, EdgeDiagnostic.State worst) {}
+
+    public static EdgePage edges(MinecraftServer server, LineView view, int number, boolean withCauses) {
         var level = server.getLevel(ResourceKey.create(Registries.DIMENSION, view.dimension()));
-        if (level == null) return List.of();
-        var data = LiveLineData.existing(level);
+        var data = level == null ? null : LiveLineData.existing(level);
         var line = data == null ? null : data.find(view.owner(), view.id());
-        if (line == null) return List.of();
-        // No port or visibility checks in an operator report. Follow only locally established graph evidence.
-        var diagnostics = BottleneckAnalyzer.analyze(line, level.getGameTime(), (peer, node) -> List.of(), (peer, edge) -> false);
-        return line.dag.graph.edges().stream().map(edge -> {
-                    var transit = line.dag.transit.get(edge.id());
-                    return new EdgeView(edge.id(), edge.type().name(), edge.from(), edge.to(),
-                            line.dag.backoffMultiplier(edge.id()), transit == null ? -1 : transit.lastAttemptNanos,
-                            diagnostics.get(edge.id()), transit == null ? null : transit.state);
-                })
-                .sorted(Comparator.comparingInt(EdgeView::id)).toList();
+        int pages = Math.max(1, Math.ceilDiv(view.edgeCount(), PAGE_SIZE));
+        if (line == null || number < 1 || number > pages) return new EdgePage(List.of(), number, pages, 0, null);
+        var edges = line.dag.graph.edges();
+        // Long operator listings must not run full-graph root analysis or touch endpoint capabilities.
+        var causes = withCauses && edges.size() <= PAGE_SIZE
+                ? BottleneckAnalyzer.analyze(line, level.getGameTime(), (peer, node) -> List.of(), (peer, edge) -> false)
+                : Map.<Integer, EdgeDiagnostic>of();
+        int first = (number - 1) * PAGE_SIZE, count = Math.min(PAGE_SIZE, edges.size() - first);
+        var rows = new ArrayList<EdgeView>(count);
+        int active = 0;
+        EdgeDiagnostic.State worst = null;
+        for (int i = 0; i < count; i++) {
+            var edge = edges.get(first + i);
+            var transit = line.dag.transit.get(edge.id());
+            var backoff = line.dag.backoffMultiplier(edge.id());
+            var diagnostic = causes.get(edge.id());
+            if (diagnostic == null) {
+                var sample = line.dag.edgeTelemetry(edge.id()).sample(level.getGameTime(), backoff > 1);
+                var state = transit != null && transit.fault != null ? EdgeDiagnostic.State.FAULTED
+                        : !line.running || !edge.enabled() ? EdgeDiagnostic.State.GATED_OFF : sample.state();
+                diagnostic = new EdgeDiagnostic(state, sample.windowUnits(), null, backoff);
+            }
+            if (diagnostic.state() == EdgeDiagnostic.State.FLOWING) active++;
+            else if (severity(diagnostic.state()) > severity(worst)) worst = diagnostic.state();
+            rows.add(new EdgeView(edge.id(), edge.type().name(), edge.from(), edge.to(), backoff,
+                    transit == null ? -1 : transit.lastAttemptNanos, diagnostic, transit == null ? null : transit.state));
+        }
+        return new EdgePage(List.copyOf(rows), number, pages, active, worst);
     }
 
     public static double dispatchMicrosPerTick(MinecraftServer server) { return FactoryScheduler.dispatchMicrosPerTick(server); }

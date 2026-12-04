@@ -44,7 +44,9 @@ public final class ProfileCommand {
                                 .then(argument("limit", IntegerArgumentType.integer(1, MAX_LIMIT)).executes(context ->
                                         top(context.getSource(), IntegerArgumentType.getInteger(context, "limit")))))
                         .then(literal("line").then(argument("lineId", StringArgumentType.string()).executes(context ->
-                                line(context.getSource(), StringArgumentType.getString(context, "lineId")))))
+                                line(context.getSource(), StringArgumentType.getString(context, "lineId"), 1))
+                                .then(argument("page", IntegerArgumentType.integer(1)).executes(context -> line(context.getSource(),
+                                        StringArgumentType.getString(context, "lineId"), IntegerArgumentType.getInteger(context, "page"))))))
                         .then(literal("reset").executes(context -> reset(context.getSource())))));
     }
 
@@ -70,11 +72,11 @@ public final class ProfileCommand {
         var expensive = lines.stream().filter(line -> line.timing().sampled()).sorted(COST_ORDER).limit(limit).toList();
         say(source, "Top " + limit + " by measured average dispatch cost:");
         if (expensive.isEmpty()) say(source, "No sampled lines.");
-        for (var line : expensive) say(source, describe(line));
+        for (var line : expensive) say(source, describe(line, FactoryProfiles.edges(source.getServer(), line, 1, false)));
         return expensive.size();
     }
 
-    private static int line(CommandSourceStack source, String id) {
+    private static int line(CommandSourceStack source, String id, int page) {
         var matches = FactoryProfiles.lines(source.getServer()).stream()
                 .filter(line -> id.equals(line.id()) || id.equals(line.qualifiedId()))
                 .sorted(Comparator.comparing(LineView::qualifiedId)).toList();
@@ -84,26 +86,32 @@ public final class ProfileCommand {
         }
         if (matches.size() > 1) {
             say(source, "Ambiguous " + id + " (" + matches.size() + " matches). Use /autoui profile line \"dimension/owner/lineId\".");
-            matches.stream().limit(DEFAULT_LIMIT).forEach(line -> say(source, describe(line)));
+            matches.stream().limit(DEFAULT_LIMIT).forEach(line -> say(source, line.qualifiedId()));
             return 0;
         }
         var line = matches.getFirst();
-        say(source, describe(line));
-        var edges = FactoryProfiles.edges(source.getServer(), line);
-        if (edges.isEmpty()) say(source, "No configured edges.");
-        for (var edge : edges) say(source, describe(edge));
+        var edges = FactoryProfiles.edges(source.getServer(), line, page, true);
+        if (page > edges.totalPages()) {
+            source.sendFailure(Component.literal("Edge page out of range (1.." + edges.totalPages() + ")."));
+            return 0;
+        }
+        say(source, describe(line, edges));
+        if (edges.rows().isEmpty()) say(source, "No configured edges.");
+        else if (edges.totalPages() > 1) say(source, "Edge page " + page + "/" + edges.totalPages() +
+                " (local observations only; /autoui profile line \"" + line.qualifiedId() + "\" <page>).");
+        for (var edge : edges.rows()) say(source, describe(edge));
         return 1;
     }
 
-    private static String describe(LineView line) {
+    private static String describe(LineView line, FactoryProfiles.EdgePage page) {
         var timing = line.timing();
         String cost = timing.sampled() ? String.format(Locale.ROOT, "avg=%.2f us/turn peak=%d us/turn (%d samples)",
                 timing.avgMicros(), timing.maxMicros(), timing.samples()) : "not sampled";
         return line.qualifiedId() + " \"" + line.name() + "\" " + (line.running() ? "running" : "paused")
                 + " | owner=" + line.owner() + " dimension=" + line.dimension() + " anchor="
                 + (line.anchor() == null ? "direct" : line.anchor().toShortString())
-                + " | active edges=" + line.activeEdges() + " backoff edges=" + line.deferredEdges()
-                + " bottleneck=" + (line.bottleneck() == null ? "none observed" : line.bottleneck()) + " | " + cost;
+                + " | active edges=" + page.active() + (page.totalPages() == 1 ? "" : " on page " + page.number() + "/" + page.totalPages()) + " backoff edges=" + line.deferredEdges()
+                + " bottleneck=" + (page.worst() == null ? "none observed" : page.worst()) + " | " + cost;
     }
 
     static String describe(EdgeView edge) {
