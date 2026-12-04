@@ -288,11 +288,12 @@ public final class MediaTransportGameTests {
             helper.assertValueEqual(DagFilterNetwork.apply(f.player, request).view().diagnostic(), "denied", "protected endpoint veto");
             f.player.denied = null;
             f.line().dag.edge(1).pending = new ItemStack(Items.PAPER);
-            helper.assertValueEqual(DagFilterNetwork.apply(f.player, request).view().diagnostic(), "held", "pending stock veto");
-            f.line().dag.edge(1).pending = ItemStack.EMPTY;
             helper.assertTrue(f.line().running && f.edge(0).filter().isEmpty(), "refused edits changed neither state nor rule");
             var installed = DagFilterNetwork.apply(f.player, request);
-            helper.assertValueEqual(installed.view().diagnostic(), "ok", "known tag is installed");
+            helper.assertValueEqual(installed.view().diagnostic(), "ok", "independent fluid edge can be edited");
+            helper.assertTrue(ItemStack.matches(f.line().dag.edge(1).pending, new ItemStack(Items.PAPER)),
+                    "unrelated item remained in its original escrow");
+            f.line().dag.edge(1).pending = ItemStack.EMPTY;
             helper.assertTrue(installed.step() != null, "filter edit contributes an undoable step");
             f.start();
             helper.assertValueEqual(DagFilterNetwork.apply(f.player, request).view().diagnostic(), "edit_conflict", "old edge is stale");

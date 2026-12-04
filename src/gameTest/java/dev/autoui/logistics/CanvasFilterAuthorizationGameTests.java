@@ -51,8 +51,11 @@ public final class CanvasFilterAuthorizationGameTests {
             f.start();
             f.member().lockKey = new LockCode("canvas_filter_test");
             f.line.dag.edge(1).pending = new ItemStack(Items.IRON_INGOT, 3);
-            f.assertUnchanged(paste, "held");
+            f.assertUnchanged(paste, "denied"); // A locked endpoint takes precedence over disclosing escrow.
             helper.assertValueEqual(f.line.pendingCount(), 3, "the escrow stays with its original edge");
+            f.member().lockKey = LockCode.NO_LOCK;
+            f.assertUnchanged(paste, "held");
+            f.member().lockKey = new LockCode("canvas_filter_test");
             f.line.dag.edge(1).pending = ItemStack.EMPTY;
             f.assertUnchanged(paste, "denied");
 
