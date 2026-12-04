@@ -254,8 +254,8 @@ public final class DagScreen extends Screen {
 
     private void receiveJump(DagNetwork.Reply reply) {
         var live = LiveLineNetwork.snapshot();
-        var result = jump.receive(reply, live == null ? null : live.lineId());
-        if (result == null && (!refresh.expired() || DagNetwork.jumpInProgress())) return;
+        var result = jump.receive(reply, live == null ? null : live.lineId(), live == null ? null : live.graphRevision());
+        if (result == null && (!refresh.expired() || DagNetwork.jumpInProgress() || dev.autoui.logistics.PagedNetwork.inProgress(dev.autoui.logistics.PagedWire.Kind.LIVE))) return;
         var completed = jump;
         jump = null;
         DagNetwork.clearJump();

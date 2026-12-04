@@ -196,6 +196,14 @@ class V27TransportTest {
             assertEquals(response, RegistrarNetwork.received());
             assertTrue(RegistrarNetwork.takeOpen());
             assertFalse(RegistrarNetwork.takeOpen());
+            var intent = UUID.randomUUID();
+            // Only the replacement batch completes: it carries the original open intent without repeating it later.
+            var replacement = RegistrarNetwork.pages(new RegistrarNetwork.Response(false, REQUEST, state, intent));
+            var pages = roundTrip(replacement, REGISTRAR, LINE, REV, null);
+            RegistrarNetwork.receive(pages, RegistryAccess.EMPTY);
+            assertTrue(RegistrarNetwork.takeOpen());
+            RegistrarNetwork.receive(pages, RegistryAccess.EMPTY);
+            assertFalse(RegistrarNetwork.takeOpen());
         } finally {
             RegistrarNetwork.clear();
         }

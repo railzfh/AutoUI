@@ -29,6 +29,8 @@ public final class RegistrarSessions {
 
     private static final class Session {
         View view;
+        UUID openIntent;
+        String openLine;
         Integer lastEdit, lastSync;
 
         boolean admit(int tick, boolean sync) {
@@ -114,14 +116,21 @@ public final class RegistrarSessions {
         var session = SESSIONS.computeIfAbsent(player, ignored -> new Session());
         if (ctx == null) {
             session.view = null;
+            session.openIntent = null;
             sendEmpty(player);
             return;
         }
         if (session.view == null || !session.view.current(ctx)) session.view = new View(ctx);
         var view = session.view;
         var line = ctx.owner().active();
+        if (open) {
+            session.openIntent = UUID.randomUUID();
+            session.openLine = line.id;
+        } else if (!line.id.equals(session.openLine) || !RegistrarService.held(player)) {
+            session.openIntent = null;
+        }
         try {
-            var response = new Response(open, view.token(), RegistrarService.snapshot(ctx));
+            var response = new Response(open, view.token(), RegistrarService.snapshot(ctx), session.openIntent);
             PagedNetwork.send(player, PagedWire.Kind.REGISTRAR, line.id, line.graphRevision, null, () -> {
                 var current = RegistrarService.context(player, false);
                 return current != null && SESSIONS.get(player) == session && session.view == view && view.current(current);

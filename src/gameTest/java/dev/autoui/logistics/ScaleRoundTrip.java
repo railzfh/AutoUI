@@ -25,12 +25,15 @@ final class ScaleRoundTrip {
         var inbox = new PagedWire.Inbox();
         var ticket = UUID.randomUUID();
         List<PagedWire.Page> complete = null;
+        int totalBytes = 0, largestPage = 0;
         for (int i = batch.size() - 1; i >= 0; i--) {
             var page = batch.page(PagedWire.Kind.READ, 1L, f.level.dimension().location().toString(),
                     reply.lineId(), reply.revision(), ticket, i);
             var buf = new FriendlyByteBuf(Unpooled.buffer());
             try {
                 PagedWire.Page.CODEC.encode(buf, page);
+                totalBytes += buf.readableBytes();
+                largestPage = Math.max(largestPage, buf.readableBytes());
                 helper.assertTrue(buf.readableBytes() <= PagedWire.MAX_PAGE_BYTES, "page fits including metadata");
                 complete = inbox.accept(PagedWire.Page.CODEC.decode(buf), batch.size() - i);
                 helper.assertTrue((complete != null) == (i == 0), "only a complete revision is visible");
@@ -52,5 +55,7 @@ final class ScaleRoundTrip {
             helper.assertValueEqual(received.edgeById(edge.id()), edge, "wire stable edge");
             helper.assertValueEqual(portable.edgeById(edge.id()), edge, "blueprint stable edge");
         }
+        com.mojang.logging.LogUtils.getLogger().info("Scale round trip: {} nodes, {} edges, {} layers, {} pages, {} wire bytes, largest page {} bytes",
+                portable.nodes().size(), portable.edges().size(), received.depth(), batch.size(), totalBytes, largestPage);
     }
 }

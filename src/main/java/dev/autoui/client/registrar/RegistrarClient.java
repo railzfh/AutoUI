@@ -91,14 +91,15 @@ public final class RegistrarClient {
             arrayNames = view == null ? Map.of() : view.arrayNames(displayLine);
             WorldHighlighter.showDevices(view == null ? List.of() : view.worldMarks(dimension, displayLine));
         }
-        if (RegistrarNetwork.takeOpen() && view != null) client.setScreen(new DeviceRegistrarScreen());
+        var registrar = DeviceRegistrar.ITEM.get();
+        boolean holdingRegistrar = player.getMainHandItem().is(registrar) || player.getOffhandItem().is(registrar);
+        if (RegistrarNetwork.takeOpen() && view != null && holdingRegistrar) client.setScreen(new DeviceRegistrarScreen());
 
         var aim = JADE ? aim(client) : null;
         boolean hud = aim != null && view != null && view.activeAt(dimension, aim.pos(), aim.block()) != null;
-        var registrar = DeviceRegistrar.ITEM.get();
         boolean ongoing = hud || view != null && view.highlight()
                 || client.screen instanceof DeviceRegistrarScreen || client.screen instanceof DagScreen
-                || player.getMainHandItem().is(registrar) || player.getOffhandItem().is(registrar);
+                || holdingRegistrar;
         if (reads.tick(ongoing, aim == null ? null : aim.pos(), player.blockPosition(),
                 player.getMainHandItem().get(DataComponents.CUSTOM_NAME))) {
             RegistrarNetwork.send("SYNC", line == null ? RegistrarView.GLOBAL : line, "", 0);

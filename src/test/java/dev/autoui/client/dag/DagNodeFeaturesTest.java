@@ -59,15 +59,17 @@ class DagNodeFeaturesTest {
         editor.pickNode(5);
         var jump = new DagJump(UPSTREAM);
         var target = node(7, MediaType.ITEM, false, List.of(PRIMARY), List.of());
-        var confirm = new Reply("line-2", false, List.of(target), List.of(), "ok", ExecutionProfile.DEFAULT, -1, -1, 7);
+        var generation = java.util.UUID.randomUUID();
+        var confirm = new Reply("line-2", false, List.of(target), List.of(), "ok", ExecutionProfile.DEFAULT, -1, -1, 7, generation);
 
-        assertNull(jump.receive(reply("line-2", target), "line-2"), "an ordinary graph reply cannot acknowledge a jump");
-        assertNull(jump.receive(confirm, "line-1"), "the old live snapshot cannot invalidate the confirmed target");
-        assertNull(jump.receive(null, "line-3"), "an unrelated active line cannot complete the jump");
+        assertNull(jump.receive(reply("line-2", target), "line-2", null), "an ordinary graph reply cannot acknowledge a jump");
+        assertNull(jump.receive(confirm, "line-1", null), "the old live snapshot cannot invalidate the confirmed target");
+        assertNull(jump.receive(null, "line-3", null), "an unrelated active line cannot complete the jump");
         assertEquals("line-1", editor.expectedLine());
         assertEquals(5, editor.node().id());
 
-        assertTrue(editor.focus(jump.receive(null, "line-2")));
+        assertNull(jump.receive(null, "line-2", java.util.UUID.randomUUID()), "same line but a different graph cannot authorize focus");
+        assertTrue(editor.focus(jump.receive(null, "line-2", generation)));
         assertEquals("line-2", editor.expectedLine());
         assertEquals(DagLayer.ALL, editor.layer(), "the confirmed item-only device was hidden in the fluid layer");
         assertEquals(7, editor.node().id());
@@ -82,9 +84,9 @@ class DagNodeFeaturesTest {
         var jump = new DagJump(UPSTREAM);
         var wrong = node(6, MediaType.ITEM, false, List.of(PRIMARY), List.of());
         var wrongFocus = new Reply("line-2", false, List.of(wrong), List.of(), "ok", ExecutionProfile.DEFAULT, -1, -1, 6);
-        assertNull(jump.receive(wrongFocus, "line-2"));
+        assertNull(jump.receive(wrongFocus, "line-2", null));
         var denial = new Reply(null, false, List.of(), List.of(), "denied");
-        assertEquals(denial, jump.receive(denial, "line-1"));
+        assertEquals(denial, jump.receive(denial, "line-1", null));
         assertFalse(editor.focus(denial));
         assertEquals("line-1", editor.expectedLine());
         assertEquals(5, editor.node().id());

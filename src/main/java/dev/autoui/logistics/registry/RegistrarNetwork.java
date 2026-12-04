@@ -30,6 +30,7 @@ public final class RegistrarNetwork {
     public static final UUID NO_VIEW = new UUID(0, 0);
     private static Response latest;
     private static boolean pendingOpen;
+    private static UUID seenOpenIntent;
 
     private RegistrarNetwork() {}
 
@@ -69,10 +70,14 @@ public final class RegistrarNetwork {
         @Override public Type<Request> type() { return ID; }
     }
 
-    public record Response(boolean open, UUID view, CompoundTag state) {
+    public record Response(boolean open, UUID view, CompoundTag state, UUID openIntent) {
+        public Response(boolean open, UUID view, CompoundTag state) { this(open, view, state, null); }
+
         static final StreamCodec<FriendlyByteBuf, Response> CODEC = StreamCodec.of((buf, reply) -> {
             var start = buf.writerIndex();
-            buf.writeBoolean(reply.open).writeUUID(reply.view).writeNbt(RegistrarSnapshot.pack(reply.state));
+            buf.writeBoolean(reply.open).writeUUID(reply.view);
+            writeIntent(buf, reply.openIntent);
+            buf.writeNbt(RegistrarSnapshot.pack(reply.state));
             if (buf.writerIndex() - start > MAX_RESPONSE_BYTES) {
                 buf.writerIndex(start);
                 throw new IllegalArgumentException("Registrar snapshot exceeds size limit");
@@ -80,14 +85,16 @@ public final class RegistrarNetwork {
         }, buf -> DagNetwork.decodeBounded(buf, MAX_RESPONSE_BYTES, "registrar snapshot", in -> {
             var open = DagNetwork.readFlag(in, "registrar open");
             var view = in.readUUID();
+            var intent = readIntent(in);
             if (!(in.readNbt(new NbtAccounter(MAX_NBT_HEAP, 16)) instanceof CompoundTag state)) {
                 throw new IllegalArgumentException("Missing registrar snapshot");
             }
-            return new Response(open, view, RegistrarSnapshot.unpack(state));
+            return new Response(open, view, RegistrarSnapshot.unpack(state), intent);
         }));
 
         public Response {
-            if (view == null || state == null) throw new IllegalArgumentException("Missing registrar response");
+            if (view == null || state == null || NO_VIEW.equals(view) && openIntent != null)
+                throw new IllegalArgumentException("Missing registrar response");
             RegistrarSnapshot.validate(state);
             state = state.copy();
         }
@@ -98,6 +105,15 @@ public final class RegistrarNetwork {
     public static void send(String op, String scope, String value, int number) {
         if (!Op.SYNC.name().equals(op)) throw new IllegalArgumentException("Registrar edits require the displayed view");
         send(op, scope, value, number, NO_VIEW);
+    }
+
+    private static void writeIntent(FriendlyByteBuf buf, UUID intent) {
+        buf.writeBoolean(intent != null);
+        if (intent != null) buf.writeUUID(intent);
+    }
+
+    private static UUID readIntent(FriendlyByteBuf buf) {
+        return DagNetwork.readFlag(buf, "open intent") ? buf.readUUID() : null;
     }
 
     public static Response received() { return latest; }
@@ -115,6 +131,7 @@ public final class RegistrarNetwork {
         try (var pages = new PagedWire.Builder()) {
             pages.add(buf -> {
                 buf.writeByte(HEADER).writeBoolean(response.open).writeUUID(response.view);
+                writeIntent(buf, response.openIntent);
                 buf.writeNbt(header);
             });
             for (var scope : scopes) pages.add(buf -> { buf.writeByte(SCOPE); buf.writeNbt(scope); });
@@ -126,7 +143,9 @@ public final class RegistrarNetwork {
     public static void receive(List<PagedWire.Page> pages, RegistryAccess registries) {
         var response = decodePages(pages, registries);
         latest = response;
-        pendingOpen = response.open() || pendingOpen && !NO_VIEW.equals(response.view());
+        boolean newIntent = response.openIntent != null && !response.openIntent.equals(seenOpenIntent);
+        pendingOpen = !NO_VIEW.equals(response.view()) && (pendingOpen || newIntent || response.openIntent == null && response.open());
+        seenOpenIntent = response.openIntent;
     }
 
     static Response decodePages(List<PagedWire.Page> pages, RegistryAccess registries) {
@@ -140,13 +159,14 @@ public final class RegistrarNetwork {
         }
         reader.header.put("scopes", reader.scopes);
         reader.header.put("devices", reader.devices);
-        return new Response(reader.open, reader.view, RegistrarSnapshot.unpack(reader.header));
+        return new Response(reader.open, reader.view, RegistrarSnapshot.unpack(reader.header), reader.intent);
     }
 
     private static final class Rows {
         final ListTag scopes = new ListTag(), devices = new ListTag();
         CompoundTag header;
         UUID view;
+        UUID intent;
         boolean open;
         int lastTag = HEADER;
 
@@ -160,6 +180,7 @@ public final class RegistrarNetwork {
                 case HEADER -> {
                     open = DagNetwork.readFlag(buf, "registrar open");
                     view = buf.readUUID();
+                    intent = readIntent(buf);
                     header = row(buf);
                     if (header.contains("scopes") || header.contains("devices")) throw new DecoderException("Embedded registrar rows");
                 }
@@ -197,6 +218,7 @@ public final class RegistrarNetwork {
         latest = null;
         pendingOpen = false;
         PagedNetwork.cancel(PagedWire.Kind.REGISTRAR);
+        seenOpenIntent = null;
     }
 
     public static void register(PayloadRegistrar registrar, BiConsumer<ServerPlayer, Request> handler) {
