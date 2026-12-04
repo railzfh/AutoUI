@@ -25,7 +25,9 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -48,6 +50,113 @@ class DagDispatchTest {
         assertTrue(adaptive[0] * 10 <= unrestricted[0] * 3, "at least 70% fewer attempted transfers");
         assertEquals(4 * 64, unrestricted[1]);
         assertEquals(unrestricted[1], adaptive[1], "no productive turn is deferred");
+    }
+
+    @Test
+    void slicedTurnKeepsItsPeerAllowanceAndDoesNotRepeatCommittedEdges() {
+        var line = line(3, 8, 0, 0, List.of(
+                edge(1, 0, 1, ITEM, 0, 0, NORMAL, 3),
+                edge(2, 1, 2, ITEM, 0, 0, NORMAL, 3),
+                edge(3, 0, 3, ITEM, 0, 0, OVERFLOW, 0)));
+        var governor = constrained(new AtomicLong(), 1, 32);
+        var context = new WorkBudgetGovernor.Context(new UUID(0, 1), "overworld", line.id);
+        var admitted = new ArrayList<String>();
+        DagDispatch.EdgeStep transfer = (scope, data, current, edge, observation, budget) -> {
+            if (!current.dag.dispatchWork.probe(1)) return 0;
+            admitted.add(edge.id() + ":" + budget);
+            observation.state = "running";
+            return observation.moved = edge.id() == 1 ? 2 : budget;
+        };
+        governor.beginTick(20);
+        try (var work = governor.work(context)) {
+            assertFalse(DagDispatch.resume(null, null, line, 20, work, 64, transfer));
+        }
+        assertEquals(List.of("1:4"), admitted);
+        governor.beginTick(21);
+        try (var work = governor.work(context)) {
+            assertTrue(DagDispatch.resume(null, null, line, 21, work, 64, transfer));
+        }
+        assertEquals(List.of("1:4", "2:6"), admitted);
+        assertEquals(2, line.dag.edge(1).moved);
+        assertEquals(6, line.dag.edge(2).moved);
+    }
+
+    @Test
+    void dueOpaqueEdgeUsesTheReservedProbeEvenWhenOrdinaryProbesAreExhausted() {
+        var line = line(1, 8, 0, 0, List.of(edge(47, 0, 1, ITEM, 0, 0, NORMAL, 0)));
+        for (int i = 0; i < 2; i++) DagDispatch.run(null, null, line, (scope, data, current, edge, observation, budget) -> {
+            observation.state = "empty";
+            return 0;
+        });
+        assertEquals(2, line.dag.backoffMultiplier(47));
+        var governor = constrained(new AtomicLong(), 1, 32);
+        governor.beginTick(80);
+        try (var work = governor.work(new WorkBudgetGovernor.Context(new UUID(0, 1), null, line.id))) {
+            assertTrue(work.probe(1));
+            assertTrue(DagDispatch.resume(null, null, line, 80, work, 64, (scope, data, current, edge, observation, budget) -> {
+                if (!work.probe(1)) return 0;
+                return observation.moved = 8;
+            }));
+        }
+        assertEquals(8, line.dag.edge(47).moved);
+        assertEquals(1, governor.snapshot().current().recheck().units());
+    }
+
+    @Test
+    void severalDeepSparseGraphsReachAllMediaUnderTheSameTinyWorkBudget() {
+        var edges = new ArrayList<Edge>();
+        for (int i = 0; i < 39; i++) {
+            edges.add(edge(1_600_000_000 + 2 * i, sparse(i), sparse(i + 1), ITEM, 0, 0, NORMAL, 3));
+        }
+        for (int i = 0; i < 961; i++) {
+            edges.add(edge(1_600_000_078 + 2 * i, sparse(40 + i % 230), sparse(270 + (i % 230 + i / 230) % 230),
+                    MediaType.values()[i % 4], 0, 0, NORMAL, 3));
+        }
+        var nodes = IntStream.range(0, 500).map(DagDispatchTest::sparse).boxed().toList();
+        var ports = edges.stream().flatMap(edge -> Stream.of(new DagGraph.Port(edge.from(), edge.type(), edge.fromFace()),
+                new DagGraph.Port(edge.to(), edge.type(), edge.toFace()))).distinct().toList();
+        var graph = new DagGraph(nodes, edges, ports);
+        var devices = nodes.stream().collect(Collectors.toMap(node -> node, node -> {
+            int i = (node - sparse(0)) / 2;
+            return new DagLineState.Device(new BlockPos(i % 25, 64, i / 25), ResourceLocation.withDefaultNamespace("barrel"),
+                    Direction.NORTH, Direction.SOUTH);
+        }));
+        var lines = new LiveLineData.Line[4];
+        var done = new int[lines.length][MediaType.values().length];
+        for (int i = 0; i < lines.length; i++) {
+            lines[i] = new LiveLineData.Line(i + 1, "");
+            lines[i].installGraph(new DagLineState(graph, devices));
+            lines[i].running = true;
+        }
+        var clock = new AtomicLong();
+        var governor = constrained(clock, 2, 12);
+        for (int tick = 1; tick <= 1200; tick++) {
+            governor.beginTick(tick);
+            for (int i = 0; i < lines.length; i++) {
+                int owner = (i + tick) % lines.length;
+                var line = lines[owner];
+                var context = new WorkBudgetGovernor.Context(new UUID(0, owner + 1), null, line.id);
+                try (var work = governor.work(context)) {
+                    DagDispatch.resume(null, null, line, tick, work, 12, (scope, data, current, edge, observation, budget) -> {
+                        if (!work.probe(1)) return 0;
+                        clock.incrementAndGet();
+                        done[owner][edge.type().ordinal()]++;
+                        return observation.moved = 1;
+                    });
+                }
+            }
+            var used = governor.snapshot().current();
+            assertTrue(used.probe().units() <= 2);
+            assertTrue(used.maintenance().units() <= 12);
+        }
+        for (var stock : done) for (var units : stock) assertTrue(units > 0, java.util.Arrays.toString(stock));
+    }
+
+    private static int sparse(int node) { return 1_000_000_000 + 2 * node; }
+
+    private static WorkBudgetGovernor constrained(AtomicLong clock, int probes, int scheduling) {
+        var limits = new WorkBudgetGovernor.Limits(probes, 1, 8, 1, scheduling, 10, 10, 10, 10, 10, 50, 8, 8, 8);
+        return new WorkBudgetGovernor(limits, clock::get);
     }
 
     private static int[] measureLoad(int cap) {

@@ -4,12 +4,14 @@ import com.mojang.logging.LogUtils;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.DagLineState.Transit;
 import dev.autoui.logistics.LiveLineData.Line;
+import dev.autoui.logistics.WorkBudgetGovernor.Work;
 import dev.autoui.logistics.chemical.ChemicalPort;
 import dev.autoui.logistics.chemical.ChemicalStack;
 import dev.autoui.logistics.chemical.ChemicalTransfer;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.DagGraph.RouteOwners;
+import dev.autoui.logistics.dag.DagContention.Admission;
 import dev.autoui.logistics.dag.EdgeFilter;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ExecutionProfile;
@@ -27,7 +29,9 @@ import net.neoforged.neoforge.items.IItemHandler;
 import org.slf4j.Logger;
 
 import java.util.Arrays;
-import java.util.BitSet;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -48,168 +52,376 @@ final class DagDispatch {
 
     /** A caller requesting an immediate turn does not advance the periodic scheduler. */
     static void run(ProbeScope scope, LiveLineData data, Line line) {
-        run(scope, data, line, 0, 0, null);
+        resume(scope, data, line, 0, 0, Work.UNLIMITED, Integer.MAX_VALUE, null);
     }
 
     static void run(ProbeScope scope, LiveLineData data, Line line, long tick) {
-        run(scope, data, line, tick, line.profile.maxBackoffMultiplier(), null);
+        resume(scope, data, line, tick, Work.UNLIMITED, Integer.MAX_VALUE, null);
     }
 
     static void run(ProbeScope scope, LiveLineData data, Line line, EdgeStep transfer) {
-        run(scope, data, line, line.dag.backoff.nextTick(line.profile.intervalTicks()), line.profile.maxBackoffMultiplier(), transfer);
+        resume(scope, data, line, line.dag.backoff.nextTick(line.profile.intervalTicks()), Work.UNLIMITED, Integer.MAX_VALUE, transfer);
     }
 
-    private static void run(ProbeScope scope, LiveLineData data, Line line, long tick, int maxBackoff, EdgeStep transfer) {
+    static boolean resume(ProbeScope scope, LiveLineData data, Line line, long tick, Work work, int quantum, EdgeStep transfer) {
+        return resume(scope, data, line, tick, line.profile.maxBackoffMultiplier(), work, quantum, transfer);
+    }
+
+    private static boolean resume(ProbeScope scope, LiveLineData data, Line line, long tick, int maxBackoff, Work work,
+                                  int quantum, EdgeStep transfer) {
         var dag = line.dag;
-        if (dag.dispatching || !line.running || dag.ordered.isEmpty()) return;
+        if (dag.dispatching) return false;
+        if (!line.running || dag.ordered.isEmpty() || line.profile.maxEdgeAttempts() == 0) {
+            dag.turn = null;
+            return true;
+        }
         // An opaque commit may invoke another service before reporting its actual write.
         dag.dispatching = true;
+        dag.dispatchWork = work;
         try {
-            runTurn(scope, data, line, dag, tick, maxBackoff, transfer);
+            if (dag.turn == null) dag.turn = new Turn(line, tick, maxBackoff);
+            var turn = dag.turn;
+            boolean done = turn.run(scope, data, line, tick, new Slice(work, quantum), transfer);
+            if (done && dag.turn == turn) dag.turn = null;
+            return done;
         } finally {
+            dag.dispatchWork = Work.UNLIMITED;
+            work.rechecking(false);
             dag.dispatching = false;
         }
     }
 
-    private static void runTurn(ProbeScope scope, LiveLineData data, Line line, DagLineState dag, long tick, int maxBackoff,
-                                EdgeStep transfer) {
-        int count = dag.ordered.size(), attempts = line.profile.maxEdgeAttempts();
-        boolean paced = maxBackoff > 0;
-        if (paced) {
-            var woken = dag.backoff.begin(tick);
-            if (scope != null) dag.relayChanges(scope, woken);
-            dag.quietSchedule.andNot(woken);
+    private static final class Slice implements BooleanSupplier {
+        final Work work;
+        int left;
+        DagSourceRound sources;
+
+        Slice(Work work, int left) {
+            this.work = work;
+            this.left = left;
         }
-        int[] visits = dag.turnVisits, remaining = dag.turnBudget;
-        for (var type : MEDIA) {
-            dag.feedbackReceipts[type.ordinal()].clear();
-            remaining[type.ordinal()] = budget(line.profile, type);
+
+        @Override public boolean getAsBoolean() {
+            if (left == 0 || !work.maintenance(1)) return false;
+            left--;
+            return true;
         }
-        // Per-turn sets use compact positions in ordered; escrow always uses stable edge IDs.
-        var eligible = new BitSet(count);
-        boolean sharedEligible = false;
-        for (int i = 0; i < count; i++) {
-            var edge = dag.ordered.get(i);
-            var observation = dag.transit.get(edge.id());
-            if (observation != null) observation.moved = 0;
-            if (paced && dag.backoff.isDeferred(i) && (dag.edgeMemberFault(i)
-                    || observation != null && (observation.fault != null || !observation.pending.isEmpty()))) {
-                dag.backoff.wake(i);
-                dag.quietSchedule.clear(i);
+
+        DagSourceRound sourceRound() {
+            if (sources == null) sources = new DagSourceRound();
+            return sources;
+        }
+    }
+
+    /** Retains only graph-local scheduling state; all authorization and capability handles are slice-local. */
+    static final class Turn {
+        private final DagLineState dag;
+        private final long startedTick;
+        private final int maxBackoff, mediaMask;
+        private final int[] remaining = new int[MEDIA.length], visits = new int[MEDIA.length], admitted;
+        private final Set<Integer> attempted = new HashSet<>(), exhausted = new HashSet<>(), feedback = new HashSet<>();
+        private final Set<Integer> usedThisPass = new HashSet<>(), quiet = new HashSet<>();
+        private int attempts, relay, awakeCount, searchAwake, searchQuiet, quietProbe = -1;
+        private boolean prepared, searchingQuiet, wrappedQuiet, allQuiet, excludedQuiet;
+        private int pass, bucket, start, end, cursor, scan, index = -1, next = -1, size, slot;
+        private boolean bucketStarted, firstWindow, wrapped, windowReady;
+        private int allowance, edgeSpent, edgeMoved, settleBucket = DagGraph.SCHEDULE_BUCKETS - 1, settleIndex;
+        private boolean continuingEdge;
+
+        Turn(Line line, long tick, int maxBackoff) {
+            dag = line.dag;
+            startedTick = tick;
+            this.maxBackoff = maxBackoff;
+            attempts = line.profile.maxEdgeAttempts();
+            admitted = new int[attempts];
+            int mask = 0;
+            for (var media : MEDIA) {
+                int kind = media.ordinal();
+                remaining[kind] = budget(line.profile, media);
+                if (remaining[kind] > 0) mask |= 1 << kind;
             }
-            if (edge.enabled() && remaining[edge.type().ordinal()] > 0
-                    && (observation == null || observation.fault == null) && (!paced || dag.backoff.due(i))) {
-                eligible.set(i);
-                sharedEligible |= dag.sharedSource(i);
-            }
+            mediaMask = mask;
+            dag.clearMoved();
+            dag.competition.startTurn();
+            if (maxBackoff > 0) dag.backoff.advance(tick);
         }
-        if (eligible.isEmpty() || attempts == 0) return;
-        long worldTick = scope == null ? 0 : scope.level().getGameTime();
-        boolean liveTransfer = transfer == null;
-        var sources = liveTransfer && sharedEligible ? new DagSourceRound() : null;
-        var awake = includeQuietProbe(dag, eligible, attempts);
-        var untried = (BitSet) eligible.clone();
-        var blocking = (BitSet) eligible.clone();
-        var quiet = new BitSet(count);
-        var admitted = new int[Math.min(attempts, count)];
-        boolean competitionDirty = true;
-        for (int pass = 0; pass < 2 && attempts > 0 && line.running; pass++) {
-            var candidates = (BitSet) awake.clone();
-            for (int bucket = 0; bucket < DagGraph.SCHEDULE_BUCKETS && attempts > 0 && line.running; bucket++) {
-                int start = dag.graph.bucketStart(bucket), end = dag.graph.bucketStart(bucket + 1);
-                int cursor = Math.max(start, dag.bucketCursors[bucket]);
-                boolean firstWindow = true;
-                while (attempts > 0 && line.running) {
-                    if (competitionDirty) {
-                        dag.competition.refresh(blocking, index -> feedbackBlocked(dag, dag.ordered.get(index)));
-                        competitionDirty = false;
+
+        private boolean valid(Line line) {
+            return line.running && line.dag == dag && dag.turn == this;
+        }
+
+        boolean run(ProbeScope scope, LiveLineData data, Line line, long tick, Slice slice, EdgeStep transfer) {
+            if (mediaMask == 0) return true;
+            if (!prepared && !prepare(scope, slice)) return false;
+            if (!valid(line)) return true;
+            while (attempts > 0) {
+                if (bucket == DagGraph.SCHEDULE_BUCKETS) {
+                    if (pass != 0 || !excludedQuiet) return true;
+                    pass++;
+                    bucket = 0;
+                    usedThisPass.clear();
+                }
+                if (!bucketStarted) startBucket();
+                if (!windowReady && !fillWindow(slice)) return false;
+                if (size == 0) {
+                    bucketStarted = false;
+                    bucket++;
+                    continue;
+                }
+                while (slot < size && attempts > 0) {
+                    int at = admitted[slot];
+                    if (!continuingEdge && (remaining[dag.ordered.get(at).type().ordinal()] == 0 || feedbackBlocked(at))) {
+                        visits[dag.ordered.get(at).type().ordinal()]--;
+                        usedThisPass.add(at);
+                        slot++;
+                        continue;
                     }
-                    Arrays.fill(visits, 0);
-                    int size = 0, next = -1;
-                    admission:
-                    for (int sweep = 0; sweep < 2; sweep++) {
-                        int from = sweep == 0 ? cursor : start, endOfSweep = sweep == 0 ? end : cursor;
-                        for (int index = candidates.nextSetBit(from); index >= 0 && index < endOfSweep;
-                             index = candidates.nextSetBit(index + 1)) {
-                            var edge = dag.ordered.get(index);
-                            int media = edge.type().ordinal();
-                            if (remaining[media] == 0 || feedbackBlocked(dag, edge)
-                                    || dag.competition.hasHigher(index, start)) continue;
-                            if (size == attempts || visits[media] >= remaining[media]) {
-                                if (next < 0) next = index;
-                                if (size == attempts) break admission;
-                                continue;
-                            }
+                    if (!slice.getAsBoolean()) return false;
+                    if (!visit(scope, data, line, tick, at, slice, transfer)) return false;
+                    if (!valid(line)) return true;
+                    slot++;
+                }
+                startWindow();
+            }
+            return finishQuiet(slice);
+        }
+
+        private boolean prepare(ProbeScope scope, Slice slice) {
+            if (maxBackoff > 0) {
+                if (!dag.drainNeighborWakes(startedTick, slice)) return false;
+                while (scope != null && relay < dag.relayCount()) {
+                    if (!slice.work.probe(1)) return false;
+                    dag.checkRelay(scope, relay++);
+                }
+            }
+            if (dag.quietSchedule.isEmpty()) return prepared = true;
+            if (!searchingQuiet) {
+                int count = dag.ordered.size();
+                for (int at = dag.nextEnabled(searchAwake); at < count && awakeCount < attempts; at = dag.nextEnabled(searchAwake)) {
+                    if (!slice.getAsBoolean()) return false;
+                    if (eligible(at) && !dag.quietSchedule.contains(at)) awakeCount++;
+                    searchAwake = at + 1;
+                }
+                searchingQuiet = true;
+                searchQuiet = dag.nextQuietScheduleIndex;
+            }
+            for (;;) {
+                var at = dag.quietSchedule.ceiling(searchQuiet);
+                if (at == null && !wrappedQuiet) {
+                    wrappedQuiet = true;
+                    searchQuiet = 0;
+                    continue;
+                }
+                if (at == null || wrappedQuiet && at >= dag.nextQuietScheduleIndex) {
+                    dag.retryQuiet = false;
+                    return prepared = true;
+                }
+                if (!slice.getAsBoolean()) return false;
+                searchQuiet = at + 1;
+                if (!eligible(at) || !dag.quietSchedule.contains(at)) continue;
+                if (awakeCount == 0) {
+                    dag.quietSchedule.clear();
+                    allQuiet = true;
+                } else {
+                    if (dag.retryQuiet || awakeCount < attempts) {
+                        quietProbe = at;
+                        dag.nextQuietScheduleIndex = at + 1;
+                    }
+                    dag.retryQuiet = !dag.retryQuiet;
+                }
+                return prepared = true;
+            }
+        }
+
+        private boolean eligible(int at) {
+            var edge = dag.ordered.get(at);
+            if ((mediaMask & 1 << edge.type().ordinal()) == 0) return false;
+            var observation = dag.transit.get(edge.id());
+            if (maxBackoff > 0) {
+                dag.applyWakes(at, startedTick);
+                if (dag.backoff.isDeferred(at) && (dag.edgeMemberFault(at)
+                        || observation != null && (observation.fault != null || !observation.pending.isEmpty()))) {
+                    dag.backoff.wake(at);
+                    dag.quietSchedule.remove(at);
+                }
+                if (!dag.backoff.due(at)) return false;
+            }
+            return observation == null || observation.fault == null;
+        }
+
+        private boolean feedbackBlocked(int at) {
+            var edge = dag.ordered.get(at);
+            if (!feedback.contains(receipt(edge.from(), edge.type().ordinal()))) return false;
+            var observation = dag.transit.get(edge.id());
+            if (observation == null) return true;
+            if (!observation.pending.isEmpty()) return false; // This delivery does not extract.
+            observation.state = "waiting";
+            return true;
+        }
+
+        private int receipt(int node, int media) { return dag.graph.nodeIndex(node) * MEDIA.length + media; }
+
+        private boolean blocks(int at) {
+            return !exhausted.contains(at) && (attempted.contains(at) || eligible(at)) && !feedbackBlocked(at);
+        }
+
+        private void startBucket() {
+            start = dag.graph.bucketStart(bucket);
+            end = dag.graph.bucketStart(bucket + 1);
+            cursor = Math.max(start, dag.bucketCursors[bucket]);
+            firstWindow = bucketStarted = true;
+            startWindow();
+        }
+
+        private void startWindow() {
+            Arrays.fill(visits, 0);
+            size = slot = 0;
+            scan = cursor;
+            index = next = -1;
+            wrapped = windowReady = false;
+        }
+
+        private boolean fillWindow(Slice slice) {
+            for (;;) {
+                if (index < 0) {
+                    int at = dag.nextEnabled(scan), limit = wrapped ? cursor : end;
+                    if (at >= limit) {
+                        if (wrapped) break;
+                        scan = start;
+                        wrapped = true;
+                        continue;
+                    }
+                    if (!slice.getAsBoolean()) return false;
+                    scan = at + 1;
+                    if (usedThisPass.contains(at) || attempted.contains(at) || !eligible(at)) continue;
+                    if (pass == 0 && at != quietProbe && dag.quietSchedule.contains(at)) {
+                        excludedQuiet = true;
+                        continue;
+                    }
+                    index = at;
+                }
+                int media = dag.ordered.get(index).type().ordinal();
+                if (remaining[media] > 0 && !feedbackBlocked(index)) {
+                    var priority = dag.competition.higher(index, start, this::blocks, slice);
+                    if (priority == Admission.PAUSED) return false;
+                    if (priority == Admission.OPEN) {
+                        if (size == attempts || visits[media] >= remaining[media]) {
+                            if (next < 0) next = index;
+                            if (size == attempts) break;
+                        } else {
                             admitted[size++] = index;
                             visits[media]++;
                         }
                     }
-                    if (size == 0) break;
-                    if (firstWindow && next >= 0) dag.bucketCursors[bucket] = next;
-                    firstWindow = false;
-                    // Execute each admitted window in topological order, regardless of the admission cursor.
-                    Arrays.sort(admitted, 0, size);
-                    for (int slot = 0; slot < size && line.running; slot++) {
-                        int index = admitted[slot];
-                        candidates.clear(index);
-                        var edge = dag.ordered.get(index);
-                        int media = edge.type().ordinal();
-                        int peers = visits[media]--;
-                        if (remaining[media] <= 0 || feedbackBlocked(dag, edge)) continue;
-                        var observation = dag.edge(edge.id());
-                        boolean hadPending = !observation.pending.isEmpty();
-                        observation.state = "waiting";
-                        observation.partialScan = false;
-                        observation.faultLocation(-1, -1);
-                        int spent = 0;
-                        long started = System.nanoTime();
-                        try {
-                            int allowance = Math.max(1, remaining[media] / peers);
-                            spent = liveTransfer ? worldStep(scope, data, line, index, edge, observation, allowance, sources)
-                                    : transfer.step(scope, data, line, edge, observation, allowance);
-                        } catch (RuntimeException unusableCapability) {
-                            observation.state = "unavailable";
-                        } finally {
-                            observation.lastAttemptNanos = System.nanoTime() - started;
-                        }
-                        var state = EdgeTelemetry.classify(observation.state, observation.moved, observation.fault != null);
-                        if (scope != null) record(dag, edge, observation, state, worldTick);
-                        if (paced) {
-                            boolean canIdle = spent == 0 && observation.moved == 0 && observation.fault == null
-                                    && observation.pending.isEmpty() && !dag.edgeMemberFault(index);
-                            dag.backoff.observe(index, observation.state, canIdle, maxBackoff, line.profile.intervalTicks());
-                            boolean delivered = observation.moved > 0;
-                            dag.wakeNeighbors(edge, !hadPending && (delivered || !observation.pending.isEmpty()), delivered, tick);
-                            // ParallelDispatch stops at the committing pair; an array member is not the shared primary buffer.
-                            if (delivered && liveTransfer && dag.worldStep.toMember == 0) line.handoffWritten(scope, edge, tick);
-                        }
-                        untried.clear(index);
-                        attempts--;
-                        remaining[media] = Math.max(0, remaining[media] - spent);
-                        if (spent == 0 && observation.partialScan) {
-                            // Protect competing routes for this turn without re-admitting the scanned edge.
-                            dag.quietSchedule.clear(index);
-                        } else {
-                            blocking.clear(index);
-                            competitionDirty = true;
-                            if (spent == 0) quiet.set(index);
-                            else dag.quietSchedule.clear(index);
-                        }
-                        if (edge.role() == EdgeRole.FEEDBACK && observation.moved > 0) {
-                            dag.feedbackReceipts[media].set(dag.graph.nodeIndex(edge.to()));
-                            competitionDirty = true;
-                        }
-                    }
+                }
+                index = -1;
+            }
+            if (size > 0 && firstWindow && next >= 0) dag.bucketCursors[bucket] = next;
+            firstWindow = false;
+            // Admission rotates; execution within the admitted window stays in topological order.
+            Arrays.sort(admitted, 0, size);
+            return windowReady = true;
+        }
+
+        private boolean visit(ProbeScope scope, LiveLineData data, Line line, long tick, int at, Slice slice, EdgeStep step) {
+            var edge = dag.ordered.get(at);
+            int media = edge.type().ordinal();
+            if (!continuingEdge) {
+                allowance = Math.max(1, remaining[media] / visits[media]--);
+                edgeSpent = edgeMoved = 0;
+                continuingEdge = true;
+            }
+            var observation = dag.edge(edge.id());
+            boolean hadPending = !observation.pending.isEmpty();
+            var before = observation.state;
+            int faultNode = observation.telemetryFaultNode, faultMember = observation.telemetryFaultMember;
+            boolean partial = observation.partialScan;
+            observation.moved = 0;
+            observation.state = "waiting";
+            observation.partialScan = false;
+            observation.faultLocation(-1, -1);
+            slice.work.resume();
+            slice.work.rechecking(at == quietProbe || allQuiet || maxBackoff > 0 && dag.backoff.isDeferred(at)
+                    || pass != 0 && dag.quietSchedule.contains(at));
+            int spent = 0;
+            long started = slice.work.now();
+            try {
+                int available = allowance - edgeSpent;
+                spent = step == null ? worldStep(scope, data, line, at, edge, observation, available,
+                        dag.sharedSource(at) ? slice.sourceRound() : null)
+                        : step.step(scope, data, line, edge, observation, available);
+            } catch (RuntimeException unusableCapability) {
+                observation.state = "unavailable";
+            } finally {
+                slice.work.rechecking(false);
+            }
+            int moved = observation.moved;
+            edgeSpent += spent;
+            edgeMoved += moved;
+            remaining[media] = Math.max(0, remaining[media] - spent);
+            boolean paused = slice.work.paused() && edgeSpent < allowance && valid(line) && observation.fault == null;
+            if (paused && spent == 0 && moved == 0) {
+                observation.moved = edgeMoved;
+                observation.state = before;
+                observation.partialScan = partial;
+                observation.faultLocation(faultNode, faultMember);
+                return false;
+            }
+            observation.lastAttemptNanos = slice.work.now() - started;
+            var state = EdgeTelemetry.classify(observation.state, moved, observation.fault != null);
+            if (scope != null) record(dag, edge, observation, state, scope.level().getGameTime());
+            slice.work.progress(moved);
+            if (maxBackoff > 0) {
+                dag.wakeNeighbors(edge, !hadPending && (moved > 0 || !observation.pending.isEmpty()), moved > 0, tick);
+                // Array members are not the shared primary buffer.
+                if (moved > 0 && step == null && dag.worldStep.toMember == 0) line.handoffWritten(scope, edge, tick);
+            }
+            observation.moved = edgeMoved;
+            if (edgeMoved > 0) {
+                dag.moved(observation);
+                if (edge.role() == EdgeRole.FEEDBACK) feedback.add(receipt(edge.to(), media));
+            }
+            if (paused) return false;
+            if (maxBackoff > 0) {
+                boolean canIdle = edgeSpent == 0 && edgeMoved == 0 && observation.fault == null
+                        && observation.pending.isEmpty() && !dag.edgeMemberFault(at);
+                dag.backoff.observe(at, observation.state, canIdle, maxBackoff, line.profile.intervalTicks(), tick);
+            }
+            continuingEdge = false;
+            attempts--;
+            attempted.add(at);
+            usedThisPass.add(at);
+            if (edgeSpent == 0 && observation.partialScan) {
+                dag.quietSchedule.remove(at);
+            } else {
+                exhausted.add(at);
+                if (edgeSpent == 0) quiet.add(at);
+                else dag.quietSchedule.remove(at);
+            }
+            return true;
+        }
+
+        private boolean finishQuiet(Slice slice) {
+            if (quiet.isEmpty()) return true;
+            int first = quiet.stream().mapToInt(Integer::intValue).min().orElseThrow();
+            while (settleBucket > 0) {
+                int from = dag.graph.bucketStart(settleBucket), to = dag.graph.bucketStart(settleBucket + 1);
+                if (first >= from) return true;
+                int at = dag.nextEnabled(Math.max(from, settleIndex));
+                if (at >= to) {
+                    settleBucket--;
+                    settleIndex = 0;
+                    continue;
+                }
+                if (!slice.getAsBoolean()) return false;
+                settleIndex = at + 1;
+                if (!attempted.contains(at) && eligible(at) && remaining[dag.ordered.get(at).type().ordinal()] > 0 && !feedbackBlocked(at)) {
+                    for (int idle : quiet) if (idle < from) dag.quietSchedule.add(idle);
+                    return true;
                 }
             }
-            // If the fair pass left room, spend it checking deferred edges in policy order.
-            if (pass != 0) break;
-            var deferred = (BitSet) untried.clone();
-            deferred.andNot(awake);
-            if (deferred.isEmpty()) break;
-            awake = untried;
+            return true;
         }
-        if (attempts == 0 && !quiet.isEmpty()) deferQuietEdges(dag, quiet, untried);
     }
 
     private static void record(DagLineState dag, Edge edge, Transit observation, EdgeDiagnostic.State state, long tick) {
@@ -223,52 +435,6 @@ final class DagDispatch {
         };
         dag.edgeTelemetry(edge.id()).record(tick, state, observation.moved, node,
                 state == EdgeDiagnostic.State.FAULTED ? observation.telemetryFaultMember : 0);
-    }
-
-    private static boolean feedbackBlocked(DagLineState dag, Edge edge) {
-        if (!dag.feedbackReceipts[edge.type().ordinal()].get(dag.graph.nodeIndex(edge.from()))) return false;
-        var observation = dag.transit.get(edge.id());
-        if (observation == null) return true;
-        if (!observation.pending.isEmpty()) return false; // This delivery does not extract from the source.
-        observation.state = "waiting";
-        return true;
-    }
-
-    private static BitSet includeQuietProbe(DagLineState dag, BitSet eligible, int attempts) {
-        var awake = (BitSet) eligible.clone();
-        awake.andNot(dag.quietSchedule);
-        if (awake.isEmpty()) {
-            dag.quietSchedule.clear();
-            return eligible;
-        }
-        // A previously unproductive edge cannot monopolize attempts. Re-probe in policy order
-        // when there is room, or on alternating turns when every attempt is contended.
-        var quiet = (BitSet) eligible.clone();
-        quiet.and(dag.quietSchedule);
-        if (!quiet.isEmpty() && (dag.retryQuiet || awake.cardinality() < attempts)) {
-            int probe = quiet.nextSetBit(dag.nextQuietScheduleIndex);
-            if (probe < 0) probe = quiet.nextSetBit(0);
-            dag.nextQuietScheduleIndex = probe + 1;
-            awake.set(probe);
-        }
-        dag.retryQuiet = !quiet.isEmpty() && !dag.retryQuiet;
-        return awake;
-    }
-
-    private static void deferQuietEdges(DagLineState dag, BitSet quiet, BitSet untried) {
-        int first = quiet.nextSetBit(0);
-        for (int bucket = DagGraph.SCHEDULE_BUCKETS - 1; bucket > 0; bucket--) {
-            int start = dag.graph.bucketStart(bucket), end = dag.graph.bucketStart(bucket + 1);
-            if (first >= start) break;
-            for (int index = untried.nextSetBit(start); index >= 0 && index < end; index = untried.nextSetBit(index + 1)) {
-                var edge = dag.ordered.get(index);
-                if (dag.turnBudget[edge.type().ordinal()] > 0 && !feedbackBlocked(dag, edge)) {
-                    if (quiet.length() > start) quiet.clear(start, quiet.length());
-                    dag.quietSchedule.or(quiet);
-                    return;
-                }
-            }
-        }
     }
 
     static int budget(ExecutionProfile profile, MediaType type) {

@@ -13,6 +13,7 @@ import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
@@ -20,8 +21,10 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableSet;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.UUID;
 
 import static dev.autoui.logistics.dag.ExecutionProfile.MAX_PARALLEL_MEMBERS_PER_NODE;
@@ -102,34 +105,50 @@ final class DagLineState {
     final List<DagGraph.Edge> ordered;
     final Map<Integer, List<DagGraph.Port>> ports;
     private final Map<Integer, List<DagGraph.Edge>> incidentEdges;
-    final int[] turnVisits = new int[MediaType.values().length], turnBudget = new int[turnVisits.length];
-    final BitSet[] feedbackReceipts = new BitSet[turnVisits.length];
     final int[] bucketCursors = new int[DagGraph.SCHEDULE_BUCKETS];
     final DagContention competition;
     final DagDispatch.WorldStep worldStep = new DagDispatch.WorldStep();
     WorkBudgetGovernor.Work dispatchWork = WorkBudgetGovernor.Work.UNLIMITED;
+    DagDispatch.Turn turn;
     private final BitSet itemOutputs = new BitSet();
     private final BitSet sharedSourceEdges = new BitSet();
     final Map<Integer, Transit> transit = new HashMap<>();
     private final EdgeTelemetry[] edgeTelemetry;
     final AdaptiveEdgeBackoff backoff;
     private final int[] edgeMemberFaults;
+    private final int[] enabledNext;
     private final List<Relay> relays;
-    private final BitSet unavailableRelays = new BitSet();
+    private final Relay[] edgeRelays;
+    private final long[] relayRevisions;
+    private final ArrayDeque<NeighborWake> neighborWakes = new ArrayDeque<>();
+    private final Transit[] moved = new Transit[ExecutionProfile.DEFAULT.maxEdgeAttempts()];
+    private int movedCount;
     final Tag invalidGraph;
     final Tag invalidTransit;
-    final BitSet quietSchedule = new BitSet();
+    final NavigableSet<Integer> quietSchedule = new TreeSet<>();
     int nextQuietScheduleIndex;
     boolean retryQuiet, dispatching;
 
     private record MemberKey(int nodeIndex, int member) {}
     private record Output(int nodeIndex, MediaType media, int face) {}
 
+    private static final class NeighborWake {
+        final DagGraph.Edge writer;
+        final long tick;
+        final List<DagGraph.Edge> incident;
+        int cursor;
+
+        NeighborWake(DagGraph.Edge writer, long tick, List<DagGraph.Edge> incident) {
+            this.writer = writer;
+            this.tick = tick;
+            this.incident = incident;
+        }
+    }
+
     private static final class Relay {
         final int node;
-        final List<Integer> edges = new ArrayList<>();
         String state;
-        long revision;
+        long revision, changed;
 
         Relay(int node) { this.node = node; }
     }
@@ -215,9 +234,13 @@ final class DagLineState {
         competition = graph.newContention();
         edgeTelemetry = new EdgeTelemetry[ordered.size()];
         Arrays.setAll(edgeTelemetry, ignored -> new EdgeTelemetry());
-        Arrays.setAll(feedbackReceipts, ignored -> new BitSet());
         backoff = new AdaptiveEdgeBackoff(ordered.size());
         edgeMemberFaults = new int[ordered.size()];
+        enabledNext = new int[ordered.size() + 1];
+        enabledNext[ordered.size()] = ordered.size();
+        for (int i = ordered.size() - 1; i >= 0; i--) enabledNext[i] = ordered.get(i).enabled() ? i : enabledNext[i + 1];
+        edgeRelays = new Relay[ordered.size()];
+        relayRevisions = new long[ordered.size()];
         var firstOutputEdges = new HashMap<Output, Integer>();
         var gates = new TreeMap<Integer, Relay>();
         for (int index = 0; index < ordered.size(); index++) {
@@ -229,7 +252,7 @@ final class DagLineState {
             if (first != null) sharedSourceEdges.set(first);
             if (first != null || bindings.containsKey(edge.to())) sharedSourceEdges.set(index);
             if (edge.relay() != DagGraph.NO_RELAY) {
-                gates.computeIfAbsent(edge.relay(), Relay::new).edges.add(index);
+                edgeRelays[index] = gates.computeIfAbsent(edge.relay(), Relay::new);
             }
         }
         relays = List.copyOf(gates.values());
@@ -257,7 +280,10 @@ final class DagLineState {
         edgeTelemetry = new EdgeTelemetry[0];
         backoff = new AdaptiveEdgeBackoff(0);
         edgeMemberFaults = new int[0];
+        enabledNext = new int[1];
         relays = List.of();
+        edgeRelays = new Relay[0];
+        relayRevisions = new long[0];
         ports = Map.of();
         this.invalidGraph = invalidGraph.copy();
         this.invalidTransit = invalidTransit == null ? null : invalidTransit.copy();
@@ -361,7 +387,9 @@ final class DagLineState {
     }
 
     boolean edgeMemberFault(int index) {
-        return edgeMemberFaults[index] != 0 || unavailableRelays.get(index);
+        var relay = edgeRelays[index];
+        return edgeMemberFaults[index] != 0 || relay != null && relay.state != null
+                && !"ok".equals(relay.state) && !"gated".equals(relay.state);
     }
 
     void wakeNeighbors(DagGraph.Edge edge, boolean extracted, boolean delivered, long tick) {
@@ -370,46 +398,76 @@ final class DagLineState {
     }
 
     private void wakeNeighbors(DagGraph.Edge writer, int node, long tick) {
-        for (var edge : incidentEdges(node)) {
-            if (edge != writer && edge.enabled() && edge.type() == writer.type()) {
-                backoff.wakeNext(graph.scheduleIndex(edge.id()), tick);
-            }
-        }
+        var incident = incidentEdges(node);
+        if (incident.size() > 1) neighborWakes.addLast(new NeighborWake(writer, tick, incident));
     }
 
-    void relayChanges(ProbeScope scope, BitSet woken) {
-        unavailableRelays.clear();
-        for (var gate : relays) {
-            var device = devices.get(gate.node);
-            String state;
-            long revision = 0;
-            try {
-                state = DagDeviceAccess.relayState(scope, device);
-                if (("ok".equals(state) || "gated".equals(state))
-                        && scope.level().getBlockEntity(device.pos()) instanceof StockRelay.Entity relay) {
-                    revision = relay.visibleRevision(scope);
-                }
-            } catch (RuntimeException unusableRelay) {
-                state = "unavailable";
+    boolean drainNeighborWakes(long tick, java.util.function.BooleanSupplier unit) {
+        while (!neighborWakes.isEmpty()) {
+            var wake = neighborWakes.getFirst();
+            if (wake.tick >= tick) return true;
+            if (!unit.getAsBoolean()) return false;
+            var edge = wake.incident.get(wake.cursor++);
+            if (edge != wake.writer && edge.enabled() && edge.type() == wake.writer.type()) {
+                backoff.wakeNext(graph.scheduleIndex(edge.id()), wake.tick);
             }
-            boolean unavailable = !"ok".equals(state) && !"gated".equals(state);
-            boolean changed = !state.equals(gate.state) || revision != gate.revision;
-            for (int edge : gate.edges) {
-                if (unavailable) unavailableRelays.set(edge);
-                if (changed) {
-                    woken.set(edge);
-                    backoff.wake(edge);
-                }
+            if (wake.cursor == wake.incident.size()) neighborWakes.removeFirst();
+        }
+        return true;
+    }
+
+    int relayCount() { return relays.size(); }
+
+    void checkRelay(ProbeScope scope, int index) {
+        var gate = relays.get(index);
+        var device = devices.get(gate.node);
+        String state;
+        long revision = 0;
+        try {
+            state = DagDeviceAccess.relayState(scope, device);
+            if (("ok".equals(state) || "gated".equals(state))
+                    && scope.level().getBlockEntity(device.pos()) instanceof StockRelay.Entity relay) {
+                revision = relay.visibleRevision(scope);
             }
-            gate.state = state;
-            gate.revision = revision;
+        } catch (RuntimeException unusableRelay) {
+            state = "unavailable";
+        }
+        if (!state.equals(gate.state) || revision != gate.revision) gate.changed++;
+        gate.state = state;
+        gate.revision = revision;
+    }
+
+    void applyWakes(int index, long tick) {
+        boolean woken = backoff.applyWake(index, tick);
+        var relay = edgeRelays[index];
+        if (relay != null && relayRevisions[index] != relay.changed) {
+            relayRevisions[index] = relay.changed;
+            backoff.wake(index);
+            woken = true;
+        }
+        if (woken) quietSchedule.remove(index);
+    }
+
+    int nextEnabled(int start) { return enabledNext[start]; }
+
+    void moved(Transit transit) {
+        for (int i = 0; i < movedCount; i++) if (moved[i] == transit) return;
+        moved[movedCount++] = transit;
+    }
+
+    void clearMoved() {
+        while (movedCount > 0) {
+            moved[--movedCount].moved = 0;
+            moved[movedCount] = null;
         }
     }
 
     void resetBackoff() {
+        turn = null;
         backoff.clear();
         for (var gate : relays) gate.state = null;
-        unavailableRelays.clear();
+        neighborWakes.clear();
+        clearMoved();
         quietSchedule.clear();
         nextQuietScheduleIndex = 0;
         retryQuiet = false;
@@ -418,7 +476,7 @@ final class DagLineState {
     int backoffMultiplier(int edgeId) { return backoff.multiplier(graph.scheduleIndex(edgeId)); }
 
     boolean waitingFor(int scheduleIndex) {
-        return backoff.isDeferred(scheduleIndex) || quietSchedule.get(scheduleIndex);
+        return backoff.isDeferred(scheduleIndex) || quietSchedule.contains(scheduleIndex);
     }
 
     boolean sharedSource(int index) { return sharedSourceEdges.get(index); }
