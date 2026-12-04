@@ -72,6 +72,7 @@ public final class RegistrarRegistry {
 
     public Library library(UUID owner) { return new Library(owner); }
     public Located at(BlockPos pos) { return positions.get(pos); }
+    public boolean hasDevice(UUID id) { return ids.containsKey(id); }
     public int activeCount() { return active.size(); }
 
     public Located nextActive() {

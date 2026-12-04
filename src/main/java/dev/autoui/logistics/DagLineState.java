@@ -76,8 +76,8 @@ final class DagLineState {
     }
 
     final DagGraph graph;
-    final Map<Integer, Device> devices;
-    final Map<Integer, Map<Integer, Device>> members;
+    Map<Integer, Device> devices;
+    Map<Integer, Map<Integer, Device>> members;
     private final Set<BlockPos> positions;
     private final int[][] memberIds = new int[DagGraph.MAX_NODES][];
     private final String[][] memberStatuses = new String[DagGraph.MAX_NODES][];
@@ -242,6 +242,24 @@ final class DagLineState {
         if (member == 0) return devices.get(node);
         var extra = members.get(node);
         return extra == null ? null : extra.get(member);
+    }
+
+    // Loss changes only the binding snapshot, even when this state owns an active transfer.
+    void markLost(int node, int member) {
+        var before = device(node, member);
+        var lost = new Device(before.pos(), before.block(), before.input(), before.output(),
+                before.deviceId(), before.frontFace(), true, before.shared());
+        if (member == 0) {
+            var next = new HashMap<>(devices);
+            next.put(node, lost);
+            devices = Map.copyOf(next);
+        } else {
+            var next = new HashMap<>(members);
+            var group = new HashMap<>(members.get(node));
+            group.put(member, lost);
+            next.put(node, Map.copyOf(group));
+            members = Map.copyOf(next);
+        }
     }
 
     int[] memberIds(int node) {

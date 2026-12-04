@@ -66,7 +66,7 @@ final class DagHandoffBuffer {
 
     static Map<PortUse, Storage> probe(ProbeScope scope, Endpoint endpoint) {
         var dag = endpoint.line().dag;
-        var device = endpoint.device();
+        var device = dag.devices.get(endpoint.node());
         // A locked or unloaded half must not reach capability lookup. Neither can prove a visible peer.
         if (physical(scope, dag, device) != BlockingReason.NONE) return Map.of();
         var level = scope.level();
@@ -154,7 +154,7 @@ final class DagHandoffBuffer {
     private static BlockingReason physical(ProbeScope scope, DagLineState dag, Device device) {
         if (device == null || device.relay() || device.lost()) return BlockingReason.MISSING;
         try {
-            var access = DagDeviceAccess.access(scope, device.pos(), dag);
+            var access = DagDeviceAccess.access(scope, device, dag);
             if (access == Availability.INACCESSIBLE) return BlockingReason.INACCESSIBLE;
             if (access == Availability.UNLOADED) return BlockingReason.UNLOADED;
             if (access != Availability.AVAILABLE) return BlockingReason.MISSING;

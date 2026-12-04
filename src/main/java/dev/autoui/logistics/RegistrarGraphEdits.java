@@ -78,6 +78,15 @@ final class RegistrarGraphEdits {
         return null;
     }
 
+    static void projectLoss(PlayerLines owner, Device before) {
+        for (var line : owner.all()) {
+            var slot = find(line.dag, before.id());
+            if (slot == null || !matches(before, line.dag.device(slot.node(), slot.member()))) continue;
+            line.dag.markLost(slot.node(), slot.member());
+            line.graphRevision = UUID.randomUUID();
+        }
+    }
+
     static boolean retainsRegisteredSlots(DagLineState current, DagLineState next) {
         for (int node : current.graph.nodes()) {
             for (int member : current.memberIds(node)) {

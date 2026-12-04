@@ -82,7 +82,8 @@ final class DagHandoffIndex {
         boolean checkedWriter = false;
         for (var reader : bucket.values()) {
             var line = reader.line();
-            if (line == writer || !line.running || !device.block().equals(reader.device().block())
+            if (line == writer || !line.running || line.dag.devices.get(reader.node()).lost()
+                    || !device.block().equals(reader.device().block())
                     || !sameIdentity(device, reader.device())
                     || (reader.reads() & medium(edge.type())) == 0) continue;
             long deferred = line.dag.waitingEdgeIds();

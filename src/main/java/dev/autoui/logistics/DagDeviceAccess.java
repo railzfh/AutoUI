@@ -13,7 +13,6 @@ import dev.autoui.logistics.model.Availability;
 import dev.autoui.logistics.registry.RelativeFace;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.BlockGetter;
@@ -80,11 +79,47 @@ final class DagDeviceAccess {
         return access(scope, pos, dag::bound);
     }
 
+    static Availability access(ProbeScope scope, Device device, DagLineState dag) {
+        return access(scope, device, dag::bound);
+    }
+
+    private static Availability access(ProbeScope scope, Device device, Predicate<BlockPos> bound) {
+        if (device.lost()) return Availability.MISSING;
+        if (device.deviceId() != null) {
+            var status = scope.check(device.pos());
+            if (status != Availability.AVAILABLE) return status;
+            // Observe the loaded binding even if the replacement would fail a lock or chest-partner check.
+            if (!matchesWorld(scope, device)) return Availability.MISSING;
+        }
+        var status = access(scope, device.pos(), bound);
+        return status == Availability.AVAILABLE && device.deviceId() == null && !matchesWorld(scope, device)
+                ? Availability.MISSING : status;
+    }
+
+    private static boolean matchesWorld(ProbeScope scope, Device device) {
+        var level = scope.level();
+        var id = device.deviceId();
+        if (id == null) return device.block().equals(RegistrarService.block(level, device.pos()));
+        var data = LiveLineData.existing(level);
+        var at = data == null ? null : data.registrar.at(device.pos());
+        if (at != null && (!at.library().owner().equals(scope.owner()) || !RegistrarGraphEdits.matches(at.device(), device))) {
+            return false;
+        }
+        // Unpublished blueprint bindings have no reservation yet; a moved UUID is not one of them.
+        if (at == null && data != null && data.registrar.hasDevice(id)) return false;
+        if (device.block().equals(RegistrarService.block(level, device.pos()))) return true;
+        if (at != null) RegistrarWorldEvents.recordLoss(level, data, at);
+        return false;
+    }
+
     private static Availability access(ProbeScope scope, BlockPos pos, Predicate<BlockPos> bound) {
         var status = UniversalDeviceAdapter.containerAccessQuietly(scope, pos);
         if (status != Availability.AVAILABLE) return status;
         var partner = UniversalDeviceAdapter.connectedChestPartner(scope.level(), pos);
-        return partner != null && bound.test(partner)
+        if (partner == null) return Availability.AVAILABLE;
+        var data = LiveLineData.existing(scope.level());
+        // NeoForge exposes both halves through this port, including reservations of offline owners.
+        return bound.test(partner) || data != null && (data.registrar.at(partner) != null || data.nativeBound(partner, null))
                 ? Availability.INACCESSIBLE : Availability.AVAILABLE;
     }
 
@@ -124,20 +159,19 @@ final class DagDeviceAccess {
     }
 
     static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output, Map<Integer, Device> devices) {
-        return port(scope, device, type, face, output, device.lost() ? Availability.MISSING : access(scope, device.pos(), devices));
+        return port(scope, device, type, face, output,
+                access(scope, device, partner -> devices.values().stream().anyMatch(binding -> partner.equals(binding.pos()))));
     }
 
     static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output, DagLineState dag) {
-        return port(scope, device, type, face, output, device.lost() ? Availability.MISSING : access(scope, device.pos(), dag));
+        return port(scope, device, type, face, output, access(scope, device, dag));
     }
 
     private static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output, Availability status) {
         if (status != Availability.AVAILABLE) return new Port(status, null, null, null);
         var level = scope.level();
         var pos = device.pos();
-        if (device.relay() || !device.block().equals(BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()))) {
-            return new Port(Availability.MISSING, null, null, null);
-        }
+        if (device.relay()) return new Port(Availability.MISSING, null, null, null);
         if (type == MediaType.FLUID) {
             var probe = MediaCapabilityAdapter.probeFluid(scope, pos, face);
             return new Port(probe.status(), probe.value(), null, pos);
@@ -168,7 +202,8 @@ final class DagDeviceAccess {
         if (device.lost()) return Availability.MISSING;
         var status = scope.check(device.pos());
         if (status != Availability.AVAILABLE) return status;
-        return device.relay() && scope.level().getBlockEntity(device.pos()) instanceof StockRelay.Entity relay && !relay.isRemoved()
+        return device.relay() && matchesWorld(scope, device)
+                && scope.level().getBlockEntity(device.pos()) instanceof StockRelay.Entity relay && !relay.isRemoved()
                 ? Availability.AVAILABLE : Availability.MISSING;
     }
 
