@@ -2,14 +2,12 @@ package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
-import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
 import dev.autoui.logistics.model.Availability;
 import dev.autoui.logistics.registry.RegistrarClick;
 import dev.autoui.logistics.registry.RegistrarConfig;
 import dev.autoui.logistics.registry.RegistrarConfig.Filter;
-import dev.autoui.logistics.registry.RegistrarNetwork;
 import dev.autoui.logistics.registry.RegistrarNetwork.Op;
 import dev.autoui.logistics.registry.RegistrarNetwork.Request;
 import dev.autoui.logistics.registry.RegistrarRegistry;
@@ -26,7 +24,6 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 
 import java.util.LinkedHashMap;
@@ -37,7 +34,7 @@ import java.util.UUID;
 import static dev.autoui.logistics.registry.RegistrarRegistry.GLOBAL;
 
 /** Server-thread registrar commands. Every physical or graph write is authorized anew. */
-public final class RegistrarService {
+final class RegistrarService {
     private static final ResourceLocation WAND = ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "device_registrar");
 
     private RegistrarService() {}
@@ -55,48 +52,18 @@ public final class RegistrarService {
         }
     }
 
-    public static void open(ServerPlayer player) {
-        if (!held(player)) return;
-        var ctx = context(player, true);
-        if (ctx == null) {
-            feedback(player, "denied");
-            RegistrarSessions.send(player, null, false);
-            return;
-        }
-        if (ctx.config().deleting()) {
-            ctx.config().opened();
-            ctx.dirty();
-        }
-        RegistrarSessions.send(player, ctx, true);
-    }
-
-    public static void click(ServerPlayer player, BlockPos pos, Direction side, boolean sneak) {
-        if (!held(player)) return;
-        if (pos == null || !player.canInteractWithBlock(pos, 1.0)) {
-            feedback(player, "unavailable");
-            return;
-        }
-        var ctx = context(player, true);
-        if (ctx == null) {
-            feedback(player, "denied");
-            return;
-        }
-        var before = ctx.owner().active().graphRevision;
+    static String click(Context ctx, BlockPos pos, Direction side, boolean sneak) {
         try {
-            feedback(player, click(ctx, pos, side, sneak));
-        } catch (RegistrarGraphEdits.Rejected rejected) {
-            feedback(player, rejected.getMessage());
+            return editBinding(ctx, pos, side, sneak);
         } catch (IllegalArgumentException rejected) {
-            feedback(player, diagnostic(rejected));
+            return diagnostic(rejected);
         }
-        RegistrarSessions.send(player, ctx, false);
-        if (!before.equals(ctx.owner().active().graphRevision)) LiveLineService.syncGraph(player);
     }
 
-    private static String click(Context ctx, BlockPos pos, Direction face, boolean sneak) {
+    private static String editBinding(Context ctx, BlockPos pos, Direction face, boolean sneak) {
         requireAvailable(ctx.access(), pos);
         var level = ctx.access().level();
-        var block = block(level, pos);
+        var block = UniversalDeviceAdapter.blockId(level, pos);
         require(block != null, "unavailable");
         var at = ctx.data().registrar.at(pos);
         require(at == null || at.library() == ctx.library(), "occupied");
@@ -163,15 +130,6 @@ public final class RegistrarService {
         if (destination != null) return "array_joined";
         if (found == null) return "registered";
         return sneak ? "front_updated" : "tags_updated";
-    }
-
-    static String apply(ServerPlayer player, String op, String scope, String value, int number) {
-        try {
-            var request = new Request(Op.valueOf(op), scope, value, number, RegistrarNetwork.NO_VIEW);
-            return apply(player, context(player, false), request);
-        } catch (IllegalArgumentException invalid) {
-            return diagnostic(invalid);
-        }
     }
 
     static String apply(ServerPlayer player, Context ctx, Request request) {
@@ -330,8 +288,6 @@ public final class RegistrarService {
         }
     }
 
-    static CompoundTag snapshot(ServerPlayer player) { return snapshot(context(player, false)); }
-
     static CompoundTag snapshot(Context ctx) {
         if (ctx == null) return RegistrarSnapshot.empty();
         var names = new LinkedHashMap<String, String>();
@@ -342,11 +298,6 @@ public final class RegistrarService {
                 device -> refs.getOrDefault(device.id(), List.of()));
     }
 
-    static void observeMissing(ServerLevel level, BlockPos pos) {
-        var data = LiveLineData.get(level);
-        RegistrarWorldEvents.observe(level, data, data.registrar.at(pos), null);
-    }
-
     static boolean held(ServerPlayer player) {
         return WAND.equals(BuiltInRegistries.ITEM.getKey(player.getMainHandItem().getItem()))
                 || WAND.equals(BuiltInRegistries.ITEM.getKey(player.getOffhandItem().getItem()));
@@ -354,17 +305,11 @@ public final class RegistrarService {
 
     static Context context(ServerPlayer player, boolean initialize) {
         if (!ControllerAccess.canAct(player)) return null;
-        var data = LiveLineData.get(player.serverLevel());
-        var owner = data.findLines(player.getUUID());
-        var access = ControllerAccess.graph(player, owner == null ? null : owner.controllerPos);
-        if (access == null) return null;
-        if (owner == null && initialize) owner = data.editLines(player.getUUID());
-        return owner == null ? null : new Context(data, owner, access);
-    }
-
-    static ResourceLocation block(ServerLevel level, BlockPos pos) {
-        var state = level.getBlockState(pos);
-        return state.isAir() ? null : BuiltInRegistries.BLOCK.getKey(state.getBlock());
+        var target = ControllerAccess.activeGraph(player);
+        if (target.scope() == null) return null;
+        var owner = target.owner();
+        if (owner == null && initialize) owner = target.data().editLines(player.getUUID());
+        return owner == null ? null : new Context(target.data(), owner, target.scope());
     }
 
     private static boolean visible(Context ctx, String scope, Device device) {
@@ -383,7 +328,7 @@ public final class RegistrarService {
 
     private static void requireActive(ProbeScope scope, Device device) {
         requireAvailable(scope, device.pos());
-        require(!device.lost() && device.block().equals(block(scope.level(), device.pos())), "unavailable");
+        require(!device.lost() && device.block().equals(UniversalDeviceAdapter.blockId(scope.level(), device.pos())), "unavailable");
     }
 
     static Availability access(ProbeScope scope, BlockPos pos) {
@@ -437,19 +382,4 @@ public final class RegistrarService {
         return "invalid";
     }
 
-    // Called by the graph/blueprint owners before their own approved world write.
-    static void validateGraphEdit(ProbeScope scope, DagLineState current, DagLineState next) {
-        if (scope == null) throw new DagGraphEditing.Refused("denied");
-        RegistrarBlueprint.validateEdit(LiveLineData.get(scope.level()), current, next);
-    }
-
-    record BlueprintBinding(UUID id, Direction front, boolean shared, RegistrarPorts draft) {}
-
-    static BlueprintBinding blueprintCandidate(ProbeScope scope, String line, BlockPos pos, ResourceLocation block) {
-        return RegistrarBlueprint.candidate(scope, line, pos, block);
-    }
-
-    static void applyBlueprint(ProbeScope scope, LiveLineData data, Line line, DagLineState candidate) {
-        RegistrarBlueprint.apply(scope, data, line, candidate);
-    }
 }

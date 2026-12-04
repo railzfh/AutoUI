@@ -5,6 +5,7 @@ import dev.autoui.canvas.blueprint.WorkflowBlueprint;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.registry.RegistrarNetwork;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -13,6 +14,8 @@ import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.item.ItemStack;
@@ -109,9 +112,9 @@ public final class DeviceRegistrarGameTests {
             apply(f, "REFERENCE", a.id, target, -1);
             int from = node(device(f, source), a.id), to = node(device(f, target), a.id);
             var backwards = new DagNetwork.Request(a.id, DagNetwork.Op.ADD_EDGE, to, from, MediaType.ITEM, 0, 0);
-            helper.assertValueEqual(LiveLineService.applyGraph(f.owner, backwards).diagnostic(), "invalid", "input cannot source an edge");
+            helper.assertValueEqual(GraphGameTestEdits.apply(f.owner, backwards).diagnostic(), "invalid", "input cannot source an edge");
             connect(f, a, from, to, 0);
-            helper.assertValueEqual(RegistrarService.apply(f.owner, "PORT", a.id, source, 1), "port_in_use",
+            helper.assertValueEqual(registrarEdit(f.owner, "PORT", a.id, source, 1), "port_in_use",
                     "wired output cannot become input only");
             helper.assertValueEqual((int) device(f, source).getByteArray("ports")[0], 2, "rejection left original draft intact");
             helper.assertTrue(f.owned.create(), "second canvas created");
@@ -158,8 +161,8 @@ public final class DeviceRegistrarGameTests {
             helper.assertValueEqual(old.pendingCount(), 3, "old line kept escrow");
             helper.assertValueEqual(old.dag.graph.edges().getFirst(), edge, "old filter and route are intact");
             helper.assertTrue(f.owned.select(old.id), "return to displaced line");
-            helper.assertValueEqual(RegistrarService.apply(f.owner, "PORT", old.id, live, 3), "denied", "displaced canvas cannot configure live identity");
-            helper.assertValueEqual(RegistrarService.apply(f.owner, "REMOVE", old.id, detached.deviceId().toString(), 0),
+            helper.assertValueEqual(registrarEdit(f.owner, "PORT", old.id, live, 3), "denied", "displaced canvas cannot configure live identity");
+            helper.assertValueEqual(registrarEdit(f.owner, "REMOVE", old.id, detached.deviceId().toString(), 0),
                     "held", "removing a tombstone cannot discard the original route's escrow");
             apply(f, "SELECT_SCOPE", old.id, "", 0);
             apply(f, "REBIND_SELECT", old.id, detached.deviceId().toString(), 0);
@@ -190,7 +193,7 @@ public final class DeviceRegistrarGameTests {
             apply(f, "PORT", line.id, primary, 2);
             apply(f, "PORT", line.id, member, 1);
             apply(f, "REFERENCE", line.id, primary, array);
-            helper.assertValueEqual(RegistrarService.apply(f.owner, "REFERENCE", line.id, member, array), "port_conflict",
+            helper.assertValueEqual(registrarEdit(f.owner, "REFERENCE", line.id, member, array), "port_conflict",
                     "joining cannot silently overwrite a conflicting nonempty draft");
             helper.assertValueEqual((int) device(f, member).getByteArray("ports")[0], 1, "rejected member kept its draft");
             apply(f, "PORT", line.id, member, 0);
@@ -216,7 +219,7 @@ public final class DeviceRegistrarGameTests {
             click(f, f.target, NORTH, false);
             var id = deviceAt(f, f.target).getString("id");
             f.level.removeBlock(f.target, false);
-            RegistrarService.observeMissing(f.level, f.target);
+            observeMissing(f.level, f.target);
             helper.assertTrue(find(f, id) == null && f.data.registrar.at(f.target) == null,
                     "a broken library-only device does not create a lost row or keep a reservation");
             helper.succeed();
@@ -255,7 +258,7 @@ public final class DeviceRegistrarGameTests {
                 // Empty the first machine before destruction; account for the removed items separately.
                 original.values().forEach(slot -> slot.extractItem(0, 64, false));
                 f.level.removeBlock(old, false);
-                RegistrarService.observeMissing(f.level, old);
+                observeMissing(f.level, old);
                 helper.assertValueEqual(device(f, id).getString("status"), "LOST", "confirmed removal retained the identity");
                 helper.assertValueEqual(line.dag.graph.edges(), before, "all original edges including policy survived");
                 stock(source);
@@ -316,7 +319,7 @@ public final class DeviceRegistrarGameTests {
                 run(f, b);
                 helper.assertValueEqual(count(f, buffer), 0, "breaking an empty buffer does not destroy stock");
                 f.level.removeBlock(buffer, false);
-                RegistrarService.observeMissing(f.level, buffer);
+                observeMissing(f.level, buffer);
                 var lost = device(f, id);
                 helper.assertValueEqual(lost.getString("status"), "LOST", "global device lost");
                 helper.assertTrue(node(lost, a.id) >= 0 && node(lost, b.id) >= 0, "both canvas references survive");
@@ -351,7 +354,7 @@ public final class DeviceRegistrarGameTests {
             referenceAt(f, line, f.target);
             String id = deviceAt(f, f.target).getString("id");
             f.level.removeBlock(f.target, false);
-            RegistrarService.observeMissing(f.level, f.target);
+            observeMissing(f.level, f.target);
             f.level.setBlockAndUpdate(f.target, Blocks.BARREL.defaultBlockState());
             ((BaseContainerBlockEntity) f.level.getBlockEntity(f.target)).lockKey = new net.minecraft.world.LockCode("unrelated");
             helper.assertValueEqual(device(f, id).getString("status"), "LOST", "old lock does not hide owner's lost identity");
@@ -404,7 +407,7 @@ public final class DeviceRegistrarGameTests {
             helper.assertTrue(event.isCanceled() && event.getCancellationResult().consumesAction(), "offhand wand consumes the first interaction before a chest opens");
             var registered = deviceAt(f, f.target);
             helper.assertValueEqual(registered.getString("front"), "north", "side from the first packet registered once");
-            String invalid = RegistrarService.apply(f.owner, "PORT", line.id,
+            String invalid = registrarEdit(f.owner, "PORT", line.id,
                     "00000000-0000-0000-0000-000000000000", 9);
             helper.assertValueEqual(invalid, "stale", "an unknown identity cannot configure the registered device");
             apply(f, "DELETE_MODE", line.id, "", 1);
@@ -519,7 +522,7 @@ public final class DeviceRegistrarGameTests {
                 click(f, barrel, NORTH, false);
                 var id = deviceAt(f, barrel).getString("id");
                 apply(f, "SELECT_SCOPE", line.id, "", 0);
-                String reason = RegistrarService.apply(f.owner, "REFERENCE", line.id, id, array);
+                String reason = registrarEdit(f.owner, "REFERENCE", line.id, id, array);
                 helper.assertValueEqual(reason, "type_mismatch", "canvas reference uses the same strict block-ID rule");
                 helper.assertTrue(node(device(f, id), line.id) < 0 && line.dag.graph.equals(original), "rejected reference did not mutate graph or registry");
                 helper.succeed();
@@ -552,7 +555,7 @@ public final class DeviceRegistrarGameTests {
     private static void hold(FactoryControllerGameTests.Fixture f) {
         var item = BuiltInRegistries.ITEM.getOptional(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "device_registrar")).orElseThrow();
         f.owner.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(item));
-        RegistrarService.open(f.owner);
+        RegistrarSessions.open(f.owner);
     }
 
     private static void click(FactoryControllerGameTests.Fixture f, BlockPos pos, Direction face, boolean sneak) {
@@ -561,16 +564,33 @@ public final class DeviceRegistrarGameTests {
         f.owner.setPos(eye.x, eye.y - f.owner.getEyeHeight(), eye.z);
         f.owner.setShiftKeyDown(sneak);
         f.owner.aimed = new BlockHitResult(hit, face, pos, false);
-        RegistrarService.click(f.owner, pos, face, sneak);
+        RegistrarSessions.click(f.owner, pos, face, sneak);
         f.owner.setShiftKeyDown(false);
     }
 
     private static void apply(FactoryControllerGameTests.Fixture f, String op, String scope, String value, int number) {
-        String reason = RegistrarService.apply(f.owner, op, scope, value, number);
+        String reason = registrarEdit(f.owner, op, scope, value, number);
         f.helper.assertTrue(reason == null, op + " failed: " + reason);
     }
 
-    private static CompoundTag snapshot(FactoryControllerGameTests.Fixture f) { return RegistrarService.snapshot(f.owner); }
+    static String registrarEdit(ServerPlayer player, String op, String scope, String value, int number) {
+        final RegistrarNetwork.Request request;
+        try {
+            request = new RegistrarNetwork.Request(RegistrarNetwork.Op.valueOf(op), scope, value, number, RegistrarNetwork.NO_VIEW);
+        } catch (IllegalArgumentException invalid) {
+            return "invalid";
+        }
+        return RegistrarService.apply(player, RegistrarService.context(player, false), request);
+    }
+
+    private static void observeMissing(ServerLevel level, BlockPos pos) {
+        var data = LiveLineData.get(level);
+        RegistrarWorldEvents.observe(level, data, data.registrar.at(pos), null);
+    }
+
+    private static CompoundTag snapshot(FactoryControllerGameTests.Fixture f) {
+        return RegistrarService.snapshot(RegistrarService.context(f.owner, false));
+    }
     private static CompoundTag findAt(FactoryControllerGameTests.Fixture f, BlockPos pos) {
         var devices = snapshot(f).getList("devices", Tag.TAG_COMPOUND);
         for (int i = 0; i < devices.size(); i++) if (devices.getCompound(i).getLong("pos") == pos.asLong()) return devices.getCompound(i);
@@ -606,7 +626,7 @@ public final class DeviceRegistrarGameTests {
     }
     private static void connect(FactoryControllerGameTests.Fixture f, LiveLineData.Line line, int a, int b, int face) {
         var request = new DagNetwork.Request(line.id, DagNetwork.Op.ADD_EDGE, a, b, MediaType.ITEM, face, face);
-        f.helper.assertValueEqual(LiveLineService.applyGraph(f.owner, request).diagnostic(), "ok", "connect " + PORTS[face]);
+        f.helper.assertValueEqual(GraphGameTestEdits.apply(f.owner, request).diagnostic(), "ok", "connect " + PORTS[face]);
     }
     private static void wireFront(FactoryControllerGameTests.Fixture f, LiveLineData.Line line, CompoundTag from, CompoundTag to) {
         int a = node(from, line.id), b = node(to, line.id);

@@ -79,7 +79,7 @@ final class BlueprintDeviceScan {
             if (entity == null || entity.isRemoved()) continue;
             var block = BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock());
             if (!WorkflowBlueprint.validBlockId(block)) continue;
-            var binding = RegistrarService.blueprintCandidate(registryScope, line, pos, block);
+            var binding = RegistrarBlueprint.candidate(registryScope, line, pos, block);
             if (binding == null) continue;
             int eligibleNodes = binding.draft() == null ? -1 : nodesByDraft.getOrDefault(binding.draft(), 0);
             if (eligibleNodes == 0) continue;

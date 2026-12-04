@@ -1,6 +1,7 @@
 package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
+import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
 import dev.autoui.logistics.model.Availability;
 import dev.autoui.logistics.registry.RegistrarRegistry.Located;
 import net.minecraft.core.BlockPos;
@@ -96,7 +97,7 @@ final class RegistrarWorldEvents {
         var before = at.device();
         var pos = before.pos();
         if (!level.isInWorldBounds(pos) || !level.hasChunkAt(pos)) return;
-        if (before.block().equals(RegistrarService.block(level, pos))
+        if (before.block().equals(UniversalDeviceAdapter.blockId(level, pos))
                 && (previous == null || !previous.isRemoved() || level.getBlockEntity(pos) == previous)) return;
         recordLoss(level, data, at);
     }

@@ -9,7 +9,6 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.network.PacketDistributor;
-import net.neoforged.neoforge.network.registration.NetworkRegistry;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 import java.util.UUID;
@@ -99,8 +98,6 @@ public final class RegistrarNetwork {
         PacketDistributor.sendToServer(new Request(Op.valueOf(op), scope, value, number, view));
     }
 
-    public static CompoundTag snapshot() { return latest == null ? RegistrarSnapshot.empty() : latest.state(); }
-
     public static boolean takeOpen() {
         boolean open = pendingOpen;
         pendingOpen = false;
@@ -112,17 +109,11 @@ public final class RegistrarNetwork {
         pendingOpen = false;
     }
 
-    public static boolean supports(ServerPlayer player) {
-        return player.connection != null && NetworkRegistry.hasChannel(player.connection, Response.ID.id());
-    }
-
-    public static void publish(ServerPlayer player, boolean open, UUID view, CompoundTag snapshot) {
-        if (supports(player)) PacketDistributor.sendToPlayer(player, new Response(open, view, snapshot));
-    }
-
     public static void register(PayloadRegistrar registrar, BiConsumer<ServerPlayer, Request> handler) {
         registrar.playToServer(Request.ID, Request.CODEC, (request, ctx) -> {
-            if (ctx.player() instanceof ServerPlayer player && supports(player)) handler.accept(player, request);
+            if (ctx.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, Response.ID)) {
+                handler.accept(player, request);
+            }
         });
         registrar.playToClient(Response.ID, Response.CODEC, (response, ctx) -> {
             latest = response;

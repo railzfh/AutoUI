@@ -24,12 +24,11 @@ public final class DagGraphCodec {
     private static final ThresholdRule.Mode[] MODES = ThresholdRule.Mode.values();
     private static final ThresholdRule.Unit[] UNITS = ThresholdRule.Unit.values();
     private static final ParallelDispatchMode[] DISPATCH_MODES = ParallelDispatchMode.values();
-    private static final int MAX_EXTRA_MEMBERS = NodePolicy.MAX_MEMBER_ID;
-    private static final int MAX_PORTS = DagGraph.MAX_NODES * DagGraph.MAX_PORTS_PER_NODE;
     private static final int EDGE_POLICY_BYTES = 4 + Integer.BYTES;
     private static final int MAX_FILTER_BYTES = 1 + Math.max(DagGraph.MAX_ALLOW * (Short.BYTES + DagGraph.MAX_FLUID_RULE_LENGTH),
             EdgeFilterCodec.MAX_SELECTION_BYTES + Short.BYTES + EdgeFilter.MAX_PATCH_BYTES);
-    private static final int MAX_PAYLOAD_BYTES = 7 + DagGraph.MAX_NODES * (10 + MAX_EXTRA_MEMBERS) + 4 * MAX_PORTS
+    private static final int MAX_PAYLOAD_BYTES = 7 + DagGraph.MAX_NODES * (10 + NodePolicy.MAX_MEMBER_ID)
+            + 4 * DagGraph.portLimit(DagGraph.MAX_NODES)
             + DagGraph.MAX_EDGES * (8 + EDGE_POLICY_BYTES + MAX_FILTER_BYTES);
 
     private DagGraphCodec() {}
@@ -116,7 +115,7 @@ public final class DagGraphCodec {
             for (int i = 0; i < nodeCount; i++) nodes.add(input.readUnsignedByte());
 
             int portCount = input.readUnsignedShort();
-            if (portCount > nodeCount * DagGraph.MAX_PORTS_PER_NODE) {
+            if (portCount > DagGraph.portLimit(nodeCount)) {
                 throw new IllegalArgumentException("Port count exceeds limit");
             }
             var ports = new ArrayList<DagGraph.Port>(portCount);
@@ -136,7 +135,7 @@ public final class DagGraphCodec {
                 int handoff = input.readUnsignedByte();
                 if (handoff > 1) throw new IllegalArgumentException("Invalid handoff flag");
                 var mode = readEnum(input, DISPATCH_MODES, "dispatch mode");
-                int count = readCount(input, MAX_EXTRA_MEMBERS, "Member");
+                int count = readCount(input, NodePolicy.MAX_MEMBER_ID, "Member");
                 var members = new ArrayList<Integer>(count);
                 for (int member = 0; member < count; member++) members.add(input.readUnsignedByte());
                 policies.put(id, new NodePolicy(handoff == 1, mode, members));

@@ -6,7 +6,6 @@ import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Need;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Placement;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Slot;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint;
-import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.registry.RelativeFace;
@@ -23,7 +22,6 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
-import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -232,24 +230,18 @@ public final class BlueprintScanNetwork {
     public static void register(RegisterPayloadHandlersEvent event) {
         var registrar = event.registrar(LiveLineNetwork.PROTOCOL).optional();
         registrar.playToServer(ScanRequest.ID, ScanRequest.CODEC, (request, ctx) -> {
-            if (ctx.player() instanceof ServerPlayer player && hasReplyChannel(player)) {
+            if (ctx.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, Reply.ID)) {
                 PacketDistributor.sendToPlayer(player, BlueprintScanService.scan(player, request));
             }
         });
         registrar.playToServer(ConfirmRequest.ID, ConfirmRequest.CODEC, (request, ctx) -> {
-            if (ctx.player() instanceof ServerPlayer player && hasReplyChannel(player)) {
+            if (ctx.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, Reply.ID)) {
                 var reply = BlueprintScanService.confirm(player, request);
-                if (reply.status() == Status.APPLIED && NetworkRegistry.hasChannel(player.connection, Snapshot.ID.id())) {
-                    var owned = LiveLineData.get(player.serverLevel()).findLines(player.getUUID());
-                    LiveLineService.sendSnapshot(player, owned);
-                }
+                if (reply.status() == Status.APPLIED) LiveLineNetwork.syncActive(player);
                 PacketDistributor.sendToPlayer(player, reply);
             }
         });
         registrar.playToClient(Reply.ID, Reply.CODEC, (reply, ctx) -> latest = reply);
     }
 
-    private static boolean hasReplyChannel(ServerPlayer player) {
-        return NetworkRegistry.hasChannel(player.connection, Reply.ID.id());
-    }
 }

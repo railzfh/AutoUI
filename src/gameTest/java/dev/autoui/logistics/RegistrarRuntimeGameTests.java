@@ -261,7 +261,7 @@ public final class RegistrarRuntimeGameTests {
     private static void hold(Fixture f) {
         var wand = BuiltInRegistries.ITEM.get(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "device_registrar"));
         f.owner.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(wand));
-        RegistrarService.open(f.owner);
+        RegistrarSessions.open(f.owner);
     }
 
     private static UUID register(Fixture f, String scope, BlockPos pos) {
@@ -269,7 +269,7 @@ public final class RegistrarRuntimeGameTests {
         var hit = Vec3.atCenterOf(pos).add(0, 0, -.5);
         f.owner.setPos(hit.x, hit.y - f.owner.getEyeHeight(), hit.z - 2);
         f.owner.aimed = new BlockHitResult(hit, NORTH, pos, false);
-        RegistrarService.click(f.owner, pos, NORTH, false);
+        RegistrarSessions.click(f.owner, pos, NORTH, false);
         var at = f.data.registrar.at(pos);
         f.helper.assertTrue(at != null && at.library() == f.owned.registrar && at.device().scope().equals(scope),
                 "registration for " + pos + " failed: " + f.owner.message);
@@ -277,7 +277,7 @@ public final class RegistrarRuntimeGameTests {
     }
 
     private static void apply(Fixture f, String op, String scope, String text, int number) {
-        var result = RegistrarService.apply(f.owner, op, scope, text, number);
+        var result = DeviceRegistrarGameTests.registrarEdit(f.owner, op, scope, text, number);
         f.helper.assertTrue(result == null, op + " refused: " + result);
     }
 
@@ -290,7 +290,7 @@ public final class RegistrarRuntimeGameTests {
         apply(f, "PORT", line.id, target.toString(), 1);
         var edge = new DagNetwork.Request(line.id, DagNetwork.Op.ADD_EDGE, from.node(), to.node(), ITEM, 0, 0,
                 EdgeRole.NORMAL, 0, threshold);
-        f.helper.assertValueEqual(LiveLineService.applyGraph(f.owner, edge).diagnostic(), "ok", "item edge created");
+        f.helper.assertValueEqual(GraphGameTestEdits.apply(f.owner, edge).diagnostic(), "ok", "item edge created");
     }
 
     private static DagLineState.Device binding(Line line, UUID id) {

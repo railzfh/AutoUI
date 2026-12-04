@@ -8,6 +8,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 
 import java.util.ArrayList;
@@ -23,6 +24,8 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
 
+import static dev.autoui.client.registrar.RegistrarText.*;
+
 /** Read-only, authorized server data. No client action changes this view optimistically. */
 record RegistrarView(String scope, String line, String dimension, Set<String> selectedTags, int array, String rebind,
                      boolean delete, boolean highlight, String filter, String filterValue,
@@ -33,6 +36,7 @@ record RegistrarView(String scope, String line, String dimension, Set<String> se
     record Scope(String id, String name, int color, List<String> tags, List<ArrayChoice> arrays) {}
     record ArrayChoice(int id, String name) {}
     record Reference(String line, int node, int member, int array) {}
+    record LostLocation(WorldDeviceMark mark, Component label) {}
     record Device(String id, String scope, String dimension, BlockPos pos, Direction front, ResourceLocation block,
                   boolean lost, Map<String, List<String>> tags, List<Reference> refs, RegistrarPorts ports) {
         boolean global() { return GLOBAL.equals(scope); }
@@ -167,9 +171,10 @@ record RegistrarView(String scope, String line, String dimension, Set<String> se
         return device == null || !dimension.equals(device.dimension()) ? List.of() : List.of(mark(device, false));
     }
 
-    WorldDeviceMark locateLost(String id) {
+    LostLocation locateLost(String id) {
         var device = device(id);
-        return device == null || !device.lost() || !dimension.equals(device.dimension()) ? null : mark(device, false);
+        if (device == null || !device.lost() || !dimension.equals(device.dimension())) return null;
+        return new LostLocation(mark(device, false), ownedBy(scope(device.scope()), deviceName(device)));
     }
 
     private WorldDeviceMark mark(Device device, boolean inspection) {

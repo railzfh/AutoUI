@@ -28,7 +28,7 @@ class DagXrayUiTest {
         for (int width : new int[] {234, 320, 427, 640}) {
             var frame = DagLayout.frame(width, 240);
             var fitted = DagXray.fit(frame);
-            var controls = DagXray.controls(frame, width);
+            var controls = DagXray.controls(frame);
             assertEquals(frame.inspector(), fitted.inspector());
             assertEquals(frame.toolbar(), fitted.toolbar());
             assertEquals(frame.footer(), fitted.footer());

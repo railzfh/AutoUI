@@ -46,13 +46,8 @@ public final class WorldHighlighter {
     public static void clearPins() {
         inCurrentWorld(() -> {
             DEVICES.clearPins();
-            LEGACY.clearPins();
+            LEGACY.clear();
         });
-    }
-
-    public static void showRegistry(List<HighlightTarget> targets) {
-        var snapshot = List.copyOf(targets);
-        inCurrentWorld(() -> LEGACY.showRegistry(snapshot));
     }
 
     /** Legacy position-based location for blocks outside the registered-device snapshot. */

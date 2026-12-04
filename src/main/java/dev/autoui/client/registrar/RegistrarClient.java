@@ -153,10 +153,10 @@ public final class RegistrarClient {
         return device == null ? -1 : device.reference(line).array();
     }
 
-    static void locateLost(String id, Component label) {
+    static void locateLost(String id) {
         var snapshot = view();
-        var mark = snapshot == null ? null : snapshot.locateLost(id);
-        if (mark != null) CanvasLocator.locateDevice(Minecraft.getInstance(), mark, label);
+        var target = snapshot == null ? null : snapshot.locateLost(id);
+        if (target != null) CanvasLocator.locateDevice(Minecraft.getInstance(), target.mark(), target.label());
     }
 
     /** Member zero is the primary. Minus one locates the whole node, including the primary. */

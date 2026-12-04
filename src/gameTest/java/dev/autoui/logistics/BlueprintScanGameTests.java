@@ -590,7 +590,7 @@ public final class BlueprintScanGameTests {
             helper.assertTrue(fixture.line.dag.graph.policy(1).handoff(), "shared buffer marking was applied");
             helper.assertValueEqual(fixture.line.dag.device(1, 0).deviceId(), sharedId, "the producer references the local global buffer");
             helper.assertValueEqual(fixture.line.dag.members.get(0).get(7).pos(), member, "extra physical binding was applied");
-            var exported = WorkflowBlueprint.fromSnapshot("Export", LiveLineService.snapshot(fixture.owner, fixture.owned));
+            var exported = WorkflowBlueprint.fromSnapshot("Export", DagLineView.snapshot(fixture.owner, fixture.owned));
             helper.assertValueEqual(exported.nodes().getFirst().members(), List.of(new MemberSpec(7, new BlockPos(0, 0, 2))),
                     "clipboard export preserves the relative offset from the server view");
 
@@ -625,13 +625,13 @@ public final class BlueprintScanGameTests {
                 helper.assertValueEqual(iron.getStackInSlot(0).getCount(), 8, "paused import does not transfer offline");
 
                 lines.select(restoredProducer.id);
-                LiveLineService.applyGraph(fixture.owner, new Request(restoredProducer.id, Op.TOGGLE_EDGE, 3, -1));
+                GraphGameTestEdits.apply(fixture.owner, new Request(restoredProducer.id, Op.TOGGLE_EDGE, 3, -1));
                 helper.assertFalse(restoredProducer.dag.graph.edges().getLast().enabled(), "enabling one edge leaves the other paused");
-                LiveLineService.applyGraph(fixture.owner, new Request(restoredProducer.id, Op.TOGGLE_EDGE, 5, -1));
-                LiveLineService.applyGraph(fixture.owner, new Request(restoredProducer.id, Op.TOGGLE_LINE, -1, -1));
+                GraphGameTestEdits.apply(fixture.owner, new Request(restoredProducer.id, Op.TOGGLE_EDGE, 5, -1));
+                GraphGameTestEdits.apply(fixture.owner, new Request(restoredProducer.id, Op.TOGGLE_LINE, -1, -1));
                 lines.select(restoredConsumer.id);
-                LiveLineService.applyGraph(fixture.owner, new Request(restoredConsumer.id, Op.TOGGLE_EDGE, 2, -1));
-                LiveLineService.applyGraph(fixture.owner, new Request(restoredConsumer.id, Op.TOGGLE_LINE, -1, -1));
+                GraphGameTestEdits.apply(fixture.owner, new Request(restoredConsumer.id, Op.TOGGLE_EDGE, 2, -1));
+                GraphGameTestEdits.apply(fixture.owner, new Request(restoredConsumer.id, Op.TOGGLE_LINE, -1, -1));
                 helper.assertTrue(restoredProducer.desiredRunning && restoredConsumer.desiredRunning, "explicit starts set both run intents");
 
                 var withIntent = LiveLineData.load(reloaded.save(new CompoundTag(), registries), registries);
@@ -775,7 +775,7 @@ public final class BlueprintScanGameTests {
             helper.assertTrue(LiveLineService.start(scope, fixture.data, fixture.line).runnable(),
                     "the graph starts with only the two active item faces");
 
-            var exported = WorkflowBlueprint.fromSnapshot("One-way", LiveLineService.snapshot(fixture.owner, fixture.owned));
+            var exported = WorkflowBlueprint.fromSnapshot("One-way", DagLineView.snapshot(fixture.owner, fixture.owned));
             var preview = fixture.scan(exported);
             helper.assertValueEqual(preview.status(), Status.READY, "unused sides without capabilities do not block matching");
             helper.assertValueEqual(preview.slots().getFirst().placement().ports(), List.of(new Need(ITEM, NORTH, false, true)),
@@ -830,7 +830,7 @@ public final class BlueprintScanGameTests {
 
             var add = new Request(fixture.line.id, Op.ADD_EDGE, 0, 1, type, 0, 2,
                     EdgeRole.FEEDBACK, 0, ThresholdRule.NONE);
-            helper.assertValueEqual(LiveLineService.applyGraph(fixture.owner, add).diagnostic(), "unavailable",
+            helper.assertValueEqual(GraphGameTestEdits.apply(fixture.owner, add).diagnostic(), "unavailable",
                     "an output-only face with positive capacity refuses feedback");
             helper.assertTrue(fixture.line.dag == old && fixture.line.running && fixture.line.desiredRunning,
                     "refusing feedback keeps the original graph and its run intent");
@@ -838,23 +838,23 @@ public final class BlueprintScanGameTests {
                     "a refused edit writes no persistent state");
 
             route.receives().set(true);
-            helper.assertValueEqual(LiveLineService.applyGraph(fixture.owner, add).diagnostic(), "ok",
+            helper.assertValueEqual(GraphGameTestEdits.apply(fixture.owner, add).diagnostic(), "ok",
                     "a full buffer with compatible stock still accepts a feedback binding");
-            LiveLineService.applyGraph(fixture.owner, new Request(fixture.line.id, Op.TOGGLE_EDGE, 0, -1));
+            GraphGameTestEdits.apply(fixture.owner, new Request(fixture.line.id, Op.TOGGLE_EDGE, 0, -1));
             helper.assertTrue(LiveLineService.start(scope, fixture.data, fixture.line).runnable(),
                     "the full buffer also qualifies at start");
 
             LiveLineService.stop(fixture.data, fixture.line);
             route.receives().set(false);
             var start = new Request(fixture.line.id, Op.TOGGLE_LINE, -1, -1);
-            var refusal = LiveLineService.applyGraph(fixture.owner, start);
+            var refusal = GraphGameTestEdits.apply(fixture.owner, start);
             helper.assertValueEqual(refusal.diagnostic(), "unavailable", "start rechecks the saved feedback binding");
             helper.assertValueEqual(refusal.blockedNode(), 1, "the receiver is the blocked node");
             helper.assertValueEqual(refusal.blockedEdge(), 1, "the feedback edge is the blocked edge");
             helper.assertFalse(fixture.line.running || fixture.line.desiredRunning, "a refused start preserves the paused line");
 
             route.clearSource().run();
-            helper.assertTrue(LiveLineService.applyGraph(fixture.owner, start).running(),
+            helper.assertTrue(GraphGameTestEdits.apply(fixture.owner, start).running(),
                     "an empty unfiltered source does not establish permanent rejection");
             helper.succeed();
         }
@@ -961,7 +961,7 @@ public final class BlueprintScanGameTests {
                         "the import did not add an undeclared port");
                 helper.assertTrue(binding.deviceId() != null, "confirmation registers the local furnace");
             }
-            var state = LiveLineService.snapshot(fixture.owner, fixture.owned);
+            var state = DagLineView.snapshot(fixture.owner, fixture.owned);
             helper.assertFalse(state.running() || state.runnable(), "confirmed furnace edges stay disabled");
             helper.succeed();
         }
@@ -1038,7 +1038,7 @@ public final class BlueprintScanGameTests {
             helper.assertValueEqual(fixture.line.dag.devices.get(5).pos(), relay, "the relay is a regular distinct binding");
             helper.assertTrue(fixture.line.autoResume && !fixture.line.running && !fixture.line.desiredRunning,
                     "confirmation clears run intent without clearing the opt-in setting");
-            var exported = WorkflowBlueprint.fromSnapshot("Round trip", LiveLineService.snapshot(fixture.owner, fixture.owned));
+            var exported = WorkflowBlueprint.fromSnapshot("Round trip", DagLineView.snapshot(fixture.owner, fixture.owned));
             var json = exported.toCompactJson();
             helper.assertFalse(json.contains(fixture.owner.getUUID().toString()) || json.contains("\"pos\""),
                     "export omits the owner and coordinates");
@@ -1097,7 +1097,7 @@ public final class BlueprintScanGameTests {
             var installed = f.line.dag.graph.edges().getFirst();
             helper.assertTrue(!installed.enabled() && !f.line.running && !f.line.desiredRunning, "line and edge are paused");
             helper.assertValueEqual(installed.filter(), filter, "confirmation retains selector and sample");
-            var exported = WorkflowBlueprint.fromSnapshot("Exported exact rule", LiveLineService.snapshot(f.owner, f.owned));
+            var exported = WorkflowBlueprint.fromSnapshot("Exported exact rule", DagLineView.snapshot(f.owner, f.owned));
             helper.assertValueEqual(exported.edges().getFirst(), installed, "snapshot exports the complete paused rule");
             helper.assertValueEqual(exported.graph().position(0), sourcePosition, "snapshot exports the same custom layout");
 

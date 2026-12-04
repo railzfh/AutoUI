@@ -2,8 +2,8 @@ package dev.autoui.logistics;
 
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraphCodec;
-import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.NodePolicy;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
@@ -21,7 +21,6 @@ import java.util.Map;
 /** Keeps logical graph data, physical bindings and recoverable stacks in separate fields. */
 final class DagLineStore {
     private static final String GRAPH = "dag", TRANSIT = "dag_transit";
-    private static final int MAX_MEMBERS = ExecutionProfile.MAX_PARALLEL_MEMBERS_PER_NODE;
     // Vanilla reserves a section at each end of packed Y; this check needs no dimension registry.
     private static final int WORLD_Y_LIMIT = (1 << (BlockPos.PACKED_Y_LENGTH - 1)) - SectionPos.SECTION_SIZE;
 
@@ -44,10 +43,8 @@ final class DagLineStore {
             state = new DagLineState(graph, null);
         }
         if (state.valid()) {
-            var edges = new DagGraph.Edge[DagGraph.MAX_EDGES];
-            for (var edge : state.ordered) edges[edge.id()] = edge;
             for (var entry : buffers.entrySet()) {
-                var edge = edges[entry.getKey()];
+                var edge = state.graph.edgeById(entry.getKey());
                 var observation = entry.getValue();
                 if (edge == null || edge.type() != MediaType.ITEM
                         && (!observation.pending.isEmpty() || !"lost".equals(observation.fault))) {
@@ -75,8 +72,8 @@ final class DagLineStore {
             var entry = (CompoundTag) element;
             int id = id(entry, DagGraph.MAX_NODES);
             int member = entry.getInt("member");
-            if (!entry.contains("member", Tag.TAG_INT) || member < 0 || member >= MAX_MEMBERS
-                    || !graph.nodes().contains(id) || member != 0 && !graph.policy(id).members().contains(member)) {
+            if (!entry.contains("member", Tag.TAG_INT) || member < 0 || member > NodePolicy.MAX_MEMBER_ID
+                    || !graph.containsNode(id) || member != 0 && !graph.policy(id).members().contains(member)) {
                 throw new IllegalArgumentException("Invalid device member ID");
             }
             String rawBlock = entry.getString("block");

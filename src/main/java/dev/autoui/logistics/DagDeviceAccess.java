@@ -103,7 +103,7 @@ final class DagDeviceAccess {
     private static boolean matchesWorld(ProbeScope scope, Device device) {
         var level = scope.level();
         var id = device.deviceId();
-        if (id == null) return device.block().equals(RegistrarService.block(level, device.pos()));
+        if (id == null) return device.block().equals(UniversalDeviceAdapter.blockId(level, device.pos()));
         var data = LiveLineData.existing(level);
         var at = data == null ? null : data.registrar.at(device.pos());
         if (at != null && (!at.library().owner().equals(scope.owner()) || !RegistrarGraphEdits.matches(at.device(), device))) {
@@ -111,7 +111,7 @@ final class DagDeviceAccess {
         }
         // Only the blueprint preflight can inspect an unpublished UUID.
         if (at == null && (scope.replacedLine == null || data == null || data.registrar.hasDevice(id))) return false;
-        if (device.block().equals(RegistrarService.block(level, device.pos()))) return true;
+        if (device.block().equals(UniversalDeviceAdapter.blockId(level, device.pos()))) return true;
         if (at != null) RegistrarWorldEvents.recordLoss(level, data, at);
         return false;
     }

@@ -117,7 +117,7 @@ public final class FactoryScheduler {
                 LiveLineService.pause(data, owned, awaitingChunk);
                 continue;
             }
-            var graph = ControllerAccess.graph(player, anchor);
+            var graph = ControllerAccess.graph(player, level, data, anchor);
             if (graph != null) candidates.add(new Candidate(new Key(level.dimension(), id), data, owned, graph));
         }
         return candidates;

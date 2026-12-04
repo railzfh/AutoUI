@@ -100,7 +100,7 @@ public final class ChemicalTransportGameTests {
                 helper.assertValueEqual(FactoryControllerGameTests.add(f.owner, line, relay, NORTH),
                         "ok", "bind the stock relay");
                 expect(f, FactoryControllerGameTests.edit(f.owner, line, Op.BIND_RELAY, 0, 3));
-                expect(f, LiveLineService.applyGraph(f.owner, new Request(line.id, Op.SET_POLICY, 0, -1, CHEMICAL,
+                expect(f, GraphGameTestEdits.apply(f.owner, new Request(line.id, Op.SET_POLICY, 0, -1, CHEMICAL,
                         -1, -1, EdgeRole.NORMAL, 0, new ThresholdRule(TARGET_BELOW, ABSOLUTE, 600))));
                 applyFilter(f, line, line.graphRevision,
                         new Selection(ALLOWLIST, IGNORE_COMPONENTS, List.of("#c:oxidizers")), false, "ok");
@@ -213,7 +213,7 @@ public final class ChemicalTransportGameTests {
             ChemicalCapabilities.withBridge(new Bridge(Map.of(f.source, upstream, f.target, downstream), null), () -> {
                 var line = f.owned.active();
                 f.bindMedia(line, CHEMICAL);
-                expect(f, LiveLineService.applyGraph(f.owner, new Request(line.id, Op.ADD_EDGE, 1, 0, CHEMICAL,
+                expect(f, GraphGameTestEdits.apply(f.owner, new Request(line.id, Op.ADD_EDGE, 1, 0, CHEMICAL,
                         0, 0, EdgeRole.FEEDBACK, 0, new ThresholdRule(SOURCE_ABOVE, ABSOLUTE, 1000))));
                 f.start(line);
                 turn(f);
@@ -249,7 +249,7 @@ public final class ChemicalTransportGameTests {
                 add(f, second, f.target);
                 expect(f, FactoryControllerGameTests.connect(f.owner, second, 0, 1, CHEMICAL, NORTH, NORTH));
                 expect(f, FactoryControllerGameTests.edit(f.owner, second, Op.TOGGLE_HANDOFF, 0, -1));
-                var peer = LiveLineService.snapshot(f.owner, f.owned).nodes().getFirst().peers();
+                var peer = DagLineView.snapshot(f.owner, f.owned).nodes().getFirst().peers();
                 helper.assertTrue(peer.size() == 1 && first.id.equals(peer.getFirst().lineId()), "same raw handler proves the peer");
                 f.start(second);
                 turn(f);

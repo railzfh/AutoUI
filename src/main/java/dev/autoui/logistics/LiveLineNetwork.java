@@ -3,6 +3,7 @@ package dev.autoui.logistics;
 import dev.autoui.AutoUi;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.NodeView;
+import dev.autoui.logistics.LiveLineData.PlayerLines;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.productivity.CanvasEditNetwork;
 import dev.autoui.logistics.profiling.LineTimingSnapshot;
@@ -11,20 +12,27 @@ import dev.autoui.logistics.telemetry.LineTelemetry.RateSnapshot;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
+import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.BiFunction;
 import java.util.regex.Pattern;
+
+import static dev.autoui.logistics.LineRequestLimits.Lane.CONSOLE_SYNC;
+import static dev.autoui.logistics.LineRequestLimits.Lane.CONSOLE_WRITE;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class LiveLineNetwork {
@@ -318,14 +326,80 @@ public final class LiveLineNetwork {
         return requested;
     }
 
+    public static boolean supports(ServerPlayer player, CustomPacketPayload.Type<?> type) {
+        return player.connection != null && NetworkRegistry.hasChannel(player.connection, type.id());
+    }
+
+    static void sendSnapshot(ServerPlayer player, PlayerLines owned) {
+        if (supports(player, Snapshot.ID)) PacketDistributor.sendToPlayer(player, DagLineView.snapshot(player, owned));
+    }
+
+    static void syncActive(ServerPlayer player) {
+        var owned = LiveLineData.get(player.serverLevel()).findLines(player.getUUID());
+        if (owned != null) sendSnapshot(player, owned);
+    }
+
+    private static boolean acceptConsoleRequest(ServerPlayer player, boolean sync) {
+        if (!supports(player, Snapshot.ID) || !LineRequestLimits.admit(player, sync ? CONSOLE_SYNC : CONSOLE_WRITE)) return false;
+        var anchor = ControllerAccess.position(player);
+        var denial = ControllerAccess.denial(player, anchor);
+        if (denial == null) return true;
+        if (!sync) feedback(player, denial);
+        var reason = ControllerAccess.canAct(player) ? BlockingReason.CONTROLLER_REQUIRED : BlockingReason.UNAUTHORIZED;
+        PacketDistributor.sendToPlayer(player, Snapshot.empty(reason, anchor));
+        return false;
+    }
+
+    private static void handleAction(ServerPlayer player, Request request) {
+        var action = request.action();
+        if (!acceptConsoleRequest(player, action == Action.SYNC)) return;
+        var data = LiveLineData.get(player.serverLevel());
+        var owned = data.editLines(player.getUUID());
+        var line = owned.active();
+        if (action != Action.SYNC && !line.id.equals(request.lineId())) {
+            feedback(player, "line_changed");
+            sendSnapshot(player, owned);
+            return;
+        }
+        switch (action) {
+            case SYNC -> { }
+            case PREV_LINE, NEXT_LINE, CREATE_LINE, DELETE_LINE -> feedback(player, LiveLineService.manageLine(data, owned, action));
+            case START -> {
+                var ready = LiveLineService.start(ControllerAccess.graph(player, owned.controllerPos), data, line);
+                if (!ready.runnable()) player.displayClientMessage(Component.translatable("autoui.dag.status." + ready.diagnostic()), true);
+            }
+            case STOP -> LiveLineService.stop(data, line);
+            case TOGGLE_AUTO_RESUME -> feedback(player, LiveLineService.toggleAutoResume(player, data, request.lineId()));
+            case RECOVER -> {
+                if (!line.running && line.hasPendingItems()) {
+                    LiveLineService.recover(player, data, line);
+                    feedback(player, line.hasPendingItems() ? "recovery_failed" : "recovered");
+                }
+            }
+        }
+        sendSnapshot(player, owned);
+    }
+
+    private static void editSelection(ServerPlayer player, BiFunction<LiveLineData, PlayerLines, String> edit) {
+        if (!acceptConsoleRequest(player, false)) return;
+        var data = LiveLineData.get(player.serverLevel());
+        var owned = data.editLines(player.getUUID());
+        feedback(player, edit.apply(data, owned));
+        sendSnapshot(player, owned);
+    }
+
+    private static void feedback(ServerPlayer player, String key) {
+        if (key != null) player.displayClientMessage(Component.translatable("autoui.live.feedback." + key), true);
+    }
+
     @SubscribeEvent
     public static void register(RegisterPayloadHandlersEvent event) {
         var registrar = event.registrar(PROTOCOL).optional();
         RegistrarNetwork.register(registrar, RegistrarSessions::request);
         DagNetwork.register(registrar);
-        CanvasEditNetwork.register(registrar, CanvasEditService::handle, LiveLineService::syncGraph);
+        CanvasEditNetwork.register(registrar, CanvasEditService::handle, LiveLineNetwork::syncActive);
         registrar.playToServer(Request.ID, Request.CODEC, (req, ctx) -> {
-            if (ctx.player() instanceof ServerPlayer player) LiveLineService.handle(player, req.action(), req.lineId());
+            if (ctx.player() instanceof ServerPlayer player) handleAction(player, req);
         });
         registrar.playToClient(Snapshot.ID, Snapshot.CODEC, (snap, ctx) -> {
             if (lastSnapshot != null && !Objects.equals(lastSnapshot.lineId(), snap.lineId())) clearSnapshot();
@@ -333,10 +407,14 @@ public final class LiveLineNetwork {
         });
         registrar.playToClient(OpenConsolePayload.ID, OpenConsolePayload.CODEC, (payload, ctx) -> openConsoleRequested = true);
         registrar.playToServer(RenameLineRequest.ID, RenameLineRequest.CODEC, (req, ctx) -> {
-            if (ctx.player() instanceof ServerPlayer player) LiveLineService.handleRename(player, req.lineId(), req.name());
+            if (ctx.player() instanceof ServerPlayer player) {
+                editSelection(player, (data, owned) -> LiveLineService.renameLine(data, owned, req.lineId(), req.name()));
+            }
         });
         registrar.playToServer(SelectLineRequest.ID, SelectLineRequest.CODEC, (req, ctx) -> {
-            if (ctx.player() instanceof ServerPlayer player) LiveLineService.handleSelect(player, req.lineId());
+            if (ctx.player() instanceof ServerPlayer player) {
+                editSelection(player, (data, owned) -> LiveLineService.selectLine(data, owned, req.lineId()));
+            }
         });
     }
 }

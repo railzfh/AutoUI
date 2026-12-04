@@ -25,7 +25,6 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.network.PacketDistributor;
-import net.neoforged.neoforge.network.registration.NetworkRegistry;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 import java.io.IOException;
@@ -678,22 +677,31 @@ public final class DagNetwork {
     public static Reply takeJumpReply() { return JUMPS.take(); }
     public static void clearJump() { JUMPS.begin(null); }
 
+    static Reply handleRead(ServerPlayer player, Request request) {
+        if (request == null || request.op() != Op.READ || !request.valid()) return DagLineView.emptyReply("invalid");
+        if (!LineRequestLimits.admit(player, LineRequestLimits.Lane.DAG_READ)) return DagLineView.emptyReply("throttled");
+        return DagLineView.read(player, request.expectedLine());
+    }
+
+    static Reply handleJump(ServerPlayer player, JumpRequest request) {
+        if (!LineRequestLimits.admit(player, LineRequestLimits.Lane.GRAPH_WRITE)) return DagLineView.emptyReply("throttled");
+        return CanvasEditService.jump(player, request);
+    }
+
     static void register(PayloadRegistrar registrar) {
         DagFilterNetwork.register(registrar);
         registrar.playToServer(Request.ID, Request.CODEC, (request, context) -> {
-            if (context.player() instanceof ServerPlayer player && NetworkRegistry.hasChannel(player.connection, Reply.ID.id())) {
-                PacketDistributor.sendToPlayer(player, LiveLineService.handleGraph(player, request));
+            if (context.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, Reply.ID)) {
+                PacketDistributor.sendToPlayer(player, handleRead(player, request));
             }
         });
         registrar.playToClient(Reply.ID, Reply.CODEC, (reply, context) -> latest = reply);
         registrar.playToClient(JumpResult.ID, JumpResult.CODEC, (message, context) -> JUMPS.receive(message));
         registrar.playToServer(JumpRequest.ID, JumpRequest.CODEC, (jump, context) -> {
-            if (context.player() instanceof ServerPlayer player && NetworkRegistry.hasChannel(player.connection, JumpResult.ID.id())) {
-                var reply = LiveLineService.handleJump(player, jump);
+            if (context.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, JumpResult.ID)) {
+                var reply = handleJump(player, jump);
                 PacketDistributor.sendToPlayer(player, new JumpResult(jump.requestId(), reply));
-                if (reply.focusedNode() >= 0) {
-                    LiveLineService.sendSnapshot(player, LiveLineData.get(player.serverLevel()).findLines(player.getUUID()));
-                }
+                if (reply.focusedNode() >= 0) LiveLineNetwork.syncActive(player);
             }
         });
     }

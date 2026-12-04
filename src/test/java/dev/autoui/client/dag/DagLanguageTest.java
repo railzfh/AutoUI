@@ -33,9 +33,9 @@ class DagLanguageTest {
             var catalog = catalog(locale);
             for (var key : List.of("layer.all", "layer.item", "layer.fluid", "layer.energy", "layer.chemical",
                     "wire_role", "wire_role_tip",
-                    "set_held_tooltip.item", "set_held_tooltip.fluid", "unit.item", "unit.fluid", "unit.energy",
-                    "unit.chemical", "advanced_filter.held_chemical", "advanced_filter.held_chemical_tip",
-                    "advanced_filter.cancel_sample", "status.hold_chemical", "xray.backoff")) {
+                    "advanced_filter.inventory_tip", "advanced_filter.components_tip", "unit.item", "unit.fluid", "unit.energy",
+                    "unit.chemical", "advanced_filter.ghost_tip", "advanced_filter.drawer_tip",
+                    "advanced_filter.reset_sample_tip", "status.hold_chemical", "xray.backoff")) {
                 label(catalog, key);
             }
             assertTrue(label(catalog, "xray.rate.chemical").contains("mB/t"));
@@ -168,7 +168,7 @@ class DagLanguageTest {
                 }
                 assertFits(catalog, locale, latin, metrics, frame.inspector().width() - 12, "relay_add", "remove_node");
                 int cell = frame.inspectorRow(91).getFirst().width();
-                assertFits(catalog, locale, latin, metrics, cell, "set_held", "clear_filter", "bind_relay",
+                assertFits(catalog, locale, latin, metrics, cell, "advanced_filter.open", "clear_filter", "bind_relay",
                         "clear_relay", "pause_edge", "enable_edge", "remove");
             }
         }

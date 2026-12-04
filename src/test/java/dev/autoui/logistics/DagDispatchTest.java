@@ -2,6 +2,7 @@ package dev.autoui.logistics;
 
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
+import dev.autoui.logistics.dag.DagGraphCodec;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
@@ -9,6 +10,9 @@ import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.media.MediaCapabilityAdapter;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -145,6 +149,29 @@ class DagDispatchTest {
         DagDispatch.run(null, null, line, step);
         assertEquals(List.of(2, 1, 2), tried);
         assertEquals(1, line.dag.edge(2).moved);
+    }
+
+    @Test
+    void aStableIdWakeReopensTheMatchingQuietSchedulePosition() {
+        var line = line(1, 0, 1, 0, List.of(
+                edge(6, 5, 20, FLUID, 0, 2, NORMAL, 0),
+                edge(3, 1, 2, FLUID, 0, 0, NORMAL, 3),
+                edge(47, 31, 20, FLUID, 0, 1, FEEDBACK, 0)));
+        var tried = new ArrayList<Integer>();
+        DagDispatch.EdgeStep step = (scope, data, current, edge, observation, budget) -> {
+            tried.add(edge.id());
+            observation.state = "empty";
+            observation.moved = tried.size() == 1 ? 0 : budget;
+            return observation.moved;
+        };
+
+        DagDispatch.run(null, null, line, step);
+        assertEquals(1L << 47, line.dag.waitingEdgeIds(), "handoff sees the ID, not schedule position zero");
+        line.dag.backoff.wakeNext(1L << 47, 20);
+        DagDispatch.run(null, null, line, step);
+
+        assertEquals(List.of(47, 47), tried);
+        assertEquals(0L, line.dag.waitingEdgeIds());
     }
 
     @Test
@@ -289,6 +316,36 @@ class DagDispatchTest {
             assertEquals("held", line.dag.edge(47).state);
             line.dag.edge(47).state = "waiting";
         }
+    }
+
+    @Test
+    void recoveryUsesSparseEdgeIdsAndQuarantinesAnOrphanedStack() {
+        var low = edge(5, 1, 2, ITEM, 0, 0, NORMAL, 0);
+        var high = edge(47, 31, 3, ITEM, 0, 0, NORMAL, 3);
+        var line = line(1, 8, 0, 0, List.of(low, high));
+        line.dag.edge(47).pending = new ItemStack(Items.IRON_INGOT, 3);
+        line.dag.edge(5).fault = "rejected";
+        line.dag.edge(5).faultLocation(2, 0);
+        var saved = new CompoundTag();
+        DagLineStore.write(saved, line.dag, RegistryAccess.EMPTY);
+        var buffers = saved.getList("dag_transit", Tag.TAG_COMPOUND);
+        assertEquals(5, buffers.getCompound(0).getInt("id"));
+        assertEquals(47, buffers.getCompound(1).getInt("id"));
+
+        var graph = line.dag.graph;
+        var logical = saved.getCompound("dag");
+        logical.putByteArray("logical", DagGraphCodec.encode(new DagGraph(graph.nodes(), List.of(high, low), graph.ports())));
+        var restored = DagLineStore.read(saved, RegistryAccess.EMPTY);
+        assertTrue(restored.valid());
+        assertEquals(3, restored.edge(47).pending.getCount());
+        assertEquals(2, restored.edge(5).telemetryFaultNode);
+        assertTrue(restored.edge(5).pending.isEmpty());
+
+        logical.putByteArray("logical", DagGraphCodec.encode(new DagGraph(graph.nodes(), List.of(low), graph.ports())));
+        var quarantined = DagLineStore.read(saved, RegistryAccess.EMPTY);
+        assertFalse(quarantined.valid());
+        assertEquals(0, quarantined.pendingCount());
+        assertEquals(buffers, quarantined.invalidTransit);
     }
 
     @Test

@@ -1,6 +1,6 @@
 package dev.autoui.logistics;
 
-import dev.autoui.logistics.dag.NodePolicy;
+import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.media.FluidTransfer;
 import dev.autoui.logistics.model.Status;
 import net.neoforged.neoforge.fluids.FluidStack;
@@ -46,7 +46,7 @@ record TransferSlots(int start, int width, int extra) {
                 if (primary == null) primary = new Cursor();
                 return primary;
             }
-            if (members == null) members = new Cursor[NodePolicy.MAX_MEMBER_ID + 1];
+            if (members == null) members = new Cursor[ExecutionProfile.MAX_PARALLEL_MEMBERS_PER_NODE];
             if (members[sourceMember] == null) members[sourceMember] = new Cursor();
             return members[sourceMember];
         }
@@ -58,6 +58,7 @@ record TransferSlots(int start, int width, int extra) {
         }
     }
 
+    /** Scan progress for one bound pair, reset by shape changes rather than wrapper identity. */
     static final class Cursor {
         private int sourceSlots = -1;
         private int sourceStart, sourceOffset, productiveSource = -1;

@@ -9,7 +9,6 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.network.PacketDistributor;
-import net.neoforged.neoforge.network.registration.NetworkRegistry;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 import java.util.Objects;
@@ -180,7 +179,7 @@ public final class CanvasEditNetwork {
             if (result.id().equals(waiting)) latest = result;
         });
         registrar.playToServer(Request.ID, Request.CODEC, (request, context) -> {
-            if (context.player() instanceof ServerPlayer player && NetworkRegistry.hasChannel(player.connection, Result.ID.id())) {
+            if (context.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, Result.ID)) {
                 var result = edit.apply(player, request);
                 PacketDistributor.sendToPlayer(player, result);
                 if ("ok".equals(result.view().diagnostic()) && !(request.change() instanceof Copy)) sync.accept(player);

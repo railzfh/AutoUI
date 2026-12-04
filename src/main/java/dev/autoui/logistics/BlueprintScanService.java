@@ -165,7 +165,7 @@ public final class BlueprintScanService {
 
         try {
             // Revalidate registry identities and publish the bindings and paused graph together.
-            RegistrarService.applyBlueprint(ControllerAccess.graph(player, anchor), data, line, candidate);
+            RegistrarBlueprint.apply(ControllerAccess.graph(player, anchor), data, line, candidate);
         } catch (IllegalArgumentException | DagGraphEditing.Refused changed) {
             return status(id, Status.DEVICE_CHANGED);
         }

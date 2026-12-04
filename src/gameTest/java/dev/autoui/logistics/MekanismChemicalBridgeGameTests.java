@@ -138,7 +138,7 @@ public final class MekanismChemicalBridgeGameTests {
                 helper.assertValueEqual(FactoryControllerGameTests.edit(f.owner, reader, TOGGLE_HANDOFF, 0, -1).diagnostic(),
                         "ok", "mark reader buffer");
 
-                var peers = LiveLineService.snapshot(f.owner, f.owned).nodes().getFirst().peers();
+                var peers = DagLineView.snapshot(f.owner, f.owned).nodes().getFirst().peers();
                 helper.assertTrue(peers.size() == 1 && writer.id.equals(peers.getFirst().lineId()),
                         "cross-face handoff sees shared stock even at a different index");
                 var north = DagHandoffBuffer.Storage.of(port(f, buffer, NORTH), null, null);

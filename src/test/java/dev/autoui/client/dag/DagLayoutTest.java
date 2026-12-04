@@ -65,6 +65,26 @@ class DagLayoutTest {
     }
 
     @Test
+    void narrowSearchAndEdgeControlsKeepSeparateClickTargetsWithXrayOpen() {
+        var frame = DagLayout.frame(234, 240);
+        var fitted = DagXray.fit(frame);
+        var search = fitted.canvasControls();
+        var pixels = List.of(search.query(), search.previous(), search.count(), search.next(), search.locate(), frame.layerAction());
+        for (int i = 0; i < pixels.size(); i++) {
+            var box = pixels.get(i);
+            assertTrue(box.width() > 8 && box.bottom() < frame.board().y());
+            if (i > 0) assertTrue(pixels.get(i - 1).right() < box.x());
+        }
+        assertEquals(frame.layers().right(), search.locate().right());
+        assertTrue(search.tools().getFirst().x() >= DagXray.controls(frame).toggle().right());
+        assertEquals(frame.toolbar().right(), search.tools().getLast().right());
+
+        var edge = fitted.edgeHeader();
+        assertTrue(edge.policy().right() < edge.previous().x() && edge.previous().right() < edge.next().x());
+        assertTrue(edge.next().right() < frame.inspector().right());
+    }
+
+    @Test
     void layerFilteringKeepsAnchorsAndPathsButExcludesHiddenHits() {
         var from = new NodeView(3, "Pump", new BlockPos(3, 64, 0), ResourceLocation.withDefaultNamespace("chest"),
                 Direction.UP, Direction.DOWN, List.of(new Port(3, MediaType.FLUID, 2), new Port(3, MediaType.ENERGY, 4),

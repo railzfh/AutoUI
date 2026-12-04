@@ -5,13 +5,16 @@ import dev.autoui.logistics.RegistrarService.Context;
 import dev.autoui.logistics.registry.RegistrarNetwork;
 import dev.autoui.logistics.registry.RegistrarNetwork.Op;
 import dev.autoui.logistics.registry.RegistrarNetwork.Request;
+import dev.autoui.logistics.registry.RegistrarNetwork.Response;
 import dev.autoui.logistics.registry.RegistrarSnapshot;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.network.PacketDistributor;
 
 import java.util.Map;
 import java.util.Objects;
@@ -20,7 +23,7 @@ import java.util.WeakHashMap;
 
 /** Connects each write to a recent view of the same dimension, scope and active graph. */
 @EventBusSubscriber(modid = AutoUi.ID)
-final class RegistrarSessions {
+public final class RegistrarSessions {
     private static final Map<ServerPlayer, Session> SESSIONS = new WeakHashMap<>();
 
     private RegistrarSessions() {}
@@ -50,6 +53,38 @@ final class RegistrarSessions {
         }
     }
 
+    public static void open(ServerPlayer player) {
+        if (!RegistrarService.held(player)) return;
+        var ctx = RegistrarService.context(player, true);
+        if (ctx == null) {
+            RegistrarService.feedback(player, "denied");
+            send(player, null, false);
+            return;
+        }
+        if (ctx.config().deleting()) {
+            ctx.config().opened();
+            ctx.dirty();
+        }
+        send(player, ctx, true);
+    }
+
+    public static void click(ServerPlayer player, BlockPos pos, Direction side, boolean sneak) {
+        if (!RegistrarService.held(player)) return;
+        if (pos == null || !player.canInteractWithBlock(pos, 1.0)) {
+            RegistrarService.feedback(player, "unavailable");
+            return;
+        }
+        var ctx = RegistrarService.context(player, true);
+        if (ctx == null) {
+            RegistrarService.feedback(player, "denied");
+            return;
+        }
+        var before = ctx.owner().active().graphRevision;
+        RegistrarService.feedback(player, RegistrarService.click(ctx, pos, side, sneak));
+        send(player, ctx, false);
+        syncChangedGraph(player, ctx, before);
+    }
+
     static void request(ServerPlayer player, Request request) {
         var session = SESSIONS.computeIfAbsent(player, ignored -> new Session());
         boolean sync = request.op() == Op.SYNC;
@@ -65,21 +100,29 @@ final class RegistrarSessions {
         } else {
             var before = ctx.owner().active().graphRevision;
             RegistrarService.feedback(player, RegistrarService.apply(player, ctx, request));
-            if (!before.equals(ctx.owner().active().graphRevision)) LiveLineService.syncGraph(player);
+            syncChangedGraph(player, ctx, before);
         }
         send(player, ctx, false);
     }
 
-    static void send(ServerPlayer player, Context ctx, boolean open) {
-        if (!RegistrarNetwork.supports(player)) return;
+    private static void syncChangedGraph(ServerPlayer player, Context ctx, UUID before) {
+        if (!before.equals(ctx.owner().active().graphRevision)) LiveLineNetwork.syncActive(player);
+    }
+
+    private static void send(ServerPlayer player, Context ctx, boolean open) {
+        if (!LiveLineNetwork.supports(player, Response.ID)) return;
         var session = SESSIONS.computeIfAbsent(player, ignored -> new Session());
         if (ctx == null) {
             session.view = null;
-            RegistrarNetwork.publish(player, false, RegistrarNetwork.NO_VIEW, RegistrarSnapshot.empty());
+            sendEmpty(player);
             return;
         }
         if (session.view == null || !session.view.current(ctx)) session.view = new View(ctx);
-        RegistrarNetwork.publish(player, open, session.view.token(), RegistrarService.snapshot(ctx));
+        PacketDistributor.sendToPlayer(player, new Response(open, session.view.token(), RegistrarService.snapshot(ctx)));
+    }
+
+    private static void sendEmpty(ServerPlayer player) {
+        PacketDistributor.sendToPlayer(player, new Response(false, RegistrarNetwork.NO_VIEW, RegistrarSnapshot.empty()));
     }
 
     static void refresh(ServerLevel level, UUID owner) {
@@ -87,7 +130,7 @@ final class RegistrarSessions {
         if (player == null || player.serverLevel() != level || !SESSIONS.containsKey(player)) return;
         var ctx = RegistrarService.context(player, false);
         send(player, ctx, false);
-        if (ctx != null) LiveLineService.syncGraph(player);
+        if (ctx != null) LiveLineNetwork.syncActive(player);
     }
 
     @SubscribeEvent
@@ -103,8 +146,8 @@ final class RegistrarSessions {
     @SubscribeEvent
     public static void dimensionChanged(PlayerEvent.PlayerChangedDimensionEvent event) {
         if (event.getEntity() instanceof ServerPlayer player && SESSIONS.remove(player) != null
-                && RegistrarNetwork.supports(player)) {
-            RegistrarNetwork.publish(player, false, RegistrarNetwork.NO_VIEW, RegistrarSnapshot.empty());
+                && LiveLineNetwork.supports(player, Response.ID)) {
+            sendEmpty(player);
         }
     }
 }

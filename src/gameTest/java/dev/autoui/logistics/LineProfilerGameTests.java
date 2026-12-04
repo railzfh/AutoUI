@@ -48,7 +48,7 @@ public final class LineProfilerGameTests {
             helper.assertValueEqual(selected.timingSnapshot().samples(), 0L, "the selected but idle line was not sampled");
             helper.assertValueEqual(guestLine.timingSnapshot().samples(), 0L, "another owner's line-1 was not sampled");
 
-            var snapshot = LiveLineService.snapshot(fixture.owner, fixture.owned);
+            var snapshot = DagLineView.snapshot(fixture.owner, fixture.owned);
             var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), fixture.level.registryAccess());
             try {
                 LiveLineNetwork.Snapshot.CODEC.encode(buf, snapshot);
@@ -120,7 +120,7 @@ public final class LineProfilerGameTests {
 
             helper.assertValueEqual(FactoryControllerGameTests.edit(fixture.owner, line, DagNetwork.Op.REMOVE_EDGE, 1, -1).diagnostic(),
                     "ok", "remove the fluid edge");
-            LiveLineService.snapshot(fixture.owner, fixture.owned);
+            DagLineView.snapshot(fixture.owner, fixture.owned);
             FactoryScheduler.runInterval(server, List.of());
             helper.assertValueEqual(line.timingSnapshot().samples(), 0L, "neither observation nor cleared ports creates a sample");
             helper.succeed();

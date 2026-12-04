@@ -41,7 +41,7 @@ public final class LiveLineGameTests {
             var data = fixture.data;
             var owner = fixture.owned;
             var first = owner.active();
-            var empty = LiveLineService.snapshot(fixture.owner, owner);
+            var empty = DagLineView.snapshot(fixture.owner, owner);
             helper.assertTrue(empty.nodes().isEmpty() && empty.edges().isEmpty(), "an empty draft has no projected nodes");
             helper.assertValueEqual(empty.blockingReason(), BlockingReason.EMPTY_GRAPH, "an empty draft cannot start");
             helper.assertValueEqual(LiveLineService.manageLine(data, owner, Action.DELETE_LINE), "line_last", "keep the final line");
@@ -80,13 +80,13 @@ public final class LiveLineGameTests {
             for (int slot = 0; slot < target.getContainerSize(); slot++) target.setItem(slot, new ItemStack(Items.STONE, 64));
             helper.assertTrue(startItems(fixture.owner, fixture.data, line), "backpressure does not disqualify valid ports");
             for (int probe = 0; probe < 16 && !"blocked".equals(line.dag.edge(0).state); probe++) turn(fixture);
-            var blocked = LiveLineService.snapshot(fixture.owner, fixture.owned);
+            var blocked = DagLineView.snapshot(fixture.owner, fixture.owned);
             helper.assertValueEqual(blocked.edges().getFirst().state(), "blocked", "the edge reports destination backpressure");
             helper.assertValueEqual(blocked.rates().outputPerMin(), 0.0, "simulation does not count as throughput");
             helper.assertValueEqual(source.countItem(Items.IRON_INGOT), 32, "full target did not extract stock");
             target.clearContent();
             turn(fixture);
-            var flowing = LiveLineService.snapshot(fixture.owner, fixture.owned);
+            var flowing = DagLineView.snapshot(fixture.owner, fixture.owned);
             helper.assertValueEqual(flowing.edges().getFirst().moved(), 8, "the same edge delivers within one turn when unblocked");
             helper.assertValueEqual(target.countItem(Items.IRON_INGOT), 8, "real inventory contains the counted delivery");
             helper.assertValueEqual(source.countItem(Items.IRON_INGOT), 24, "conservation after backpressure");
@@ -169,12 +169,12 @@ public final class LiveLineGameTests {
             var line = fixture.owned.active();
             fixture.bindItems(line, fixture.source, fixture.target);
             helper.assertValueEqual(edit(fixture.owner, line, TOGGLE_EDGE, 0, -1).diagnostic(), "ok", "disable the only edge");
-            var disabled = LiveLineService.snapshot(fixture.owner, fixture.owned);
+            var disabled = DagLineView.snapshot(fixture.owner, fixture.owned);
             helper.assertValueEqual(disabled.blockingReason(), BlockingReason.NO_ENABLED_EDGE, "disabled graph cannot start");
             helper.assertValueEqual(disabled.blockedEdge(), 0, "show the disabled edge");
             helper.assertValueEqual(edit(fixture.owner, line, TOGGLE_EDGE, 0, -1).diagnostic(), "ok", "enable the edge");
             fixture.level.setBlockAndUpdate(fixture.target, Blocks.BARREL.defaultBlockState());
-            var replaced = LiveLineService.snapshot(fixture.owner, fixture.owned);
+            var replaced = DagLineView.snapshot(fixture.owner, fixture.owned);
             helper.assertValueEqual(replaced.blockingReason(), BlockingReason.MISSING, "a different block is not the saved binding");
             helper.assertValueEqual(replaced.blockedNode(), 1, "the replaced node is identified");
             helper.assertFalse(startItems(fixture.owner, fixture.data, line), "replacement cannot silently start");
@@ -200,13 +200,13 @@ public final class LiveLineGameTests {
                 var owned = resumed.findLines(fixture.owner.getUUID());
                 var line = owned.active();
                 turn(fixture);
-                var pending = LiveLineService.snapshot(fixture.owner, owned);
+                var pending = DagLineView.snapshot(fixture.owner, owned);
                 helper.assertTrue(pending.resumePending() && pending.canStop() && !pending.running() && !pending.runnable(),
                         "an attempted resume is still stoppable while the graph is blocked");
                 helper.assertValueEqual(pending.blockingReason(), BlockingReason.MISSING, "target is still missing");
                 helper.assertValueEqual(edit(fixture.owner, line, TOGGLE_LINE, -1, -1).diagnostic(), "ok",
                         "the DAG run command can cancel pending intent despite the missing target");
-                var stopped = LiveLineService.snapshot(fixture.owner, owned);
+                var stopped = DagLineView.snapshot(fixture.owner, owned);
                 helper.assertFalse(stopped.resumePending() || stopped.canStop(), "a manual pause is not pending resume");
                 helper.assertTrue(stopped.autoResume() && !line.desiredRunning,
                         "manual stop clears the whole graph intent, not the opt-in setting");

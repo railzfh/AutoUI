@@ -17,7 +17,6 @@ import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
 
@@ -30,6 +29,7 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import static dev.autoui.client.UiTheme.Color.*;
+import static dev.autoui.client.registrar.RegistrarText.*;
 import static dev.autoui.client.registrar.RegistrarView.GLOBAL;
 
 /** The wand configuration and the canvas-specific library use the same compact paged list. */
@@ -323,7 +323,7 @@ public final class DeviceRegistrarScreen extends Screen {
         var locate = Component.translatable("autoui.live.locate");
         var title = status == null ? row.label() : t("bound_scope", status, row.label());
         return new Row(title, title, row.action(), row.selected(), row.rgb(), true,
-                new Extra(locate, locate, () -> locateLost(device, row.label())));
+                new Extra(locate, locate, () -> locateLost(device)));
     }
 
     private void choose(Device device) {
@@ -371,7 +371,7 @@ public final class DeviceRegistrarScreen extends Screen {
                     () -> send(RegistrarCommand.reference(line, device.id(), targetArray)), false, -1, false);
         } else {
             var locate = Component.translatable("autoui.live.locate");
-            tabButtons.get(3).show(locate, null, () -> locateLost(device, deviceRow(device, null, false, null).label()), false, -1, true);
+            tabButtons.get(3).show(locate, null, () -> locateLost(device), false, -1, true);
         }
         if (dev.autoui.canvas.blueprint.WorkflowBlueprint.RELAY_BLOCK.equals(device.block())) {
             var hint = t("feedback.relay_control");
@@ -418,8 +418,8 @@ public final class DeviceRegistrarScreen extends Screen {
         }
     }
 
-    private void locateLost(Device device, Component label) {
-        if (view == RegistrarClient.view() && isReady()) RegistrarClient.locateLost(device.id(), label);
+    private void locateLost(Device device) {
+        if (view == RegistrarClient.view() && isReady()) RegistrarClient.locateLost(device.id());
     }
 
     private void confirmDetach(Device device, Reference ref, Component tip) {
@@ -442,13 +442,8 @@ public final class DeviceRegistrarScreen extends Screen {
     }
 
     private Row deviceRow(Device device, Runnable action, boolean selected, Extra extra) {
-        Component label = BuiltInRegistries.BLOCK.getOptional(device.block())
-                .<Component>map(block -> block.getName()).orElseGet(() -> Component.literal(device.block().toString()));
-        if (device.lost()) label = t("device_lost", label);
-        var pos = device.pos();
-        var location = t("device_location", label, pos.getX(), pos.getY(), pos.getZ());
         var owner = view.scope(device.scope());
-        var title = t("bound_scope", scopeName(owner), location);
+        var title = deviceLocation(owner, device);
         return new Row(title, title, action, selected, owner == null ? -1 : owner.color(), device.lost(), extra);
     }
 
@@ -485,10 +480,6 @@ public final class DeviceRegistrarScreen extends Screen {
         if (view == RegistrarClient.view() && isReady()) RegistrarClient.send(command);
     }
 
-    private static Component scopeName(Scope option) {
-        return option == null ? t("scope.none") : GLOBAL.equals(option.id()) ? t("scope.global") : Component.literal(option.name());
-    }
-
     @Override public boolean keyPressed(int key, int scanCode, int modifiers) {
         if (key == GLFW.GLFW_KEY_ESCAPE && selected() != null) {
             if (choosingFace == null) clearSelection();
@@ -522,7 +513,7 @@ public final class DeviceRegistrarScreen extends Screen {
         var device = selected();
         var owner = device == null ? scope : view.scope(device.scope());
         if (owner != null) painter.rect(left, 24, 9, 9, opaque(owner.color()));
-        var header = device == null ? t("scope.current", scopeName(owner)) : deviceRow(device, null, false, null).label();
+        var header = device == null ? t("scope.current", scopeName(owner)) : deviceLocation(owner, device);
         painter.textLine(header, left + 15, 24, available - 15, c(device != null && device.lost() ? ALERT : TEXT), false);
         if (!ready || device == null && rows.isEmpty() && tab != Tab.DELETE) {
             painter.textLine(t(ready ? "empty" : "syncing"), left + 4, RegistrarLayout.ROW_Y + 5, available - 8, c(MUTED), false);
@@ -540,7 +531,6 @@ public final class DeviceRegistrarScreen extends Screen {
     }
 
     private static Rect sideBox(Rect box) { return new Rect(box.right() - ACTION_W, box.y(), ACTION_W, box.height()); }
-    private static Component t(String key, Object... args) { return Component.translatable("autoui.registrar." + key, args); }
     private static int opaque(int rgb) { return 0xFF000000 | rgb; }
     private int c(UiTheme.Color role) { return theme.get(role); }
 

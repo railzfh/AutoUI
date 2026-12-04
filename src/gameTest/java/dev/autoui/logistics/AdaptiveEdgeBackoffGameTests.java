@@ -230,7 +230,7 @@ public final class AdaptiveEdgeBackoffGameTests {
                         "the real buffer receipt wakes the reader on its next normal turn");
                 // A contended consumer can be quiet before it reaches the 2x adaptive tier.
                 reader.dag.resetBackoff();
-                reader.dag.quietEdges = 1L;
+                reader.dag.quietScheduleMask = 1L;
                 container(f, f.source).setItem(0, new ItemStack(Items.IRON_INGOT, 1));
                 var scope = ControllerAccess.graph(f.owner, f.anchor);
                 DagDispatch.run(scope, f.data, writer, 10_000);

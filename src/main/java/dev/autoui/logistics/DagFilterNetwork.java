@@ -16,7 +16,6 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.network.PacketDistributor;
-import net.neoforged.neoforge.network.registration.NetworkRegistry;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 import java.io.IOException;
@@ -99,7 +98,7 @@ public final class DagFilterNetwork {
     }
 
     static Result apply(ServerPlayer player, Request request) {
-        return CanvasEditService.transactExternal(player, new Ticket(request.id(), request.line(), request.expected()),
+        return CanvasEditService.applyExternal(player, new Ticket(request.id(), request.line(), request.expected()),
                 (scope, current, profile) -> {
                     var edge = CanvasGraphEdits.edge(current, request.edge());
                     if (edge.type() != request.media()) throw new DagGraphEditing.Refused("filter_conflict");
@@ -110,14 +109,11 @@ public final class DagFilterNetwork {
 
     static void register(PayloadRegistrar registrar) {
         registrar.playToServer(Request.ID, Request.CODEC, (request, context) -> {
-            if (context.player() instanceof ServerPlayer player && player.connection != null
-                    && NetworkRegistry.hasChannel(player.connection, Result.ID.id())) {
-                var result = LiveLineService.admitGraphWrite(player) ? apply(player, request)
-                        : new Result(request.id(), LiveLineService.emptyReply("throttled"), null, null);
+            if (context.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, Result.ID)) {
+                var result = LineRequestLimits.admit(player, LineRequestLimits.Lane.GRAPH_WRITE) ? apply(player, request)
+                        : CanvasEditService.failure(new Ticket(request.id(), request.line(), request.expected()), "throttled");
                 PacketDistributor.sendToPlayer(player, result);
-                if ("ok".equals(result.view().diagnostic())) {
-                    LiveLineService.sendSnapshot(player, LiveLineData.get(player.serverLevel()).findLines(player.getUUID()));
-                }
+                if ("ok".equals(result.view().diagnostic())) LiveLineNetwork.syncActive(player);
             }
         });
     }

@@ -3,7 +3,6 @@ package dev.autoui.client.dag;
 import dev.autoui.client.UiPainter;
 import dev.autoui.client.dag.DagLayout.Frame;
 import dev.autoui.client.dag.DagLayout.Rect;
-import dev.autoui.client.dag.DagScreen.Control;
 import dev.autoui.logistics.dag.CanvasPosition;
 import dev.autoui.logistics.productivity.CanvasEditNetwork.*;
 import net.minecraft.client.gui.components.EditBox;
@@ -19,14 +18,14 @@ import static dev.autoui.client.UiTheme.Color.*;
 import static dev.autoui.client.dag.DagText.*;
 
 final class DagCanvasTools {
-    private static final int ICON = 17, GAP = 3, TOOLS = 6;
     enum Symbol { UNDO, REDO, LAYOUT, FIND, COPY, PASTE, LEFT, RIGHT, LOCATE }
     private record Drag(int node, UUID revision, double x, double y, double grabX, double grabY) {}
 
     private final DagScreen screen;
     private final DagEditor editor;
     private final CanvasHistory history;
-    private final Control undo, redo, layout, find, copy, paste, previous, next, locate, result;
+    private final DagViewport viewport;
+    private final DagButton undo, redo, layout, find, copy, paste, previous, next, locate, result;
     private final EditBox query;
     private final Rect count;
     private List<CanvasSearch.Hit> matches = List.of();
@@ -35,28 +34,30 @@ final class DagCanvasTools {
     private Drag drag;
     private CanvasPosition preview;
 
-    DagCanvasTools(DagScreen screen, DagEditor editor, CanvasHistory history, Frame frame, DagCanvasTools previousTools) {
+    DagCanvasTools(DagScreen screen, DagEditor editor, CanvasHistory history, DagViewport viewport, Frame frame,
+                   DagCanvasTools previousTools) {
         this.screen = screen;
         this.editor = editor;
         this.history = history;
-        int x = titleLimit(frame) + 5, y = 4;
-        undo = icon(new Rect(x, y, ICON, ICON), Symbol.UNDO, "undo", () -> screen.restore(false));
-        redo = icon(new Rect(x += ICON + GAP, y, ICON, ICON), Symbol.REDO, "redo", () -> screen.restore(true));
-        layout = icon(new Rect(x += ICON + GAP, y, ICON, ICON), Symbol.LAYOUT, "auto_layout", this::autoLayout);
-        copy = icon(new Rect(x += ICON + GAP, y, ICON, ICON), Symbol.COPY, "copy_rules", this::copy);
-        paste = icon(new Rect(x += ICON + GAP, y, ICON, ICON), Symbol.PASTE, "paste_rules", this::paste);
-        find = icon(new Rect(x + ICON + GAP, y, ICON, ICON), Symbol.FIND, "search", () -> {
+        this.viewport = viewport;
+        var boxes = frame.canvasControls();
+        var tools = boxes.tools();
+        undo = icon(tools.get(0), Symbol.UNDO, "undo", () -> screen.restore(false));
+        redo = icon(tools.get(1), Symbol.REDO, "redo", () -> screen.restore(true));
+        layout = icon(tools.get(2), Symbol.LAYOUT, "auto_layout", () -> screen.submit(new AutoLayout()));
+        copy = icon(tools.get(3), Symbol.COPY, "copy_rules", this::copy);
+        paste = icon(tools.get(4), Symbol.PASTE, "paste_rules", this::paste);
+        find = icon(tools.get(5), Symbol.FIND, "search", () -> {
             showSearch(!searching);
             focusAfterClick = searching;
         });
 
-        var row = frame.layers();
         result = screen.control(frame.layerAction(), Component.empty(), this::focusMatch, "canvas.search");
-        locate = icon(new Rect(row.right() - ICON, row.y(), ICON, ICON), Symbol.LOCATE, "search_locate", this::locate);
-        next = icon(new Rect(locate.getX() - GAP - ICON, row.y(), ICON, ICON), Symbol.RIGHT, "search_next", () -> step(1));
-        count = new Rect(next.getX() - GAP - 29, row.y(), 29, row.height());
-        previous = icon(new Rect(count.x() - GAP - ICON, row.y(), ICON, ICON), Symbol.LEFT, "search_previous", () -> step(-1));
-        query = screen.field(new Rect(row.x(), row.y(), previous.getX() - row.x() - GAP, row.height()), t("canvas.search"));
+        locate = icon(boxes.locate(), Symbol.LOCATE, "search_locate", this::locate);
+        next = icon(boxes.next(), Symbol.RIGHT, "search_next", () -> step(1));
+        count = boxes.count();
+        previous = icon(boxes.previous(), Symbol.LEFT, "search_previous", () -> step(-1));
+        query = screen.field(boxes.query(), t("canvas.search"));
         query.setMaxLength(130);
         query.setHint(t("canvas.search"));
         if (previousTools != null) {
@@ -68,11 +69,10 @@ final class DagCanvasTools {
         query.setResponder(ignored -> search(true));
     }
 
-    static int titleLimit(Frame frame) { return frame.toolbar().right() - TOOLS * (ICON + GAP) - 2; }
     boolean searching() { return searching; }
     boolean dragging() { return drag != null; }
 
-    private Control icon(Rect box, Symbol symbol, String key, Runnable action) {
+    private DagButton icon(Rect box, Symbol symbol, String key, Runnable action) {
         var button = screen.control(box, t("canvas." + key), action, "canvas." + key);
         button.symbol = symbol;
         return button;
@@ -88,13 +88,13 @@ final class DagCanvasTools {
         paste.active = copy.active && history.clipboard() != null;
         query.setVisible(searching);
         query.setTextColor(screen.c(TEXT));
-        previous.visible = next.visible = locate.visible = result.visible = searching;
-        previous.active = next.active = matches.size() > 1;
         var hit = match();
-        result.active = searching && hit != null;
+        previous.show(searching, matches.size() > 1);
+        next.show(searching, matches.size() > 1);
+        result.show(searching, hit != null);
         result.setMessage(hit == null ? Component.literal("—") : Component.literal(
                 "#" + (hit.edge() < 0 ? hit.node() : hit.edge()) + " " + hit.label()));
-        locate.active = result.active && screen.canLocate(hit.node());
+        locate.show(searching, hit != null && screen.canLocate(hit.node()));
     }
 
     void draw(UiPainter painter) {
@@ -144,7 +144,7 @@ final class DagCanvasTools {
             focusMatch();
         } else {
             releaseFocus();
-            screen.resetCanvasPan();
+            viewport.resetPan();
         }
         screen.updateControls();
     }
@@ -167,7 +167,7 @@ final class DagCanvasTools {
         query.setValue("");
         matches = List.of();
         index = 0;
-        screen.resetCanvasPan();
+        viewport.resetPan();
         releaseFocus();
     }
 
@@ -176,12 +176,12 @@ final class DagCanvasTools {
     private void focusMatch() {
         var hit = match();
         if (hit == null) return;
-        screen.focusCanvasNode(hit.node());
+        if (editor.focusNode(hit.node())) viewport.center(hit.node());
         if (hit.edge() >= 0) {
             if (editor.edge(hit.edge()) == null) editor.layer(DagLayer.ALL);
             editor.selectEdge(hit.edge());
-            screen.updateControls();
         }
+        screen.updateControls();
     }
 
     private void search(boolean newQuery) {
@@ -203,22 +203,25 @@ final class DagCanvasTools {
     }
 
     private void locate() {
-        if (match() == null) return;
-        screen.focusCanvasNode(match().node());
+        var hit = match();
+        if (hit == null) return;
+        if (editor.focusNode(hit.node())) {
+            viewport.center(hit.node());
+            screen.updateControls();
+        }
         screen.locateNode();
     }
 
-    private void autoLayout() { screen.submit(new AutoLayout()); }
     private void copy() { if (editor.edge() != null) screen.submit(new Copy(editor.edge().id())); }
     private void paste() {
         if (editor.edge() != null && history.clipboard() != null) screen.submit(new Paste(editor.edge().id(), history.clipboard()));
     }
 
     void arm(int node, double x, double y) {
-        var drawn = screen.graphLayout().node(node);
+        var drawn = viewport.layout().node(node);
         if (drawn != null) {
             var box = drawn.box();
-            drag = new Drag(node, revision(), x, y, x - box.x(), y + screen.graphScroll() - box.y());
+            drag = new Drag(node, revision(), x, y, x - box.x(), y + viewport.scroll() - box.y());
         }
     }
 
@@ -227,11 +230,11 @@ final class DagCanvasTools {
         if (!screen.ready() || !Objects.equals(drag.revision(), revision())) {
             cancelDrag();
         } else if (preview != null || Math.hypot(x - drag.x(), y - drag.y()) >= 3) {
-            var position = screen.graphLayout().canvasPosition(drag.node(), x - drag.grabX(),
-                    y + screen.graphScroll() - drag.grabY());
+            var position = viewport.layout().canvasPosition(drag.node(), x - drag.grabX(),
+                    y + viewport.scroll() - drag.grabY());
             if (position != null && !position.equals(preview)) {
                 preview = position;
-                screen.previewMove(drag.node(), position);
+                viewport.preview(editor.snapshot(), drag.node(), position);
             }
         }
         return true;
@@ -252,7 +255,7 @@ final class DagCanvasTools {
         drag = null;
         if (preview != null) {
             preview = null;
-            screen.refreshLayout();
+            viewport.clearPreview(editor.snapshot());
         }
     }
 

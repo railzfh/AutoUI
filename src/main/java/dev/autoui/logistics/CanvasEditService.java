@@ -2,10 +2,9 @@ package dev.autoui.logistics;
 
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.DagGraphEditing.Refused;
-import dev.autoui.logistics.DagLineState.Device;
+import dev.autoui.logistics.CanvasGraphEdits.Configuration;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
-import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.productivity.CanvasEditNetwork.*;
@@ -19,6 +18,7 @@ import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.function.Function;
 
+import static dev.autoui.logistics.LineRequestLimits.Lane.GRAPH_WRITE;
 import static dev.autoui.logistics.productivity.CanvasEditNetwork.HISTORY_LIMIT;
 
 /** Server validation and bounded proof of which graph configurations this connection may restore. */
@@ -27,8 +27,24 @@ final class CanvasEditService {
 
     private CanvasEditService() {}
 
+    static DagNetwork.Reply jump(ServerPlayer player, DagNetwork.JumpRequest request) {
+        if (request == null || !request.valid()) return DagLineView.emptyReply("invalid");
+        var current = ControllerAccess.activeGraph(player);
+        var error = current.targetError(request.expectedLine());
+        if (error != null) return DagLineView.emptyReply(error);
+        var scope = current.scope();
+        var owned = current.owner();
+        var target = owned.byId(request.peerLine());
+        if (target == null || DagHandoffView.links(scope, owned, current.line(), request.node()).stream().noneMatch(link ->
+                link.endpoint().line() == target && link.endpoint().node() == request.peerNode())) {
+            return DagLineView.emptyReply("denied");
+        }
+        LiveLineService.selectLine(current.data(), owned, target.id);
+        return DagLineView.reply(scope, owned, target, "ok", LiveLineService.readiness(scope, target), request.peerNode());
+    }
+
     static Result handle(ServerPlayer player, Request request) {
-        if (!LiveLineService.admitGraphWrite(player)) return failure(request.ticket(), "throttled");
+        if (!LineRequestLimits.admit(player, GRAPH_WRITE)) return failure(request.ticket(), "throttled");
         if (request.change() instanceof Apply apply && switch (apply.operation().op()) {
             case ADD_NODE, ADD_MEMBER -> true;
             default -> false;
@@ -57,11 +73,6 @@ final class CanvasEditService {
 
     /** Feature-specific packets use the same guards, pause behavior and history as native canvas edits. */
     static Result applyExternal(ServerPlayer player, Ticket ticket, Mutation mutation) {
-        if (!LiveLineService.admitGraphWrite(player)) return failure(ticket, "throttled");
-        return transactExternal(player, ticket, mutation);
-    }
-
-    static Result transactExternal(ServerPlayer player, Ticket ticket, Mutation mutation) {
         return transact(player, ticket, tx -> tx.reply("ok", commit(tx, -1, mutation), null));
     }
 
@@ -71,27 +82,25 @@ final class CanvasEditService {
 
     private record Transaction(Ticket ticket, ProbeScope scope, LiveLineData data, PlayerLines owner, Line line, Session session) {
         Result reply(String diagnostic, Step step, UUID clipboard) {
-            return new Result(ticket.id(), LiveLineService.editReply(scope, owner, line, diagnostic), step, clipboard);
+            return new Result(ticket.id(), DagLineView.editReply(scope, owner, line, diagnostic), step, clipboard);
         }
     }
 
     private static Result transact(ServerPlayer player, Ticket ticket, Function<Transaction, Result> operation) {
-        var data = LiveLineData.get(player.serverLevel());
-        var owner = data.findLines(player.getUUID());
-        var scope = ControllerAccess.graph(player, owner == null ? null : owner.controllerPos);
-        if (scope == null) return failure(ticket, "denied");
-        if (owner == null || !owner.active().id.equals(ticket.line())) return failure(ticket, "stale");
-        var line = owner.active();
+        var target = ControllerAccess.activeGraph(player);
+        var error = target.targetError(ticket.line());
+        if (error != null) return failure(ticket, error);
+        var line = target.line();
         if (!line.graphRevision.equals(ticket.expectedRevision())) {
-            return new Result(ticket.id(), LiveLineService.editReply(scope, owner, line, "edit_conflict"), null, null);
+            return new Result(ticket.id(), DagLineView.editReply(target.scope(), target.owner(), line, "edit_conflict"), null, null);
         }
         var session = SESSIONS.computeIfAbsent(player, ignored -> new Session());
-        session.observe(line, scope.level().dimension());
-        var tx = new Transaction(ticket, scope, data, owner, line, session);
+        session.observe(line, target.scope().level().dimension());
+        var tx = new Transaction(ticket, target.scope(), target.data(), target.owner(), line, session);
         try {
             return operation.apply(tx);
         } catch (RuntimeException rejected) {
-            return tx.reply(LiveLineService.editFailure(rejected), null, null);
+            return tx.reply(editFailure(rejected), null, null);
         }
     }
 
@@ -118,7 +127,7 @@ final class CanvasEditService {
                 && current.graph.equals(next.graph) && current.devices.equals(next.devices) && current.members.equals(next.members)) {
             return null;
         }
-        RegistrarService.validateGraphEdit(tx.scope(), current, next);
+        validateRegisteredBindings(tx.data(), current, next);
         LiveLineService.replaceGraph(tx.data(), line, next);
         var session = tx.session();
         session.revision = line.graphRevision;
@@ -129,15 +138,32 @@ final class CanvasEditService {
         return session.remember(current, next);
     }
 
-    private static Result failure(Ticket ticket, String diagnostic) {
-        return new Result(ticket.id(), LiveLineService.emptyReply(diagnostic), null, null);
+    // Only registrar operations can change registered slots or claim their world positions.
+    static void validateRegisteredBindings(LiveLineData data, DagLineState current, DagLineState next) {
+        if (!RegistrarGraphEdits.retainsRegisteredSlots(current, next)) throw new Refused("denied");
+        RegistrarGraphEdits.forEach(next, (slot, binding) -> {
+            if (binding.deviceId() != null
+                    ? !binding.equals(current.device(slot.node(), slot.member()))
+                        || !RegistrarGraphEdits.modes(current, slot.node()).equals(RegistrarGraphEdits.modes(next, slot.node()))
+                    : data.registrar.at(binding.pos()) != null) {
+                throw new Refused("denied");
+            }
+        });
+    }
+
+    private static String editFailure(RuntimeException failure) {
+        if (failure instanceof Refused) return failure.getMessage();
+        if (!(failure instanceof IllegalArgumentException)) return "unavailable";
+        String reason = failure.getMessage();
+        return reason != null && reason.startsWith("Cycle rejected") ? "cycle"
+                : reason != null && reason.contains("exceeds limit") ? "limit" : "invalid";
+    }
+
+    static Result failure(Ticket ticket, String diagnostic) {
+        return new Result(ticket.id(), DagLineView.emptyReply(diagnostic), null, null);
     }
 
     static void clear(ServerPlayer player) { SESSIONS.remove(player); }
-
-    record Configuration(DagGraph graph, Map<Integer, Device> devices, Map<Integer, Map<Integer, Device>> members) {
-        Configuration(DagLineState dag) { this(dag.graph, dag.devices, dag.members); }
-    }
 
     private record Checkpoint(UUID id, Configuration configuration) {
         Checkpoint(DagLineState dag) { this(UUID.randomUUID(), new Configuration(dag)); }

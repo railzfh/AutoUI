@@ -374,13 +374,13 @@ public final class DagParallelGameTests {
             DagDispatch.run(direct, f.base.data, f.line);
             helper.assertValueEqual(stock.getStackInSlot(0).getCount(), 8, "execution cannot use the 200-block pair");
             helper.assertTrue(receiver.getStackInSlot(0).isEmpty(), "the out-of-range receiver received nothing");
-            var snapshot = LiveLineService.snapshot(owner, f.base.owned);
+            var snapshot = DagLineView.snapshot(owner, f.base.owned);
             helper.assertFalse(snapshot.runnable(), "readiness must agree with the execution pair range");
             helper.assertValueEqual(snapshot.blockingReason(), INACCESSIBLE, "both surviving ports are individually accessible");
             helper.assertValueEqual(snapshot.blockedEdge(), 0, "the unpairable edge is reported");
 
             f.base.level.setBlockAndUpdate(t0, Blocks.GOLD_BLOCK.defaultBlockState());
-            helper.assertTrue(LiveLineService.snapshot(owner, f.base.owned).runnable(), "one nearby cross-member pair suffices");
+            helper.assertTrue(DagLineView.snapshot(owner, f.base.owned).runnable(), "one nearby cross-member pair suffices");
             helper.succeed();
         }
     }

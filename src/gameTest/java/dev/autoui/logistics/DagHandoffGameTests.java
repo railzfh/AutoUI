@@ -63,9 +63,9 @@ public final class DagHandoffGameTests {
                 assertPeer(f, 0, upstream.id, "UPSTREAM", "RUNNING", "NONE");
                 var back = new JumpRequest(downstream.id, 0, upstream.id, 1);
                 var wrongNode = new JumpRequest(downstream.id, 0, upstream.id, 0);
-                helper.assertTrue(LiveLineService.applyJump(f.owner, wrongNode).lineId() == null
+                helper.assertTrue(CanvasEditService.jump(f.owner, wrongNode).lineId() == null
                         && f.owned.active() == downstream, "a forged endpoint cannot select a canvas");
-                var selected = LiveLineService.applyJump(f.owner, back);
+                var selected = CanvasEditService.jump(f.owner, back);
                 helper.assertTrue(f.owned.active() == upstream && upstream.id.equals(selected.lineId()),
                         "the checked target becomes active");
                 helper.assertValueEqual(selected.focusedNode(), 1, "jump locates the shared node, not the source chest");
@@ -89,22 +89,22 @@ public final class DagHandoffGameTests {
 
                 var forward = new JumpRequest(upstream.id, 1, downstream.id, 0);
                 f.owner.spectator = true;
-                helper.assertTrue(LiveLineService.applyJump(f.owner, forward).lineId() == null,
+                helper.assertTrue(CanvasEditService.jump(f.owner, forward).lineId() == null,
                         "jump gets no target after viewer access is revoked");
                 f.owner.spectator = false;
                 helper.assertTrue(f.owned.active() == upstream, "denied jump does not select another canvas");
                 f.owner.permission = 2;
                 f.owned.controllerPos = null;
                 f.owner.setPos(f.anchor.getX() + 256.5, f.anchor.getY() + 1, f.anchor.getZ() + 0.5);
-                helper.assertTrue(LiveLineService.snapshot(f.owner, f.owned).nodes().stream().allMatch(n -> n.peers().isEmpty()),
+                helper.assertTrue(DagLineView.snapshot(f.owner, f.owned).nodes().stream().allMatch(n -> n.peers().isEmpty()),
                         "direct access outside the buffer's range discloses no peer count or details");
-                helper.assertTrue(LiveLineService.applyJump(f.owner, forward).lineId() == null && f.owned.active() == upstream,
+                helper.assertTrue(CanvasEditService.jump(f.owner, forward).lineId() == null && f.owned.active() == upstream,
                         "the range check is repeated even for direct access");
                 f.owned.controllerPos = f.anchor;
                 f.owner.permission = 0;
                 moveOwner(f);
                 expect(f, upstream, Op.TOGGLE_HANDOFF, 1, -1, "ok");
-                helper.assertTrue(LiveLineService.applyJump(f.owner, forward).lineId() == null,
+                helper.assertTrue(CanvasEditService.jump(f.owner, forward).lineId() == null,
                         "a stale jump is denied after the source is unmarked");
                 helper.succeed();
             } finally {
@@ -167,7 +167,7 @@ public final class DagHandoffGameTests {
                 container(f, candidate).lockKey = LockCode.NO_LOCK;
                 expect(f, line, Op.ADD_MEMBER, 0, -1, "ok");
                 expect(f, line, Op.SET_DISPATCH, 0, ParallelDispatchMode.PRIORITY_FILL.ordinal(), "ok");
-                var views = LiveLineService.snapshot(f.owner, f.owned).nodes();
+                var views = DagLineView.snapshot(f.owner, f.owned).nodes();
                 helper.assertValueEqual(views.getFirst().members().getLast().pos(), candidate, "member appears in owner snapshot");
                 expect(f, line, Op.REMOVE_MEMBER, 0, 1, "ok");
                 helper.assertValueEqual(line.dag.graph.policy(0).members(), List.of(), "removal clears the logical member");
@@ -205,7 +205,7 @@ public final class DagHandoffGameTests {
 
     private static void assertPeer(FactoryControllerGameTests.Fixture f, int node, String target, String direction,
                                    String state, String reason) {
-        var view = LiveLineService.snapshot(f.owner, f.owned).nodes().stream().filter(n -> n.id() == node).findFirst().orElseThrow();
+        var view = DagLineView.snapshot(f.owner, f.owned).nodes().stream().filter(n -> n.id() == node).findFirst().orElseThrow();
         f.helper.assertValueEqual(view.peers().size(), 1, "exactly one visible peer");
         var peer = view.peers().getFirst();
         f.helper.assertValueEqual(List.of(peer.lineId(), peer.direction(), peer.state(), peer.reason()),
@@ -217,6 +217,6 @@ public final class DagHandoffGameTests {
     }
 
     private static void expect(FactoryControllerGameTests.Fixture f, LiveLineData.Line line, Op op, int a, int b, String diagnostic) {
-        f.helper.assertValueEqual(LiveLineService.applyGraph(f.owner, new Request(line.id, op, a, b)).diagnostic(), diagnostic, op.name());
+        f.helper.assertValueEqual(GraphGameTestEdits.apply(f.owner, new Request(line.id, op, a, b)).diagnostic(), diagnostic, op.name());
     }
 }

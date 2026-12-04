@@ -85,13 +85,10 @@ public final class CanvasLocator {
                 if (target.mark() != null) pins.add(target.mark());
                 else WorldHighlighter.locate(dimension, pos, target.legacy(), target.label().getString());
             });
-            if (direction == null) {
-                single = Component.translatable("autoui.live.located", target.label(), pos.getX(), pos.getY(), pos.getZ());
-            } else {
-                var bearing = direction.text();
-                player.displayClientMessage(Component.translatable("autoui.locate.remote",
-                        target.label(), bearing), false);
-                single = bearing;
+            var detail = feedback(pos, target.label(), direction);
+            single = detail.actionBar();
+            if (detail.chat() != null) {
+                player.displayClientMessage(detail.chat(), false);
                 remote++;
             }
         }
@@ -101,6 +98,16 @@ public final class CanvasLocator {
                 : Component.translatable("autoui.locate.group_remote", locations.size(), remote);
         player.displayClientMessage(summary, true);
         client.setScreen(null);
+    }
+
+    record Feedback(Component actionBar, Component chat) {}
+
+    static Feedback feedback(BlockPos pos, Component label, Bearing direction) {
+        if (direction == null) {
+            return new Feedback(Component.translatable("autoui.live.located", label, pos.getX(), pos.getY(), pos.getZ()), null);
+        }
+        var bearing = direction.text();
+        return new Feedback(bearing, Component.translatable("autoui.locate.remote", label, bearing));
     }
 
     static Bearing locateOrGuide(Vec3 origin, Vec3 camera, BlockPos pos, double range, boolean eligible, Runnable pin) {
