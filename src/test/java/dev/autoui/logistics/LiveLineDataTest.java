@@ -59,7 +59,7 @@ class LiveLineDataTest {
         var original = new LiveLineData();
         assertNotNull(original.editLines(OWNER).active().dag, "new lines must have a graph");
         var tag = original.save(new CompoundTag(), RegistryAccess.EMPTY);
-        assertEquals(10, tag.getInt("version"));
+        assertEquals(11, tag.getInt("version"));
         var reloaded = LiveLineData.load(tag, RegistryAccess.EMPTY);
         var line = reloaded.find(OWNER);
         assertEquals("line-1", line.id);
@@ -70,7 +70,7 @@ class LiveLineDataTest {
 
     @Test
     void unsupportedTablesResetInsteadOfImportingSavedOwnersOrResumeIntent() {
-        for (int version : new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11}) {
+        for (int version : new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12}) {
             var root = new CompoundTag();
             if (version != 0) root.putInt("version", version);
             var player = new CompoundTag();
@@ -124,7 +124,7 @@ class LiveLineDataTest {
                 0, new DagLineState.Device(BlockPos.ZERO, barrel, Direction.NORTH, Direction.NORTH),
                 1, new DagLineState.Device(BlockPos.ZERO.east(), barrel, Direction.SOUTH, Direction.SOUTH))));
         var tag = data.save(new CompoundTag(), RegistryAccess.EMPTY);
-        assertEquals(10, savedLine(tag).getCompound("dag").getByteArray("logical")[0]);
+        assertEquals(11, savedLine(tag).getCompound("dag").getByteArray("logical")[0]);
         var restored = LiveLineData.load(tag, RegistryAccess.EMPTY).find(OWNER);
         assertEquals(graph, restored.dag.graph);
         assertFalse(restored.running);
@@ -272,7 +272,7 @@ class LiveLineDataTest {
         var saved = original.save(new CompoundTag(), RegistryAccess.EMPTY);
         var graph = savedLine(saved).getCompound("dag");
         byte[] logical = graph.getByteArray("logical").clone();
-        logical[logical.length - 8] = 4; // Invalid priority on the return edge, before the empty node-policy table.
+        logical[logical.length - 15] = 4; // Invalid priority on the return edge, before the two empty tables.
         graph.putByteArray("logical", logical);
 
         var loaded = LiveLineData.load(saved, RegistryAccess.EMPTY);

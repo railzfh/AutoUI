@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.IntStream;
 
 import static dev.autoui.canvas.blueprint.BlueprintWorldMatcher.MissingReason.COMPATIBLE_DEVICES_EXHAUSTED;
@@ -284,23 +285,51 @@ class BlueprintWorldMatcherTest {
     }
 
     @Test
+    void largeConflictingFormationsReturnAUsefulPartialPlanWithinTheWorkBudget() {
+        var requirements = IntStream.range(0, 400)
+                .mapToObj(i -> adjacentPair(1_000_000_002 + i * 37)).toList();
+        var candidates = new ArrayList<Candidate>();
+        for (int i = 0; i < 399; i++) {
+            candidates.add(candidate(4 * i, "test:press", in(ITEM, NORTH)));
+            candidates.add(candidate(4 * i + 1, "test:press", in(ITEM, NORTH)));
+        }
+        candidates.add(candidate(1600, "test:press", in(ITEM, NORTH)));
+        candidates.add(candidate(1602, "test:press", in(ITEM, NORTH)));
+        var plan = assertTimeoutPreemptively(Duration.ofSeconds(5), () -> match(requirements, candidates));
+        assertFalse(plan.isComplete());
+        assertTrue(plan.truncated());
+        assertEquals(800, plan.slots().size());
+        assertEquals(798, plan.slots().stream().filter(slot -> slot.placement() != null).count());
+    }
+
+    @Test
+    void draftEligibilityUsesTheFullStableId() {
+        int first = 1_000_000_002, second = first + 32;
+        var near = new Candidate(BlockPos.ZERO, id("minecraft:barrel"), 0, List.of(in(ITEM, NORTH)), NORTH, Set.of(second));
+        var far = new Candidate(BlockPos.ZERO.east(), id("minecraft:barrel"), 1, List.of(in(ITEM, NORTH)), NORTH, Set.of(first));
+        var plan = match(List.of(item(first, "minecraft:barrel"), item(second, "minecraft:barrel")), List.of(near, far));
+        assertTrue(plan.isComplete());
+        assertEquals(List.of(far.pos(), near.pos()), positions(plan.slots()));
+    }
+
+    @Test
     void respectsTheCandidateCapAndDoesNotReturnMutablePlans() {
-        var tank = candidate(511, "test:tank", out(FLUID, EAST));
+        var tank = candidate(1023, "test:tank", out(FLUID, EAST));
         var chest = candidate(0, "minecraft:chest", in(ITEM, NORTH));
         var candidates = new AbstractList<Candidate>() {
             @Override public Candidate get(int index) {
-                assertTrue(index < 512, "Read beyond the candidate budget");
-                return index == 511 ? tank : chest;
+                assertTrue(index < 1024, "Read beyond the candidate budget");
+                return index == 1023 ? tank : chest;
             }
 
-            @Override public int size() { return 513; }
+            @Override public int size() { return 1025; }
         };
         var requirements = new ArrayList<>(List.of(requirement(16, null, List.of(out(FLUID, EAST)))));
         var plan = match(requirements, candidates);
         assertTrue(plan.truncated());
         assertTrue(plan.isComplete());
         assertEquals(tank.pos(), plan.slots().getFirst().placement().pos());
-        assertFalse(match(requirements, candidates.subList(0, 512)).truncated());
+        assertFalse(match(requirements, candidates.subList(0, 1024)).truncated());
         assertThrows(UnsupportedOperationException.class, () -> plan.slots().clear());
         assertThrows(UnsupportedOperationException.class, () -> plan.slots().getFirst().placement().ports().clear());
     }

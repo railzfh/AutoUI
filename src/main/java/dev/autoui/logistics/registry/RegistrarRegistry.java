@@ -1,7 +1,6 @@
 package dev.autoui.logistics.registry;
 
 import dev.autoui.logistics.LiveLineNetwork;
-import dev.autoui.logistics.dag.DagGraph;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -25,7 +24,6 @@ public final class RegistrarRegistry {
     public static final String GLOBAL = "GLOBAL";
     public static final int MAX_DEVICES = 512, MAX_TAGS = 12, MAX_DEVICE_TAGS = 20, MAX_ARRAYS = 16,
             MAX_SCOPES = 9, MAX_RESOURCE = 256;
-    static final int MAX_NODES = DagGraph.MAX_NODES;
 
     private final Map<BlockPos, Located> positions = new LinkedHashMap<>();
     private final Map<UUID, Library> ids = new LinkedHashMap<>();

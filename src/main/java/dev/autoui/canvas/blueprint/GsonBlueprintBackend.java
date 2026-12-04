@@ -2,16 +2,12 @@ package dev.autoui.canvas.blueprint;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
-import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
-import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonPrimitive;
 
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.io.Writer;
 
 /**
  * Blueprint serialization and object conversion for NeoForge's built-in Gson library.
@@ -27,74 +23,73 @@ final class GsonBlueprintBackend {
 
     private GsonBlueprintBackend() {}
 
-    static String stringify(Map<String, Object> root, boolean pretty) {
-        JsonObject obj = toJsonObject(root);
-        return (pretty ? PRETTY_GSON : COMPACT_GSON).toJson(obj);
-    }
-
-    static JsonObject toJsonObject(Map<String, Object> map) {
-        var obj = new JsonObject();
-        for (var entry : map.entrySet()) {
-            obj.add(entry.getKey(), toJsonElement(entry.getValue()));
+    static String stringify(WorkflowBlueprint blueprint, boolean pretty) {
+        var text = new BoundedText();
+        try (var output = (pretty ? PRETTY_GSON : COMPACT_GSON).newJsonWriter(text)) {
+            WorkflowBlueprintJson.write(blueprint, output);
+        } catch (IOException error) {
+            throw new UncheckedIOException(error);
         }
-        return obj;
+        return text.json();
     }
 
     static Object fromJsonObject(JsonObject obj) {
-        return toJavaValue(obj, 0);
+        checkShape(obj, 0, new BlueprintJson.Budget());
+        var text = new BoundedText();
+        try (var output = COMPACT_GSON.newJsonWriter(text)) {
+            COMPACT_GSON.toJson(obj, output);
+        } catch (IOException error) {
+            throw new UncheckedIOException(error);
+        }
+        return BlueprintJson.parse(text.json());
     }
 
-    private static Object toJavaValue(JsonElement element, int depth) {
-        if (depth > BlueprintJson.MAX_DEPTH) {
-            throw new BlueprintJson.JsonSyntaxException("JSON nesting depth exceeds " + BlueprintJson.MAX_DEPTH);
-        }
-        if (element == null || element.isJsonNull()) return null;
-        if (element.isJsonPrimitive()) {
-            JsonPrimitive primitive = element.getAsJsonPrimitive();
-            if (primitive.isBoolean()) return primitive.getAsBoolean();
-            if (primitive.isString()) return primitive.getAsString();
-            if (primitive.isNumber()) return BlueprintJson.exactNumber(primitive.getAsString());
-            throw new BlueprintJson.JsonSyntaxException("Unsupported JSON primitive");
-        }
+    private static void checkShape(JsonElement element, int depth, BlueprintJson.Budget budget) {
+        budget.value(depth);
+        if (element == null) return;
         if (element.isJsonArray()) {
-            JsonArray arr = element.getAsJsonArray();
-            var list = new ArrayList<Object>(arr.size());
-            for (var item : arr) {
-                list.add(toJavaValue(item, depth + 1));
-            }
-            return list;
+            for (var item : element.getAsJsonArray()) checkShape(item, depth + 1, budget);
+        } else if (element.isJsonObject()) {
+            for (var entry : element.getAsJsonObject().entrySet()) checkShape(entry.getValue(), depth + 1, budget);
         }
-        if (element.isJsonObject()) {
-            JsonObject obj = element.getAsJsonObject();
-            var map = new LinkedHashMap<String, Object>(obj.size());
-            for (var entry : obj.entrySet()) {
-                map.put(entry.getKey(), toJavaValue(entry.getValue(), depth + 1));
-            }
-            return map;
-        }
-        throw new BlueprintJson.JsonSyntaxException("Unsupported JSON element");
     }
 
-    @SuppressWarnings("unchecked")
-    private static JsonElement toJsonElement(Object value) {
-        if (value == null) return JsonNull.INSTANCE;
-        if (value instanceof String s) return new JsonPrimitive(s);
-        if (value instanceof Boolean b) return new JsonPrimitive(b);
-        if (value instanceof Number n) return new JsonPrimitive(n);
-        if (value instanceof Map<?, ?> map) {
-            var obj = new JsonObject();
-            for (var entry : ((Map<String, Object>) map).entrySet()) {
-                obj.add(entry.getKey(), toJsonElement(entry.getValue()));
+    private static final class BoundedText extends Writer {
+        private final StringBuilder content = new StringBuilder();
+
+        private void reserve(int count) {
+            if (count > WorkflowBlueprint.MAX_JSON_LENGTH - content.length()) {
+                throw new BlueprintJson.JsonSyntaxException("Blueprint JSON exceeds the 2 MiB limit");
             }
-            return obj;
         }
-        if (value instanceof List<?> list) {
-            var arr = new JsonArray();
-            for (var item : list) {
-                arr.add(toJsonElement(item));
+
+        @Override
+        public void write(char[] chars, int start, int count) {
+            reserve(count);
+            content.append(chars, start, count);
+        }
+
+        @Override
+        public void write(String text, int start, int count) {
+            reserve(count);
+            content.append(text, start, start + count);
+        }
+
+        @Override
+        public void write(int c) {
+            reserve(1);
+            content.append((char) c);
+        }
+
+        @Override public void flush() {}
+        @Override public void close() {}
+
+        private String json() {
+            String result = content.toString();
+            if (!WorkflowBlueprint.fitsJsonBudget(result)) {
+                throw new BlueprintJson.JsonSyntaxException("Invalid UTF-8 blueprint JSON or exceeds the 2 MiB limit");
             }
-            return arr;
+            return result;
         }
-        throw new IllegalArgumentException("Unsupported blueprint JSON value: " + value.getClass());
     }
 }

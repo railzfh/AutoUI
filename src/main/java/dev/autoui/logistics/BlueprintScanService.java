@@ -15,6 +15,7 @@ import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.DagGraphCodec;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.registry.RegistrarPorts;
 import net.minecraft.core.BlockPos;
@@ -28,8 +29,10 @@ import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 
 import java.lang.ref.WeakReference;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.WeakHashMap;
 
@@ -37,6 +40,7 @@ import java.util.WeakHashMap;
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class BlueprintScanService {
     private static final int SCAN_INTERVAL = 40, CONFIRM_INTERVAL = 4, PREVIEW_TTL = 20 * 120;
+    private static final int MAX_SPECIAL_BINDING_CHECKS = 1_024;
     private static final Map<ServerPlayer, Session> SESSIONS = new WeakHashMap<>();
 
     private BlueprintScanService() {}
@@ -48,7 +52,7 @@ public final class BlueprintScanService {
 
     private record Preview(UUID token, int tick, ResourceKey<Level> dimension, BlockPos anchor,
                            WeakReference<FactoryController.Entity> controller, WeakReference<Line> line,
-                           DagLineState oldDag, DagGraph pausedGraph, List<Requirement> requirements,
+                           DagLineState oldDag, UUID revision, DagGraph pausedGraph, List<Requirement> requirements,
                            List<Slot> slots, Map<BlockPos, Identity> identities) {}
 
     static Reply scan(ServerPlayer player, ScanRequest request) {
@@ -76,23 +80,35 @@ public final class BlueprintScanService {
         var line = owned.active();
         if (line.hasPendingItems()) return status(id, Status.PENDING_ITEMS);
         var blueprint = decoded.blueprint();
+        if (blueprint.bindingCount() > WorkflowBlueprint.MAX_SCAN_BINDINGS
+                || blueprint.nodes().stream().filter(WorkflowBlueprint.NodeSpec::handoff).count()
+                + blueprint.edges().stream().filter(edge -> edge.role() == EdgeRole.FEEDBACK).count() > MAX_SPECIAL_BINDING_CHECKS) {
+            return new Reply(id, Status.INCOMPLETE, null, true, List.of());
+        }
+        var oldDag = line.dag;
+        var revision = line.graphRevision;
         DagGraph pausedGraph;
         try {
-            pausedGraph = blueprint.pausedGraph();
-            pausedGraph.validate(line.profile);
+            pausedGraph = blueprint.pausedGraph(line.profile);
+            DagGraphCodec.checkBudget(pausedGraph);
+        } catch (DagGraph.CompileLimitExceeded | DagGraphCodec.StorageLimitExceeded limit) {
+            return new Reply(id, Status.INCOMPLETE, null, true, List.of());
         } catch (IllegalArgumentException error) {
             return status(id, Status.INVALID_REQUIREMENTS);
         }
         List<Requirement> requirements;
         try {
             requirements = BlueprintWorldMatcher.requirementsFrom(blueprint).stream()
-                    .map(requirement -> RegistrarBlueprint.pin(requirement, line.dag)).toList();
+                    .map(requirement -> RegistrarBlueprint.pin(requirement, oldDag)).toList();
         } catch (IllegalArgumentException incompatible) {
             return status(id, Status.INVALID_REQUIREMENTS);
         }
         // Match the exact draft used by confirm(), including unused ports. Physical capability alone is insufficient.
-        var nodesByDraft = new HashMap<RegistrarPorts, Integer>();
-        for (var node : blueprint.nodes()) nodesByDraft.merge(RegistrarPorts.fromGraph(node.ports()), 1 << node.id(), (a, b) -> a | b);
+        var nodesByDraft = new HashMap<RegistrarPorts, Set<Integer>>();
+        for (var node : blueprint.nodes()) {
+            nodesByDraft.computeIfAbsent(RegistrarPorts.fromGraph(node.ports()), ignored -> new HashSet<>()).add(node.id());
+        }
+        nodesByDraft.replaceAll((draft, ids) -> Set.copyOf(ids));
         var candidates = BlueprintDeviceScan.collect(player, anchor, line.profile.controllerRadius(), line.id, requirements, nodesByDraft);
         var plan = BlueprintWorldMatcher.match(requirements, candidates.candidates());
         boolean truncated = candidates.truncated() || plan.truncated();
@@ -100,13 +116,16 @@ public final class BlueprintScanService {
 
         DagLineState pausedDag;
         try {
-            pausedDag = prepare(pausedGraph, requirements, plan.slots(), candidates.identities(), line.dag);
+            pausedDag = prepare(pausedGraph, requirements, plan.slots(), candidates.identities(), oldDag);
             RegistrarBlueprint.validate(ControllerAccess.graph(player, anchor), data, line, pausedDag);
         } catch (IllegalArgumentException error) {
             return new Reply(id, Status.INVALID_REQUIREMENTS, null, truncated, plan.slots());
         }
         if (!bindingsReady(ControllerAccess.replacing(level, player.getUUID(), anchor, line), pausedDag)) {
             return new Reply(id, Status.INVALID_REQUIREMENTS, null, truncated, plan.slots());
+        }
+        if (owned.active() != line || line.dag != oldDag || !line.graphRevision.equals(revision)) {
+            return status(id, Status.STALE_PREVIEW);
         }
         var token = UUID.randomUUID();
         var identities = new HashMap<BlockPos, Identity>();
@@ -116,7 +135,7 @@ public final class BlueprintScanService {
         }
         session.preview = new Preview(token, now, level.dimension(), anchor,
                 new WeakReference<>(FactoryController.loaded(level, anchor)), new WeakReference<>(line),
-                line.dag, pausedGraph, requirements, plan.slots(), Map.copyOf(identities));
+                oldDag, revision, pausedGraph, requirements, plan.slots(), Map.copyOf(identities));
         return new Reply(id, Status.READY, token, truncated, plan.slots());
     }
 
@@ -145,7 +164,7 @@ public final class BlueprintScanService {
             return status(id, Status.STALE_PREVIEW);
         }
         var line = owned.active();
-        if (line.dag != preview.oldDag()) return status(id, Status.STALE_PREVIEW);
+        if (!currentRevision(line, preview)) return status(id, Status.STALE_PREVIEW);
         if (line.hasPendingItems()) return status(id, Status.PENDING_ITEMS);
         var scope = ControllerAccess.replacing(level, player.getUUID(), anchor, line);
         for (var slot : preview.slots()) {
@@ -155,17 +174,22 @@ public final class BlueprintScanService {
         }
         DagLineState candidate;
         try {
-            candidate = prepare(preview.pausedGraph(), preview.requirements(), preview.slots(), preview.identities(), line.dag);
+            var proposed = preview.pausedGraph();
+            var compiled = DagGraph.compileCandidate(proposed.nodes(), proposed.edges(), proposed.ports(), proposed.policies(),
+                    proposed.layout(), line.profile);
+            candidate = prepare(compiled, preview.requirements(), preview.slots(), preview.identities(), line.dag);
+        } catch (DagGraph.CompileLimitExceeded limit) {
+            return new Reply(id, Status.INCOMPLETE, null, true, List.of());
         } catch (IllegalArgumentException invalid) {
             return status(id, Status.DEVICE_CHANGED);
         }
         if (!bindingsReady(scope, candidate)) return status(id, Status.DEVICE_CHANGED);
-        if (line.dag != preview.oldDag()) return status(id, Status.STALE_PREVIEW);
+        if (owned.active() != line || !currentRevision(line, preview)) return status(id, Status.STALE_PREVIEW);
         if (line.hasPendingItems()) return status(id, Status.PENDING_ITEMS);
 
         try {
             // Revalidate registry identities and publish the bindings and paused graph together.
-            RegistrarBlueprint.apply(ControllerAccess.graph(player, anchor), data, line, candidate);
+            RegistrarBlueprint.apply(ControllerAccess.graph(player, anchor), data, line, candidate, preview.revision());
         } catch (IllegalArgumentException | DagGraphEditing.Refused changed) {
             return status(id, Status.DEVICE_CHANGED);
         }
@@ -226,6 +250,10 @@ public final class BlueprintScanService {
     }
 
     static boolean expired(int created, int now) { return now - created >= PREVIEW_TTL; }
+
+    private static boolean currentRevision(Line line, Preview preview) {
+        return line.dag == preview.oldDag() && line.graphRevision.equals(preview.revision());
+    }
 
     private static boolean current(PlayerLines owned, String id) { return owned != null && owned.active().id.equals(id); }
 

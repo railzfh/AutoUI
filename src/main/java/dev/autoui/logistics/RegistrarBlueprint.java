@@ -83,13 +83,17 @@ final class RegistrarBlueprint {
             require(rejection == null, rejection);
             additions.add(device);
         });
-        require(ctx.library().devices().size() + additions.size() <= RegistrarRegistry.MAX_DEVICES, "limit");
+        require(additions.size() <= RegistrarRegistry.MAX_DEVICES - ctx.library().devices().size(), "limit");
         return additions;
     }
 
-    static void apply(ProbeScope scope, LiveLineData data, Line line, DagLineState graph) {
+    static void apply(ProbeScope scope, LiveLineData data, Line line, DagLineState graph, UUID expectedRevision) {
+        var ctx = scope == null || scope.player() == null ? null : RegistrarService.context(scope.player(), false);
+        require(ctx != null && ctx.data() == data && ctx.owner().active() == line && line.graphRevision.equals(expectedRevision), "stale");
+        long libraryRevision = ctx.library().revision();
         var additions = validate(scope, data, line, graph);
-        var ctx = RegistrarService.context(scope.player(), false);
+        require(ctx.owner().active() == line && line.graphRevision.equals(expectedRevision)
+                && ctx.library().revision() == libraryRevision, "stale");
         LiveLineService.replaceGraph(data, line, graph);
         additions.forEach(ctx.library()::put);
         ctx.dirty();

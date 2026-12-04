@@ -1,5 +1,6 @@
 package dev.autoui.canvas.blueprint;
 
+import com.google.gson.stream.JsonWriter;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.DecodeResult;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.ErrorCode;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.InvalidBlueprint;
@@ -17,9 +18,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.resources.ResourceLocation;
 
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -57,8 +58,8 @@ final class WorkflowBlueprintJson {
             }
             fields(root, ROOT, "$");
             String name = root.containsKey("name") ? text(root.get("name"), "$.name", ErrorCode.INVALID_NAME) : "";
-            var nodes = array(root.get("nodes"), "$.nodes", DagGraph.MAX_NODES, ErrorCode.TOO_MANY_NODES);
-            var edges = array(root.get("edges"), "$.edges", DagGraph.MAX_EDGES, ErrorCode.TOO_MANY_EDGES);
+            var nodes = array(root.get("nodes"), "$.nodes", WorkflowBlueprint.MAX_NODES, ErrorCode.TOO_MANY_NODES);
+            var edges = array(root.get("edges"), "$.edges", WorkflowBlueprint.MAX_EDGES, ErrorCode.TOO_MANY_EDGES);
             var nodeSpecs = new ArrayList<NodeSpec>(nodes.size());
             var edgeSpecs = new ArrayList<DagGraph.Edge>(edges.size());
             for (int i = 0; i < nodes.size(); i++) nodeSpecs.add(node(nodes.get(i), "$.nodes[" + i + "]"));
@@ -258,72 +259,83 @@ final class WorkflowBlueprintJson {
         for (String key : object.keySet()) {
             if (allowed.contains(key)) continue;
             var normalized = key.toLowerCase(Locale.ROOT).replace("_", "").replace("-", "").replace(".", "");
+            var fieldPath = path + "." + (key.length() <= 48 ? key : key.substring(0, 48) + "...");
             if (SENSITIVE.contains(normalized)) {
-                throw new InvalidBlueprint(ErrorCode.SENSITIVE_FIELD_FORBIDDEN, path + "." + key,
+                throw new InvalidBlueprint(ErrorCode.SENSITIVE_FIELD_FORBIDDEN, fieldPath,
                         "World bindings and runtime observations are not portable");
             }
-            throw new InvalidBlueprint(ErrorCode.UNKNOWN_FIELD, path + "." + key, "Unexpected blueprint field");
+            throw new InvalidBlueprint(ErrorCode.UNKNOWN_FIELD, fieldPath, "Unexpected blueprint field");
         }
     }
 
-    static Map<String, Object> write(WorkflowBlueprint blueprint) {
-        var root = new LinkedHashMap<String, Object>();
-        root.put("schemaVersion", blueprint.schemaVersion());
-        root.put("name", blueprint.name());
-        root.put("nodes", blueprint.nodes().stream().map(node -> {
-            var fields = new LinkedHashMap<String, Object>();
-            fields.put("id", node.id());
-            if (node.block() != null) fields.put("block", node.block().toString());
-            if (node.layout() != null) fields.put("layout", List.of(node.layout().x(), node.layout().y()));
-            fields.put("ports", node.ports().stream().map(port -> {
-                var encoded = new LinkedHashMap<String, Object>();
-                encoded.put("type", port.type().name().toLowerCase(Locale.ROOT));
-                encoded.put("face", port.face());
-                encoded.put("mode", port.mode());
-                return encoded;
-            }).toList());
-            if (node.handoff()) fields.put("handoff", true);
-            if (node.mode() != NodePolicy.DEFAULT.mode()) fields.put("mode", node.mode().name().toLowerCase(Locale.ROOT));
-            if (!node.members().isEmpty()) fields.put("members", node.members().stream().map(member -> {
-                var encoded = new LinkedHashMap<String, Object>();
-                encoded.put("id", member.id());
-                var offset = member.offset();
-                encoded.put("offset", List.of(offset.getX(), offset.getY(), offset.getZ()));
-                return encoded;
-            }).toList());
-            return fields;
-        }).toList());
-        root.put("edges", blueprint.edges().stream().map(edge -> {
-            var fields = new LinkedHashMap<String, Object>();
-            fields.put("id", edge.id());
-            fields.put("from", edge.from());
-            fields.put("to", edge.to());
-            fields.put("type", edge.type().name().toLowerCase(Locale.ROOT));
-            fields.put("fromFace", edge.fromFace());
-            fields.put("toFace", edge.toFace());
-            fields.put("allow", edge.allow());
-            if (!edge.filter().isEmpty()) fields.put("filter", writeFilter(edge.filter()));
-            fields.put("enabled", edge.enabled());
-            if (edge.relay() != DagGraph.NO_RELAY) fields.put("relay", edge.relay());
-            fields.put("role", edge.role().name().toLowerCase(Locale.ROOT));
-            fields.put("priority", edge.priority());
-            var threshold = new LinkedHashMap<String, Object>();
-            threshold.put("mode", edge.threshold().mode().name().toLowerCase(Locale.ROOT));
-            threshold.put("unit", edge.threshold().unit().name().toLowerCase(Locale.ROOT));
-            threshold.put("value", edge.threshold().value());
-            fields.put("threshold", threshold);
-            return fields;
-        }).toList());
-        return root;
+    static void write(WorkflowBlueprint blueprint, JsonWriter output) throws IOException {
+        output.beginObject();
+        output.name("schemaVersion").value(blueprint.schemaVersion());
+        output.name("name").value(blueprint.name());
+        output.name("nodes").beginArray();
+        for (var node : blueprint.nodes()) writeNode(output, node);
+        output.endArray();
+        output.name("edges").beginArray();
+        for (var edge : blueprint.edges()) writeEdge(output, edge);
+        output.endArray().endObject();
     }
 
-    private static Map<String, Object> writeFilter(EdgeFilter filter) {
-        var selection = filter.selection();
-        var fields = new LinkedHashMap<String, Object>();
-        fields.put("mode", selection.mode().name().toLowerCase(Locale.ROOT));
-        fields.put("components", selection.components().name().toLowerCase(Locale.ROOT));
-        fields.put("selectors", selection.selectors());
-        if (selection.isExact()) fields.put("patch", filter.encodedComponents());
-        return fields;
+    private static void writeNode(JsonWriter output, NodeSpec node) throws IOException {
+        output.beginObject().name("id").value(node.id());
+        if (node.block() != null) output.name("block").value(node.block().toString());
+        if (node.layout() != null) output.name("layout").beginArray().value(node.layout().x()).value(node.layout().y()).endArray();
+        output.name("ports").beginArray();
+        for (var port : node.ports()) {
+            output.beginObject().name("type").value(code(port.type()));
+            output.name("face").value(port.face());
+            output.name("mode").value(port.mode()).endObject();
+        }
+        output.endArray();
+        if (node.handoff()) output.name("handoff").value(true);
+        if (node.mode() != NodePolicy.DEFAULT.mode()) output.name("mode").value(code(node.mode()));
+        if (!node.members().isEmpty()) {
+            output.name("members").beginArray();
+            for (var member : node.members()) {
+                var offset = member.offset();
+                output.beginObject().name("id").value(member.id());
+                output.name("offset").beginArray().value(offset.getX()).value(offset.getY()).value(offset.getZ()).endArray();
+                output.endObject();
+            }
+            output.endArray();
+        }
+        output.endObject();
     }
+
+    private static void writeEdge(JsonWriter output, DagGraph.Edge edge) throws IOException {
+        output.beginObject().name("id").value(edge.id());
+        output.name("from").value(edge.from());
+        output.name("to").value(edge.to());
+        output.name("type").value(code(edge.type()));
+        output.name("fromFace").value(edge.fromFace());
+        output.name("toFace").value(edge.toFace());
+        output.name("allow").beginArray();
+        for (var rule : edge.allow()) output.value(rule);
+        output.endArray();
+        if (!edge.filter().isEmpty()) writeFilter(output, edge.filter());
+        output.name("enabled").value(edge.enabled());
+        if (edge.relay() != DagGraph.NO_RELAY) output.name("relay").value(edge.relay());
+        output.name("role").value(code(edge.role()));
+        output.name("priority").value(edge.priority());
+        output.name("threshold").beginObject().name("mode").value(code(edge.threshold().mode()));
+        output.name("unit").value(code(edge.threshold().unit()));
+        output.name("value").value(edge.threshold().value()).endObject().endObject();
+    }
+
+    private static void writeFilter(JsonWriter output, EdgeFilter filter) throws IOException {
+        var selection = filter.selection();
+        output.name("filter").beginObject().name("mode").value(code(selection.mode()));
+        output.name("components").value(code(selection.components()));
+        output.name("selectors").beginArray();
+        for (var selector : selection.selectors()) output.value(selector);
+        output.endArray();
+        if (selection.isExact()) output.name("patch").value(filter.encodedComponents());
+        output.endObject();
+    }
+
+    private static String code(Enum<?> value) { return value.name().toLowerCase(Locale.ROOT); }
 }

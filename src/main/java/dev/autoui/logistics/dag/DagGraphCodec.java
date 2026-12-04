@@ -8,6 +8,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -15,88 +16,118 @@ import java.util.HashMap;
 
 /**
  * Versioned binary form for logical graphs; world bindings and transit are stored separately.
- * Version 10 also permits namespace selectors in compiled filter rules.
+ * Version 11 stores stable IDs independently of list order and dense execution indices.
  */
 public final class DagGraphCodec {
-    private static final int VERSION = 10;
+    private static final int VERSION = 11;
     private static final MediaType[] MEDIA = MediaType.values();
     private static final EdgeRole[] ROLES = EdgeRole.values();
     private static final ThresholdRule.Mode[] MODES = ThresholdRule.Mode.values();
     private static final ThresholdRule.Unit[] UNITS = ThresholdRule.Unit.values();
     private static final ParallelDispatchMode[] DISPATCH_MODES = ParallelDispatchMode.values();
-    private static final int EDGE_POLICY_BYTES = 4 + Integer.BYTES;
-    private static final int MAX_FILTER_BYTES = 1 + Math.max(DagGraph.MAX_ALLOW * (Short.BYTES + DagGraph.MAX_FLUID_RULE_LENGTH),
-            EdgeFilterCodec.MAX_SELECTION_BYTES + Short.BYTES + EdgeFilter.MAX_PATCH_BYTES);
-    private static final int MAX_PAYLOAD_BYTES = 7 + DagGraph.MAX_NODES * (10 + NodePolicy.MAX_MEMBER_ID)
-            + 4 * DagGraph.portLimit(DagGraph.MAX_NODES)
-            + DagGraph.MAX_EDGES * (8 + EDGE_POLICY_BYTES + MAX_FILTER_BYTES);
+    private static final int HEADER_BYTES = 1 + 5 * Integer.BYTES;
+    private static final int PORT_BYTES = Integer.BYTES + 3;
+    private static final int MIN_EDGE_BYTES = 5 * Integer.BYTES + 9;
+    private static final int MIN_POLICY_BYTES = Integer.BYTES + 3;
+    private static final int POSITION_BYTES = Integer.BYTES + 2 * Short.BYTES;
+    public static final int MAX_PAYLOAD_BYTES = 8 * 1024 * 1024;
+    public static final int MAX_EDGE_RECORDS = MAX_PAYLOAD_BYTES / MIN_EDGE_BYTES;
 
     private DagGraphCodec() {}
 
+    public static final class StorageLimitExceeded extends IllegalArgumentException {
+        private StorageLimitExceeded() { super("Graph payload exceeds the 8 MiB storage byte limit"); }
+    }
+
     public static byte[] encode(DagGraph graph) {
         var bytes = new ByteArrayOutputStream();
-        try (var output = new DataOutputStream(bytes)) {
+        writeGraph(graph, bytes);
+        return bytes.toByteArray();
+    }
+
+    /** Preflight live graph publication without allocating a saved payload. */
+    public static void checkBudget(DagGraph graph) {
+        writeGraph(graph, OutputStream.nullOutputStream());
+    }
+
+    private static void writeGraph(DagGraph graph, OutputStream sink) {
+        long minimumSize = (long) HEADER_BYTES + (long) graph.nodes().size() * Integer.BYTES
+                + (long) graph.ports().size() * PORT_BYTES + (long) graph.edges().size() * MIN_EDGE_BYTES
+                + (long) graph.policies().size() * MIN_POLICY_BYTES + (long) graph.layout().size() * POSITION_BYTES;
+        checkSize(minimumSize);
+        try (var output = new DataOutputStream(sink)) {
             output.writeByte(VERSION);
-            output.writeByte(graph.nodes().size());
-            for (int id : graph.nodes()) output.writeByte(id);
-            output.writeShort(graph.ports().size());
+            output.writeInt(graph.nodes().size());
+            for (int id : graph.nodes()) output.writeInt(id);
+            output.writeInt(graph.ports().size());
             for (var port : graph.ports()) {
-                output.writeByte(port.node());
+                output.writeInt(port.node());
                 output.writeByte(port.type().ordinal());
                 output.writeByte(port.face());
                 output.writeByte(port.mode());
             }
-            output.writeByte(graph.edges().size());
+            output.writeInt(graph.edges().size());
             for (var edge : graph.edges()) {
-                if (edge.fromFace() == DagGraph.DEFAULT_FACE) {
-                    throw new IllegalArgumentException("Persistent edges require explicit ports");
-                }
-                output.writeByte(edge.id());
-                output.writeByte(edge.from());
-                output.writeByte(edge.to());
-                output.writeByte(edge.type().ordinal());
-                output.writeByte(edge.fromFace());
-                output.writeByte(edge.toFace());
-                output.writeBoolean(edge.enabled());
-                output.writeByte(edge.relay());
-                if (edge.filter().isEmpty()) {
-                    output.writeByte(edge.allow().size());
-                    for (var filter : edge.allow()) {
-                        output.writeShort(filter.length());
-                        output.writeBytes(filter);
-                    }
-                } else {
-                    output.writeByte(EdgeFilterCodec.MARKER);
-                    EdgeFilterCodec.write(output, edge.filter());
-                }
-                output.writeByte(edge.role().ordinal());
-                output.writeByte(edge.priority());
-                output.writeByte(edge.threshold().mode().ordinal());
-                output.writeByte(edge.threshold().unit().ordinal());
-                output.writeInt(edge.threshold().value());
+                writeEdge(output, edge);
+                checkSize(output.size());
             }
-            var policyNodes = graph.nodes().stream().filter(id -> !graph.policy(id).equals(NodePolicy.DEFAULT)).toList();
-            output.writeByte(policyNodes.size());
-            for (int id : policyNodes) {
-                var policy = graph.policy(id);
-                output.writeByte(id);
+            output.writeInt(graph.policies().size());
+            for (int id : graph.nodes()) {
+                var policy = graph.policies().get(id);
+                if (policy == null) continue;
+                output.writeInt(id);
                 output.writeBoolean(policy.handoff());
                 output.writeByte(policy.mode().ordinal());
                 output.writeByte(policy.members().size());
                 for (int member : policy.members()) output.writeByte(member);
+                checkSize(output.size());
             }
-            output.writeByte(graph.layout().size());
+            output.writeInt(graph.layout().size());
             for (int id : graph.nodes()) {
                 var position = graph.position(id);
                 if (position == null) continue;
-                output.writeByte(id);
+                output.writeInt(id);
                 output.writeShort(position.x());
                 output.writeShort(position.y());
+                checkSize(output.size());
             }
+            checkSize(output.size());
         } catch (IOException error) {
             throw new UncheckedIOException(error);
         }
-        return bytes.toByteArray();
+    }
+
+    private static void checkSize(long bytes) {
+        if (bytes > MAX_PAYLOAD_BYTES) throw new StorageLimitExceeded();
+    }
+
+    private static void writeEdge(DataOutputStream output, DagGraph.Edge edge) throws IOException {
+        if (edge.fromFace() == DagGraph.DEFAULT_FACE) {
+            throw new IllegalArgumentException("Persistent edges require explicit ports");
+        }
+        output.writeInt(edge.id());
+        output.writeInt(edge.from());
+        output.writeInt(edge.to());
+        output.writeByte(edge.type().ordinal());
+        output.writeByte(edge.fromFace());
+        output.writeByte(edge.toFace());
+        output.writeBoolean(edge.enabled());
+        output.writeInt(edge.relay());
+        if (edge.filter().isEmpty()) {
+            output.writeByte(edge.allow().size());
+            for (var filter : edge.allow()) {
+                output.writeShort(filter.length());
+                output.writeBytes(filter);
+            }
+        } else {
+            output.writeByte(EdgeFilterCodec.MARKER);
+            EdgeFilterCodec.write(output, edge.filter());
+        }
+        output.writeByte(edge.role().ordinal());
+        output.writeByte(edge.priority());
+        output.writeByte(edge.threshold().mode().ordinal());
+        output.writeByte(edge.threshold().unit().ordinal());
+        output.writeInt(edge.threshold().value());
     }
 
     /** Rejects unknown, malformed or invalid graph data, without supplying a fallback graph. */
@@ -106,46 +137,43 @@ public final class DagGraphCodec {
 
     public static DagGraph decode(byte[] bytes, HolderLookup.Provider registries) {
         if (bytes == null) throw new IllegalArgumentException("Missing graph payload");
-        if (bytes.length > MAX_PAYLOAD_BYTES) throw new IllegalArgumentException("Graph payload exceeds size limit");
+        checkSize(bytes.length);
         try (var input = new DataInputStream(new ByteArrayInputStream(bytes))) {
             int version = input.readUnsignedByte();
             if (version != VERSION) throw new IllegalArgumentException("Unsupported graph version: " + version);
-            int nodeCount = readCount(input, DagGraph.MAX_NODES, "Node");
+            int nodeCount = readCount(input, Integer.MAX_VALUE, Integer.BYTES, "Node");
             var nodes = new ArrayList<Integer>(nodeCount);
-            for (int i = 0; i < nodeCount; i++) nodes.add(input.readUnsignedByte());
+            for (int i = 0; i < nodeCount; i++) nodes.add(input.readInt());
 
-            int portCount = input.readUnsignedShort();
-            if (portCount > DagGraph.portLimit(nodeCount)) {
-                throw new IllegalArgumentException("Port count exceeds limit");
-            }
+            int portCount = readCount(input, (long) nodeCount * DagGraph.MAX_PORTS_PER_NODE, PORT_BYTES, "Port");
             var ports = new ArrayList<DagGraph.Port>(portCount);
             for (int i = 0; i < portCount; i++) {
-                ports.add(new DagGraph.Port(input.readUnsignedByte(), readMedia(input), readFace(input), input.readUnsignedByte()));
+                ports.add(new DagGraph.Port(input.readInt(), readMedia(input), readFace(input), input.readUnsignedByte()));
             }
-            int edgeCount = readCount(input, DagGraph.MAX_EDGES, "Edge");
+            int edgeCount = readCount(input, MAX_EDGE_RECORDS, MIN_EDGE_BYTES, "Edge");
             var edges = new ArrayList<DagGraph.Edge>(edgeCount);
             for (int i = 0; i < edgeCount; i++) edges.add(readEdge(input, registries));
-            int policyCount = readCount(input, nodeCount, "Node policy");
+            int policyCount = readCount(input, nodeCount, MIN_POLICY_BYTES, "Node policy");
             var policies = new HashMap<Integer, NodePolicy>(policyCount);
             for (int i = 0; i < policyCount; i++) {
-                int id = input.readUnsignedByte();
-                if (!nodes.contains(id) || policies.containsKey(id)) {
-                    throw new IllegalArgumentException("Unknown or duplicate node policy");
+                int id = input.readInt();
+                if (policies.containsKey(id)) {
+                    throw new IllegalArgumentException("Duplicate node policy");
                 }
                 int handoff = input.readUnsignedByte();
                 if (handoff > 1) throw new IllegalArgumentException("Invalid handoff flag");
                 var mode = readEnum(input, DISPATCH_MODES, "dispatch mode");
-                int count = readCount(input, NodePolicy.MAX_MEMBER_ID, "Member");
+                int count = readSmallCount(input, NodePolicy.MAX_MEMBER_ID, "Member");
                 var members = new ArrayList<Integer>(count);
                 for (int member = 0; member < count; member++) members.add(input.readUnsignedByte());
                 policies.put(id, new NodePolicy(handoff == 1, mode, members));
             }
-            int positioned = readCount(input, nodeCount, "Canvas position");
+            int positioned = readCount(input, nodeCount, POSITION_BYTES, "Canvas position");
             var layout = new HashMap<Integer, CanvasPosition>(positioned);
             for (int i = 0; i < positioned; i++) {
-                int id = input.readUnsignedByte();
-                if (!nodes.contains(id) || layout.containsKey(id)) {
-                    throw new IllegalArgumentException("Unknown or duplicate canvas position");
+                int id = input.readInt();
+                if (layout.containsKey(id)) {
+                    throw new IllegalArgumentException("Duplicate canvas position");
                 }
                 layout.put(id, new CanvasPosition(input.readUnsignedShort(), input.readUnsignedShort()));
             }
@@ -157,14 +185,14 @@ public final class DagGraphCodec {
     }
 
     private static DagGraph.Edge readEdge(DataInputStream input, HolderLookup.Provider registries) throws IOException {
-        int id = input.readUnsignedByte();
-        int from = input.readUnsignedByte();
-        int to = input.readUnsignedByte();
+        int id = input.readInt();
+        int from = input.readInt();
+        int to = input.readInt();
         var type = readMedia(input);
         int fromFace = readFace(input), toFace = readFace(input);
         int enabled = input.readUnsignedByte();
         if (enabled > 1) throw new IllegalArgumentException("Invalid enabled flag on edge " + id);
-        int relay = input.readByte();
+        int relay = input.readInt();
         int count = input.readUnsignedByte();
         var allow = new ArrayList<String>();
         var filter = EdgeFilter.NONE;
@@ -180,7 +208,7 @@ public final class DagGraphCodec {
             }
         }
         var role = readEnum(input, ROLES, "edge role");
-        int priority = readCount(input, DagGraph.MAX_PRIORITY, "Edge priority");
+        int priority = readSmallCount(input, DagGraph.MAX_PRIORITY, "Edge priority");
         var mode = readEnum(input, MODES, "threshold mode");
         var unit = readEnum(input, UNITS, "threshold unit");
         return new DagGraph.Edge(id, from, to, allow, enabled == 1, relay, type, fromFace, toFace,
@@ -203,7 +231,15 @@ public final class DagGraphCodec {
         return face;
     }
 
-    private static int readCount(DataInputStream input, int maximum, String name) throws IOException {
+    private static int readCount(DataInputStream input, long maximum, int minimumWidth, String name) throws IOException {
+        int count = input.readInt();
+        if (count < 0 || count > maximum || count > input.available() / minimumWidth) {
+            throw new IllegalArgumentException(name + " count exceeds limit for graph payload");
+        }
+        return count;
+    }
+
+    private static int readSmallCount(DataInputStream input, int maximum, String name) throws IOException {
         int count = input.readUnsignedByte();
         if (count > maximum) throw new IllegalArgumentException(name + " count exceeds limit " + maximum);
         return count;

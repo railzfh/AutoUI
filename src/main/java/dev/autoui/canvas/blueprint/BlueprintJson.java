@@ -8,13 +8,23 @@ import java.util.Map;
 /** Strict, depth-limited reader for untrusted clipboard and packet input. */
 final class BlueprintJson {
     static final int MAX_DEPTH = 32;
+    private static final int MAX_VALUES = 262_144;
     private static final int MAX_NUMBER_LENGTH = 64;
 
     private BlueprintJson() {}
 
-    static final class JsonSyntaxException extends RuntimeException {
+    static final class JsonSyntaxException extends IllegalArgumentException {
         JsonSyntaxException(String message) {
             super(message);
+        }
+    }
+
+    static final class Budget {
+        private int remaining = MAX_VALUES;
+
+        void value(int depth) {
+            if (depth > MAX_DEPTH) throw new JsonSyntaxException("JSON nesting depth exceeds " + MAX_DEPTH);
+            if (--remaining < 0) throw new JsonSyntaxException("JSON value count exceeds limit");
         }
     }
 
@@ -33,6 +43,7 @@ final class BlueprintJson {
 
     private static final class StrictParser {
         private final String src;
+        private final Budget budget = new Budget();
         private int pos;
 
         StrictParser(String src) {
@@ -50,9 +61,7 @@ final class BlueprintJson {
         }
 
         private Object parseValue(int depth) {
-            if (depth > MAX_DEPTH) {
-                throw new JsonSyntaxException("JSON nesting depth exceeds " + MAX_DEPTH);
-            }
+            budget.value(depth);
             skipWhitespace();
             if (pos >= src.length()) throw new JsonSyntaxException("Unexpected end of JSON");
             char c = src.charAt(pos);
