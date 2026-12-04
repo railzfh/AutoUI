@@ -1,10 +1,10 @@
 package dev.autoui.logistics;
 
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
+import dev.autoui.logistics.chemical.ChemicalTransfer;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
-import dev.autoui.logistics.dag.NodePolicy;
 import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -20,6 +20,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+
+import static dev.autoui.logistics.dag.ExecutionProfile.MAX_PARALLEL_MEMBERS_PER_NODE;
 
 /** Server-owned world bindings and edge observations; no capability handles survive a turn. */
 final class DagLineState {
@@ -49,10 +51,12 @@ final class DagLineState {
         boolean relay() { return block.equals(StockRelay.BLOCK.getId()); }
     }
 
+    /** An edge's in-flight stock and observations. Pair cursors belong only to this graph's bindings. */
     static final class Transit {
         final ParallelDispatch dispatch = new ParallelDispatch();
         private final TransferSlots.TargetCursor mainTarget = new TransferSlots.TargetCursor();
         private TransferSlots.TargetCursor[] extraTargets;
+        private ChemicalTransfer.Cursor[] chemicalPairs;
         ItemStack pending = ItemStack.EMPTY;
         String fault;
         int lost;
@@ -69,9 +73,18 @@ final class DagLineState {
 
         TransferSlots.TargetCursor target(int member) {
             if (member == 0) return mainTarget;
-            if (extraTargets == null) extraTargets = new TransferSlots.TargetCursor[NodePolicy.MAX_MEMBER_ID + 1];
+            if (extraTargets == null) extraTargets = new TransferSlots.TargetCursor[MAX_PARALLEL_MEMBERS_PER_NODE];
             if (extraTargets[member] == null) extraTargets[member] = new TransferSlots.TargetCursor();
             return extraTargets[member];
+        }
+
+        ChemicalTransfer.Cursor chemicalPair(int sourceMember, int targetMember, boolean array) {
+            int width = array ? MAX_PARALLEL_MEMBERS_PER_NODE : 1;
+            if (chemicalPairs == null) chemicalPairs = new ChemicalTransfer.Cursor[width * width];
+            int pair = sourceMember * width + targetMember;
+            var cursor = chemicalPairs[pair];
+            if (cursor == null) cursor = chemicalPairs[pair] = new ChemicalTransfer.Cursor();
+            return cursor;
         }
     }
 
@@ -99,8 +112,8 @@ final class DagLineState {
     private long unavailableRelays;
     final Tag invalidGraph;
     final Tag invalidTransit;
-    long quietEdges;
-    int nextQuietEdge;
+    long quietScheduleMask;
+    int nextQuietScheduleIndex;
     boolean retryQuiet;
 
     static DagLineState empty() { return new DagLineState(EMPTY_GRAPH, Map.of()); }
@@ -170,9 +183,9 @@ final class DagLineState {
         this.members = Map.copyOf(bindings);
         this.positions = positions;
         ordered = graph.orderedEdges();
-        edgeTelemetry = new EdgeTelemetry[ordered.stream().mapToInt(DagGraph.Edge::id).max().orElse(-1) + 1];
+        int slots = graph.edgeIdSlots();
+        edgeTelemetry = new EdgeTelemetry[slots];
         for (var edge : ordered) edgeTelemetry[edge.id()] = new EdgeTelemetry();
-        int slots = edgeTelemetry.length;
         backoff = new AdaptiveEdgeBackoff(slots);
         edgeMemberFaults = new int[slots];
         fromNeighbors = new long[slots];
@@ -298,7 +311,7 @@ final class DagLineState {
         var statuses = memberStatuses[node];
         if (statuses == null) {
             if (status == null) return;
-            statuses = memberStatuses[node] = new String[NodePolicy.MAX_MEMBER_ID + 1];
+            statuses = memberStatuses[node] = new String[MAX_PARALLEL_MEMBERS_PER_NODE];
         }
         statuses[member] = status;
     }
@@ -309,7 +322,7 @@ final class DagLineState {
         var edges = memberFaults[node];
         if (edges == null) {
             if (!fault) return;
-            edges = memberFaults[node] = new long[NodePolicy.MAX_MEMBER_ID + 1];
+            edges = memberFaults[node] = new long[MAX_PARALLEL_MEMBERS_PER_NODE];
         }
         long bit = 1L << edge;
         if (((edges[member] & bit) != 0) == fault) return;
@@ -361,19 +374,15 @@ final class DagLineState {
         backoff.clear();
         Arrays.fill(relayStates, null);
         unavailableRelays = 0;
-        quietEdges = 0;
-        nextQuietEdge = 0;
+        quietScheduleMask = 0;
+        nextQuietScheduleIndex = 0;
         retryQuiet = false;
     }
 
     int backoffMultiplier(int edgeId) { return backoff.multiplier(edgeId); }
 
     long waitingEdgeIds() {
-        long waiting = backoff.deferred();
-        for (long rest = quietEdges; rest != 0; rest &= rest - 1) {
-            waiting |= 1L << ordered.get(Long.numberOfTrailingZeros(rest)).id();
-        }
-        return waiting;
+        return backoff.deferred() | graph.edgeIdsForScheduleMask(quietScheduleMask);
     }
 
     private static boolean membersInRange(BlockPos from, Map<Integer, Device> extras, int radius) {

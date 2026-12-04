@@ -18,11 +18,12 @@ import java.util.regex.Pattern;
 
 /** Immutable logical transfer graph. World bindings and run state are owned by the caller. */
 public final class DagGraph {
+    // Fixed v25/v9 limits. The node and edge counts are also exclusive stable ID bounds.
     public static final int MAX_NODES = 32;
     public static final int MAX_EDGES = 48;
     public static final int MAX_DEPTH = 8;
     public static final int FACE_COUNT = 6;
-    public static final int MAX_PORTS_PER_NODE = 24;
+    public static final int MAX_PORTS_PER_NODE = 4 * FACE_COUNT; // One declaration per face for each of the four media.
     public static final int MAX_ALLOW = 16;
     public static final int MAX_ITEM_ID_LENGTH = 128;
     public static final int MAX_FLUID_RULE_LENGTH = MAX_ITEM_ID_LENGTH + 1 + 64;
@@ -41,9 +42,11 @@ public final class DagGraph {
     private final Map<Integer, NodePolicy> policies;
     private final Map<Integer, CanvasPosition> layout;
     private final Topology topology;
+    private final int nodeIds;
+    private final Edge[] edgesById;
     private final List<Edge> orderedEdges;
     private final int[] bucketStarts = new int[SCHEDULE_BUCKETS + 1];
-    private final long[] higherCompetitors;
+    private final long[] higherCompetitorScheduleMasks;
     private final Routing[] routes = new Routing[MAX_NODES * ROUTES_PER_NODE];
 
     public DagGraph(List<Integer> nodes, List<Edge> edges) {
@@ -67,31 +70,39 @@ public final class DagGraph {
                     Map<Integer, CanvasPosition> layout, ExecutionProfile profile) {
         this.nodes = boundedCopy(nodes, MAX_NODES, "Node");
         this.edges = boundedCopy(edges, MAX_EDGES, "Edge");
-        this.ports = boundedCopy(ports, this.nodes.size() * MAX_PORTS_PER_NODE, "Port");
+        this.ports = boundedCopy(ports, portLimit(this.nodes.size()), "Port");
 
         var structure = inspect(this.nodes, this.edges, this.ports, profile);
-        validatePolicies(this.nodes, policies, profile);
+        topology = structure.topology();
+        nodeIds = structure.nodeIds();
+        validatePolicies(nodeIds, policies, profile);
         var overrides = new HashMap<>(policies);
         overrides.values().removeIf(NodePolicy.DEFAULT::equals);
         this.policies = Map.copyOf(overrides);
         if (layout == null || layout.size() > this.nodes.size() || layout.entrySet().stream().anyMatch(entry ->
-                entry.getKey() == null || !this.nodes.contains(entry.getKey()) || entry.getValue() == null)) {
+                entry.getKey() == null || !containsNode(entry.getKey()) || entry.getValue() == null)) {
             throw new IllegalArgumentException("Invalid canvas layout");
         }
         this.layout = Map.copyOf(layout);
-        topology = structure.topology();
-        for (var edge : this.edges) bucketStarts[bucket(edge) + 1]++;
+
+        edgesById = new Edge[Long.SIZE - Long.numberOfLeadingZeros(structure.edgeIds())];
+        var outgoingIds = new long[MAX_NODES];
+        for (var edge : this.edges) {
+            edgesById[edge.id()] = edge;
+            outgoingIds[edge.from()] |= 1L << edge.id();
+            bucketStarts[bucket(edge) + 1]++;
+        }
         for (int i = 1; i < bucketStarts.length; i++) bucketStarts[i] += bucketStarts[i - 1];
         var positions = bucketStarts.clone();
         var schedule = new Edge[this.edges.size()];
         for (int from : order()) {
-            for (long ids = structure.outgoing()[from]; ids != 0; ids &= ids - 1) {
-                var edge = structure.byId()[Long.numberOfTrailingZeros(ids)];
+            for (long ids = outgoingIds[from]; ids != 0; ids &= ids - 1) {
+                var edge = edgesById[Long.numberOfTrailingZeros(ids)];
                 schedule[positions[bucket(edge)]++] = edge;
             }
         }
         orderedEdges = List.of(schedule);
-        higherCompetitors = new long[schedule.length];
+        higherCompetitorScheduleMasks = new long[schedule.length];
         long[] fromNode = new long[MediaType.values().length * MAX_NODES], toNode = new long[fromNode.length];
         for (int i = 0; i < schedule.length; i++) {
             var edge = schedule[i];
@@ -99,7 +110,7 @@ public final class DagGraph {
             int from = mediaBase + edge.from(), to = mediaBase + edge.to();
             // Separate source stock from target headroom, but treat all faces of either as shared.
             long higherBuckets = (1L << bucketStarts[bucket(edge)]) - 1;
-            higherCompetitors[i] = (fromNode[from] | toNode[to]) & higherBuckets;
+            higherCompetitorScheduleMasks[i] = (fromNode[from] | toNode[to]) & higherBuckets;
             fromNode[from] |= 1L << i;
             toNode[to] |= 1L << i;
             if (edge.type() == MediaType.ENERGY) continue; // FE has no material to classify.
@@ -116,21 +127,22 @@ public final class DagGraph {
 
     public static void validateTopology(List<Integer> nodes, List<Edge> edges, List<Port> ports,
                                         Map<Integer, NodePolicy> policies, ExecutionProfile profile) {
-        inspect(nodes, edges, ports, profile);
-        validatePolicies(nodes, policies, profile);
+        var structure = inspect(nodes, edges, ports, profile);
+        validatePolicies(structure.nodeIds(), policies, profile);
     }
 
-    private record Structure(Topology topology, Edge[] byId, long[] outgoing) {}
+    private record Structure(Topology topology, int nodeIds, long edgeIds) {}
 
     private static Structure inspect(List<Integer> nodes, List<Edge> edges, List<Port> ports, ExecutionProfile profile) {
-        if (nodes.size() > MAX_NODES || edges.size() > MAX_EDGES || ports.size() > nodes.size() * MAX_PORTS_PER_NODE) {
+        if (nodes.size() > MAX_NODES || edges.size() > MAX_EDGES || ports.size() > portLimit(nodes.size())) {
             throw new IllegalArgumentException("Graph exceeds size limits");
         }
         int nodeIds = 0;
         for (int id : nodes) {
-            if (!nodeIndex(id)) throw new IllegalArgumentException("Invalid node ID: " + id);
-            if (hasNode(nodeIds, id)) throw new IllegalArgumentException("Duplicate node ID: " + id);
-            nodeIds |= 1 << id;
+            if (!validNodeId(id)) throw new IllegalArgumentException("Invalid node ID: " + id);
+            int bit = 1 << id;
+            if ((nodeIds & bit) != 0) throw new IllegalArgumentException("Duplicate node ID: " + id);
+            nodeIds |= bit;
         }
         int[] inputs = new int[MAX_NODES], outputs = new int[MAX_NODES];
         int directedItems = 0;
@@ -144,8 +156,7 @@ public final class DagGraph {
             if (port.type() == MediaType.ITEM && port.mode() != Port.BOTH) directedItems |= 1 << node;
         }
 
-        var byId = new Edge[MAX_EDGES];
-        var outgoingEdges = new long[MAX_NODES];
+        long edgeIds = 0;
         var successors = new int[MAX_NODES];
         var incoming = new int[MAX_NODES];
         var connections = new HashSet<Integer>();
@@ -153,7 +164,8 @@ public final class DagGraph {
         for (var edge : edges) {
             int id = edge.id(), from = edge.from(), to = edge.to();
             if (id < 0 || id >= MAX_EDGES) throw new IllegalArgumentException("Invalid edge ID: " + id);
-            if (byId[id] != null) throw new IllegalArgumentException("Duplicate edge ID: " + id);
+            long edgeBit = 1L << id;
+            if ((edgeIds & edgeBit) != 0) throw new IllegalArgumentException("Duplicate edge ID: " + id);
             if (!hasNode(nodeIds, from) || !hasNode(nodeIds, to)) {
                 throw new IllegalArgumentException("Missing endpoint for edge " + id);
             }
@@ -181,8 +193,7 @@ public final class DagGraph {
             if (!connections.add(source * MAX_NODES * (FACE_COUNT + 1) + target)) {
                 throw new IllegalArgumentException("Duplicate connection on edge " + id);
             }
-            byId[id] = edge;
-            outgoingEdges[from] |= 1L << id;
+            edgeIds |= edgeBit;
             if (edge.role() == EdgeRole.FEEDBACK) continue;
             // Parallel edges are separate transfers, but form one dependency for Kahn's algorithm.
             int bit = 1 << to;
@@ -193,7 +204,7 @@ public final class DagGraph {
         }
         var topology = compileTopology(nodes, nodeIds, successors, incoming);
         validate(profile, nodes, edges, ports, topology.layers().size());
-        return new Structure(topology, byId, outgoingEdges);
+        return new Structure(topology, nodeIds, edgeIds);
     }
 
     public record Port(int node, MediaType type, int face, int mode) {
@@ -202,7 +213,7 @@ public final class DagGraph {
         public Port(int node, MediaType type, int face) { this(node, type, face, BOTH); }
 
         public Port {
-            if (!nodeIndex(node) || type == null || !explicitFace(face) || mode < INPUT || mode > BOTH) {
+            if (!validNodeId(node) || type == null || !explicitFace(face) || mode < INPUT || mode > BOTH) {
                 throw new IllegalArgumentException("Invalid graph port");
             }
         }
@@ -255,6 +266,14 @@ public final class DagGraph {
     public Map<Integer, CanvasPosition> layout() { return layout; }
     public CanvasPosition position(int node) { return layout.get(node); }
 
+    public boolean containsNode(int id) { return hasNode(nodeIds, id); }
+
+    /** Stable ID lookup. A hole in the graph, including an out-of-range ID, has no edge. */
+    public Edge edgeById(int id) { return id >= 0 && id < edgesById.length ? edgesById[id] : null; }
+
+    /** Exclusive bound for arrays keyed by this graph's edge IDs; holes do not reduce it. */
+    public int edgeIdSlots() { return edgesById.length; }
+
     /** Topological order, choosing the smallest ID whenever more than one node is ready. */
     public List<Integer> order() { return topology.order(); }
 
@@ -271,7 +290,16 @@ public final class DagGraph {
     public int bucketStart(int bucket) { return bucketStarts[bucket]; }
 
     /** Schedule bits for strictly higher buckets competing for the same node and medium. */
-    public long higherCompetitors(int index) { return higherCompetitors[index]; }
+    public long higherCompetitorScheduleMask(int index) { return higherCompetitorScheduleMasks[index]; }
+
+    /** Translate positions in this graph's dispatch order to stable edge IDs. */
+    public long edgeIdsForScheduleMask(long scheduleMask) {
+        long ids = 0;
+        for (; scheduleMask != 0; scheduleMask &= scheduleMask - 1) {
+            ids |= 1L << orderedEdges.get(Long.numberOfTrailingZeros(scheduleMask)).id();
+        }
+        return ids;
+    }
 
     private static int bucket(Edge edge) {
         int role = switch (edge.role()) {
@@ -285,14 +313,14 @@ public final class DagGraph {
     /** Validates a host's additional restrictions without rebuilding the graph. */
     public void validate(ExecutionProfile profile) {
         validate(profile, nodes, edges, ports, depth());
-        validatePolicies(nodes, policies, profile);
+        validatePolicies(nodeIds, policies, profile);
     }
 
-    private static void validatePolicies(List<Integer> nodes, Map<Integer, NodePolicy> policies, ExecutionProfile profile) {
-        if (policies == null || policies.size() > nodes.size()) throw new IllegalArgumentException("Invalid node policies");
+    private static void validatePolicies(int nodeIds, Map<Integer, NodePolicy> policies, ExecutionProfile profile) {
+        if (policies == null || policies.size() > Integer.bitCount(nodeIds)) throw new IllegalArgumentException("Invalid node policies");
         for (var entry : policies.entrySet()) {
             var policy = entry.getValue();
-            if (entry.getKey() == null || !nodes.contains(entry.getKey()) || policy == null) {
+            if (entry.getKey() == null || !hasNode(nodeIds, entry.getKey()) || policy == null) {
                 throw new IllegalArgumentException("Missing node or node policy");
             }
             if (policy.members().size() >= profile.maxParallelMembersPerNode()) {
@@ -327,19 +355,19 @@ public final class DagGraph {
 
     /** Compatibility lookup for legacy ID and digest allowlists; live routing uses stack overloads. */
     public boolean routesTo(Edge edge, String id, String componentHash) {
-        if (!nodeIndex(edge.from()) || id == null || id.isBlank()) return false;
+        if (!validNodeId(edge.from()) || id == null || id.isBlank()) return false;
         var routing = routes[routeIndex(edge.from(), edge.type(), edge.fromFace())];
         return routing != null && owns(routing, edge, routing.explicit(legacyId(id), edge.type() == MediaType.FLUID ? componentHash : null));
     }
 
     public boolean routesTo(Edge edge, ItemStack sample) {
-        if (edge.type() != MediaType.ITEM || !nodeIndex(edge.from()) || sample.isEmpty()) return false;
+        if (edge.type() != MediaType.ITEM || !validNodeId(edge.from()) || sample.isEmpty()) return false;
         var routing = routes[routeIndex(edge.from(), edge.type(), edge.fromFace())];
         if (routing == null) return false;
         var item = sample.getItem();
         var match = routing.explicit(BuiltInRegistries.ITEM.getKey(item), null);
         DataComponentPatch patch = null;
-        for (long bits = routing.advanced; bits != 0; bits &= bits - 1) {
+        for (long bits = routing.advancedScheduleMask; bits != 0; bits &= bits - 1) {
             var candidate = orderedEdges.get(Long.numberOfTrailingZeros(bits));
             if (!precedes(candidate, match)) break;
             var filter = candidate.filter();
@@ -359,19 +387,19 @@ public final class DagGraph {
 
     /** A competing legacy rule on this output may reserve this ID, regardless of its edge's enabled state. */
     public boolean needsLegacyFluidHash(Edge edge, FluidStack sample) {
-        if (edge.type() != MediaType.FLUID || !nodeIndex(edge.from()) || sample.isEmpty()) return false;
+        if (edge.type() != MediaType.FLUID || !validNodeId(edge.from()) || sample.isEmpty()) return false;
         var routing = routes[routeIndex(edge.from(), MediaType.FLUID, edge.fromFace())];
         return routing != null && routing.byComponent.containsKey(BuiltInRegistries.FLUID.getKey(sample.getFluid()));
     }
 
     public boolean routesTo(Edge edge, FluidStack sample, String legacyHash) {
-        if (edge.type() != MediaType.FLUID || !nodeIndex(edge.from()) || sample.isEmpty()) return false;
+        if (edge.type() != MediaType.FLUID || !validNodeId(edge.from()) || sample.isEmpty()) return false;
         var routing = routes[routeIndex(edge.from(), edge.type(), edge.fromFace())];
         if (routing == null) return false;
         var fluid = sample.getFluid();
         var match = routing.explicit(BuiltInRegistries.FLUID.getKey(fluid), legacyHash);
         DataComponentPatch patch = null;
-        for (long bits = routing.advanced; bits != 0; bits &= bits - 1) {
+        for (long bits = routing.advancedScheduleMask; bits != 0; bits &= bits - 1) {
             var candidate = orderedEdges.get(Long.numberOfTrailingZeros(bits));
             if (!precedes(candidate, match)) break;
             var filter = candidate.filter();
@@ -389,11 +417,11 @@ public final class DagGraph {
     }
 
     public boolean routesTo(Edge edge, ChemicalStack sample) {
-        if (edge.type() != MediaType.CHEMICAL || !nodeIndex(edge.from()) || sample.isEmpty()) return false;
+        if (edge.type() != MediaType.CHEMICAL || !validNodeId(edge.from()) || sample.isEmpty()) return false;
         var routing = routes[routeIndex(edge.from(), MediaType.CHEMICAL, edge.fromFace())];
         if (routing == null) return false;
         var match = routing.explicit(sample.id(), null);
-        for (long bits = routing.advanced; bits != 0; bits &= bits - 1) {
+        for (long bits = routing.advancedScheduleMask; bits != 0; bits &= bits - 1) {
             var candidate = orderedEdges.get(Long.numberOfTrailingZeros(bits));
             if (!precedes(candidate, match)) break;
             if (candidate.filter().matches(sample)) return candidate.id() == edge.id();
@@ -415,7 +443,7 @@ public final class DagGraph {
      * Edge pause, relay and destination state never change ownership.
      */
     public int route(int from, MediaType type, int face, String id, String componentHash) {
-        if (!nodeIndex(from) || type == null || !(explicitFace(face) || type == MediaType.ITEM && face == DEFAULT_FACE)) {
+        if (!validNodeId(from) || type == null || !(explicitFace(face) || type == MediaType.ITEM && face == DEFAULT_FACE)) {
             return -1;
         }
         var routing = routes[routeIndex(from, type, face)];
@@ -428,6 +456,10 @@ public final class DagGraph {
     }
 
     public static boolean explicitFace(int face) { return face >= 0 && face < FACE_COUNT; }
+
+    public static boolean validNodeId(int id) { return id >= 0 && id < MAX_NODES; }
+
+    static int portLimit(int nodeCount) { return nodeCount * MAX_PORTS_PER_NODE; }
 
     public static int maxFilterLength(MediaType type) {
         return switch (type) {
@@ -489,11 +521,11 @@ public final class DagGraph {
         private final Map<ResourceLocation, Edge> byId = new HashMap<>();
         private final Map<ResourceLocation, Map<String, Edge>> byComponent = new HashMap<>();
         private int primary = -1, overflow = -1;
-        private long advanced;
+        private long advancedScheduleMask;
 
         private void add(Edge edge, int index) {
             if (!edge.filter().isEmpty()) {
-                advanced |= 1L << index;
+                advancedScheduleMask |= 1L << index;
                 return;
             }
             if (edge.allow().isEmpty()) {
@@ -528,8 +560,7 @@ public final class DagGraph {
     }
 
     private static int portBit(MediaType type, int face) { return 1 << (type.ordinal() * FACE_COUNT + face); }
-    private static boolean nodeIndex(int id) { return id >= 0 && id < MAX_NODES; }
-    private static boolean hasNode(int ids, int id) { return nodeIndex(id) && (ids & (1 << id)) != 0; }
+    private static boolean hasNode(int ids, int id) { return validNodeId(id) && (ids & (1 << id)) != 0; }
 
     private static <T> List<T> boundedCopy(List<T> values, int maximum, String name) {
         if (values == null) throw new IllegalArgumentException("Missing " + name + " list");

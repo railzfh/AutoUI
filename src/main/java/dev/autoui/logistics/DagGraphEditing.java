@@ -67,13 +67,14 @@ final class DagGraphEditing {
                 requireMedia(profile, request.mediaType());
                 requireRole(profile, request.role());
                 if (a == b && devices.containsKey(a)) throw new Refused("cycle");
-                int id = freeId(DagGraph.MAX_EDGES, next -> edges.stream().anyMatch(edge -> edge.id() == next));
+                int id = freeId(DagGraph.MAX_EDGES, next -> current.graph.edgeById(next) != null);
                 edges.add(checkedEdge(ports, new Edge(id, a, b, List.of(), true, DagGraph.NO_RELAY,
                         request.mediaType(), request.fromFace(), request.toFace(), request.role(), request.priority(),
                         request.threshold())));
             }
             default -> {
-                var edge = edges.stream().filter(value -> value.id() == a).findFirst().orElseThrow(() -> new Refused("invalid"));
+                var edge = current.graph.edgeById(a);
+                if (edge == null) throw new Refused("invalid");
                 if (request.op() == Op.CLEAR_FILTER && !edge.filter().isEmpty()) {
                     return editFilter(scope, current, edge, EdgeFilter.Selection.EMPTY, false, profile);
                 }

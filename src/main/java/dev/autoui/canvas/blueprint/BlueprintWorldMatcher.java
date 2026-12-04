@@ -22,7 +22,6 @@ import java.util.Set;
 
 /** Selects distinct physical devices for capability requirements without accessing the world. */
 public final class BlueprintWorldMatcher {
-    public static final int MAX_CANDIDATES = WorkflowBlueprint.MAX_BINDINGS;
     private static final int MAX_REPAIR_CHECKS = 65_536;
     private static final int FACES_PER_MASK = Long.SIZE / 3;
     private static final Direction[] FRONTS = {Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST};
@@ -164,7 +163,7 @@ public final class BlueprintWorldMatcher {
     }
 
     public static MatchPlan match(List<Requirement> requirements, List<Candidate> candidates) {
-        int size = candidates.size(), limit = Math.min(size, MAX_CANDIDATES);
+        int size = candidates.size(), limit = Math.min(size, WorkflowBlueprint.MAX_BINDINGS);
         var ordered = new ArrayList<Candidate>(limit);
         var input = candidates.iterator();
         for (int i = 0; i < limit; i++) ordered.add(input.next());
@@ -280,7 +279,7 @@ public final class BlueprintWorldMatcher {
     private static final class RepairSearch {
         private final List<NodeChoices> choices;
         private final Choice[] selected;
-        private final BitSet occupied = new BitSet(MAX_CANDIDATES);
+        private final BitSet occupied = new BitSet(WorkflowBlueprint.MAX_BINDINGS);
         private int remaining = MAX_REPAIR_CHECKS;
         private boolean truncated;
 

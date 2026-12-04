@@ -57,8 +57,8 @@ final class WorkflowBlueprintJson {
             }
             fields(root, ROOT, "$");
             String name = root.containsKey("name") ? text(root.get("name"), "$.name", ErrorCode.INVALID_NAME) : "";
-            var nodes = array(root.get("nodes"), "$.nodes", WorkflowBlueprint.MAX_NODES, ErrorCode.TOO_MANY_NODES);
-            var edges = array(root.get("edges"), "$.edges", WorkflowBlueprint.MAX_EDGES, ErrorCode.TOO_MANY_EDGES);
+            var nodes = array(root.get("nodes"), "$.nodes", DagGraph.MAX_NODES, ErrorCode.TOO_MANY_NODES);
+            var edges = array(root.get("edges"), "$.edges", DagGraph.MAX_EDGES, ErrorCode.TOO_MANY_EDGES);
             var nodeSpecs = new ArrayList<NodeSpec>(nodes.size());
             var edgeSpecs = new ArrayList<DagGraph.Edge>(edges.size());
             for (int i = 0; i < nodes.size(); i++) nodeSpecs.add(node(nodes.get(i), "$.nodes[" + i + "]"));
@@ -74,7 +74,7 @@ final class WorkflowBlueprintJson {
         var fields = object(value, path, code);
         fields(fields, NODE, path);
         int node = integer(fields.get("id"), path + ".id", code);
-        if (node < 0 || node >= WorkflowBlueprint.MAX_NODES) {
+        if (!DagGraph.validNodeId(node)) {
             throw new InvalidBlueprint(code, path + ".id", "Node ID out of range");
         }
         var ports = array(fields.get("ports"), path + ".ports", DagGraph.MAX_PORTS_PER_NODE, code);
@@ -85,7 +85,7 @@ final class WorkflowBlueprintJson {
         var mode = fields.containsKey("mode") ? enumValue(fields.get("mode"), path + ".mode", code, ParallelDispatchMode.values())
                 : NodePolicy.DEFAULT.mode();
         var rawMembers = array(fields.getOrDefault("members", List.of()), path + ".members",
-                WorkflowBlueprint.MAX_MEMBERS_PER_NODE - 1, code);
+                NodePolicy.MAX_MEMBER_ID, code);
         var members = new ArrayList<MemberSpec>(rawMembers.size());
         for (int i = 0; i < rawMembers.size(); i++) members.add(member(rawMembers.get(i), path + ".members[" + i + "]"));
         var layout = fields.containsKey("layout") ? layout(fields.get("layout"), path + ".layout") : null;

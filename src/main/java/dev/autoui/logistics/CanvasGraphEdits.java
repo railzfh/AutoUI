@@ -50,7 +50,9 @@ final class CanvasGraphEdits {
     }
 
     static Edge edge(DagLineState dag, int id) {
-        return dag.graph.edges().stream().filter(edge -> edge.id() == id).findFirst().orElseThrow(() -> new Refused("invalid"));
+        var edge = dag.graph.edgeById(id);
+        if (edge == null) throw new Refused("invalid");
+        return edge;
     }
 
     static DagLineState restore(ProbeScope scope, DagLineState current, ExecutionProfile profile, Configuration target) {
@@ -66,15 +68,14 @@ final class CanvasGraphEdits {
                 if (reason != BlockingReason.NONE) throw new Refused(reason == BlockingReason.INACCESSIBLE ? "denied" : "unavailable");
             }
         }
-        var previous = byId(current.graph.edges());
         for (var after : next.graph.edges()) {
-            var before = previous[after.id()];
+            var before = current.graph.edgeById(after.id());
             if (filterChanged(before, after)) DagGraphEditing.requireFilterAccess(scope, next, after);
             if (!sameRoute(current, before, next, after) || after.role() == EdgeRole.FEEDBACK && !after.equals(before)) {
                 DagGraphEditing.requireRoute(scope, next, profile, after);
             }
         }
-        retainFaults(current, next, previous);
+        retainFaults(current, next);
         return next;
     }
 
@@ -88,14 +89,8 @@ final class CanvasGraphEdits {
         var graph = current.graph;
         var next = new DagLineState(new DagGraph(graph.nodes(), edges, graph.ports(), graph.policies(), layout, profile),
                 current.devices, current.members);
-        retainFaults(current, next, byId(graph.edges()));
+        retainFaults(current, next);
         return next;
-    }
-
-    private static Edge[] byId(List<Edge> edges) {
-        var indexed = new Edge[DagGraph.MAX_EDGES];
-        for (var edge : edges) indexed[edge.id()] = edge;
-        return indexed;
     }
 
     private static boolean sameRoute(DagLineState current, Edge before, DagLineState next, Edge after) {
@@ -111,10 +106,11 @@ final class CanvasGraphEdits {
                 && Objects.equals(current.members.get(node), next.members.get(node));
     }
 
-    private static void retainFaults(DagLineState current, DagLineState next, Edge[] previous) {
+    private static void retainFaults(DagLineState current, DagLineState next) {
         for (var edge : next.graph.edges()) {
             var transit = current.transit.get(edge.id());
-            if (transit == null || transit.fault == null || !sameRoute(current, previous[edge.id()], next, edge)) continue;
+            if (transit == null || transit.fault == null
+                    || !sameRoute(current, current.graph.edgeById(edge.id()), next, edge)) continue;
             var restored = next.edge(edge.id());
             restored.fault = transit.fault;
             restored.lost = transit.lost;

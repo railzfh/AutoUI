@@ -3,11 +3,13 @@ package dev.autoui.logistics;
 import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.neoforged.fml.loading.LoadingModList;
 import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemStackHandler;
+import net.neoforged.neoforge.items.wrapper.InvWrapper;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -205,6 +207,26 @@ class ItemHandlerAcceptanceTest {
         for (int turn = 0; turn < 8 && transit.moved == 0; turn++) step(data, transit, source, target, 8);
         assertEquals(8, target.getStackInSlot(31).getCount());
         assertEquals(8, source.getStackInSlot(23).getCount());
+    }
+
+    @Test
+    void freshCapabilityWrappersDoNotRewindThePairScan() {
+        var source = new SimpleContainer(16);
+        var target = new SimpleContainer(16);
+        source.setItem(15, new ItemStack(Items.IRON_INGOT, 8));
+        for (int slot = 0; slot < 15; slot++) target.setItem(slot, new ItemStack(Items.COBBLESTONE, 64));
+        var transit = new DagLineState.Transit();
+        var data = new LiveLineData();
+
+        step(data, transit, new InvWrapper(source), new InvWrapper(target), 8);
+        assertTrue(transit.partialScan);
+        for (int turn = 0; turn < 8 && transit.moved == 0; turn++) {
+            step(data, transit, new InvWrapper(source), new InvWrapper(target), 8);
+        }
+
+        assertTrue(source.getItem(15).isEmpty());
+        assertTrue(ItemStack.matches(new ItemStack(Items.IRON_INGOT, 8), target.getItem(15)));
+        assertTrue(transit.pending.isEmpty());
     }
 
     @Test

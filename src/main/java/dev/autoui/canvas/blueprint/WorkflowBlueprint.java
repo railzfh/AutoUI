@@ -24,7 +24,6 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
                                 List<DagGraph.Edge> edges) {
     public static final int SCHEMA_VERSION = 9;
     public static final int MAX_NODES = DagGraph.MAX_NODES;
-    public static final int MAX_EDGES = DagGraph.MAX_EDGES;
     public static final int MAX_MEMBERS_PER_NODE = ExecutionProfile.MAX_PARALLEL_MEMBERS_PER_NODE;
     public static final int MAX_BINDINGS = MAX_NODES * MAX_MEMBERS_PER_NODE;
     public static final int MAX_JSON_LENGTH = 256 * 1024;
@@ -36,7 +35,7 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
     public record MemberSpec(int id, BlockPos offset) {
         public MemberSpec {
             int radius = ExecutionProfile.DEFAULT.directRadius();
-            if (id <= 0 || id >= MAX_MEMBERS_PER_NODE || offset == null || BlockPos.ZERO.equals(offset)
+            if (id <= 0 || id > NodePolicy.MAX_MEMBER_ID || offset == null || BlockPos.ZERO.equals(offset)
                     || offset.distSqr(BlockPos.ZERO) > (double) radius * radius) {
                 throw new IllegalArgumentException("Invalid member ID or relative offset");
             }
@@ -104,7 +103,7 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
         }
         name = name.trim();
         if (nodes.size() > MAX_NODES) throw new InvalidBlueprint(ErrorCode.TOO_MANY_NODES, "$.nodes", "Too many nodes");
-        if (edges.size() > MAX_EDGES) throw new InvalidBlueprint(ErrorCode.TOO_MANY_EDGES, "$.edges", "Too many edges");
+        if (edges.size() > DagGraph.MAX_EDGES) throw new InvalidBlueprint(ErrorCode.TOO_MANY_EDGES, "$.edges", "Too many edges");
         nodes = List.copyOf(nodes);
         edges = List.copyOf(edges);
         checkTopology(nodes, edges);

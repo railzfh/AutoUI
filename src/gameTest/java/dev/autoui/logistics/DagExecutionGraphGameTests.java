@@ -540,6 +540,37 @@ public final class DagExecutionGraphGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void reusingASparseEdgeIdDoesNotReuseItsObservation(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper)) {
+            var middle = fixture.put(fixture.base.anchor.above(2), Blocks.BARREL);
+            fixture.add(fixture.base.source, Direction.NORTH);
+            fixture.add(middle, Direction.NORTH);
+            fixture.add(fixture.base.target, Direction.NORTH);
+            fixture.connect(0, 1, Direction.NORTH, Direction.NORTH);
+            fixture.connect(1, 2, Direction.NORTH, Direction.NORTH);
+            var original = fixture.line.dag;
+            var peer = original.graph.edges().getLast();
+            var high = new DagGraph.Edge(47, peer.from(), peer.to(), List.of(), true, DagGraph.NO_RELAY, ITEM,
+                    peer.fromFace(), peer.toFace(), EdgeRole.NORMAL, 3, ThresholdRule.NONE);
+            var sparse = new DagGraph(List.of(2, 0, 1), List.of(original.graph.edges().getFirst(), high), original.graph.ports());
+            fixture.line.installGraph(new DagLineState(sparse, original.devices));
+            fixture.line.dag.edge(0).fault = "rejected";
+            fixture.line.dag.edge(47).fault = "rejected";
+
+            fixture.edit(REMOVE_EDGE, 0, 0);
+            fixture.connect(0, 2, Direction.NORTH, Direction.NORTH);
+
+            var edges = fixture.line.dag.graph.orderedEdges();
+            helper.assertValueEqual(edges.stream().map(DagGraph.Edge::id).toList(), List.of(47, 0),
+                    "the surviving high-priority edge comes before the reused ID");
+            helper.assertValueEqual(edges.getLast().to(), 2, "the reused ID names only the new route");
+            helper.assertTrue(fixture.line.dag.transit.get(0) == null, "new route has no old fault or scan state");
+            helper.assertValueEqual(fixture.line.dag.edge(47).fault, "rejected", "the surviving route keeps its own fault");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void validatedReplacementClearsTicksAndStopsAllChannelsWithoutDiscardingHeldItems(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             fixture.base.configure();

@@ -12,7 +12,6 @@ import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
-import dev.autoui.logistics.dag.NodePolicy;
 import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.media.MediaCapabilityAdapter;
 import dev.autoui.logistics.media.MediaTransferStatus;
@@ -61,29 +60,31 @@ final class DagDispatch {
         int count = dag.ordered.size(), attempts = line.profile.maxEdgeAttempts();
         if (!line.running || count == 0) return;
         boolean paced = maxBackoff > 0;
-        long woken = paced ? dag.backoff.begin(tick) : 0;
-        if (paced && scope != null) woken |= dag.relayChanges(scope);
+        long wokenEdgeIds = paced ? dag.backoff.begin(tick) : 0;
+        if (paced && scope != null) wokenEdgeIds |= dag.relayChanges(scope);
         int[] visits = dag.turnVisits, remaining = dag.turnBudget;
         for (var type : MEDIA) {
             dag.feedbackReceipts[type.ordinal()] = 0;
             remaining[type.ordinal()] = budget(line.profile, type);
         }
+        // Admission masks use positions in ordered. Backoff, handoff and observations use edge IDs.
         long eligible = 0;
         for (int i = 0; i < count; i++) {
             var edge = dag.ordered.get(i);
             int id = edge.id();
             long idBit = 1L << id;
-            if ((woken & idBit) != 0) dag.quietEdges &= ~(1L << i);
+            long scheduleBit = 1L << i;
+            if ((wokenEdgeIds & idBit) != 0) dag.quietScheduleMask &= ~scheduleBit;
             var observation = dag.transit.get(id);
             if (observation != null) observation.moved = 0;
             if (paced && (dag.backoff.deferred() & idBit) != 0 && (dag.edgeMemberFault(id)
                     || observation != null && (observation.fault != null || !observation.pending.isEmpty()))) {
                 dag.backoff.wake(idBit);
-                dag.quietEdges &= ~(1L << i);
+                dag.quietScheduleMask &= ~scheduleBit;
             }
             if (edge.enabled() && remaining[edge.type().ordinal()] > 0
                     && (observation == null || observation.fault == null) && (!paced || dag.backoff.due(id))) {
-                eligible |= 1L << i;
+                eligible |= scheduleBit;
             }
         }
         if (eligible == 0 || attempts == 0) return;
@@ -162,9 +163,9 @@ final class DagDispatch {
                         if (spent == 0 && observation.partialScan) {
                             // Protect competing routes for this turn without re-admitting the scanned edge.
                             partial |= bit;
-                            dag.quietEdges &= ~bit;
+                            dag.quietScheduleMask &= ~bit;
                         } else if (spent == 0) quiet |= bit;
-                        else dag.quietEdges &= ~bit;
+                        else dag.quietScheduleMask &= ~bit;
                         if (edge.role() == EdgeRole.FEEDBACK && observation.moved > 0) {
                             dag.feedbackReceipts[media] |= 1 << edge.to();
                         }
@@ -195,7 +196,7 @@ final class DagDispatch {
 
     private static boolean waitsForCompetitor(DagLineState dag, int index, int media, long untried) {
         // Last turn's quiet result says nothing about stock this turn.
-        long competitors = dag.graph.higherCompetitors(index) & untried;
+        long competitors = dag.graph.higherCompetitorScheduleMask(index) & untried;
         if (dag.feedbackReceipts[media] == 0) return competitors != 0;
         for (; competitors != 0; competitors &= competitors - 1) {
             if (!feedbackBlocked(dag, dag.ordered.get(Long.numberOfTrailingZeros(competitors)))) return true;
@@ -213,18 +214,18 @@ final class DagDispatch {
     }
 
     private static long includeQuietProbe(DagLineState dag, long eligible, int attempts) {
-        long quiet = eligible & dag.quietEdges;
+        long quiet = eligible & dag.quietScheduleMask;
         long awake = eligible & ~quiet;
         if (awake == 0) {
-            dag.quietEdges = 0;
+            dag.quietScheduleMask = 0;
             return eligible;
         }
         // A previously unproductive edge cannot monopolize attempts. Re-probe in policy order
         // when there is room, or on alternating turns when every attempt is contended.
         if (quiet != 0 && (dag.retryQuiet || Long.bitCount(awake) < attempts)) {
-            long tail = quiet & ~before(dag.nextQuietEdge);
+            long tail = quiet & ~before(dag.nextQuietScheduleIndex);
             long probe = Long.lowestOneBit(tail != 0 ? tail : quiet);
-            dag.nextQuietEdge = Long.numberOfTrailingZeros(probe) + 1;
+            dag.nextQuietScheduleIndex = Long.numberOfTrailingZeros(probe) + 1;
             awake |= probe;
         }
         dag.retryQuiet = quiet != 0 && !dag.retryQuiet;
@@ -239,7 +240,7 @@ final class DagDispatch {
             for (long bits = untried & range; bits != 0; bits &= bits - 1) {
                 var edge = dag.ordered.get(Long.numberOfTrailingZeros(bits));
                 if (dag.turnBudget[edge.type().ordinal()] > 0 && !feedbackBlocked(dag, edge)) {
-                    dag.quietEdges |= quiet & higher;
+                    dag.quietScheduleMask |= quiet & higher;
                     return;
                 }
             }
@@ -287,7 +288,6 @@ final class DagDispatch {
         private int fromMember, toMember, cachedFrom, cachedTo, budget, spent, accessed, faults;
         private boolean lastAccessSource, array, fluidHashPending, foundPartial;
         private LegacyFluidFingerprints fluidHashes;
-        private ChemicalTransfer.Cursor[][] chemicalCursors;
         private String gate, bestState;
         private int bestFaultNode, bestFaultMember;
         private ParallelDispatch.Outcome targetFailure;
@@ -379,7 +379,7 @@ final class DagDispatch {
                     }
                     case CHEMICAL -> {
                         var result = ChemicalTransfer.step((ChemicalPort) source.handler(), chemicalTarget, budget,
-                                chemicalRoute, chemicalCursor(), edge.threshold(), mediaAccess);
+                                chemicalRoute, observation.chemicalPair(from, to, array), edge.threshold(), mediaAccess);
                         if (result.unobserved()) {
                             observation.partialScan = true;
                             yield 0;
@@ -457,16 +457,6 @@ final class DagDispatch {
         private IFluidHandler fluidTarget() { return (IFluidHandler) destination(); }
         private ChemicalPort chemicalTarget() { return (ChemicalPort) destination(); }
         private boolean routesChemical(ChemicalStack sample) { return dag.graph.routesTo(edge, sample); }
-
-        private ChemicalTransfer.Cursor chemicalCursor() {
-            if (chemicalCursors == null) chemicalCursors = new ChemicalTransfer.Cursor[DagGraph.MAX_EDGES][];
-            int width = NodePolicy.MAX_MEMBER_ID + 1;
-            int index = array ? fromMember * width + toMember : 0;
-            var pairs = chemicalCursors[edge.id()];
-            if (pairs == null) pairs = chemicalCursors[edge.id()] = new ChemicalTransfer.Cursor[array ? width * width : 1];
-            if (pairs[index] == null) pairs[index] = new ChemicalTransfer.Cursor();
-            return pairs[index];
-        }
 
         @Override public IItemHandler open() { return (IItemHandler) destination(); }
         @Override public boolean accepts(ItemStack stack) { return target.accepts(scope, stack); }
