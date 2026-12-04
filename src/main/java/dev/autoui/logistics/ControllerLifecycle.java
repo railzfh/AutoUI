@@ -10,7 +10,6 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
-import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
 import java.util.UUID;
 
@@ -31,9 +30,9 @@ final class ControllerLifecycle {
     }
 
     static void openConsole(ServerPlayer player, LiveLineData.PlayerLines owned) {
-        if (player.connection != null && NetworkRegistry.hasChannel(player.connection, Snapshot.ID.id())) {
-            LiveLineService.sendSnapshot(player, owned);
-            if (NetworkRegistry.hasChannel(player.connection, OpenConsolePayload.ID.id())) {
+        if (LiveLineNetwork.supports(player, Snapshot.ID)) {
+            LiveLineNetwork.sendSnapshot(player, owned);
+            if (LiveLineNetwork.supports(player, OpenConsolePayload.ID)) {
                 PacketDistributor.sendToPlayer(player, new OpenConsolePayload());
             }
         }
@@ -55,6 +54,11 @@ final class ControllerLifecycle {
         owned.controllerPos = null;
         LiveLineService.pause(data, owned, false);
         data.setDirty();
+    }
+
+    @SubscribeEvent
+    public static void onLogout(PlayerEvent.PlayerLoggedOutEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) leave(player.serverLevel(), player, true);
     }
 
     @SubscribeEvent
@@ -82,6 +86,7 @@ final class ControllerLifecycle {
             boolean keep = allowResume && ControllerAccess.available(level, player, owned.controllerPos);
             LiveLineService.pause(data, owned, keep);
         }
-        LiveLineService.clearRequests(player);
+        LineRequestLimits.clear(player);
+        CanvasEditService.clear(player);
     }
 }

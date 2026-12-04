@@ -1,114 +1,30 @@
 package dev.autoui.logistics;
 
-import dev.autoui.AutoUi;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.DagLineState.Device;
-import dev.autoui.logistics.DagNetwork.JumpRequest;
-import dev.autoui.logistics.DagNetwork.Op;
-import dev.autoui.logistics.DagNetwork.Reply;
-import dev.autoui.logistics.DagNetwork.Request;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
 import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection;
-import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.model.Availability;
-import net.minecraft.core.BlockPos;
-import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.energy.IEnergyStorage;
-import net.neoforged.neoforge.event.entity.player.PlayerEvent;
-import net.neoforged.neoforge.network.PacketDistributor;
-import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.WeakHashMap;
-
-import static dev.autoui.logistics.DagLineView.reply;
 
 /** The server-thread lifecycle for a line's graph and its run intent. */
-@EventBusSubscriber(modid = AutoUi.ID)
-public final class LiveLineService {
-    private static final Map<ServerPlayer, Integer> WRITES = new WeakHashMap<>(), SYNCS = new WeakHashMap<>(),
-            GRAPH_WRITES = new WeakHashMap<>(), GRAPH_READS = new WeakHashMap<>();
-
+final class LiveLineService {
     private LiveLineService() {}
-
-    public static boolean allowed(ServerPlayer player) {
-        return ControllerAccess.denial(player, ControllerAccess.position(player)) == null;
-    }
-
-    static boolean acceptRequest(ServerPlayer player, boolean sync) {
-        if (!supportsSnapshot(player) || !admit(player, sync ? SYNCS : WRITES, sync ? 10 : 2)) return false;
-        var anchor = ControllerAccess.position(player);
-        var denial = ControllerAccess.denial(player, anchor);
-        if (denial == null) return true;
-        if (!sync) feedback(player, denial);
-        var reason = ControllerAccess.canAct(player) ? BlockingReason.CONTROLLER_REQUIRED : BlockingReason.UNAUTHORIZED;
-        PacketDistributor.sendToPlayer(player, Snapshot.empty(reason, anchor));
-        return false;
-    }
-
-    private static boolean supportsSnapshot(ServerPlayer player) {
-        return player.connection != null && NetworkRegistry.hasChannel(player.connection, Snapshot.ID.id());
-    }
-
-    private static boolean admit(ServerPlayer player, Map<ServerPlayer, Integer> attempts, int interval) {
-        int tick = player.serverLevel().getServer().getTickCount();
-        var last = attempts.get(player);
-        if (last != null && tick - last < interval) return false;
-        attempts.put(player, tick);
-        return true;
-    }
-
-    static void handle(ServerPlayer player, Action action, String expectedLine) {
-        if (!acceptRequest(player, action == Action.SYNC)) return;
-        var data = LiveLineData.get(player.serverLevel());
-        var owned = data.editLines(player.getUUID());
-        var line = owned.active();
-        if (action != Action.SYNC && !line.id.equals(expectedLine)) {
-            feedback(player, "line_changed");
-            sendSnapshot(player, owned);
-            return;
-        }
-        switch (action) {
-            case SYNC -> { }
-            case PREV_LINE, NEXT_LINE, CREATE_LINE, DELETE_LINE -> feedback(player, manageLine(data, owned, action));
-            case START -> {
-                var ready = start(ControllerAccess.graph(player, owned.controllerPos), data, line);
-                if (!ready.runnable()) player.displayClientMessage(Component.translatable("autoui.dag.status." + ready.diagnostic()), true);
-            }
-            case STOP -> stop(data, line);
-            case TOGGLE_AUTO_RESUME -> feedback(player, toggleAutoResume(player, data, expectedLine));
-            case RECOVER -> {
-                if (!line.running && line.hasPendingItems()) {
-                    recover(player, data, line);
-                    feedback(player, line.hasPendingItems() ? "recovery_failed" : "recovered");
-                }
-            }
-        }
-        sendSnapshot(player, owned);
-    }
-
-    static void handleRename(ServerPlayer player, String expectedLine, String name) {
-        if (!acceptRequest(player, false)) return;
-        var data = LiveLineData.get(player.serverLevel());
-        var owned = data.editLines(player.getUUID());
-        feedback(player, renameLine(data, owned, expectedLine, name));
-        sendSnapshot(player, owned);
-    }
 
     static String renameLine(LiveLineData data, PlayerLines owned, String expectedLine, String name) {
         var line = owned.active();
@@ -120,14 +36,6 @@ public final class LiveLineService {
             data.setDirty();
         }
         return null;
-    }
-
-    static void handleSelect(ServerPlayer player, String lineId) {
-        if (!acceptRequest(player, false)) return;
-        var data = LiveLineData.get(player.serverLevel());
-        var owned = data.editLines(player.getUUID());
-        feedback(player, selectLine(data, owned, lineId));
-        sendSnapshot(player, owned);
     }
 
     static String selectLine(LiveLineData data, PlayerLines owned, String lineId) {
@@ -181,7 +89,7 @@ public final class LiveLineService {
     }
 
     record Readiness(BlockingReason reason, int node, int edge) {
-        private static final Readiness READY = new Readiness(BlockingReason.NONE, -1, -1);
+        static final Readiness READY = new Readiness(BlockingReason.NONE, -1, -1);
 
         Readiness(BlockingReason reason) { this(reason, -1, -1); }
         boolean runnable() { return reason == BlockingReason.NONE; }
@@ -361,10 +269,6 @@ public final class LiveLineService {
     }
 
     static void replaceGraph(LiveLineData data, Line line, DagLineState candidate) {
-        publishGraph(data, line, candidate);
-    }
-
-    private static void publishGraph(LiveLineData data, Line line, DagLineState candidate) {
         Objects.requireNonNull(candidate);
         if (!candidate.valid() || candidate.pendingCount() > 0 || line.hasPendingItems()) {
             throw new IllegalArgumentException("Graph replacement would discard invalid or held state");
@@ -397,107 +301,6 @@ public final class LiveLineService {
             data.setDirty();
         }
         return recovered;
-    }
-
-    static Reply handleGraph(ServerPlayer player, Request request) {
-        if (request == null || request.op() != Op.READ || !request.valid()) return emptyReply("invalid");
-        if (!admit(player, GRAPH_READS, 10)) return emptyReply("throttled");
-        return applyGraph(player, request);
-    }
-
-    static Reply applyGraph(ServerPlayer player, Request request) {
-        if (request == null || !request.valid()) return emptyReply("invalid");
-        var data = LiveLineData.get(player.serverLevel());
-        var owner = data.findLines(player.getUUID());
-        var scope = ControllerAccess.graph(player, owner == null ? null : owner.controllerPos);
-        if (scope == null) return emptyReply("denied");
-        if (owner == null || !owner.active().id.equals(request.expectedLine())) return emptyReply("stale");
-        var line = owner.active();
-        if (request.op() == Op.READ) return reply(scope, owner, line, line.dag.valid() ? "ok" : "invalid", readiness(scope, line), -1);
-        if (request.op() == Op.TOGGLE_LINE) {
-            if (line.running || line.desiredRunning) stop(data, line);
-            else {
-                var ready = start(scope, data, line);
-                return reply(scope, owner, line, ready.diagnostic(), ready, -1);
-            }
-            return editReply(scope, owner, line, "ok");
-        }
-        if (line.hasPendingItems()) return editReply(scope, owner, line, "held");
-        if (!line.dag.valid()) return editReply(scope, owner, line, "invalid");
-        DagLineState candidate;
-        try {
-            candidate = DagGraphEditing.edit(scope, player, line.dag, request, line.profile);
-            if (candidate != line.dag) RegistrarService.validateGraphEdit(scope, line.dag, candidate);
-        } catch (RuntimeException unusableDevice) {
-            return editReply(scope, owner, line, editFailure(unusableDevice));
-        }
-        if (candidate != line.dag) publishGraph(data, line, candidate);
-        return editReply(scope, owner, line, "ok");
-    }
-
-    static String editFailure(RuntimeException failure) {
-        if (failure instanceof DagGraphEditing.Refused) return failure.getMessage();
-        if (!(failure instanceof IllegalArgumentException)) return "unavailable";
-        String reason = failure.getMessage();
-        return reason != null && reason.startsWith("Cycle rejected") ? "cycle"
-                : reason != null && reason.contains("exceeds limit") ? "limit" : "invalid";
-    }
-
-    static boolean admitGraphWrite(ServerPlayer player) { return admit(player, GRAPH_WRITES, 2); }
-
-    static Reply handleJump(ServerPlayer player, JumpRequest request) {
-        if (!admit(player, GRAPH_WRITES, 2)) return emptyReply("throttled");
-        return applyJump(player, request);
-    }
-
-    static Reply applyJump(ServerPlayer player, JumpRequest request) {
-        return DagHandoffView.jump(player, request);
-    }
-
-    static void sendSnapshot(ServerPlayer player, PlayerLines owned) {
-        if (supportsSnapshot(player)) PacketDistributor.sendToPlayer(player, snapshot(player, owned));
-    }
-
-    static void syncGraph(ServerPlayer player) {
-        var owned = LiveLineData.get(player.serverLevel()).findLines(player.getUUID());
-        if (owned != null) sendSnapshot(player, owned);
-    }
-
-    static Snapshot snapshot(ServerPlayer player, PlayerLines owned) {
-        var line = owned.active();
-        var level = player.serverLevel();
-        var anchor = owned.controllerPos;
-        var scope = ControllerAccess.graph(player, anchor);
-        var ready = readiness(scope, line);
-        long now = level.getGameTime();
-        return new Snapshot(owned.selection(), line.running, ready.runnable(), ready.reason(), ready.node(), ready.edge(),
-                DagLineView.nodes(scope, owned, line), DagLineView.edges(line), line.pendingCount(),
-                line.telemetry.snapshot(now), owned.overview(now), line.profile, anchor,
-                ControllerAccess.available(level, player, anchor), line.autoResume,
-                line.autoResume && line.desiredRunning && !line.running, line.graphRevision);
-    }
-
-    static Reply editReply(ProbeScope scope, PlayerLines owner, Line line, String diagnostic) {
-        return DagLineView.reply(scope, owner, line, diagnostic, Readiness.READY, -1);
-    }
-
-    static Reply emptyReply(String diagnostic) { return new Reply(null, false, List.of(), List.of(), diagnostic); }
-
-    @SubscribeEvent
-    public static void onLogout(PlayerEvent.PlayerLoggedOutEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player) ControllerLifecycle.leave(player.serverLevel(), player, true);
-    }
-
-    static void clearRequests(ServerPlayer player) {
-        WRITES.remove(player);
-        SYNCS.remove(player);
-        GRAPH_WRITES.remove(player);
-        GRAPH_READS.remove(player);
-        CanvasEditService.clear(player);
-    }
-
-    static void feedback(ServerPlayer player, String key) {
-        if (key != null) player.displayClientMessage(Component.translatable("autoui.live.feedback." + key), true);
     }
 
 }

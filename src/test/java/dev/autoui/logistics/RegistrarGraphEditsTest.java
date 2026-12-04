@@ -156,7 +156,7 @@ class RegistrarGraphEditsTest {
         var outsider = data.editLines(new UUID(0, 3)).active();
         var foreign = new DagLineState(new DagGraph(List.of(0), List.of()),
                 Map.of(0, new DagLineState.Device(START, BARREL, Direction.NORTH, Direction.NORTH)));
-        assertThrows(DagGraphEditing.Refused.class, () -> RegistrarBlueprint.validateEdit(data, outsider.dag, foreign));
+        assertThrows(DagGraphEditing.Refused.class, () -> CanvasEditService.validateRegisteredBindings(data, outsider.dag, foreign));
         assertTrue(outsider.dag.devices.isEmpty());
     }
 

@@ -424,7 +424,7 @@ public final class MediaTransportGameTests {
             helper.assertValueEqual(source.getEnergyStored(), 8001, "fractional FE reserve rounds up");
             var change = new Request(f.line().id, SET_POLICY, 0, -1, ITEM, -1, -1, EdgeRole.NORMAL, 2,
                     new ThresholdRule(TARGET_BELOW, PERCENT, 50));
-            helper.assertValueEqual(LiveLineService.applyGraph(f.player, change).diagnostic(), "ok", "edit running policy");
+            helper.assertValueEqual(GraphGameTestEdits.apply(f.player, change).diagnostic(), "ok", "edit running policy");
             f.start();
             f.cycle();
             helper.assertValueEqual(target.getEnergyStored(), 10000, "fractional FE upper bound rounds down");
@@ -471,7 +471,7 @@ public final class MediaTransportGameTests {
             fixture.cycle();
             var line = fixture.line();
             var request = new Request(line.id, ADD_EDGE, 0, 1, FLUID, 0, 1);
-            var reply = LiveLineService.applyGraph(fixture.player, new Request(line.id, READ, -1, -1));
+            var reply = GraphGameTestEdits.apply(fixture.player, new Request(line.id, READ, -1, -1));
             var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), fixture.level().registryAccess());
             try {
                 var snapshot = fixture.snapshot();
@@ -503,7 +503,7 @@ public final class MediaTransportGameTests {
                 buf.release();
             }
             fixture.owned().create();
-            helper.assertValueEqual(LiveLineService.applyGraph(fixture.player, request).diagnostic(), "stale", "old line cannot edit new line");
+            helper.assertValueEqual(GraphGameTestEdits.apply(fixture.player, request).diagnostic(), "stale", "old line cannot edit new line");
             helper.assertTrue(fixture.line().dag.graph.edges().isEmpty() && line.running, "neither graph changed");
             helper.succeed();
         }
@@ -573,7 +573,7 @@ public final class MediaTransportGameTests {
                 LiveLineService.selectLine(restored, owned, damaged.id);
                 FactoryScheduler.runInterval(fixture.level().getServer(), List.of());
                 var line = owned.active();
-                var snapshot = LiveLineService.snapshot(fixture.player, owned);
+                var snapshot = DagLineView.snapshot(fixture.player, owned);
                 helper.assertTrue(line.autoResume && !line.running && !line.desiredRunning, "loss prevents offline auto-resume");
                 helper.assertValueEqual(snapshot.blockingReason(), BlockingReason.EDGE_FAULT, "manual start also fails closed");
                 helper.assertValueEqual(snapshot.blockedEdge(), 0, "loss identifies its edge");
@@ -1333,7 +1333,7 @@ public final class MediaTransportGameTests {
         BlockPos target() { return helper.absolutePos(TARGET); }
         LiveLineData.PlayerLines owned() { return data.findLines(player.getUUID()); }
         LiveLineData.Line line() { return owned().active(); }
-        LiveLineNetwork.Snapshot snapshot() { return LiveLineService.snapshot(player, owned()); }
+        LiveLineNetwork.Snapshot snapshot() { return DagLineView.snapshot(player, owned()); }
         EdgeView edge(int id) { return apply(READ, -1, -1).edges().stream().filter(edge -> edge.id() == id).findFirst().orElseThrow(); }
         void cycle() { FactoryScheduler.runInterval(level().getServer(), List.of(player)); }
         LiveLineData reload() { return LiveLineData.load(data.save(new CompoundTag(), level().registryAccess()), level().registryAccess()); }
@@ -1366,7 +1366,7 @@ public final class MediaTransportGameTests {
         String add(MediaPlayer actor, BlockPos pos, Direction side, MediaType type) {
             actor.aim(pos, side);
             var line = data.editLines(actor.getUUID()).active();
-            return LiveLineService.applyGraph(actor, new Request(line.id, ADD_NODE, -1, -1, type, -1, -1)).diagnostic();
+            return GraphGameTestEdits.apply(actor, new Request(line.id, ADD_NODE, -1, -1, type, -1, -1)).diagnostic();
         }
         void addPort(BlockPos pos, Direction side, MediaType type) {
             helper.assertValueEqual(add(player, pos, side, type), "ok", "add port " + type);
@@ -1385,7 +1385,7 @@ public final class MediaTransportGameTests {
                     RelativeFace.fromPhysical(NORTH, output).code(),
                     RelativeFace.fromPhysical(NORTH, input).code(),
                     role, priority, threshold);
-            helper.assertValueEqual(LiveLineService.applyGraph(player, request).diagnostic(), "ok", "add " + role);
+            helper.assertValueEqual(GraphGameTestEdits.apply(player, request).diagnostic(), "ok", "add " + role);
         }
         void branch(MediaType type, BlockPos pos, int id, IEnergyStorage energy, IFluidHandler fluid) {
             port(pos, SOUTH, energy, fluid, null);
@@ -1404,10 +1404,10 @@ public final class MediaTransportGameTests {
                 helper.assertValueEqual(FactoryControllerGameTests.connect(actor, line, 0, 1, type, NORTH, SOUTH).diagnostic(),
                         "ok", "connect mixed route");
             }
-            helper.assertValueEqual(LiveLineService.applyGraph(actor, new Request(line.id, TOGGLE_LINE, -1, -1)).diagnostic(),
+            helper.assertValueEqual(GraphGameTestEdits.apply(actor, new Request(line.id, TOGGLE_LINE, -1, -1)).diagnostic(),
                     "ok", "start a mixed graph");
         }
-        DagNetwork.Reply apply(Op op, int a, int b) { return LiveLineService.applyGraph(player, new Request(line().id, op, a, b)); }
+        DagNetwork.Reply apply(Op op, int a, int b) { return GraphGameTestEdits.apply(player, new Request(line().id, op, a, b)); }
         void edit(Op op, int a, int b) { helper.assertValueEqual(apply(op, a, b).diagnostic(), "ok", op.name()); }
         void start() { edit(TOGGLE_LINE, -1, -1); }
 

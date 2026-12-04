@@ -97,7 +97,7 @@ public final class CanvasFilterAuthorizationGameTests {
         try (var f = new Fixture(helper)) {
             var threshold = new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.ABSOLUTE, 200);
             var policy = new Request(f.line.id, SET_POLICY, 1, -1, ITEM, -1, -1, EdgeRole.OVERFLOW, 2, threshold);
-            helper.assertValueEqual(LiveLineService.applyGraph(f.base.owner, policy).diagnostic(), "ok", "configure branch policy");
+            helper.assertValueEqual(GraphGameTestEdits.apply(f.base.owner, policy).diagnostic(), "ok", "configure branch policy");
             helper.assertValueEqual(edit(f.base.owner, f.line, TOGGLE_EDGE, 1, -1).diagnostic(), "ok", "pause branch edge");
             var unfiltered = f.line.dag.graph.edges().getLast();
             f.base.owner.getInventory().setItem(0, new ItemStack(Items.IRON_INGOT));
@@ -129,7 +129,7 @@ public final class CanvasFilterAuthorizationGameTests {
             f.filter(0);
             f.filter(1);
             var policy = new Request(f.line.id, SET_POLICY, 0, -1, ITEM, -1, -1, EdgeRole.NORMAL, 2, ThresholdRule.NONE);
-            helper.assertValueEqual(LiveLineService.applyGraph(f.base.owner, policy).diagnostic(), "ok", "donor priority edited");
+            helper.assertValueEqual(GraphGameTestEdits.apply(f.base.owner, policy).diagnostic(), "ok", "donor priority edited");
             var paste = new Paste(1, f.canvas(new Copy(0)).clipboard());
             f.member().lockKey = new LockCode("canvas_filter_test");
             var pasted = f.canvas(paste);

@@ -88,7 +88,7 @@ public final class FactoryControllerGameTests {
         var source = helper.absolutePos(ANCHOR.west());
         var edge = anchor.above(64);
         var outside = edge.above();
-        helper.assertFalse(LiveLineService.allowed(player), "a permission-zero player needs a controller");
+        helper.assertFalse(consoleAllowed(player), "a permission-zero player needs a controller");
         var controller = controller(helper);
         try {
             helper.setBlock(ANCHOR.west(), Blocks.CHEST);
@@ -96,7 +96,7 @@ public final class FactoryControllerGameTests {
             level.setBlockAndUpdate(outside, Blocks.CHEST.defaultBlockState());
             place(level, anchor, controller, player);
             click(player, anchor);
-            helper.assertTrue(LiveLineService.allowed(player), "survival permission was unlocked by right-click");
+            helper.assertTrue(consoleAllowed(player), "survival permission was unlocked by right-click");
 
             var data = LiveLineData.get(level);
             var line = data.find(player.getUUID());
@@ -138,9 +138,9 @@ public final class FactoryControllerGameTests {
                     "claimed ownership survives a block entity reload");
             guest.spectator = false;
             click(guest, anchor);
-            helper.assertFalse(LiveLineService.allowed(guest), "someone else's controller cannot unlock survival access");
+            helper.assertFalse(consoleAllowed(guest), "someone else's controller cannot unlock survival access");
             helper.assertValueEqual(guest.message, Component.translatable("autoui.controller.not_owner"), "ownership feedback");
-            helper.assertTrue(LiveLineService.allowed(owner), "the original owner can activate it");
+            helper.assertTrue(consoleAllowed(owner), "the original owner can activate it");
             guest.permission = 2;
             var data = LiveLineData.get(level);
             var guestLines = data.editLines(guest.getUUID());
@@ -152,7 +152,7 @@ public final class FactoryControllerGameTests {
             helper.assertValueEqual(edit(guest, guestLine, DagNetwork.Op.ADD_EDGE, 0, 1).diagnostic(), "ok", "direct edge");
             guestLine.dag.edge(0).pending = new ItemStack(Items.IRON_INGOT, 3);
             click(guest, anchor);
-            helper.assertTrue(LiveLineService.allowed(guest), "an OP keeps direct access");
+            helper.assertTrue(consoleAllowed(guest), "an OP keeps direct access");
             helper.assertTrue(guestLines.controllerPos == null, "opening a foreign console must preserve direct access");
             helper.assertValueEqual(LiveLineService.toggleAutoResume(guest, LiveLineData.get(level), "line-1"),
                     "controller_required", "an OP cannot resume through another owner's controller");
@@ -309,7 +309,7 @@ public final class FactoryControllerGameTests {
                     "line_changed", "missing expected line rejected");
             helper.assertFalse(line.autoResume, "stale and absent IDs cannot toggle the active setting");
             fixture.enableResume(line);
-            var snap = LiveLineService.snapshot(fixture.owner, fixture.owned);
+            var snap = DagLineView.snapshot(fixture.owner, fixture.owned);
             var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), fixture.level.registryAccess());
             try {
                 var snapshot = LiveLineNetwork.Snapshot.CODEC;
@@ -360,7 +360,7 @@ public final class FactoryControllerGameTests {
 
     static String add(Owner owner, LiveLineData.Line line, BlockPos pos, Direction side, MediaType type) {
         owner.aimed = new BlockHitResult(Vec3.atCenterOf(pos), side, pos, false);
-        return LiveLineService.applyGraph(owner, new DagNetwork.Request(line.id, DagNetwork.Op.ADD_NODE, -1, -1,
+        return GraphGameTestEdits.apply(owner, new DagNetwork.Request(line.id, DagNetwork.Op.ADD_NODE, -1, -1,
                 type, -1, -1)).diagnostic();
     }
 
@@ -368,12 +368,12 @@ public final class FactoryControllerGameTests {
         if (op == DagNetwork.Op.ADD_EDGE) {
             return connect(owner, line, a, b, ITEM, Direction.NORTH, Direction.NORTH);
         }
-        return LiveLineService.applyGraph(owner, new DagNetwork.Request(line.id, op, a, b));
+        return GraphGameTestEdits.apply(owner, new DagNetwork.Request(line.id, op, a, b));
     }
 
     static DagNetwork.Reply connect(ServerPlayer player, LiveLineData.Line line, int a, int b,
                                     MediaType type, Direction from, Direction to) {
-        return LiveLineService.applyGraph(player, new DagNetwork.Request(line.id, DagNetwork.Op.ADD_EDGE, a, b,
+        return GraphGameTestEdits.apply(player, new DagNetwork.Request(line.id, DagNetwork.Op.ADD_EDGE, a, b,
                 type, RelativeFace.fromPhysical(Direction.NORTH, from).code(), RelativeFace.fromPhysical(Direction.NORTH, to).code()));
     }
 
@@ -384,6 +384,10 @@ public final class FactoryControllerGameTests {
 
     private static ChestBlockEntity chest(ServerLevel level, BlockPos pos) {
         return (ChestBlockEntity) level.getBlockEntity(pos);
+    }
+
+    private static boolean consoleAllowed(ServerPlayer player) {
+        return ControllerAccess.denial(player, ControllerAccess.position(player)) == null;
     }
 
     static final class Owner extends ServerPlayer {

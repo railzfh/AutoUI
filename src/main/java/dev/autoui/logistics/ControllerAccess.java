@@ -46,9 +46,30 @@ public final class ControllerAccess {
 
     static ProbeScope graph(ServerPlayer player, BlockPos anchor) {
         var level = player.serverLevel();
-        var profile = LiveLineData.get(level).profile;
+        return graph(player, level, LiveLineData.get(level), anchor);
+    }
+
+    static ProbeScope graph(ServerPlayer player, ServerLevel level, LiveLineData data, BlockPos anchor) {
+        var profile = data.profile;
         if (anchor != null) return available(level, player, anchor) ? new ProbeScope(level, player, null, anchor, profile) : null;
         return canAct(player) && free(player) ? new ProbeScope(level, player, null, null, profile) : null;
+    }
+
+    static ActiveGraph activeGraph(ServerPlayer player) {
+        var level = player.serverLevel();
+        var data = LiveLineData.get(level);
+        var owner = data.findLines(player.getUUID());
+        return new ActiveGraph(data, owner, graph(player, level, data, owner == null ? null : owner.controllerPos));
+    }
+
+    record ActiveGraph(LiveLineData data, LiveLineData.PlayerLines owner, ProbeScope scope) {
+        LiveLineData.Line line() { return owner.active(); }
+
+        String targetError(String expectedLine) {
+            // Do not reveal existence or selection to a requester without graph scope.
+            if (scope == null) return "denied";
+            return owner == null || !line().id.equals(expectedLine) ? "stale" : null;
+        }
     }
 
     public static ProbeScope world(ServerLevel level, UUID owner, BlockPos anchor) {

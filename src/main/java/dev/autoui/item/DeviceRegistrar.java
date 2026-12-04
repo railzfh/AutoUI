@@ -1,7 +1,7 @@
 package dev.autoui.item;
 
 import dev.autoui.AutoUi;
-import dev.autoui.logistics.RegistrarService;
+import dev.autoui.logistics.RegistrarSessions;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
@@ -58,7 +58,7 @@ public final class DeviceRegistrar extends Item {
         event.setCancellationResult(InteractionResult.sidedSuccess(event.getLevel().isClientSide()));
         event.setCanceled(true);
         if (player instanceof ServerPlayer server) {
-            RegistrarService.click(server, event.getPos(), event.getHitVec().getDirection(), server.isShiftKeyDown());
+            RegistrarSessions.click(server, event.getPos(), event.getHitVec().getDirection(), server.isShiftKeyDown());
         }
     }
 
@@ -66,7 +66,7 @@ public final class DeviceRegistrar extends Item {
     public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
         var stack = player.getItemInHand(hand);
         if (player instanceof ServerPlayer server && !server.isSpectator() && aimingAtAir(level, server)) {
-            RegistrarService.open(server);
+            RegistrarSessions.open(server);
         }
         return InteractionResultHolder.sidedSuccess(stack, level.isClientSide());
     }

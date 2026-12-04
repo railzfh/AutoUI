@@ -1,35 +1,16 @@
 package dev.autoui.logistics;
 
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
-import dev.autoui.logistics.DagNetwork.JumpRequest;
 import dev.autoui.logistics.DagNetwork.PeerState;
 import dev.autoui.logistics.DagNetwork.PeerView;
-import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
-import net.minecraft.server.level.ServerPlayer;
 
 import java.util.List;
 
 final class DagHandoffView {
     private DagHandoffView() {}
-
-    static Reply jump(ServerPlayer player, JumpRequest request) {
-        if (request == null || !request.valid()) return LiveLineService.emptyReply("invalid");
-        var data = LiveLineData.get(player.serverLevel());
-        var owned = data.findLines(player.getUUID());
-        var scope = ControllerAccess.graph(player, owned == null ? null : owned.controllerPos);
-        if (scope == null) return LiveLineService.emptyReply("denied");
-        if (owned == null || !owned.active().id.equals(request.expectedLine())) return LiveLineService.emptyReply("stale");
-        var target = owned.byId(request.peerLine());
-        if (target == null || links(scope, owned, owned.active(), request.node()).stream().noneMatch(link ->
-                link.endpoint().line() == target && link.endpoint().node() == request.peerNode())) {
-            return LiveLineService.emptyReply("denied");
-        }
-        LiveLineService.selectLine(data, owned, target.id);
-        return DagLineView.reply(scope, owned, target, "ok", LiveLineService.readiness(scope, target), request.peerNode());
-    }
 
     static List<DagHandoffIndex.Link> links(ProbeScope scope, PlayerLines owned, Line line, int node) {
         if (scope == null || scope.player() == null || LiveLineData.get(scope.level()).findLines(scope.player().getUUID()) != owned) {

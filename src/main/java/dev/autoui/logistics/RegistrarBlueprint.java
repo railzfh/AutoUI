@@ -2,13 +2,14 @@ package dev.autoui.logistics;
 
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.LiveLineData.Line;
-import dev.autoui.logistics.RegistrarService.BlueprintBinding;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
 import dev.autoui.logistics.model.Availability;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Requirement;
+import dev.autoui.logistics.registry.RegistrarPorts;
 import dev.autoui.logistics.registry.RegistrarRegistry;
 import dev.autoui.logistics.registry.RegistrarRegistry.Device;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
 
 import java.util.ArrayList;
@@ -22,17 +23,7 @@ import static dev.autoui.logistics.RegistrarService.require;
 final class RegistrarBlueprint {
     private RegistrarBlueprint() {}
 
-    static void validateEdit(LiveLineData data, DagLineState current, DagLineState next) {
-        if (!RegistrarGraphEdits.retainsRegisteredSlots(current, next)) throw new DagGraphEditing.Refused("denied");
-        RegistrarGraphEdits.forEach(next, (slot, binding) -> {
-            if (binding.deviceId() != null
-                    ? !binding.equals(current.device(slot.node(), slot.member()))
-                        || !RegistrarGraphEdits.modes(current, slot.node()).equals(RegistrarGraphEdits.modes(next, slot.node()))
-                    : data.registrar.at(binding.pos()) != null) {
-                throw new DagGraphEditing.Refused("denied");
-            }
-        });
-    }
+    record BlueprintBinding(UUID id, Direction front, boolean shared, RegistrarPorts draft) {}
 
     static BlueprintBinding candidate(ProbeScope scope, String expectedLine, BlockPos pos, ResourceLocation block) {
         if (scope == null || scope.player() == null || RegistrarService.access(scope, pos) != Availability.AVAILABLE

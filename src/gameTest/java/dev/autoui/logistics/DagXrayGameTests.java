@@ -155,7 +155,7 @@ public final class DagXrayGameTests {
                 var threshold = new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.ABSOLUTE, 1);
                 var policy = new Request(line.id, SET_POLICY, 0, -1, MediaType.ITEM, -1, -1,
                         EdgeRole.NORMAL, 0, threshold);
-                helper.assertValueEqual(LiveLineService.applyGraph(f.owner, policy).diagnostic(), "ok", "set threshold");
+                helper.assertValueEqual(GraphGameTestEdits.apply(f.owner, policy).diagnostic(), "ok", "set threshold");
                 f.start(line);
                 turn(f, line);
                 var idle = view(f, line).xray().get(0);
@@ -287,9 +287,9 @@ public final class DagXrayGameTests {
                         return !member.equals(pos) && super.mayInteract(level, pos);
                     }
                 };
-                var hidden = LiveLineService.applyGraph(denied, new Request(upstream.id, READ, -1, -1)).xray().get(0).cause();
+                var hidden = GraphGameTestEdits.apply(denied, new Request(upstream.id, READ, -1, -1)).xray().get(0).cause();
                 helper.assertTrue(hidden.handoff() == null, "the same owner can no longer receive that peer root");
-                var jumped = LiveLineService.applyJump(denied, new JumpRequest(upstream.id, 1, downstream.id, 0));
+                var jumped = DagNetwork.applyJump(denied, new JumpRequest(upstream.id, 1, downstream.id, 0));
                 helper.assertValueEqual(jumped.diagnostic(), "ok", "the independent gateway can still be opened");
                 helper.assertValueEqual(jumped.xray().get(0).cause().member(), -1, "revoked access suppresses the location");
                 helper.succeed();
@@ -312,7 +312,7 @@ public final class DagXrayGameTests {
     }
 
     private static DagNetwork.Reply view(FactoryControllerGameTests.Fixture f, Line line) {
-        return LiveLineService.applyGraph(f.owner, new Request(line.id, READ, -1, -1));
+        return GraphGameTestEdits.apply(f.owner, new Request(line.id, READ, -1, -1));
     }
 
     private static BaseContainerBlockEntity container(FactoryControllerGameTests.Fixture f, BlockPos at) {

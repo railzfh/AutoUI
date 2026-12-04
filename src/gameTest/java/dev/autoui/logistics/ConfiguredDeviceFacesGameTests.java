@@ -96,9 +96,9 @@ public final class ConfiguredDeviceFacesGameTests {
                 helper.assertTrue(DagDeviceAccess.port(scope, binding, ITEM, EAST, false, line.dag).handler() == in
                         && DagDeviceAccess.port(scope, binding, ITEM, WEST, true, line.dag).handler() == out,
                         "the selected handlers must win even on a cooking block entity");
-                helper.assertValueEqual(LiveLineService.applyGraph(f.owner, edge(line, 0, 1, 0, inFace)).diagnostic(),
+                helper.assertValueEqual(GraphGameTestEdits.apply(f.owner, edge(line, 0, 1, 0, inFace)).diagnostic(),
                         "ok", "horizontal input can be wired");
-                helper.assertValueEqual(LiveLineService.applyGraph(f.owner, edge(line, 1, 2, outFace, 0)).diagnostic(),
+                helper.assertValueEqual(GraphGameTestEdits.apply(f.owner, edge(line, 1, 2, outFace, 0)).diagnostic(),
                         "ok", "horizontal output can be wired");
 
                 f.start(line);
@@ -131,7 +131,7 @@ public final class ConfiguredDeviceFacesGameTests {
                 int west = RelativeFace.fromPhysical(NORTH, WEST).code();
                 register(f, line, machine, NORTH, new Port(0, ITEM, west, Port.OUTPUT));
                 register(f, line, f.target, NORTH, new Port(1, ITEM, 0, Port.INPUT));
-                helper.assertValueEqual(LiveLineService.applyGraph(f.owner, edge(line, 0, 1, west, 0)).diagnostic(), "ok",
+                helper.assertValueEqual(GraphGameTestEdits.apply(f.owner, edge(line, 0, 1, west, 0)).diagnostic(), "ok",
                         "the unmodified furnace can be wired to extract through its fuel face");
 
                 f.start(line);
@@ -176,7 +176,7 @@ public final class ConfiguredDeviceFacesGameTests {
                 helper.assertValueEqual(canvas(f, line, new CanvasEditNetwork.Restore(wired.step().after()))
                         .view().diagnostic(), "ok", "redo saves the same unavailable face");
 
-                var paused = LiveLineService.snapshot(f.owner, f.owned);
+                var paused = DagLineView.snapshot(f.owner, f.owned);
                 helper.assertTrue(line.dag.graph.edges().size() == 1 && !paused.running() && !paused.runnable(),
                         "the wire is saved while starting still requires the real face");
                 helper.assertValueEqual(paused.blockingReason(), BlockingReason.MISSING, "readiness reports the absent face");
