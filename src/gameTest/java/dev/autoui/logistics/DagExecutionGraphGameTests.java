@@ -517,25 +517,24 @@ public final class DagExecutionGraphGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void quickConnectOrdersByNodeIdAndRejectsAPartialConnection(GameTestHelper helper) {
+    public static void manualConnectionsRejectALockedTargetWithoutChangingOtherWires(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
-            helper.assertValueEqual(fixture.apply(QUICK_CONNECT, -1, -1).diagnostic(), "invalid", "an empty draft is not a template");
             var middle = fixture.put(fixture.base.anchor.above(2), Blocks.BARREL);
-            var graph = new DagGraph(List.of(8, 1, 5), List.of());
-            LiveLineService.replaceGraph(fixture.base.data, fixture.line, new DagLineState(graph,
-                    Map.of(1, fixture.device(fixture.base.source), 5, fixture.device(middle), 8, fixture.device(fixture.base.target))));
+            fixture.add(fixture.base.source, Direction.NORTH);
+            fixture.add(middle, Direction.NORTH);
+            fixture.add(fixture.base.target, Direction.NORTH);
+            fixture.connect(0, 1, Direction.NORTH, Direction.NORTH);
+            var original = fixture.line.dag;
             var target = fixture.container(fixture.base.target);
             target.lockKey = new LockCode("Unavailable last port");
-            helper.assertValueEqual(fixture.apply(QUICK_CONNECT, -1, -1).diagnostic(), "denied", "last destination must be authorized");
-            helper.assertTrue(fixture.line.dag.graph.edges().isEmpty(), "first connection did not leak through");
+            helper.assertValueEqual(FactoryControllerGameTests.connect(fixture.base.owner, fixture.line, 1, 2, ITEM,
+                    Direction.NORTH, Direction.NORTH).diagnostic(), "denied", "last destination must be authorized");
+            helper.assertTrue(fixture.line.dag == original, "the selected port rejection did not affect the first connection");
             target.lockKey = LockCode.NO_LOCK;
-            var reply = fixture.edit(QUICK_CONNECT, -1, -1);
-            helper.assertValueEqual(reply.edges().stream().map(edge -> edge.from() + "->" + edge.to()).toList(),
-                    List.of("1->5", "5->8"), "both connections are created in sorted node ID order");
-            helper.assertFalse(fixture.line.running || fixture.line.desiredRunning, "the template stays paused");
-            helper.assertValueEqual(fixture.apply(QUICK_CONNECT, -1, -1).diagnostic(), "invalid", "cannot replace existing edges");
+            fixture.connect(1, 2, Direction.NORTH, Direction.NORTH);
+            helper.assertFalse(fixture.line.running || fixture.line.desiredRunning, "manual draft stays paused");
             helper.assertValueEqual(fixture.reload().find(fixture.base.owner.getUUID()).dag.graph, fixture.line.dag.graph,
-                    "the template is an ordinary saved graph");
+                    "both explicit routes survive save and reload");
             helper.succeed();
         }
     }

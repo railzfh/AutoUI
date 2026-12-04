@@ -153,6 +153,10 @@ final class DagLineState {
             if (from.relay() || to.relay() || relay != null && !relay.relay()) {
                 throw new IllegalArgumentException("Wrong device role");
             }
+            if (edge.fromFace() == DagGraph.DEFAULT_FACE
+                    && (registered(from, bindings.get(edge.from())) || registered(to, bindings.get(edge.to())))) {
+                throw new IllegalArgumentException("Registered endpoints require explicit port directions");
+            }
             if (!ControllerAccess.inRange(from.pos(), to.pos(), max) || relay != null
                     && (!ControllerAccess.inRange(relay.pos(), from.pos(), max)
                     || !ControllerAccess.inRange(relay.pos(), to.pos(), max)
@@ -164,7 +168,7 @@ final class DagLineState {
         this.graph = graph;
         this.devices = Map.copyOf(devices);
         this.members = Map.copyOf(bindings);
-        this.positions = Set.copyOf(positions);
+        this.positions = positions;
         ordered = graph.orderedEdges();
         edgeTelemetry = new EdgeTelemetry[ordered.stream().mapToInt(DagGraph.Edge::id).max().orElse(-1) + 1];
         for (var edge : ordered) edgeTelemetry[edge.id()] = new EdgeTelemetry();
@@ -235,7 +239,12 @@ final class DagLineState {
     boolean bound(BlockPos pos) { return positions.contains(pos); }
 
     private static boolean uniqueBinding(Device device, Set<BlockPos> positions, Set<UUID> identities) {
-        return device != null && positions.add(device.pos()) && (device.deviceId() == null || identities.add(device.deviceId()));
+        return device != null && (device.lost() || positions.add(device.pos()))
+                && (device.deviceId() == null || identities.add(device.deviceId()));
+    }
+
+    private static boolean registered(Device primary, Map<Integer, Device> members) {
+        return primary.deviceId() != null || members != null && members.values().stream().anyMatch(member -> member.deviceId() != null);
     }
 
     Device device(int node, int member) {
@@ -247,6 +256,7 @@ final class DagLineState {
     // Loss changes only the binding snapshot, even when this state owns an active transfer.
     void markLost(int node, int member) {
         var before = device(node, member);
+        positions.remove(before.pos());
         var lost = new Device(before.pos(), before.block(), before.input(), before.output(),
                 before.deviceId(), before.frontFace(), true, before.shared());
         if (member == 0) {

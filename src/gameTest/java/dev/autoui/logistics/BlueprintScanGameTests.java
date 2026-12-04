@@ -26,6 +26,7 @@ import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.media.FluidIdentity;
 import dev.autoui.logistics.productivity.CanvasEditNetwork;
 import dev.autoui.logistics.registry.RegistrarRegistry;
+import dev.autoui.logistics.registry.RegistrarPorts;
 import dev.autoui.logistics.registry.RelativeFace;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
@@ -219,10 +220,13 @@ public final class BlueprintScanGameTests {
             var v7 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
                     {"schemaVersion":7,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
                     """);
-            var forged = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+            var v8 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
                     {"schemaVersion":8,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
                     """);
-            for (var legacy : List.of(v1, v2, v3, v4, v5, v6, v7)) {
+            var forged = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+                    {"schemaVersion":9,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
+                    """);
+            for (var legacy : List.of(v1, v2, v3, v4, v5, v6, v7, v8)) {
                 var connection = fixture.otherConnection();
                 var result = BlueprintScanService.scan(connection, legacy);
                 helper.assertValueEqual(result.status(), Status.LEGACY_VERSION, "legacy format has a distinct rejection");
@@ -551,8 +555,9 @@ public final class BlueprintScanGameTests {
             ITEMS.put(primary, new ItemPort(NORTH, gold));
             ITEMS.put(member, new ItemPort(NORTH, iron));
             var sharedId = UUID.randomUUID();
-            fixture.owned.registrar.put(new RegistrarRegistry.Device(sharedId, RegistrarRegistry.GLOBAL, shared, NORTH,
-                    id(Blocks.BARREL), false, Map.of()));
+            var global = new RegistrarRegistry.Device(sharedId, RegistrarRegistry.GLOBAL, shared, NORTH,
+                    id(Blocks.BARREL), false, Map.of()).withPorts(fixture.line.id, RegistrarPorts.EMPTY.with(0, 3));
+            fixture.owned.registrar.put(global);
 
             var producer = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Producer", List.of(arrayNode(0, new BlockPos(0, 0, 2)),
                     handoffNode(1, Blocks.BARREL), node(2, Blocks.DISPENSER)), List.of(
@@ -571,6 +576,7 @@ public final class BlueprintScanGameTests {
 
             helper.assertTrue(fixture.owned.create(), "create a separate consumer canvas");
             var receiverLine = fixture.owned.active();
+            fixture.owned.registrar.put(global.withPorts(receiverLine.id, RegistrarPorts.EMPTY.with(0, 3)));
             receiverLine.autoResume = true;
             var consumer = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Consumer", List.of(handoffNode(0, Blocks.BARREL),
                     node(1, Blocks.TRAPPED_CHEST)), List.of(edge(2, 0, 1, ITEM, NORTH, NORTH)));
@@ -1010,7 +1016,7 @@ public final class BlueprintScanGameTests {
             helper.assertFalse(json.contains(fixture.owner.getUUID().toString()) || json.contains("\"pos\""),
                     "export omits the owner and coordinates");
             var decoded = WorkflowBlueprint.decode(json);
-            helper.assertTrue(decoded.isSuccess(), "the actual line exports portable v8 JSON");
+            helper.assertTrue(decoded.isSuccess(), "the actual line exports portable v9 JSON");
             helper.assertValueEqual(decoded.blueprint().graph(), graph, "re-export keeps the paused routes and ports");
 
             var registries = fixture.level.registryAccess();

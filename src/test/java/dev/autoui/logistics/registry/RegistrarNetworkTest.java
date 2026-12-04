@@ -23,14 +23,23 @@ class RegistrarNetworkTest {
     private static final UUID VIEW = new UUID(1, 2);
 
     @Test
-    void v24RequestRejectsStaleFormatTrailingBytesAndUnknownOperations() {
+    void v25RequestRejectsStaleFormatTrailingBytesAndUnknownOperations() {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
-            var request = new RegistrarNetwork.Request(RegistrarNetwork.Op.PORT, "line-7", "CHEMICAL:LEFT", 2, VIEW);
-            assertEquals("autoui:registrar_request_v24", request.type().id().toString());
+            var device = new UUID(0, 9).toString();
+            var request = new RegistrarNetwork.Request(RegistrarNetwork.Op.PORT, "line-7", device, 95, VIEW);
+            assertEquals("autoui:registrar_request_v25", request.type().id().toString());
             var codec = RegistrarNetwork.Request.CODEC;
             codec.encode(buf, request);
             assertEquals(request, codec.decode(buf));
+            for (int bad : new int[]{-1, 96}) {
+                buf.writeByte(RegistrarNetwork.Op.PORT.ordinal()).writeUtf("line-7").writeUtf(device).writeVarInt(bad).writeUUID(VIEW);
+                assertThrows(DecoderException.class, () -> codec.decode(buf));
+                buf.clear();
+            }
+            buf.writeByte(RegistrarNetwork.Op.PORT.ordinal()).writeUtf("line-7").writeUtf("CHEMICAL:LEFT:" + device).writeVarInt(2).writeUUID(VIEW);
+            assertThrows(DecoderException.class, () -> codec.decode(buf));
+            buf.clear();
             codec.encode(buf, request);
             buf.writeByte(1);
             assertThrows(DecoderException.class, () -> codec.decode(buf));
@@ -51,7 +60,7 @@ class RegistrarNetworkTest {
         try {
             var snapshot = RegistrarSnapshot.empty();
             var response = new RegistrarNetwork.Response(true, VIEW, snapshot);
-            assertEquals("autoui:registrar_snapshot_v24", response.type().id().toString());
+            assertEquals("autoui:registrar_snapshot_v25", response.type().id().toString());
             var codec = RegistrarNetwork.Response.CODEC;
             codec.encode(buf, response);
             assertEquals(response, codec.decode(buf));
@@ -60,6 +69,40 @@ class RegistrarNetworkTest {
             assertThrows(DecoderException.class, () -> codec.decode(buf));
             buf.clear();
             buf.writeZero(1024 * 1024);
+            assertThrows(DecoderException.class, () -> codec.decode(buf));
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    void activeRowAndLostRowCanShareCoordinatesButMalformedPortModesCannotPass() {
+        var library = new RegistrarRegistry().library(new UUID(0, 1));
+        var lost = new RegistrarRegistry.Device(new UUID(0, 2), "line-1", BlockPos.ZERO, Direction.NORTH,
+                ResourceLocation.withDefaultNamespace("barrel"), true, Map.of());
+        library.put(lost.withPorts("line-1", RegistrarPorts.EMPTY.with(23, 1)));
+        library.put(new RegistrarRegistry.Device(new UUID(0, 3), "line-1", BlockPos.ZERO, Direction.EAST,
+                lost.block(), false, Map.of()).withPorts("line-1", RegistrarPorts.EMPTY.with(23, 2)));
+        var state = RegistrarSnapshot.write(library, Map.of("line-1", "Main"), "line-1",
+                ResourceLocation.withDefaultNamespace("overworld"), device -> true, device -> List.of());
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            var codec = RegistrarNetwork.Response.CODEC;
+            codec.encode(buf, new RegistrarNetwork.Response(false, VIEW, state));
+            var rows = codec.decode(buf).state().getList("devices", Tag.TAG_COMPOUND);
+            assertEquals(2, rows.size());
+            assertEquals(1, rows.getCompound(0).getByteArray("ports")[23]);
+            assertEquals(2, rows.getCompound(1).getByteArray("ports")[23]);
+            var malformed = RegistrarSnapshot.pack(state);
+            var live = malformed.getList("devices", Tag.TAG_COMPOUND).getCompound(1);
+            live.putByteArray("ports", new byte[23]);
+            buf.writeBoolean(false).writeUUID(VIEW).writeNbt(malformed);
+            assertThrows(DecoderException.class, () -> codec.decode(buf));
+            buf.clear();
+            var bytes = new byte[24];
+            bytes[6] = 4;
+            live.putByteArray("ports", bytes);
+            buf.writeBoolean(false).writeUUID(VIEW).writeNbt(malformed);
             assertThrows(DecoderException.class, () -> codec.decode(buf));
         } finally {
             buf.release();

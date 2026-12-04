@@ -34,7 +34,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class BlueprintWorldMatcherTest {
     @Test
     void aPortableArrayMatchesSidedCapabilitiesInEachMembersOwnOrientation() {
-        var blueprint = new WorkflowBlueprint(8, "Rotated pair", List.of(new NodeSpec(0, id("test:press"),
+        var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Rotated pair", List.of(new NodeSpec(0, id("test:press"),
                 List.of(new DagGraph.Port(0, ITEM, 0), new DagGraph.Port(0, FLUID, 2)), false,
                 ParallelDispatchMode.ROUND_ROBIN, List.of(new MemberSpec(7, new BlockPos(1, 0, 0))))), List.of());
         var primary = candidate(1, "test:press", in(ITEM, NORTH), in(FLUID, EAST));
@@ -48,6 +48,17 @@ class BlueprintWorldMatcherTest {
         assertEquals(WEST, plan.slots().getLast().placement().ports().getFirst().side());
         assertEquals(NORTH, plan.slots().getLast().placement().ports().getLast().side());
         assertFalse(match(requirements, List.of(primary, wrong)).isComplete());
+    }
+
+    @Test
+    void anUnconnectedOutputOnlyPortDoesNotMatchAnInputOnlyDevice() {
+        var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Output", List.of(
+                new NodeSpec(0, id("test:cell"), List.of(new DagGraph.Port(0, ENERGY, 4, 2)))), List.of());
+        var requirements = BlueprintWorldMatcher.requirementsFrom(blueprint);
+        var input = candidate(1, "test:cell", in(ENERGY, UP));
+        var output = candidate(2, "test:cell", out(ENERGY, UP));
+        assertFalse(match(requirements, List.of(input)).isComplete());
+        assertEquals(output.pos(), match(requirements, List.of(input, output)).slots().getFirst().placement().pos());
     }
 
     @Test

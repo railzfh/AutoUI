@@ -32,8 +32,8 @@ class CanvasLayoutBlueprintTest {
     private static String blueprint(String coordinates) {
         return """
                 {"schemaVersion":%d,"nodes":[
-                    {"id":1,"layout":%s,"ports":[{"type":"item","face":2}]},
-                    {"id":0,"ports":[{"type":"item","face":3}]}
+                    {"id":1,"layout":%s,"ports":[{"type":"item","face":2,"mode":3}]},
+                    {"id":0,"ports":[{"type":"item","face":3,"mode":3}]}
                 ],"edges":[]}
                 """.formatted(WorkflowBlueprint.SCHEMA_VERSION, coordinates);
     }

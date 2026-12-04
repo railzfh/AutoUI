@@ -5,6 +5,7 @@ import dev.autoui.logistics.FactoryControllerGameTests.Fixture;
 import dev.autoui.logistics.FactoryControllerGameTests.Owner;
 import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
+import dev.autoui.logistics.dag.MediaType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
@@ -248,9 +249,13 @@ public final class LiveLineGameTests {
                 furnace.setItem(2, new ItemStack(Items.IRON_INGOT, 8));
                 helper.assertValueEqual(add(fixture.owner, line, fixture.source, Direction.NORTH), "ok", "input bound");
                 helper.assertValueEqual(add(fixture.owner, line, machine, Direction.UP), "ok", "furnace bound");
+                helper.assertValueEqual(add(fixture.owner, line, machine, Direction.DOWN), "ok", "result port bound");
                 helper.assertValueEqual(add(fixture.owner, line, fixture.target, Direction.NORTH), "ok", "first chest half bound");
                 helper.assertValueEqual(add(fixture.owner, line, otherHalf, Direction.NORTH), "denied", "second half aliases the first");
-                helper.assertValueEqual(edit(fixture.owner, line, QUICK_CONNECT, -1, -1).diagnostic(), "ok", "one standard graph template");
+                helper.assertValueEqual(FactoryControllerGameTests.connect(fixture.owner, line, 0, 1, MediaType.ITEM, Direction.NORTH, Direction.UP)
+                        .diagnostic(), "ok", "explicit feed");
+                helper.assertValueEqual(FactoryControllerGameTests.connect(fixture.owner, line, 1, 2, MediaType.ITEM, Direction.DOWN, Direction.NORTH)
+                        .diagnostic(), "ok", "explicit result");
                 helper.assertTrue(startItems(fixture.owner, fixture.data, line), "valid face-bound graph starts");
                 turn(fixture);
                 helper.assertTrue(furnace.getItem(0).is(Items.RAW_IRON), "only the blasting recipe is fed");

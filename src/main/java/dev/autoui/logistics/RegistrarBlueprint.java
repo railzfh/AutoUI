@@ -27,6 +27,7 @@ final class RegistrarBlueprint {
         RegistrarGraphEdits.forEach(next, (slot, binding) -> {
             if (binding.deviceId() != null
                     ? !binding.equals(current.device(slot.node(), slot.member()))
+                        || !RegistrarGraphEdits.modes(current, slot.node()).equals(RegistrarGraphEdits.modes(next, slot.node()))
                     : data.registrar.at(binding.pos()) != null) {
                 throw new DagGraphEditing.Refused("denied");
             }
@@ -77,13 +78,16 @@ final class RegistrarBlueprint {
             require(resolved != null && binding.deviceId() != null && !binding.lost() && ids.add(binding.deviceId()), "stale");
             var partner = UniversalDeviceAdapter.connectedChestPartner(ctx.access().level(), binding.pos());
             require(partner == null || !graph.bound(partner), "occupied");
+            var modes = RegistrarGraphEdits.modes(graph, slot.node());
             if (resolved.id() != null) {
                 require(resolved.id().equals(binding.deviceId()) && resolved.front() == binding.frontFace()
                         && resolved.shared() == binding.shared(), "stale");
+                require(ctx.library().device(resolved.id()).ports(line.id).equals(modes), "invalid");
                 return;
             }
             require(!binding.shared() && ctx.library().device(binding.deviceId()) == null, "occupied");
-            var device = new Device(binding.deviceId(), line.id, binding.pos(), binding.frontFace(), binding.block(), false, Map.of());
+            var device = new Device(binding.deviceId(), line.id, binding.pos(), binding.frontFace(), binding.block(), false, Map.of())
+                    .withPorts(line.id, modes);
             var rejection = ctx.library().rejection(device);
             require(rejection == null, rejection);
             additions.add(device);

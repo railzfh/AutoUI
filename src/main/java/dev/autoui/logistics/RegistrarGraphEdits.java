@@ -1,10 +1,12 @@
 package dev.autoui.logistics;
 
+import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
 import dev.autoui.logistics.dag.DagGraph;
-import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.NodePolicy;
+import dev.autoui.logistics.registry.RegistrarPorts;
+import dev.autoui.logistics.registry.RegistrarRegistry;
 import dev.autoui.logistics.registry.RegistrarRegistry.Device;
 import dev.autoui.logistics.registry.RegistrarRegistry.Ref;
 import dev.autoui.logistics.registry.RegistrarScope;
@@ -64,7 +66,8 @@ final class RegistrarGraphEdits {
                 return;
             }
             var registered = owner.registrar.device(binding.deviceId());
-            if (!ids.add(binding.deviceId()) || !matches(registered, binding) || !usableIn(registered, line)) valid[0] = false;
+            if (!ids.add(binding.deviceId()) || !matches(registered, binding) || !usableIn(registered, line)
+                    || !registered.ports(line.id).equals(modes(line.dag, slot.node()))) valid[0] = false;
         });
         return valid[0];
     }
@@ -78,13 +81,26 @@ final class RegistrarGraphEdits {
         return null;
     }
 
-    static void projectLoss(PlayerLines owner, Device before) {
+    static boolean projectLoss(PlayerLines owner, Device before) {
+        boolean referenced = false;
         for (var line : owner.all()) {
             var slot = find(line.dag, before.id());
             if (slot == null || !matches(before, line.dag.device(slot.node(), slot.member()))) continue;
-            line.dag.markLost(slot.node(), slot.member());
-            line.graphRevision = UUID.randomUUID();
+            line.markLost(slot.node(), slot.member());
+            referenced = true;
         }
+        return referenced;
+    }
+
+    static void dropUnreferencedLosses(PlayerLines owner) {
+        var references = refs(owner);
+        for (var device : List.copyOf(owner.registrar.devices())) {
+            if (device.lost() && !references.containsKey(device.id())) owner.registrar.remove(device.id());
+        }
+    }
+
+    static RegistrarPorts modes(DagLineState dag, int node) {
+        return RegistrarPorts.fromGraph(dag.ports.getOrDefault(node, List.of()));
     }
 
     static boolean retainsRegisteredSlots(DagLineState current, DagLineState next) {
@@ -105,6 +121,7 @@ final class RegistrarGraphEdits {
         private final PlayerLines owner;
         private final Map<Line, Line> prepared = new LinkedHashMap<>();
         private final Map<ArrayKey, ArrayMove> arrays = new LinkedHashMap<>();
+        private final Map<UUID, Device> devices = new LinkedHashMap<>();
 
         private record ArrayKey(RegistrarScope scope, int id) {}
         private record ArrayMove(int node, ResourceLocation block) {}
@@ -112,13 +129,31 @@ final class RegistrarGraphEdits {
         Batch(PlayerLines owner) { this.owner = owner; }
 
         void update(Device before, Device after) {
-            if (before.pos().equals(after.pos()) && before.front() == after.front() && before.lost() == after.lost()) return;
+            put(after);
+            boolean rehome = !before.scope().equals(after.scope());
+            if (!rehome && before.pos().equals(after.pos()) && before.front() == after.front() && before.lost() == after.lost()) return;
             for (var line : owner.all()) {
                 var slot = find(line.dag, before.id());
                 if (slot == null) continue;
                 requireMatch(line, slot, before);
-                sync(stage(line), slot, after);
+                if (!rehome) sync(stage(line), slot, after);
+                else if (usableIn(after, line)) RegistrarGraph.reassign(stage(line), slot.node(), slot.member(), after);
+                else {
+                    var tags = before.tags().getOrDefault(line.id, List.of());
+                    var tombstone = new Device(UUID.randomUUID(), line.id, before.pos(), before.front(), before.block(), true,
+                            tags.isEmpty() ? Map.of() : Map.of(line.id, tags)).withPorts(line.id, modes(line.dag, slot.node()));
+                    put(tombstone);
+                    RegistrarGraph.reassign(stage(line), slot.node(), slot.member(), tombstone);
+                }
             }
+        }
+
+        void put(Device next) {
+            var rejection = owner.registrar.rejection(next);
+            if (rejection != null) throw new Rejected(rejection);
+            devices.put(next.id(), next);
+            if (owner.registrar.devices().size() + devices.keySet().stream().filter(id -> owner.registrar.device(id) == null).count()
+                    > RegistrarRegistry.MAX_DEVICES) throw new Rejected("limit");
         }
 
         void attach(Line line, int arrayId, Device device, boolean moveExisting) {
@@ -153,6 +188,7 @@ final class RegistrarGraphEdits {
                 detach(line, device);
             }
             final int node, member;
+            var draft = device.ports(line.id);
             if (array == null || array.node() == -1) {
                 node = newNode(work);
                 member = 0;
@@ -163,8 +199,13 @@ final class RegistrarGraphEdits {
                 if (primary == null || primary.deviceId() == null) throw new Rejected("stale");
                 if (!primary.block().equals(device.block())) throw new Rejected("type_mismatch");
                 member = newMember(work, node);
+                var common = modes(work.dag, node);
+                if (!draft.equals(RegistrarPorts.EMPTY) && !draft.equals(common)) throw new Rejected("port_conflict");
+                draft = common;
             }
             sync(work, new Slot(node, member), device);
+            if (member == 0) RegistrarGraph.ports(work, node, draft);
+            put(device.withPorts(line.id, draft));
         }
 
         void detach(Line line, Device device) {
@@ -186,8 +227,33 @@ final class RegistrarGraphEdits {
             }
         }
 
-        void port(Line line, int node, MediaType media, int face) {
-            RegistrarGraph.port(stage(line), node, media, face);
+        void port(Line line, Device device, int index, int mode) {
+            var slot = find(line.dag, device.id());
+            if (slot == null) {
+                put(device.withPorts(line.id, device.ports(line.id).with(index, mode)));
+                return;
+            }
+            requireMatch(line, slot, device);
+            var work = stage(line);
+            var draft = modes(work.dag, slot.node()).with(index, mode);
+            RegistrarGraph.ports(work, slot.node(), draft);
+            for (int member : work.dag.memberIds(slot.node())) {
+                var binding = work.dag.device(slot.node(), member);
+                var entry = owner.registrar.device(binding.deviceId());
+                requireMatch(work, new Slot(slot.node(), member), entry);
+                put(entry.withPorts(line.id, draft));
+            }
+        }
+
+        void validatePlacement(ProbeScope scope, UUID id) {
+            try {
+                for (var work : prepared.values()) {
+                    var slot = find(work.dag, id);
+                    if (slot != null) DagNodeEditing.requireRegisteredPlacement(scope, work.dag, work.profile, slot);
+                }
+            } catch (DagGraphEditing.Refused rejected) {
+                throw new Rejected(rejected.getMessage());
+            }
         }
 
         boolean commit() {
@@ -201,6 +267,10 @@ final class RegistrarGraphEdits {
                 }
             }
             arrays.forEach((key, move) -> key.scope().bindArray(key.id(), move.node(), move.block()));
+            for (var next : devices.values()) {
+                changed |= !next.equals(owner.registrar.device(next.id()));
+                owner.registrar.put(next);
+            }
             return changed;
         }
 
@@ -210,7 +280,7 @@ final class RegistrarGraphEdits {
         }
 
         private static void requireMatch(Line line, Slot slot, Device device) {
-            if (!usableIn(device, line) || !matches(device, line.dag.device(slot.node(), slot.member()))) {
+            if (!matches(device, line.dag.device(slot.node(), slot.member())) || !usableIn(device, line)) {
                 throw new Rejected("stale");
             }
         }

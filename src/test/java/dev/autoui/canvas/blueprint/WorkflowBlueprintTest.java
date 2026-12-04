@@ -31,14 +31,14 @@ class WorkflowBlueprintTest {
     private static final String RETURN_POLICY = "\"role\":\"feedback\",\"priority\":3,"
             + "\"threshold\":{\"mode\":\"target_below\",\"unit\":\"percent\",\"value\":50}";
     private static final String BRANCH = """
-            {"schemaVersion":8,"name":"Refinery","nodes":[
-              {"id":0,"block":"test:machine","ports":[{"type":"item","face":2},{"type":"fluid","face":4},
-                                                      {"type":"fluid","face":5},{"type":"energy","face":3}]},
-              {"id":2,"block":"minecraft:furnace","ports":[{"type":"item","face":1},{"type":"item","face":0},
-                                                           {"type":"energy","face":2}]},
-              {"id":3,"block":"minecraft:barrel","ports":[{"type":"item","face":4},{"type":"fluid","face":5}]},
+            {"schemaVersion":9,"name":"Refinery","nodes":[
+              {"id":0,"block":"test:machine","ports":[{"type":"item","face":2,"mode":2},{"type":"fluid","face":4,"mode":2},
+                                                      {"type":"fluid","face":5,"mode":2},{"type":"energy","face":3,"mode":2}]},
+              {"id":2,"block":"minecraft:furnace","ports":[{"type":"item","face":1,"mode":1},{"type":"item","face":0,"mode":2},
+                                                           {"type":"energy","face":2,"mode":1}]},
+              {"id":3,"block":"minecraft:barrel","ports":[{"type":"item","face":4,"mode":1},{"type":"fluid","face":5,"mode":1}]},
               {"id":4,"block":"autoui:stock_relay","ports":[]},
-              {"id":6,"ports":[{"type":"fluid","face":0}]}],
+              {"id":6,"ports":[{"type":"fluid","face":0,"mode":1}]}],
              "edges":[
               {"id":1,"from":0,"to":2,"type":"item","fromFace":2,"toFace":1,
                "allow":["minecraft:iron_ore"],"enabled":false,"relay":4,%1$s},
@@ -62,9 +62,10 @@ class WorkflowBlueprintTest {
         assertError(ErrorCode.LEGACY_VERSION, envelope("5", "[]", "[]"));
         assertError(ErrorCode.LEGACY_VERSION, envelope("6", "[{\"worldPos\":[1,2,3]}]", "[]"));
         assertError(ErrorCode.LEGACY_VERSION, envelope("7", "[{\"worldPos\":[1,2,3]}]", "[]"));
-        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("9", "[]", "[]"));
-        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("\"8\"", "[]", "[]"));
-        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("8.000000000000000000001", "[]", "[]"));
+        assertError(ErrorCode.LEGACY_VERSION, envelope("8", "[{\"worldPos\":[1,2,3]}]", "[]"));
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("10", "[]", "[]"));
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("\"9\"", "[]", "[]"));
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("9.000000000000000000001", "[]", "[]"));
     }
 
     @Test
@@ -110,8 +111,8 @@ class WorkflowBlueprintTest {
         var blueprint = decoded(BRANCH);
 
         assertEquals(List.of(0, 2, 3, 4, 6), blueprint.graph().nodes());
-        assertEquals(List.of(new DagGraph.Port(0, MediaType.ITEM, 2), new DagGraph.Port(0, MediaType.FLUID, 4),
-                new DagGraph.Port(0, MediaType.FLUID, 5), new DagGraph.Port(0, MediaType.ENERGY, 3)),
+        assertEquals(List.of(new DagGraph.Port(0, MediaType.ITEM, 2, 2), new DagGraph.Port(0, MediaType.FLUID, 4, 2),
+                new DagGraph.Port(0, MediaType.FLUID, 5, 2), new DagGraph.Port(0, MediaType.ENERGY, 3, 2)),
                 blueprint.nodes().getFirst().ports());
         assertEquals(List.of(
                 new DagGraph.Edge(1, 0, 2, List.of("minecraft:iron_ore"), false, 4, MediaType.ITEM, 2, 1),
@@ -127,14 +128,14 @@ class WorkflowBlueprintTest {
     }
 
     @Test
-    void bundledExampleUsesV8AndRejectsLegacyExamples() throws IOException {
+    void bundledExampleUsesV9AndRejectsLegacyExamples() throws IOException {
         net.neoforged.fml.loading.LoadingModList.of(List.of(), List.of(), List.of(), List.of(), java.util.Map.of());
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
         // A plain JUnit world has no datapack load; register the vanilla tag name for codec validation.
         net.minecraft.core.registries.BuiltInRegistries.ITEM.getOrCreateTag(net.minecraft.tags.TagKey.create(
                 net.minecraft.core.registries.Registries.ITEM, ResourceLocation.withDefaultNamespace("iron_ores")));
-        var example = decoded(Files.readString(Path.of("examples", "branched-workflow-v8.json")));
+        var example = decoded(Files.readString(Path.of("examples", "branched-workflow-v9.json")));
         var filter = example.edges().getFirst().filter().selection();
         assertTrue(filter.isExact());
         assertEquals(List.of("#minecraft:iron_ores"), filter.selectors());
@@ -150,6 +151,7 @@ class WorkflowBlueprintTest {
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v5.json")));
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v6.json")));
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v7.json")));
+        assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v8.json")));
     }
 
     @Test
@@ -281,7 +283,7 @@ class WorkflowBlueprintTest {
         assertError(ErrorCode.INVALID_NODE, BRANCH.replace("\"type\":\"fluid\",\"face\":4", "\"type\":\"fluid\",\"face\":-1"));
         assertError(ErrorCode.INVALID_NODE, BRANCH.replace("\"type\":\"fluid\",\"face\":4", "\"type\":\"plasma\",\"face\":4"));
         assertError(ErrorCode.INVALID_NODE, BRANCH.replace("\"type\":\"fluid\",\"face\":4", "\"type\":\"fluid\",\"face\":5"));
-        assertError(ErrorCode.INVALID_NODE, BRANCH.replace("\"id\":6,\"ports\":[{\"type\":\"fluid\",\"face\":0}]",
+        assertError(ErrorCode.INVALID_NODE, BRANCH.replace("\"id\":6,\"ports\":[{\"type\":\"fluid\",\"face\":0,\"mode\":1}]",
                 "\"id\":6,\"ports\":[]"));
         assertError(ErrorCode.INVALID_EDGE, BRANCH.replace("\"fromFace\":4", "\"fromFace\":-1"));
         assertError(ErrorCode.INVALID_EDGE, BRANCH.replace("\"type\":\"item\",\"fromFace\":2", "\"type\":\"item\""));
@@ -294,6 +296,15 @@ class WorkflowBlueprintTest {
         assertError(ErrorCode.INVALID_EDGE, BRANCH.replace("\"type\":\"energy\",\"fromFace\":3,\"toFace\":2,\"allow\":[]",
                 "\"type\":\"energy\",\"fromFace\":3,\"toFace\":2,\"allow\":[\"minecraft:water\"]"));
         assertEquals(List.of("minecraft:water"), decoded(BRANCH.replace("#" + COMPONENT_HASH, "")).edges().get(2).allow());
+    }
+
+    @Test
+    void rejectsMissingMalformedAndMismatchedPortModesEvenForPausedEdges() {
+        var output = "\"face\":2,\"mode\":2";
+        for (var malformed : List.of("\"face\":2", "\"face\":2,\"mode\":0", "\"face\":2,\"mode\":\"2\"", "\"face\":2,\"mode\":4")) {
+            assertError(ErrorCode.INVALID_NODE, BRANCH.replace(output, malformed));
+        }
+        assertError(ErrorCode.INVALID_GRAPH, BRANCH.replace(output, "\"face\":2,\"mode\":1"));
     }
 
     private static ResourceLocation id(String value) { return ResourceLocation.parse(value); }
@@ -312,7 +323,7 @@ class WorkflowBlueprintTest {
 
     private static String node(int id) {
         return """
-                {"id":%d,"ports":[{"type":"item","face":2},{"type":"fluid","face":2}]}
+                {"id":%d,"ports":[{"type":"item","face":2,"mode":3},{"type":"fluid","face":2,"mode":3}]}
                 """.formatted(id);
     }
 

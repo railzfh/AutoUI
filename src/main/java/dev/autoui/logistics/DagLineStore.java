@@ -16,7 +16,6 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
 
 /** Keeps logical graph data, physical bindings and recoverable stacks in separate fields. */
@@ -70,7 +69,6 @@ final class DagLineStore {
         var graph = DagGraphCodec.decode(tag.getByteArray("logical"), registries);
         var devices = new HashMap<Integer, DagLineState.Device>();
         var members = new HashMap<Integer, Map<Integer, DagLineState.Device>>();
-        var positions = new HashSet<BlockPos>();
         int bindingCount = graph.nodes().size();
         for (int node : graph.nodes()) bindingCount += graph.policy(node).members().size();
         for (var element : compounds(tag.get("devices"), bindingCount)) {
@@ -87,7 +85,7 @@ final class DagLineStore {
             var output = Direction.byName(entry.getString("out"));
             var front = Direction.byName(entry.getString("front"));
             var pos = BlockPos.of(entry.getLong("pos"));
-            if (!entry.contains("pos", Tag.TAG_LONG) || !validPosition(pos) || !positions.add(pos)
+            if (!entry.contains("pos", Tag.TAG_LONG) || !validPosition(pos)
                     || block == null || block.getNamespace().isEmpty() || block.getPath().isEmpty()
                     || !rawBlock.equals(block.toString()) || input == null || output == null || front == null
                     || entry.contains("device_id") && !entry.hasUUID("device_id")

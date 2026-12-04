@@ -132,12 +132,16 @@ public final class DagGraph {
             if (hasNode(nodeIds, id)) throw new IllegalArgumentException("Duplicate node ID: " + id);
             nodeIds |= 1 << id;
         }
-        int[] declaredPorts = new int[MAX_NODES];
+        int[] inputs = new int[MAX_NODES], outputs = new int[MAX_NODES];
+        int directedItems = 0;
         for (var port : ports) {
             if (!hasNode(nodeIds, port.node())) throw new IllegalArgumentException("Missing port node " + port.node());
             int bit = portBit(port.type(), port.face());
-            if ((declaredPorts[port.node()] & bit) != 0) throw new IllegalArgumentException("Duplicate port " + port);
-            declaredPorts[port.node()] |= bit;
+            int node = port.node();
+            if (((inputs[node] | outputs[node]) & bit) != 0) throw new IllegalArgumentException("Duplicate port " + port);
+            if (port.allows(false)) inputs[node] |= bit;
+            if (port.allows(true)) outputs[node] |= bit;
+            if (port.type() == MediaType.ITEM && port.mode() != Port.BOTH) directedItems |= 1 << node;
         }
 
         var byId = new Edge[MAX_EDGES];
@@ -155,8 +159,12 @@ public final class DagGraph {
             }
             if (from == to) throw new IllegalArgumentException("Cycle rejected: self-loop on edge " + id);
             if (edge.type() == MediaType.ITEM) {
-                if (edge.fromFace() == DEFAULT_FACE) implicitItemSources |= 1 << from;
-                else explicitItemSources |= 1 << from;
+                if (edge.fromFace() == DEFAULT_FACE) {
+                    if ((directedItems & (1 << from | 1 << to)) != 0) {
+                        throw new IllegalArgumentException("Directional item ports require explicit edge faces");
+                    }
+                    implicitItemSources |= 1 << from;
+                } else explicitItemSources |= 1 << from;
                 if ((implicitItemSources & explicitItemSources) != 0) {
                     throw new IllegalArgumentException("Ambiguous default item output on node " + from);
                 }
@@ -164,9 +172,9 @@ public final class DagGraph {
             if (edge.relay() != NO_RELAY && !hasNode(nodeIds, edge.relay())) {
                 throw new IllegalArgumentException("Missing relay node for edge " + id);
             }
-            if (edge.fromFace() != DEFAULT_FACE && ((declaredPorts[from] & portBit(edge.type(), edge.fromFace())) == 0
-                    || (declaredPorts[to] & portBit(edge.type(), edge.toFace())) == 0)) {
-                throw new IllegalArgumentException("Undeclared port on edge " + id);
+            if (edge.fromFace() != DEFAULT_FACE && ((outputs[from] & portBit(edge.type(), edge.fromFace())) == 0
+                    || (inputs[to] & portBit(edge.type(), edge.toFace())) == 0)) {
+                throw new IllegalArgumentException("Missing port direction on edge " + id);
             }
             int source = routeIndex(from, edge.type(), edge.fromFace());
             int target = to * (FACE_COUNT + 1) + edge.toFace() + 1;
@@ -188,12 +196,18 @@ public final class DagGraph {
         return new Structure(topology, byId, outgoingEdges);
     }
 
-    public record Port(int node, MediaType type, int face) {
+    public record Port(int node, MediaType type, int face, int mode) {
+        public static final int INPUT = 1, OUTPUT = 2, BOTH = INPUT | OUTPUT;
+
+        public Port(int node, MediaType type, int face) { this(node, type, face, BOTH); }
+
         public Port {
-            if (!nodeIndex(node) || type == null || !explicitFace(face)) {
+            if (!nodeIndex(node) || type == null || !explicitFace(face) || mode < INPUT || mode > BOTH) {
                 throw new IllegalArgumentException("Invalid graph port");
             }
         }
+
+        public boolean allows(boolean output) { return (mode & (output ? OUTPUT : INPUT)) != 0; }
     }
 
     public record Edge(int id, int from, int to, List<String> allow, boolean enabled, int relay,

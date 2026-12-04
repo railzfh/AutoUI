@@ -105,8 +105,8 @@ final class DagDeviceAccess {
         if (at != null && (!at.library().owner().equals(scope.owner()) || !RegistrarGraphEdits.matches(at.device(), device))) {
             return false;
         }
-        // Unpublished blueprint bindings have no reservation yet; a moved UUID is not one of them.
-        if (at == null && data != null && data.registrar.hasDevice(id)) return false;
+        // Only the blueprint preflight can inspect an unpublished UUID.
+        if (at == null && (scope.replacedLine == null || data == null || data.registrar.hasDevice(id))) return false;
         if (device.block().equals(RegistrarService.block(level, device.pos()))) return true;
         if (at != null) RegistrarWorldEvents.recordLoss(level, data, at);
         return false;
@@ -165,6 +165,10 @@ final class DagDeviceAccess {
 
     static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output, DagLineState dag) {
         return port(scope, device, type, face, output, access(scope, device, dag));
+    }
+
+    static Port inspectPlacement(ProbeScope scope, DagLineState dag, Device device, Edge edge, boolean output) {
+        return port(scope, device, edge.type(), side(device, edge, output), output, access(scope, device.pos(), dag));
     }
 
     private static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output, Availability status) {

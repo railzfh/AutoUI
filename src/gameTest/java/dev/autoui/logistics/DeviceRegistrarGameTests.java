@@ -62,6 +62,148 @@ public final class DeviceRegistrarGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void libraryDraftSurvivesRemovalAndScopesKeepTheirOwnPorts(GameTestHelper helper) {
+        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            hold(f);
+            var a = f.owned.active();
+            apply(f, "SELECT_SCOPE", GLOBAL, "", 0);
+            click(f, f.source, NORTH, false);
+            var source = deviceAt(f, f.source).getString("id");
+            apply(f, "SELECT_SCOPE", a.id, "", 0);
+            click(f, f.target, NORTH, false);
+            var target = deviceAt(f, f.target).getString("id");
+            helper.assertTrue(a.dag.graph.nodes().isEmpty(), "ordinary recording does not allocate a node");
+            apply(f, "PORT", a.id, source, 2); // item/front/output
+            apply(f, "PORT", a.id, target, 1); // item/front/input
+            apply(f, "PORT", a.id, source, 37); // fluid/right/input
+            apply(f, "PORT", a.id, source, 70); // energy/down/output
+            apply(f, "PORT", a.id, source, 95); // chemical/down/bidirectional
+            var draft = device(f, source).getByteArray("ports");
+            helper.assertTrue(draft.length == 24 && draft[9] == 1 && draft[17] == 2 && draft[23] == 3,
+                    "media and relative faces have independent draft modes");
+            apply(f, "PORT", a.id, source, 92); // chemical/down/closed
+            apply(f, "REFERENCE", a.id, source, -1);
+            apply(f, "REMOVE", a.id, source, 0);
+            helper.assertValueEqual((int) device(f, source).getByteArray("ports")[0], 2, "loosening a reference leaves its draft");
+            apply(f, "REFERENCE", a.id, source, -1);
+            apply(f, "REFERENCE", a.id, target, -1);
+            int from = node(device(f, source), a.id), to = node(device(f, target), a.id);
+            var backwards = new DagNetwork.Request(a.id, DagNetwork.Op.ADD_EDGE, to, from, MediaType.ITEM, 0, 0);
+            helper.assertValueEqual(LiveLineService.applyGraph(f.owner, backwards).diagnostic(), "invalid", "input cannot source an edge");
+            connect(f, a, from, to, 0);
+            helper.assertValueEqual(RegistrarService.apply(f.owner, "PORT", a.id, source, 1), "port_in_use",
+                    "wired output cannot become input only");
+            helper.assertValueEqual((int) device(f, source).getByteArray("ports")[0], 2, "rejection left original draft intact");
+            helper.assertTrue(f.owned.create(), "second canvas created");
+            var b = f.owned.active();
+            helper.assertValueEqual((int) device(f, source).getByteArray("ports")[0], 0, "global drafts are canvas-local");
+            apply(f, "PORT", b.id, source, 1);
+            apply(f, "REFERENCE", b.id, source, -1);
+            helper.assertTrue(f.owned.select(a.id), "return to first canvas");
+            helper.assertValueEqual((int) device(f, source).getByteArray("ports")[0], 2, "second canvas cannot rewrite the first port");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void changingScopePartitionsReferencesWithoutTakingOverOldRoutes(GameTestHelper helper) {
+        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            hold(f);
+            var old = f.owned.active();
+            apply(f, "SELECT_SCOPE", GLOBAL, "", 0);
+            click(f, f.source, NORTH, false);
+            var live = deviceAt(f, f.source).getString("id");
+            apply(f, "REFERENCE", old.id, live, -1);
+            apply(f, "SELECT_SCOPE", old.id, "", 0);
+            click(f, f.target, NORTH, false);
+            var target = deviceAt(f, f.target).getString("id");
+            apply(f, "REFERENCE", old.id, target, -1);
+            apply(f, "PORT", old.id, live, 2);
+            apply(f, "PORT", old.id, target, 1);
+            connect(f, old, node(device(f, live), old.id), node(device(f, target), old.id), 0);
+            var edge = old.dag.graph.edges().getFirst();
+            old.dag.edge(edge.id()).pending = ((BaseContainerBlockEntity) f.level.getBlockEntity(f.source)).removeItem(0, 3);
+            helper.assertTrue(f.owned.create(), "second canvas created");
+            var keep = f.owned.active();
+            apply(f, "REFERENCE", keep.id, live, -1);
+            apply(f, "SELECT_SCOPE", keep.id, "", 0);
+            apply(f, "TAG_CREATE", keep.id, "feed", 0);
+            apply(f, "TAG_TOGGLE", keep.id, "feed", 0);
+            click(f, f.source, EAST, false);
+            helper.assertValueEqual(f.data.registrar.at(f.source).device().id().toString(), live, "live identity still owns the physical position");
+            helper.assertValueEqual(device(f, live).getString("scope"), keep.id, "normal click changed the live library");
+            helper.assertTrue(node(device(f, live), keep.id) >= 0, "still lawful reference kept its slot");
+            var detached = old.dag.devices.get(edge.from());
+            helper.assertTrue(detached.lost() && !detached.deviceId().toString().equals(live), "old line received a separate lost identity");
+            helper.assertValueEqual(old.pendingCount(), 3, "old line kept escrow");
+            helper.assertValueEqual(old.dag.graph.edges().getFirst(), edge, "old filter and route are intact");
+            helper.assertTrue(f.owned.select(old.id), "return to displaced line");
+            helper.assertValueEqual(RegistrarService.apply(f.owner, "PORT", old.id, live, 3), "denied", "displaced canvas cannot configure live identity");
+            helper.assertValueEqual(RegistrarService.apply(f.owner, "REMOVE", old.id, detached.deviceId().toString(), 0),
+                    "held", "removing a tombstone cannot discard the original route's escrow");
+            apply(f, "SELECT_SCOPE", old.id, "", 0);
+            apply(f, "REBIND_SELECT", old.id, detached.deviceId().toString(), 0);
+            click(f, f.source, EAST, false);
+            helper.assertTrue(old.dag.devices.get(edge.from()).lost(), "the already registered position cannot be reclaimed");
+            helper.assertValueEqual((int) device(f, detached.deviceId().toString()).getByteArray("ports")[0], 2,
+                    "tombstone still owns its old directional draft");
+            var registries = f.level.registryAccess();
+            var loaded = LiveLineData.load(f.data.save(new CompoundTag(), registries), registries);
+            var restored = loaded.findLines(f.owner.getUUID());
+            helper.assertTrue(restored.registrar.device(detached.deviceId()).lost(), "the tombstone survives reload at the same position");
+            helper.assertValueEqual(restored.byId(old.id).pendingCount() + count(f, f.source), 32, "reload retains one escrow stack");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void namedArrayMembersSharePortsAndKeepTheirDraftAfterPromotion(GameTestHelper helper) {
+        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            hold(f);
+            var line = f.owned.active();
+            apply(f, "ARRAY_CREATE", line.id, "Chest bank", 0);
+            int array = f.owned.registrar.scope(line.id).arrays().iterator().next().id();
+            click(f, f.source, NORTH, false);
+            click(f, f.target, NORTH, false);
+            var primary = deviceAt(f, f.source).getString("id");
+            var member = deviceAt(f, f.target).getString("id");
+            apply(f, "PORT", line.id, primary, 2);
+            apply(f, "PORT", line.id, member, 1);
+            apply(f, "REFERENCE", line.id, primary, array);
+            helper.assertValueEqual(RegistrarService.apply(f.owner, "REFERENCE", line.id, member, array), "port_conflict",
+                    "joining cannot silently overwrite a conflicting nonempty draft");
+            helper.assertValueEqual((int) device(f, member).getByteArray("ports")[0], 1, "rejected member kept its draft");
+            apply(f, "PORT", line.id, member, 0);
+            apply(f, "REFERENCE", line.id, member, array);
+            var slot = node(device(f, primary), line.id);
+            helper.assertValueEqual(node(device(f, member), line.id), slot, "both devices refer to the same logical node");
+            helper.assertValueEqual((int) device(f, member).getByteArray("ports")[0], 2, "an unconfigured member adopts the common mode");
+            apply(f, "PORT", line.id, member, 3);
+            helper.assertValueEqual((int) device(f, primary).getByteArray("ports")[0], 3, "editing by member ID changes the shared port");
+            apply(f, "REMOVE", line.id, primary, 0);
+            helper.assertValueEqual(line.dag.device(slot, 0).deviceId().toString(), member, "remaining member is promoted");
+            helper.assertValueEqual((int) device(f, primary).getByteArray("ports")[0], 3, "removed primary keeps the last reusable mode");
+            helper.assertValueEqual(line.dag.graph.ports(), List.of(new DagGraph.Port(slot, MediaType.ITEM, 0, 3)),
+                    "promotion does not rebuild a different port contract");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void confirmedBreakDeletesAnUnreferencedLibraryDevice(GameTestHelper helper) {
+        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            hold(f);
+            click(f, f.target, NORTH, false);
+            var id = deviceAt(f, f.target).getString("id");
+            f.level.removeBlock(f.target, false);
+            RegistrarService.observeMissing(f.level, f.target);
+            helper.assertTrue(find(f, id) == null && f.data.registrar.at(f.target) == null,
+                    "a broken library-only device does not create a lost row or keep a reservation");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void registrarRotatesSixIndependentItemPortsAfterLoss(GameTestHelper helper) {
         try (var f = new FactoryControllerGameTests.Fixture(helper)) {
             var from = f.anchor.above(2);
@@ -75,6 +217,8 @@ public final class DeviceRegistrarGameTests {
                 apply(f, "SELECT_SCOPE", line.id, "", 0);
                 click(f, from, NORTH, false);
                 click(f, old, NORTH, false);
+                referenceAt(f, line, from);
+                referenceAt(f, line, old);
                 var id = deviceAt(f, old).getString("id");
                 int a = node(deviceAt(f, from), line.id), b = node(deviceAt(f, old), line.id);
                 for (int i = 0; i < PORTS.length; i++) {
@@ -132,6 +276,7 @@ public final class DeviceRegistrarGameTests {
                 var id = deviceAt(f, buffer).getString("id");
                 apply(f, "SELECT_SCOPE", a.id, "", 0);
                 click(f, f.source, NORTH, false);
+                referenceAt(f, a, f.source);
                 apply(f, "REFERENCE", a.id, id, -1);
                 wireFront(f, a, deviceAt(f, f.source), device(f, id));
                 helper.assertTrue(f.owned.create(), "second canvas created");
@@ -139,6 +284,7 @@ public final class DeviceRegistrarGameTests {
                 apply(f, "SELECT_SCOPE", b.id, "", 0);
                 apply(f, "REFERENCE", b.id, id, -1);
                 click(f, f.target, NORTH, false);
+                referenceAt(f, b, f.target);
                 wireFront(f, b, device(f, id), deviceAt(f, f.target));
                 f.start(a);
                 f.start(b);
@@ -182,6 +328,7 @@ public final class DeviceRegistrarGameTests {
             var line = f.owned.active();
             apply(f, "SELECT_SCOPE", line.id, "", 0);
             click(f, f.target, WEST, false);
+            referenceAt(f, line, f.target);
             String id = deviceAt(f, f.target).getString("id");
             f.level.removeBlock(f.target, false);
             RegistrarService.observeMissing(f.level, f.target);
@@ -203,10 +350,12 @@ public final class DeviceRegistrarGameTests {
             apply(f, "SELECT_SCOPE", line.id, "", 0);
             click(f, f.target, WEST, false); // farther from the controller, registered first
             click(f, f.source, EAST, false);
+            referenceAt(f, line, f.target);
+            referenceAt(f, line, f.source);
             var block = BuiltInRegistries.BLOCK.getKey(Blocks.CHEST);
             var first = node(deviceAt(f, f.target), line.id);
             var second = node(deviceAt(f, f.source), line.id);
-            var blueprint = new WorkflowBlueprint(8, "Two chests",
+            var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Two chests",
                     List.of(new WorkflowBlueprint.NodeSpec(first, block, List.of()),
                             new WorkflowBlueprint.NodeSpec(second, block, List.of())), List.of());
             var request = BlueprintScanNetwork.ScanRequest.forBlueprint(UUID.randomUUID(), line.id, blueprint);
@@ -235,10 +384,9 @@ public final class DeviceRegistrarGameTests {
             helper.assertTrue(event.isCanceled() && event.getCancellationResult().consumesAction(), "offhand wand consumes the first interaction before a chest opens");
             var registered = deviceAt(f, f.target);
             helper.assertValueEqual(registered.getString("front"), "north", "side from the first packet registered once");
-            int node = node(registered, line.id);
             String invalid = RegistrarService.apply(f.owner, "PORT", line.id,
-                    "ITEM:LEFT:00000000-0000-0000-0000-000000000000", node);
-            helper.assertValueEqual(invalid, "stale", "a former primary cannot configure its replacement's ports");
+                    "00000000-0000-0000-0000-000000000000", 9);
+            helper.assertValueEqual(invalid, "stale", "an unknown identity cannot configure the registered device");
             apply(f, "DELETE_MODE", line.id, "", 1);
             f.owner.setPos(f.anchor.getX() + .5, f.anchor.getY() + 8, f.anchor.getZ() + .5);
             f.owner.setXRot(0);
@@ -276,7 +424,7 @@ public final class DeviceRegistrarGameTests {
                 var port = new DagGraph.Port(0, MediaType.ITEM, 0);
                 var original = new DagGraph(List.of(0), List.of(), List.of(port));
                 line.installGraph(new DagLineState(original, Map.of(0, new DagLineState.Device(far, chest, NORTH, NORTH))));
-                var blueprint = new WorkflowBlueprint(8, "Native to handoff", List.of(new WorkflowBlueprint.NodeSpec(
+                var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Native to handoff", List.of(new WorkflowBlueprint.NodeSpec(
                         0, chest, List.of(port), true, ParallelDispatchMode.ROUND_ROBIN, List.of())), List.of());
                 var reply = BlueprintScanService.scan(f.owner, BlueprintScanNetwork.ScanRequest.forBlueprint(UUID.randomUUID(), line.id, blueprint));
                 helper.assertValueEqual(reply.status(), BlueprintScanNetwork.Status.READY, "preview excludes only the native reservation it replaces");
@@ -299,6 +447,8 @@ public final class DeviceRegistrarGameTests {
             apply(f, "TAG_TOGGLE", line.id, "old", 0);
             click(f, f.source, NORTH, false);
             click(f, f.target, NORTH, false);
+            referenceAt(f, line, f.source);
+            referenceAt(f, line, f.target);
             String first = deviceAt(f, f.source).getString("id"), second = deviceAt(f, f.target).getString("id");
             // The event precedes vanilla's removal. A same-type replacement in the same tick
             // can only be distinguished by the old block entity, not by looking up the block ID later.
@@ -427,9 +577,12 @@ public final class DeviceRegistrarGameTests {
     private static int count(FactoryControllerGameTests.Fixture f, BlockPos pos) {
         return ((BaseContainerBlockEntity) f.level.getBlockEntity(pos)).countItem(Items.IRON_INGOT);
     }
+    private static void referenceAt(FactoryControllerGameTests.Fixture f, LiveLineData.Line line, BlockPos pos) {
+        apply(f, "REFERENCE", line.id, deviceAt(f, pos).getString("id"), -1);
+    }
     private static void port(FactoryControllerGameTests.Fixture f, LiveLineData.Line line, int node, int face) {
         var exists = line.dag.graph.ports().stream().anyMatch(p -> p.node() == node && p.type() == MediaType.ITEM && p.face() == face);
-        if (!exists) apply(f, "PORT", line.id, "ITEM:" + PORTS[face] + ":" + line.dag.devices.get(node).deviceId(), node);
+        if (!exists) apply(f, "PORT", line.id, line.dag.devices.get(node).deviceId().toString(), face * 4 + 3);
     }
     private static void connect(FactoryControllerGameTests.Fixture f, LiveLineData.Line line, int a, int b, int face) {
         var request = new DagNetwork.Request(line.id, DagNetwork.Op.ADD_EDGE, a, b, MediaType.ITEM, face, face);

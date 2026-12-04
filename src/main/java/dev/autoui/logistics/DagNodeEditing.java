@@ -133,6 +133,27 @@ final class DagNodeEditing {
         }
     }
 
+    static void requireRegisteredPlacement(ProbeScope scope, DagLineState dag, ExecutionProfile profile,
+                                           RegistrarGraphEdits.Slot slot) {
+        int node = slot.node();
+        var binding = dag.device(node, slot.member());
+        if (binding.lost()) return;
+        var primary = dag.devices.get(node);
+        for (int member : dag.memberIds(node)) {
+            if (slot.member() == 0 || member == slot.member()) requireDistance(scope, profile, primary.pos(), dag.device(node, member).pos());
+        }
+        for (var edge : dag.graph.edges()) {
+            if (edge.from() != node && edge.to() != node) continue;
+            boolean output = edge.from() == node;
+            requireEdgeDistance(scope, profile, dag.devices, binding, edge, output);
+            var port = DagDeviceAccess.inspectPlacement(scope, dag, binding, edge, output);
+            DagGraphEditing.requireAvailable(port.status());
+            if (port.handler() instanceof IEnergyStorage energy && !(output ? energy.canExtract() : energy.canReceive())) {
+                throw new Refused("unavailable");
+            }
+        }
+    }
+
     static void requireRestoredBindings(ProbeScope scope, DagLineState dag, ExecutionProfile profile, int node) {
         var primary = dag.devices.get(node);
         if (primary.relay()) {
@@ -165,9 +186,11 @@ final class DagNodeEditing {
             used.add(new Port(node, edge.type(), RelativeFace.fromPhysical(device.frontFace(), face).code()));
         }
         for (var port : ports) {
-            if (used.contains(port)) continue;
+            if (used.contains(new Port(node, port.type(), port.face()))) continue;
             var face = DagDeviceAccess.face(device, port.face());
-            requirePort(scope, device, port.type(), face, furnace && face == Direction.DOWN, false, devices);
+            boolean directed = port.mode() != Port.BOTH;
+            requirePort(scope, device, port.type(), face, directed ? port.allows(true) : furnace && face == Direction.DOWN,
+                    directed, devices);
         }
         if (ports.isEmpty() && used.isEmpty()) throw new Refused("unavailable");
     }

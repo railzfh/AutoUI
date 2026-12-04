@@ -41,9 +41,9 @@ class BlueprintScanTest {
 
     @Test
     void packetsRoundTripGraphInAndServerCoordinatesOut() {
-        assertEquals("autoui:blueprint_scan_v24", ScanRequest.ID.id().toString());
-        assertEquals("autoui:blueprint_confirm_v24", ConfirmRequest.ID.id().toString());
-        assertEquals("autoui:blueprint_preview_v24", Reply.ID.id().toString());
+        assertEquals("autoui:blueprint_scan_v25", ScanRequest.ID.id().toString());
+        assertEquals("autoui:blueprint_confirm_v25", ConfirmRequest.ID.id().toString());
+        assertEquals("autoui:blueprint_preview_v25", Reply.ID.id().toString());
         var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Test", List.of(
                 new NodeSpec(1, CHEST, List.of(new DagGraph.Port(1, ITEM, 1)))), List.of());
         var request = ScanRequest.forBlueprint(REQUEST, "line-3", blueprint);

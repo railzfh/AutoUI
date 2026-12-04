@@ -78,7 +78,7 @@ public final class RegistrarSnapshot {
             // A tombstone describes its owner's saved binding, not the new contents of that location.
             if (!device.lost() && !accessible.test(device)) continue;
             var refs = references.apply(device);
-            devices.add(writeDevice(device, dimension, refs));
+            devices.add(writeDevice(device, dimension, active, refs));
             if (device.lost() && device.id().equals(state.rebind()) && visibleIn(device, target, refs)) {
                 tag.putString("rebind", device.id().toString());
             }
@@ -112,7 +112,7 @@ public final class RegistrarSnapshot {
         return tag;
     }
 
-    private static CompoundTag writeDevice(Device device, ResourceLocation dimension, List<Ref> refs) {
+    private static CompoundTag writeDevice(Device device, ResourceLocation dimension, String active, List<Ref> refs) {
         var tag = new CompoundTag();
         tag.putString("id", device.id().toString());
         tag.putString("scope", device.scope());
@@ -121,6 +121,7 @@ public final class RegistrarSnapshot {
         tag.putString("front", device.front().getName());
         tag.putString("block", device.block().toString());
         tag.putString("status", device.lost() ? "LOST" : "ACTIVE");
+        tag.putByteArray("ports", device.ports(device.shared() ? active : device.scope()).bytes());
         tag.put("tags", writeTags(device.tags()));
         var rows = new ListTag();
         for (var ref : refs) {
@@ -245,14 +246,14 @@ public final class RegistrarSnapshot {
         for (var element : devices) {
             var row = (CompoundTag) element;
             if (!ids.add(uuid(text(row, "id", 36))) || !dimension.equals(text(row, "dimension", MAX_RESOURCE))
-                    || !row.contains("pos", Tag.TAG_LONG) || !validPosition(BlockPos.of(row.getLong("pos")))
-                    || !positions.add(row.getLong("pos"))) throw invalid();
+                    || !row.contains("pos", Tag.TAG_LONG) || !validPosition(BlockPos.of(row.getLong("pos")))) throw invalid();
             var owner = text(row, "scope", LiveLineNetwork.MAX_LINE_ID_LENGTH);
             var front = Direction.byName(text(row, "front", 5));
             var status = text(row, "status", 6);
             if (!scopeIds.contains(owner) || front == null || !front.getAxis().isHorizontal()
-                    || !"ACTIVE".equals(status) && !"LOST".equals(status)) throw invalid();
+                    || (!"LOST".equals(status) && (!"ACTIVE".equals(status) || !positions.add(row.getLong("pos"))))) throw invalid();
             resource(text(row, "block", MAX_RESOURCE));
+            RegistrarPorts.fromBytes(row.getByteArray("ports"));
             if (!(row.get("tags") instanceof CompoundTag tags) || tags.size() > MAX_SCOPES) throw invalid();
             int count = 0;
             for (var id : tags.getAllKeys()) {

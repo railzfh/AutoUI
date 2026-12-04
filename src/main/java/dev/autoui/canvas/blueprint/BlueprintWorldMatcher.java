@@ -50,7 +50,7 @@ public final class BlueprintWorldMatcher {
 
     public enum MissingReason { NO_COMPATIBLE_DEVICE, COMPATIBLE_DEVICES_EXHAUSTED }
 
-    /** Roles are derived from edges; a declared but unconnected port only needs either role. */
+    /** A bidirectional declaration needs the roles used by its edges, or either role if unused. */
     public record Need(MediaType type, Direction side, boolean input, boolean output, boolean buffer) {
         public Need(MediaType type, Direction side, boolean input, boolean output) {
             this(type, side, input, output, false);
@@ -150,8 +150,12 @@ public final class BlueprintWorldMatcher {
             outgoing.add(new DagGraph.Port(edge.from(), edge.type(), edge.fromFace()));
         }
         return blueprint.nodes().stream().map(node -> new Requirement(node.id(), node.block(), node.ports().stream()
-                .map(port -> new RelativeNeed(port.type(), RelativeFace.fromCode(port.face()), incoming.contains(port), outgoing.contains(port),
-                        buffers.contains(port)))
+                .map(port -> {
+                    var key = new DagGraph.Port(port.node(), port.type(), port.face());
+                    return new RelativeNeed(port.type(), RelativeFace.fromCode(port.face()),
+                            port.mode() == DagGraph.Port.INPUT || incoming.contains(key),
+                            port.mode() == DagGraph.Port.OUTPUT || outgoing.contains(key), buffers.contains(key));
+                })
                 .toList(), node.members())).toList();
     }
 

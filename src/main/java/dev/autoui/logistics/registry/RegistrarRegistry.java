@@ -35,7 +35,12 @@ public final class RegistrarRegistry {
     public record Ref(String line, int node, int member, int array) {}
 
     public record Device(UUID id, String scope, BlockPos pos, Direction front, ResourceLocation block,
-                         boolean lost, Map<String, List<String>> tags) {
+                         boolean lost, Map<String, List<String>> tags, Map<String, RegistrarPorts> drafts) {
+        public Device(UUID id, String scope, BlockPos pos, Direction front, ResourceLocation block,
+                      boolean lost, Map<String, List<String>> tags) {
+            this(id, scope, pos, front, block, lost, tags, Map.of());
+        }
+
         public Device {
             if (id == null || !validScope(scope) || !validPosition(pos) || front == null || !front.getAxis().isHorizontal()
                     || !validResource(block) || tags.size() > MAX_SCOPES) {
@@ -54,19 +59,33 @@ public final class RegistrarRegistry {
                 throw new IllegalArgumentException("limit");
             }
             tags = Collections.unmodifiableMap(copy);
+            if (drafts.size() >= MAX_SCOPES || drafts.keySet().stream().anyMatch(key ->
+                    !LiveLineNetwork.validLineId(key) || !GLOBAL.equals(scope) && !scope.equals(key))) {
+                throw new IllegalArgumentException("Invalid port draft scope");
+            }
+            drafts = Map.copyOf(drafts);
         }
 
         public boolean shared() { return GLOBAL.equals(scope); }
 
+        public RegistrarPorts ports(String line) { return drafts.getOrDefault(line, RegistrarPorts.EMPTY); }
+
+        public Device withPorts(String line, RegistrarPorts ports) {
+            var next = new LinkedHashMap<>(drafts);
+            if (RegistrarPorts.EMPTY.equals(ports)) next.remove(line);
+            else next.put(line, ports);
+            return new Device(id, scope, pos, front, block, lost, tags, next);
+        }
+
         public Device withBinding(BlockPos where, Direction facing, boolean missing) {
-            return new Device(id, scope, where, facing, block, missing, tags);
+            return new Device(id, scope, where, facing, block, missing, tags, drafts);
         }
 
         public Device withTags(String scope, List<String> assigned) {
             var next = new LinkedHashMap<>(tags);
             if (assigned.isEmpty()) next.remove(scope);
             else next.put(scope, assigned);
-            return new Device(id, this.scope, pos, front, block, lost, next);
+            return new Device(id, this.scope, pos, front, block, lost, next, drafts);
         }
     }
 
@@ -111,8 +130,8 @@ public final class RegistrarRegistry {
 
         public String rejection(Device next) {
             var old = device(next.id());
-            var at = positions.get(next.pos());
-            if (old != null && (!old.scope().equals(next.scope()) || !old.block().equals(next.block()))) return "invalid";
+            var at = next.lost() ? null : positions.get(next.pos());
+            if (old != null && !old.block().equals(next.block())) return "invalid";
             if (ids.containsKey(next.id()) && ids.get(next.id()) != this
                     || at != null && (at.library() != this || !next.id().equals(at.device().id()))) return "occupied";
             if (old == null && devices.size() >= MAX_DEVICES) return "limit";
@@ -127,10 +146,11 @@ public final class RegistrarRegistry {
             var rejection = rejection(next);
             if (rejection != null) throw new IllegalArgumentException(rejection);
             var old = devices.put(next.id(), next);
-            if (old != null && !old.pos().equals(next.pos())) removePosition(old.pos());
-            positions.put(next.pos(), new Located(this, next));
-            if (next.lost()) active.remove(next.pos());
-            else active.add(next.pos());
+            if (old != null && !old.lost() && (next.lost() || !old.pos().equals(next.pos()))) removePosition(old.pos());
+            if (!next.lost()) {
+                positions.put(next.pos(), new Located(this, next));
+                active.add(next.pos());
+            }
             ids.put(next.id(), this);
             if (!next.equals(old)) touch();
         }
@@ -139,7 +159,7 @@ public final class RegistrarRegistry {
             var old = devices.remove(id);
             if (old == null) return;
             ids.remove(id);
-            removePosition(old.pos());
+            if (!old.lost()) removePosition(old.pos());
             config.forgetDevice(id);
             touch();
         }
@@ -159,7 +179,9 @@ public final class RegistrarRegistry {
         public void removeLine(String line) {
             for (var device : List.copyOf(devices.values())) {
                 if (device.scope().equals(line)) remove(device.id());
-                else if (device.tags().containsKey(line)) put(device.withTags(line, List.of()));
+                else if (device.tags().containsKey(line) || device.drafts().containsKey(line)) {
+                    put(device.withTags(line, List.of()).withPorts(line, RegistrarPorts.EMPTY));
+                }
             }
             scopes.remove(line);
             config.forgetLine(line);
@@ -181,6 +203,9 @@ public final class RegistrarRegistry {
                 row.putString("block", device.block().toString());
                 row.putBoolean("lost", device.lost());
                 row.put("tags", writeTags(device.tags()));
+                var drafts = new CompoundTag();
+                device.drafts().forEach((line, ports) -> drafts.putByteArray(line, ports.bytes()));
+                row.put("drafts", drafts);
                 savedDevices.add(row);
             }
             tag.put("devices", savedDevices);
@@ -212,8 +237,15 @@ public final class RegistrarRegistry {
                     }
                 }
                 try {
+                    var drafts = new LinkedHashMap<String, RegistrarPorts>();
+                    var savedDrafts = row.getCompound("drafts");
+                    for (var key : lines) {
+                        if ((GLOBAL.equals(scope) || scope.equals(key)) && savedDrafts.contains(key)) {
+                            drafts.put(key, RegistrarPorts.fromBytes(savedDrafts.getByteArray(key)));
+                        }
+                    }
                     put(new Device(id, scope, BlockPos.of(row.getLong("pos")), Direction.byName(row.getString("front")),
-                            ResourceLocation.tryParse(row.getString("block")), row.getBoolean("lost"), tags));
+                            ResourceLocation.tryParse(row.getString("block")), row.getBoolean("lost"), tags, drafts));
                 } catch (IllegalArgumentException invalid) {
                     // An invalid record cannot claim a world position or authorize graph writes.
                 }
