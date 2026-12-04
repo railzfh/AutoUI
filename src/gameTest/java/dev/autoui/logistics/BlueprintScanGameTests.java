@@ -645,7 +645,7 @@ public final class BlueprintScanGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void blueprintScansAndConfirms512BindingsAfterRecheckingTheLastMember(GameTestHelper helper) {
+    public static void blueprintScansAndConfirms513BindingsAfterRecheckingTheFinalDevice(GameTestHelper helper) {
         var anchor = new BlockPos(2_001_607, 100, 2_001_607);
         helper.getLevel().getChunk(anchor);
         try (var fixture = new Fixture(helper, anchor)) {
@@ -657,36 +657,39 @@ public final class BlueprintScanGameTests {
                         ParallelDispatchMode.PRIORITY_FILL, members));
                 for (int member = 0; member < 16; member++) fixture.put(start.offset(member, node, 0), Blocks.BARREL);
             }
+            var last = fixture.put(start.above(32), Blocks.BARREL);
+            nodes.add(new NodeSpec(32, id(Blocks.BARREL), List.of(port(32, ITEM, NORTH))));
             var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Full arrays", nodes,
                     List.of(edge(0, 0, 1, ITEM, NORTH, NORTH)));
             var denied = fixture.put(anchor.east(), Blocks.BARREL);
             fixture.owner.denied = denied;
             var old = fixture.line.dag;
             var preview = fixture.scan(blueprint);
-            helper.assertValueEqual(preview.status(), Status.READY, "512 legal devices behind a closer protected device can bind");
-            helper.assertValueEqual(preview.slots().size(), 512, "every array member has a placement");
+            helper.assertValueEqual(preview.status(), Status.READY, "513 legal devices behind a closer protected device can bind");
+            helper.assertValueEqual(preview.slots().size(), 513, "every device has a placement");
             helper.assertFalse(preview.truncated(), "discarding a protected device does not consume a binding");
             helper.assertTrue(fixture.line.dag == old, "preview did not install the graph");
 
-            var last = start.offset(15, 31, 0);
-            helper.assertValueEqual(preview.slots().getLast().placement().pos(), last, "the last member is in the preview");
+            helper.assertValueEqual(preview.slots().getLast().placement().pos(), last, "the last device is in the preview");
             fixture.owner.denied = last;
-            helper.assertValueEqual(fixture.confirm(preview), Status.DEVICE_CHANGED, "confirmation still checks permissions on slot 512");
+            helper.assertValueEqual(fixture.confirm(preview), Status.DEVICE_CHANGED, "confirmation still checks permissions on slot 513");
             helper.assertTrue(fixture.line.dag == old, "failed confirmation leaves the line untouched");
 
             var retry = fixture.otherConnection();
             retry.denied = denied;
             fixture.put(anchor.above(60), Blocks.BARREL);
             var refreshed = fixture.scan(retry, blueprint);
-            helper.assertValueEqual(refreshed.status(), Status.READY, "the nearest 512 still fill the graph");
-            helper.assertFalse(refreshed.truncated(), "a 513th compatible device is within the v11 candidate cap");
+            helper.assertValueEqual(refreshed.status(), Status.READY, "the nearest 513 still fill the graph");
+            helper.assertFalse(refreshed.truncated(), "another compatible device is within the independent scan candidate budget");
             helper.assertValueEqual(BlueprintScanService.confirm(retry,
                     new ConfirmRequest(UUID.randomUUID(), fixture.line.id, refreshed.token())).status(), Status.APPLIED,
-                    "confirmation can install all 512 verified bindings");
-            helper.assertValueEqual(fixture.line.dag.devices.size(), 32, "all primaries are installed");
+                    "confirmation can install all 513 verified bindings");
+            helper.assertValueEqual(fixture.line.dag.devices.size(), 33, "all primaries are installed");
             helper.assertValueEqual(fixture.line.dag.members.values().stream().mapToInt(Map::size).sum(), 480,
                     "all additional members are installed");
-            helper.assertValueEqual(fixture.line.dag.members.get(31).get(15).pos(), last, "the final member was installed too");
+            helper.assertValueEqual(fixture.line.dag.devices.get(32).pos(), last, "the final device was installed too");
+            helper.assertValueEqual(fixture.data.registrar.at(last).device().id(), fixture.line.dag.devices.get(32).deviceId(),
+                    "the final device is indexed by its installed identity");
             helper.assertFalse(fixture.line.running || fixture.line.desiredRunning
                     || fixture.line.dag.graph.edges().getFirst().enabled(), "the confirmed graph stays paused");
             helper.succeed();

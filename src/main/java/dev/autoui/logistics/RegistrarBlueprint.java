@@ -7,7 +7,6 @@ import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
 import dev.autoui.logistics.model.Availability;
 import dev.autoui.logistics.registry.RegistrarPorts;
-import dev.autoui.logistics.registry.RegistrarRegistry;
 import dev.autoui.logistics.registry.RegistrarRegistry.Device;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -93,16 +92,20 @@ final class RegistrarBlueprint {
             require(!binding.shared() && ctx.library().device(binding.deviceId()) == null, "occupied");
             var device = new Device(binding.deviceId(), line.id, binding.pos(), binding.frontFace(), binding.block(), false, Map.of())
                     .withPorts(line.id, modes);
-            var rejection = ctx.library().rejection(device);
-            require(rejection == null, rejection);
             additions.add(device);
         });
-        require(additions.size() <= RegistrarRegistry.MAX_DEVICES - ctx.library().devices().size(), "limit");
+        ctx.library().validateWrites(additions);
         return additions;
     }
 
     static void apply(ProbeScope scope, LiveLineData data, Line line, DagLineState graph,
                       FactoryController.Entity controller, UUID expectedRevision, Map<BlockPos, Identity> identities) {
+        apply(scope, data, line, graph, controller, expectedRevision, identities, () -> {});
+    }
+
+    static void apply(ProbeScope scope, LiveLineData data, Line line, DagLineState graph,
+                      FactoryController.Entity controller, UUID expectedRevision, Map<BlockPos, Identity> identities,
+                      Runnable beforePublish) {
         var ctx = context(scope, data, line);
         require(ownsController(ctx, controller) && line.graphRevision.equals(expectedRevision), "stale");
         long libraryRevision = ctx.library().revision();
@@ -115,8 +118,9 @@ final class RegistrarBlueprint {
         var level = current.access().level();
         RegistrarGraphEdits.forEach(graph, (slot, binding) ->
                 require(sameInstance(level, binding, identities.get(binding.pos())), "stale"));
+        beforePublish.run();
         LiveLineService.replaceGraph(data, line, graph);
-        additions.forEach(current.library()::put);
+        current.library().putAll(additions);
         current.dirty();
     }
 

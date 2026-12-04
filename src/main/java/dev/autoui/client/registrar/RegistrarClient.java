@@ -102,7 +102,8 @@ public final class RegistrarClient {
                 || holdingRegistrar;
         if (reads.tick(ongoing, aim == null ? null : aim.pos(), player.blockPosition(),
                 player.getMainHandItem().get(DataComponents.CUSTOM_NAME))) {
-            RegistrarNetwork.send("SYNC", line == null ? RegistrarView.GLOBAL : line, "", 0);
+            send(new RegistrarNetwork.Request(RegistrarNetwork.Op.SYNC, line == null ? RegistrarView.GLOBAL : line,
+                    "", 0, RegistrarNetwork.NO_VIEW));
             reads.sent();
         }
     }
@@ -198,8 +199,13 @@ public final class RegistrarClient {
 
     static void send(RegistrarCommand command) {
         if (view() != null && packet != null && available()) {
-            RegistrarNetwork.send(command.operation(), command.scope(), command.value(), command.number(), packet.view());
+            send(new RegistrarNetwork.Request(RegistrarNetwork.Op.valueOf(command.operation()), command.scope(),
+                    command.value(), command.number(), packet.view()));
             if (RegistrarNetwork.Op.CLEAR.name().equals(command.operation())) WorldHighlighter.clearPins();
         }
+    }
+
+    private static void send(RegistrarNetwork.Request request) {
+        RegistrarNetwork.send(request, NetworkRegistry.hasChannel(connection, RegistrarNetwork.ExpandedRequest.ID.id()));
     }
 }

@@ -55,6 +55,7 @@ final class RegistrarService {
     }
 
     static String click(Context ctx, BlockPos pos, Direction side, boolean sneak) {
+        if (!ctx.library().storageAvailable()) return "registry_storage_limit";
         try {
             return editBinding(ctx, pos, side, sneak);
         } catch (IllegalArgumentException rejected) {
@@ -138,6 +139,7 @@ final class RegistrarService {
         if (ctx == null) return "denied";
         var op = request.op();
         if (op == Op.SYNC) return null;
+        if (!ctx.library().storageAvailable()) return "registry_storage_limit";
         var selected = ctx.selected();
         var target = request.scope().isEmpty() ? selected : request.scope();
         if (op == Op.SELECT_SCOPE && !request.value().isEmpty()) target = request.value();
@@ -291,13 +293,16 @@ final class RegistrarService {
     }
 
     static CompoundTag snapshot(Context ctx) {
-        if (ctx == null) return RegistrarSnapshot.empty();
+        if (ctx == null || !ctx.library().storageAvailable()) return RegistrarSnapshot.empty();
+        return RegistrarSnapshot.write(ctx.library(), lineNames(ctx), ctx.owner().active().id, ctx.access().level().dimension().location(),
+                device -> access(ctx.access(), device.pos()) == Availability.AVAILABLE,
+                device -> RegistrarGraphEdits.refs(ctx.owner(), device));
+    }
+
+    static Map<String, String> lineNames(Context ctx) {
         var names = new LinkedHashMap<String, String>();
         ctx.owner().all().forEach(line -> names.put(line.id, line.name));
-        var refs = RegistrarGraphEdits.refs(ctx.owner());
-        return RegistrarSnapshot.write(ctx.library(), names, ctx.owner().active().id, ctx.access().level().dimension().location(),
-                device -> access(ctx.access(), device.pos()) == Availability.AVAILABLE,
-                device -> refs.getOrDefault(device.id(), List.of()));
+        return names;
     }
 
     static boolean held(ServerPlayer player) {
@@ -316,7 +321,7 @@ final class RegistrarService {
 
     private static boolean visible(Context ctx, String scope, Device device) {
         List<Ref> refs = device.shared() && !GLOBAL.equals(scope)
-                ? RegistrarGraphEdits.refs(ctx.owner()).getOrDefault(device.id(), List.of()) : List.of();
+                ? RegistrarGraphEdits.refs(ctx.owner(), device) : List.of();
         return RegistrarRegistry.visibleIn(device, scope, refs);
     }
 

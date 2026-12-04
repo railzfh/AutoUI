@@ -242,6 +242,18 @@ public final class PagedWire {
         }
     }
 
+    public static void requireComplete(List<Page> pages) {
+        if (pages.isEmpty() || pages.size() != pages.getFirst().total) throw new DecoderException("Incomplete view batch");
+        var first = pages.getFirst();
+        int cost = 0;
+        for (int i = 0; i < pages.size(); i++) {
+            var page = pages.get(i);
+            if (page.index != i || !first.sameBatch(page) || (cost += page.cost()) > MAX_BATCH_COST) {
+                throw new DecoderException("Invalid view batch");
+            }
+        }
+    }
+
     static final class Inbox {
         enum ControlAcceptance { ACCEPT, STALE, IGNORE }
 

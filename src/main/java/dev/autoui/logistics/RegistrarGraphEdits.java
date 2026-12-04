@@ -4,7 +4,6 @@ import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
 import dev.autoui.logistics.registry.RegistrarPorts;
-import dev.autoui.logistics.registry.RegistrarRegistry;
 import dev.autoui.logistics.registry.RegistrarRegistry.Device;
 import dev.autoui.logistics.registry.RegistrarRegistry.Ref;
 import dev.autoui.logistics.registry.RegistrarScope;
@@ -53,6 +52,17 @@ final class RegistrarGraphEdits {
                 refs.computeIfAbsent(device.id(), id -> new ArrayList<>()).add(
                         new Ref(line.id, slot.node(), slot.member(), array == null ? -1 : array.id()));
             });
+        }
+        return refs;
+    }
+
+    static List<Ref> refs(PlayerLines owner, Device device) {
+        var refs = new ArrayList<Ref>();
+        for (var line : owner.all()) {
+            var slot = find(line.dag, device.id());
+            if (slot == null || !matches(device, line.dag.device(slot.node(), slot.member())) || !usableIn(device, line)) continue;
+            var array = owner.registrar.scope(line.id).atNode(slot.node());
+            refs.add(new Ref(line.id, slot.node(), slot.member(), array == null ? -1 : array.id()));
         }
         return refs;
     }
@@ -153,11 +163,7 @@ final class RegistrarGraphEdits {
         }
 
         void put(Device next) {
-            var rejection = owner.registrar.rejection(next);
-            if (rejection != null) throw new Rejected(rejection);
             devices.put(next.id(), next);
-            if (owner.registrar.devices().size() + devices.keySet().stream().filter(id -> owner.registrar.device(id) == null).count()
-                    > RegistrarRegistry.MAX_DEVICES) throw new Rejected("limit");
         }
 
         void attach(Line line, int arrayId, Device device, boolean moveExisting) {
@@ -290,8 +296,8 @@ final class RegistrarGraphEdits {
             arrays.forEach((key, move) -> key.scope().bindArray(key.id(), move.node(), move.block()));
             for (var next : devices.values()) {
                 changed |= !next.equals(owner.registrar.device(next.id()));
-                owner.registrar.put(next);
             }
+            owner.registrar.putAll(devices.values());
             return changed;
         }
 
@@ -332,11 +338,10 @@ final class RegistrarGraphEdits {
                 nodes.remove(current.node());
                 if (move.node() >= 0 && nodes.putIfAbsent(move.node(), key.id()) != null) throw new Rejected("occupied");
             }
-            var targetPositions = new HashSet<BlockPos>();
-            for (var device : devices.values()) {
-                var rejection = owner.registrar.rejection(device);
-                if (rejection != null) throw new Rejected(rejection);
-                if (!device.lost() && !targetPositions.add(device.pos())) throw new Rejected("occupied");
+            try {
+                owner.registrar.validateWrites(devices.values());
+            } catch (IllegalArgumentException rejected) {
+                throw new Rejected(rejected.getMessage());
             }
         }
 

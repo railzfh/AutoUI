@@ -2,6 +2,7 @@ package dev.autoui.logistics.registry;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
@@ -156,6 +157,26 @@ class RegistrarRegistryTest {
         removed.load(tag, Set.of(OTHER_LINE));
         assertNull(removed.device(ID));
         assertTrue(removed.scope(OTHER_LINE).arrays().isEmpty());
+    }
+
+    @Test
+    void oversizedImportedLibraryIsPreservedWithoutClaimingAPrefixOfItsPositions() {
+        var original = new RegistrarRegistry().library(OWNER);
+        original.put(device(ID, LINE, BlockPos.ZERO));
+        var saved = original.save();
+        var excessive = new CompoundTag();
+        excessive.putByteArray("unrecognized", new byte[8 * 1024 * 1024]);
+        saved.getList("devices", Tag.TAG_COMPOUND).add(excessive);
+
+        var registry = new RegistrarRegistry();
+        var loaded = registry.library(OWNER);
+        loaded.load(saved, Set.of(LINE));
+        assertFalse(loaded.storageAvailable());
+        assertNull(loaded.device(ID));
+        assertNull(registry.at(BlockPos.ZERO));
+        assertFalse(registry.hasDevice(ID));
+        assertThrows(RegistrarRegistry.StorageLimitExceeded.class, () -> loaded.put(device(OTHER, LINE, BlockPos.ZERO)));
+        assertEquals(saved, loaded.save());
     }
 
     @Test
