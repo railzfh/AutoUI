@@ -21,7 +21,6 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.neoforged.neoforge.capabilities.Capabilities;
 
@@ -93,7 +92,7 @@ final class BlueprintDeviceScan {
                 if (!relayWanted || !(entity instanceof StockRelay.Entity)) continue;
                 ports = List.of();
             } else {
-                ports = ports(scope, pos, entity, wanted, buffers);
+                ports = ports(scope, pos, wanted, buffers);
                 if (ports.isEmpty() && !bareBlocks.contains(block)) continue;
             }
             if (candidates.size() == WorkflowBlueprint.MAX_BINDINGS) {
@@ -165,45 +164,38 @@ final class BlueprintDeviceScan {
         return UniversalDeviceAdapter.containerAccessQuietly(scope, pos) == Availability.AVAILABLE;
     }
 
-    private static List<Need> ports(ProbeScope scope, BlockPos pos, BlockEntity entity,
+    private static List<Need> ports(ProbeScope scope, BlockPos pos,
                                     Map<MediaType, EnumSet<Direction>> wanted, Map<MediaType, EnumSet<Direction>> buffers) {
         var ports = new ArrayList<Need>();
         for (var entry : wanted.entrySet()) {
             var required = buffers.get(entry.getKey());
             for (var side : entry.getValue()) {
-                var available = probe(scope, pos, entity, entry.getKey(), side, required != null && required.contains(side));
+                var available = probe(scope, pos, entry.getKey(), side, required != null && required.contains(side));
                 if (available != null) ports.add(available);
             }
         }
         return ports;
     }
 
-    private static Need probe(ProbeScope scope, BlockPos pos, BlockEntity entity, MediaType type, Direction side, boolean buffer) {
+    private static Need probe(ProbeScope scope, BlockPos pos, MediaType type, Direction side, boolean buffer) {
         try {
-            return inspectFace(scope, pos, entity, type, side, buffer);
+            return inspectFace(scope, pos, type, side, buffer);
         } catch (RuntimeException unavailableFace) {
             // A third-party device may be loading or reconfiguring. Never bind an unverified port.
             return null;
         }
     }
 
-    private static Need inspectFace(ProbeScope scope, BlockPos pos, BlockEntity entity, MediaType type, Direction side, boolean buffer) {
+    private static Need inspectFace(ProbeScope scope, BlockPos pos, MediaType type, Direction side, boolean buffer) {
         boolean input, output;
         Object receiver;
         var level = scope.level();
         switch (type) {
             case ITEM -> {
-                if (entity instanceof AbstractFurnaceBlockEntity) {
-                    // A fuel slot is not an item input or a result slot for DAG execution.
-                    var probe = UniversalDeviceAdapter.probeMachine(scope, pos, side, null);
-                    input = probe.isAvailable();
-                    receiver = input ? probe.value().input() : null;
-                    output = UniversalDeviceAdapter.probeMachine(scope, pos, null, side).isAvailable();
-                } else {
-                    var handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, side);
-                    input = output = handler != null && handler.getSlots() > 0;
-                    receiver = handler;
-                }
+                var handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, side);
+                // Item handlers do not publish general insert/extract flags; the transfer checks the offered stack.
+                input = output = handler != null && handler.getSlots() > 0;
+                receiver = handler;
             }
             case FLUID -> {
                 var handler = level.getCapability(Capabilities.FluidHandler.BLOCK, pos, side);
@@ -246,7 +238,7 @@ final class BlueprintDeviceScan {
         }
         if (slot.relay()) return entity instanceof StockRelay.Entity;
         for (var need : placement.ports()) {
-            var available = probe(scope, pos, entity, need.type(), need.side(), need.buffer());
+            var available = probe(scope, pos, need.type(), need.side(), need.buffer());
             if (available == null || !available.supports(need)) return false;
         }
         return true;

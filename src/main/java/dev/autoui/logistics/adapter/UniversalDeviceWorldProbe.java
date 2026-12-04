@@ -2,9 +2,8 @@ package dev.autoui.logistics.adapter;
 
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.CookingRecipeKind;
-import dev.autoui.logistics.adapter.UniversalDeviceAdapter.MachineHandle;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter.ProbeResult;
-import dev.autoui.logistics.adapter.UniversalDeviceAdapter.SingleSlotItemHandler;
+import dev.autoui.logistics.adapter.UniversalDeviceAdapter.VanillaCookingFace;
 import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -15,6 +14,7 @@ import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
 import net.minecraft.world.level.block.entity.BlastFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.FurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.RandomizableContainerBlockEntity;
 import net.minecraft.world.level.block.entity.SmokerBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -28,7 +28,7 @@ import net.neoforged.neoforge.items.wrapper.SidedInvWrapper;
  * so pure-Java helper methods on {@link UniversalDeviceAdapter} verify cleanly in standalone JUnit tests.
  */
 final class UniversalDeviceWorldProbe {
-    private static final int FURNACE_FACE_PROBE_LIMIT = 64;
+    private static final int VANILLA_INGREDIENT = 0, VANILLA_RESULT = 2;
 
     private UniversalDeviceWorldProbe() {}
 
@@ -41,7 +41,7 @@ final class UniversalDeviceWorldProbe {
         var handler = scope.anchored() && side == null ? null : level.getCapability(Capabilities.ItemHandler.BLOCK, pos, side);
         if (handler == null && (side != null || scope.anchored())) {
             // An unsided query cannot override an explicitly sided interface.
-            if (hasOtherItemFace(level, pos, side, null)) return new ProbeResult<>(Availability.INACCESSIBLE, null);
+            if (hasOtherItemFace(level, pos, side)) return new ProbeResult<>(Availability.INACCESSIBLE, null);
             handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, null);
             if (handler != null && scope.anchored()) return new ProbeResult<>(Availability.INACCESSIBLE, null);
         }
@@ -54,65 +54,32 @@ final class UniversalDeviceWorldProbe {
         return new ProbeResult<>(Availability.AVAILABLE, handler);
     }
 
-    private static boolean hasOtherItemFace(ServerLevel level, BlockPos pos, Direction checkedIn, Direction checkedOut) {
+    private static boolean hasOtherItemFace(ServerLevel level, BlockPos pos, Direction checked) {
         for (var face : Direction.values()) {
-            if (face == checkedIn || face == checkedOut) continue;
+            if (face == checked) continue;
             var handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, face);
             if (handler != null && handler.getSlots() > 0) return true;
         }
         return false;
     }
 
-    static ProbeResult<MachineHandle> probeMachine(ProbeScope scope, BlockPos pos, Direction inputSide, Direction outputSide) {
-        var access = containerAccess(scope, pos);
-        if (access != Availability.AVAILABLE) {
-            return new ProbeResult<>(access, null);
-        }
-        var level = scope.level();
-        var blockEntity = level.getBlockEntity(pos);
-        var effectiveIn = inputSide == null ? Direction.UP : inputSide;
-        var effectiveOut = outputSide == null ? Direction.DOWN : outputSide;
-
-        if (blockEntity instanceof AbstractFurnaceBlockEntity furnace) {
-            int inputSlot = faceSlot(furnace, effectiveIn, 0);
-            int outputSlot = faceSlot(furnace, effectiveOut, 2);
-            if (inputSlot < 0 || outputSlot < 0) {
-                return new ProbeResult<>(Availability.INACCESSIBLE, null);
-            }
-            var inputWrapper = new SingleSlotItemHandler(
-                    new SidedInvWrapper(furnace, effectiveIn), inputSlot, true, false);
-            // The selected face can also expose the fuel slot. Only expose the result.
-            var outputWrapper = new SingleSlotItemHandler(
-                    new SidedInvWrapper(furnace, effectiveOut), outputSlot, false, true);
-            return new ProbeResult<>(Availability.AVAILABLE,
-                    new MachineHandle(inputWrapper, outputWrapper, cookingRecipeFor(furnace)));
-        }
-
-        var input = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, effectiveIn);
-        var output = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, effectiveOut);
-        if (input == null && output == null) {
-            boolean hasItemCapability = hasOtherItemFace(level, pos, effectiveIn, effectiveOut)
-                    || level.getCapability(Capabilities.ItemHandler.BLOCK, pos, null) != null;
-            return new ProbeResult<>(hasItemCapability ? Availability.INACCESSIBLE : Availability.MISSING, null);
-        }
-        if (input == null || output == null || input.getSlots() <= 0 || output.getSlots() <= 0) {
-            return new ProbeResult<>(Availability.INACCESSIBLE, null);
-        }
-        return new ProbeResult<>(Availability.AVAILABLE, new MachineHandle(input, output, null));
-    }
-
-    private static int faceSlot(AbstractFurnaceBlockEntity furnace, Direction side, int slot) {
+    static VanillaCookingFace vanillaCookingFace(BlockEntity entity, IItemHandler handler, Direction side) {
+        if (handler.getClass() != SidedInvWrapper.class || !(entity instanceof AbstractFurnaceBlockEntity furnace)) return null;
+        var kind = switch (furnace) {
+            case FurnaceBlockEntity value when value.getClass() == FurnaceBlockEntity.class -> CookingRecipeKind.SMELTING;
+            case BlastFurnaceBlockEntity value when value.getClass() == BlastFurnaceBlockEntity.class -> CookingRecipeKind.BLASTING;
+            case SmokerBlockEntity value when value.getClass() == SmokerBlockEntity.class -> CookingRecipeKind.SMOKING;
+            default -> null;
+        };
+        // Stock wrapper equality verifies both backing inventory and side. Never transfer through the comparison wrapper.
+        if (kind == null || !handler.equals(new SidedInvWrapper(furnace, side))) return null;
+        int ingredient = -1, result = -1;
         var slots = furnace.getSlotsForFace(side);
-        for (int index = 0, limit = Math.min(slots.length, FURNACE_FACE_PROBE_LIMIT); index < limit; index++) {
-            if (slots[index] == slot) return index;
+        for (int index = 0; index < slots.length; index++) {
+            if (slots[index] == VANILLA_INGREDIENT) ingredient = index;
+            if (slots[index] == VANILLA_RESULT) result = index;
         }
-        return -1;
-    }
-
-    private static CookingRecipeKind cookingRecipeFor(AbstractFurnaceBlockEntity furnace) {
-        if (furnace instanceof BlastFurnaceBlockEntity) return CookingRecipeKind.BLASTING;
-        if (furnace instanceof SmokerBlockEntity) return CookingRecipeKind.SMOKING;
-        return CookingRecipeKind.SMELTING;
+        return new VanillaCookingFace(kind, ingredient, result);
     }
 
     static BlockPos connectedChestPartner(BlockState state, BlockPos pos) {

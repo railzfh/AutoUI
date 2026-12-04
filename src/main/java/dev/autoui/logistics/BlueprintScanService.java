@@ -22,7 +22,6 @@ import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
@@ -209,10 +208,9 @@ public final class BlueprintScanService {
         if (previous != null && identity.deviceId().equals(previous.deviceId()) && previous.pos().equals(placement.pos())
                 && previous.block().equals(placement.block()) && previous.frontFace() == placement.frontFace()
                 && !previous.lost() && previous.shared() == identity.shared()) return previous;
-        boolean furnace = entity instanceof AbstractFurnaceBlockEntity;
         var roles = placement.faces();
-        var in = roles.getOrDefault(Port.ITEM_INPUT, furnace ? Direction.UP : placement.frontFace());
-        var out = roles.getOrDefault(Port.ITEM_OUTPUT, furnace ? Direction.DOWN : placement.frontFace());
+        var in = roles.getOrDefault(Port.ITEM_INPUT, placement.frontFace());
+        var out = roles.getOrDefault(Port.ITEM_OUTPUT, placement.frontFace());
         return new DagLineState.Device(placement.pos(), placement.block(), in, out,
                 identity.deviceId(), placement.frontFace(), false, identity.shared());
     }

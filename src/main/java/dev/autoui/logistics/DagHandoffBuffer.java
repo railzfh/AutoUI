@@ -14,7 +14,6 @@ import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.Direction;
 import net.minecraft.world.CompoundContainer;
 import net.minecraft.world.Container;
-import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.neoforged.neoforge.energy.IEnergyStorage;
 import net.neoforged.neoforge.items.VanillaHopperItemHandler;
@@ -111,7 +110,7 @@ final class DagHandoffBuffer {
     }
 
     private static Storage backing(ProbeScope scope, DagDeviceAccess.Port port) {
-        if (port.status() != Availability.AVAILABLE || port.furnace() != null) return null;
+        if (port.status() != Availability.AVAILABLE || port.cooking() != null) return null;
         var level = scope.level();
         var partner = UniversalDeviceAdapter.connectedChestPartner(level, port.pos());
         if (partner == null) return Storage.of(port.handler(), null, null);
@@ -159,8 +158,7 @@ final class DagHandoffBuffer {
             if (access == Availability.UNLOADED) return BlockingReason.UNLOADED;
             if (access != Availability.AVAILABLE) return BlockingReason.MISSING;
             var entity = scope.level().getBlockEntity(device.pos());
-            return entity == null || entity.isRemoved() || entity instanceof AbstractFurnaceBlockEntity
-                    ? BlockingReason.MISSING : BlockingReason.NONE;
+            return entity == null || entity.isRemoved() ? BlockingReason.MISSING : BlockingReason.NONE;
         } catch (RuntimeException invalidDevice) {
             return BlockingReason.MISSING;
         }
@@ -170,7 +168,7 @@ final class DagHandoffBuffer {
                                          Direction face, boolean output) {
         try {
             var port = DagDeviceAccess.port(scope, device, type, face, output, dag);
-            if (port.status() != Availability.AVAILABLE) return null;
+            if (port.status() != Availability.AVAILABLE || port.cooking() != null) return null;
             boolean storage = type == MediaType.ENERGY && port.handler() instanceof IEnergyStorage energy
                     ? energy.getMaxEnergyStored() > 0 && (output ? energy.canExtract() : energy.canReceive())
                     : BufferCapacity.present(type, port.handler());

@@ -10,7 +10,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.AbstractCookingRecipe;
 import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.item.crafting.SingleRecipeInput;
-import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.neoforged.neoforge.items.IItemHandler;
 
 import java.util.Objects;
@@ -72,7 +72,7 @@ public final class UniversalDeviceAdapter {
         BLASTING,
         SMOKING;
 
-        public RecipeType<? extends AbstractCookingRecipe> recipeType() {
+        private RecipeType<? extends AbstractCookingRecipe> recipeType() {
             return switch (this) {
                 case SMELTING -> RecipeType.SMELTING;
                 case BLASTING -> RecipeType.BLASTING;
@@ -81,31 +81,18 @@ public final class UniversalDeviceAdapter {
         }
     }
 
-    /**
-     * Resolved processing machine ports and optional vanilla cooking recipe type.
-     */
-    public record MachineHandle(
-            IItemHandler input,
-            IItemHandler output,
-            CookingRecipeKind cookingRecipe
-    ) {
-        public MachineHandle {
-            Objects.requireNonNull(input, "input");
-            Objects.requireNonNull(output, "output");
-        }
-
-        /**
-         * Checks whether an item is accepted as input. Vanilla furnaces verify against their
-         * corresponding cooking recipe type ({@code SMELTING}/{@code BLASTING}/{@code SMOKING});
-         * generic modded machines defer validation to their {@link IItemHandler}.
-         */
+    /** Optional safeguards for the original vanilla inventory, not a replacement for the observed capability. */
+    public record VanillaCookingFace(CookingRecipeKind recipe, int ingredientSlot, int resultSlot) {
         public boolean acceptsInput(ServerLevel level, ItemStack stack) {
             if (stack == null || stack.isEmpty()) return false;
-            if (cookingRecipe == null) return true;
-            if (level == null) return false;
-            return level.getRecipeManager()
-                    .getRecipeFor(cookingRecipe.recipeType(), new SingleRecipeInput(stack), level)
+            return ingredientSlot < 0 || level.getRecipeManager()
+                    .getRecipeFor(recipe.recipeType(), new SingleRecipeInput(stack), level)
                     .isPresent();
+        }
+
+        public IItemHandler legacyPort(IItemHandler handler, boolean output) {
+            int slot = output ? resultSlot : ingredientSlot;
+            return slot < 0 ? null : new SingleSlotItemHandler(handler, slot, !output, output);
         }
     }
 
@@ -185,14 +172,9 @@ public final class UniversalDeviceAdapter {
         return UniversalDeviceWorldProbe.probeContainer(scope, pos, side);
     }
 
-    /**
-     * Probes either a vanilla cooking furnace ({@link AbstractFurnaceBlockEntity} with strict fuel-slot
-     * isolation and matching cooking recipe validation) or any modded machine exposing
-     * {@link net.neoforged.neoforge.capabilities.Capabilities.ItemHandler#BLOCK} on the configured input/output sides
-     * on those faces.
-     */
-    public static ProbeResult<MachineHandle> probeMachine(ProbeScope scope, BlockPos pos, Direction inputSide, Direction outputSide) {
-        return UniversalDeviceWorldProbe.probeMachine(scope, pos, inputSide, outputSide);
+    /** Recognizes the stock cooking inventory only when the selected capability actually wraps it. */
+    public static VanillaCookingFace vanillaCookingFace(BlockEntity entity, IItemHandler handler, Direction face) {
+        return UniversalDeviceWorldProbe.vanillaCookingFace(entity, handler, face);
     }
 
     /**

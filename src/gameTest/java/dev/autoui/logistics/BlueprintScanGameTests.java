@@ -912,24 +912,26 @@ public final class BlueprintScanGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void importedFurnaceDoesNotSubstituteACompatibleFaceForAnExplicitFace(GameTestHelper helper) {
+    public static void importedFurnaceMatchesItsActualHorizontalFuelInterface(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
-            fixture.put(fixture.anchor.north(2), Blocks.FURNACE);
+            var source = fixture.put(fixture.anchor.north(2), Blocks.FURNACE);
             fixture.put(fixture.anchor.south(2), Blocks.BLAST_FURNACE);
-            var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Wrong furnace side",
+            var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Side fuel outlet",
                     List.of(node(0, Blocks.FURNACE, port(0, ITEM, WEST)),
                             node(1, Blocks.BLAST_FURNACE, port(1, ITEM, UP))),
                     List.of(edge(0, 0, 1, ITEM, WEST, UP)));
             var preview = fixture.scan(blueprint);
-            helper.assertValueEqual(preview.status(), Status.INCOMPLETE, "a fuel slot cannot substitute for a result slot");
-            helper.assertValueEqual(preview.slots().getFirst().missing(), MissingReason.NO_COMPATIBLE_DEVICE,
-                    "the declared west result face is not available");
+            helper.assertValueEqual(preview.status(), Status.READY, "the empty vanilla fuel interface is a real item capability");
+            helper.assertValueEqual(preview.slots().getFirst().placement().ports(), List.of(new Need(ITEM, WEST, false, true)),
+                    "the preview reports the actual fuel face, not the bottom result");
+            helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "the physical fuel face can be confirmed");
+            helper.assertValueEqual(fixture.line.dag.device(0, 0).pos(), source, "the requested furnace kind matched");
             helper.succeed();
         }
     }
 
     @GameTest(template = "line_test")
-    public static void blueprintDefaultsUnusedFurnaceSidesWithoutMatchingThem(GameTestHelper helper) {
+    public static void blueprintKeepsTheExplicitCookingFacesWithoutInventingPorts(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var source = fixture.put(fixture.anchor.north(2), Blocks.FURNACE);
             var target = fixture.put(fixture.anchor.south(2), Blocks.BLAST_FURNACE);
@@ -939,19 +941,24 @@ public final class BlueprintScanGameTests {
                     List.of(edge(0, 0, 1, ITEM, DOWN, UP)));
 
             var preview = fixture.scan(blueprint);
-            helper.assertValueEqual(preview.status(), Status.READY, "both used furnace ports can be found by default");
+            helper.assertValueEqual(preview.status(), Status.READY, "both configured furnace ports are available");
             helper.assertValueEqual(preview.slots().getFirst().placement().ports(), List.of(new Need(ITEM, DOWN, false, true)),
-                    "the source matches only its isolated result slot");
+                    "the source matches its declared output face");
             helper.assertValueEqual(preview.slots().getLast().placement().ports(), List.of(new Need(ITEM, UP, true, false)),
-                    "the target matches only its isolated recipe input slot");
+                    "the target matches its declared input face");
             helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "confirm rechecks the used furnace faces");
             for (var entry : Map.of(0, source, 1, target).entrySet()) {
                 var binding = fixture.line.dag.device(entry.getKey(), 0);
                 helper.assertValueEqual(binding.pos(), entry.getValue(), "the corresponding furnace was bound");
                 helper.assertValueEqual(binding.block(), BuiltInRegistries.BLOCK.getKey(fixture.level.getBlockState(entry.getValue()).getBlock()),
                         "the binding preserves the actual furnace type");
-                helper.assertValueEqual(binding.input(), UP, "unused furnace input keeps its canonical face");
-                helper.assertValueEqual(binding.output(), DOWN, "unused furnace output keeps its canonical face");
+                var output = entry.getKey() == 0;
+                helper.assertValueEqual(output ? binding.output() : binding.input(), output ? DOWN : UP,
+                        "the bound face matches the declaration");
+                helper.assertValueEqual(output ? binding.input() : binding.output(), binding.frontFace(),
+                        "a legacy field for an unused role does not assume a stock furnace face");
+                helper.assertValueEqual(fixture.line.dag.ports.get(entry.getKey()).size(), 1,
+                        "the import did not add an undeclared port");
                 helper.assertTrue(binding.deviceId() != null, "confirmation registers the local furnace");
             }
             var state = LiveLineService.snapshot(fixture.owner, fixture.owned);
