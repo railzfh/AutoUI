@@ -16,6 +16,7 @@ import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.media.FluidIdentity;
 import dev.autoui.logistics.media.MediaCapabilityAdapter;
 import dev.autoui.logistics.model.Availability;
+import dev.autoui.logistics.registry.RelativeFace;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponentPatch;
@@ -82,8 +83,10 @@ final class DagGraphEditing {
                     if (!current.graph.ports().isEmpty() && (current.ports.getOrDefault(from, List.of()).stream()
                             .noneMatch(port -> port.type() == MediaType.ITEM) || current.ports.getOrDefault(to, List.of()).stream()
                             .noneMatch(port -> port.type() == MediaType.ITEM))) throw new Refused("invalid");
+                    var source = devices.get(from);
+                    var target = devices.get(to);
                     var edge = new Edge(id, from, to, List.of(), true, DagGraph.NO_RELAY, MediaType.ITEM,
-                            devices.get(from).output().ordinal(), devices.get(to).input().ordinal());
+                            quickFace(current, from, source.output()), quickFace(current, to, target.input()));
                     edges.add(checkedEdge(scope, devices, ports, profile, edge, true));
                 }
             }
@@ -207,6 +210,16 @@ final class DagGraphEditing {
         return edge;
     }
 
+    private static int quickFace(DagLineState dag, int node, Direction preferred) {
+        var device = dag.devices.get(node);
+        int face = RelativeFace.fromPhysical(device.frontFace(), preferred).code();
+        if (device.deviceId() == null) return face;
+        var choices = dag.ports.getOrDefault(node, List.of());
+        if (choices.contains(new Port(node, MediaType.ITEM, face))) return face;
+        return choices.stream().filter(port -> port.type() == MediaType.ITEM).mapToInt(Port::face).findFirst()
+                .orElseThrow(() -> new Refused("invalid"));
+    }
+
     private static int addDevice(ProbeScope scope, ServerPlayer player, List<Integer> nodes, List<Port> ports,
                                  Map<Integer, Device> devices, Map<Integer, Map<Integer, Device>> members, MediaType type) {
         var hit = DagDeviceAccess.pick(player);
@@ -219,6 +232,7 @@ final class DagGraphEditing {
         var block = BuiltInRegistries.BLOCK.getKey(scope.level().getBlockState(pos).getBlock());
         var face = hit.getDirection();
         var previous = existing == null ? null : existing.getValue();
+        if (previous != null && previous.deviceId() != null) throw new Refused("denied");
         if (previous != null && !previous.block().equals(block)) throw new Refused("unavailable");
 
         boolean item = type == MediaType.ITEM;
@@ -234,7 +248,7 @@ final class DagGraphEditing {
             if (previous != null) return -1;
         } else {
             requireAvailable(DagDeviceAccess.port(scope, device, type, face, !furnace || face == Direction.DOWN, devices).status());
-            var port = new Port(id, type, face.ordinal());
+            var port = new Port(id, type, RelativeFace.fromPhysical(device.frontFace(), face).code());
             if (ports.contains(port)) return -1;
             ports.add(port);
         }

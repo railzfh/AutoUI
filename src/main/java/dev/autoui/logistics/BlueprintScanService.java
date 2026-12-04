@@ -182,7 +182,7 @@ public final class BlueprintScanService {
     private static DagLineState.Device device(Requirement requirement, int member, Slot slot, Map<BlockPos, Identity> identities) {
         var placement = slot.placement();
         if (slot.id() != requirement.id() || slot.memberId() != member || slot.relay() != requirement.relay()
-                || placement == null || !DagLineStore.validPosition(placement.pos()) || !placement.ports().equals(requirement.ports())) {
+                || placement == null || !DagLineStore.validPosition(placement.pos()) || !placement.relativePorts().equals(requirement.ports())) {
             throw new IllegalArgumentException("Invalid device placement");
         }
         var identity = identities.get(placement.pos());
@@ -192,7 +192,7 @@ public final class BlueprintScanService {
         var roles = placement.faces();
         var in = roles.getOrDefault(Port.ITEM_INPUT, furnace ? Direction.UP : Direction.NORTH);
         var out = roles.getOrDefault(Port.ITEM_OUTPUT, furnace ? Direction.DOWN : Direction.NORTH);
-        return new DagLineState.Device(placement.pos(), placement.block(), in, out);
+        return new DagLineState.Device(placement.pos(), placement.block(), in, out, null, placement.frontFace(), false, false);
     }
 
     private static boolean bindingsReady(ControllerAccess.ProbeScope scope, DagLineState dag) {

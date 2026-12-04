@@ -10,6 +10,7 @@ import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.media.MediaCapabilityAdapter;
 import dev.autoui.logistics.model.Availability;
+import dev.autoui.logistics.registry.RelativeFace;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -30,8 +31,6 @@ import java.util.Map;
 import java.util.function.Predicate;
 
 final class DagDeviceAccess {
-    private static final Direction[] FACES = Direction.values();
-
     record Port(Availability status, Object handler, MachineHandle furnace, BlockPos pos, Object singleChemicalTank) {
         Port(Availability status, Object handler, MachineHandle furnace, BlockPos pos) {
             this(status, handler, furnace, pos, null);
@@ -89,7 +88,7 @@ final class DagDeviceAccess {
                 ? Availability.INACCESSIBLE : Availability.AVAILABLE;
     }
 
-    static Direction face(int ordinal) { return FACES[ordinal]; }
+    static Direction face(Device device, int code) { return RelativeFace.fromCode(code).resolve(device.frontFace()); }
 
     static Port port(ProbeScope scope, DagLineState dag, Edge edge, boolean output) {
         return port(scope, dag, edge, output, 0);
@@ -98,8 +97,7 @@ final class DagDeviceAccess {
     static Port port(ProbeScope scope, DagLineState dag, Edge edge, boolean output, int member) {
         int node = output ? edge.from() : edge.to();
         var device = dag.device(node, member);
-        var side = side(dag.devices.get(node), edge, output);
-        return port(scope, device, edge.type(), side, output, access(scope, device.pos(), dag));
+        return port(scope, device, edge.type(), side(device, edge, output), output, dag);
     }
 
     static Port probeMember(ProbeScope scope, DagLineState dag, Edge edge, boolean output, int member) {
@@ -120,13 +118,17 @@ final class DagDeviceAccess {
         return port(scope, device, edge.type(), side(device, edge, output), output, devices);
     }
 
-    static Direction side(Device primary, Edge edge, boolean output) {
+    static Direction side(Device device, Edge edge, boolean output) {
         int face = output ? edge.fromFace() : edge.toFace();
-        return face < 0 ? (output ? primary.output() : primary.input()) : face(face);
+        return face < 0 ? (output ? device.output() : device.input()) : face(device, face);
     }
 
     static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output, Map<Integer, Device> devices) {
-        return port(scope, device, type, face, output, access(scope, device.pos(), devices));
+        return port(scope, device, type, face, output, device.lost() ? Availability.MISSING : access(scope, device.pos(), devices));
+    }
+
+    static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output, DagLineState dag) {
+        return port(scope, device, type, face, output, device.lost() ? Availability.MISSING : access(scope, device.pos(), dag));
     }
 
     private static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output, Availability status) {
@@ -163,6 +165,7 @@ final class DagDeviceAccess {
     }
 
     static Availability relayAvailability(ProbeScope scope, Device device) {
+        if (device.lost()) return Availability.MISSING;
         var status = scope.check(device.pos());
         if (status != Availability.AVAILABLE) return status;
         return device.relay() && scope.level().getBlockEntity(device.pos()) instanceof StockRelay.Entity relay && !relay.isRemoved()

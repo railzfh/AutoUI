@@ -1,0 +1,170 @@
+package dev.autoui.logistics;
+
+import dev.autoui.logistics.DagLineState.Device;
+import dev.autoui.logistics.LiveLineData.Line;
+import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.DagGraph.Edge;
+import dev.autoui.logistics.dag.DagGraph.Port;
+import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.NodePolicy;
+import dev.autoui.logistics.registry.RelativeFace;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.resources.ResourceLocation;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+
+/** Projects verified registry bindings into a candidate graph without mutating its source. */
+final class RegistrarGraph {
+    private RegistrarGraph() {}
+
+    static void sync(Line line, int node, int member, UUID id, BlockPos pos, ResourceLocation block,
+                     Direction front, boolean lost, boolean shared) {
+        var current = editable(line);
+        if (node < 0 || node >= DagGraph.MAX_NODES || member < 0 || member > NodePolicy.MAX_MEMBER_ID
+                || id == null || pos == null || !DagLineStore.validPosition(pos)) {
+            throw new IllegalArgumentException("Invalid registry binding");
+        }
+        var previous = current.device(node, member);
+        if (previous == null && lost || previous != null && (!previous.block().equals(block)
+                || previous.deviceId() == null && !previous.pos().equals(pos)
+                || previous.deviceId() != null && (!previous.deviceId().equals(id) || previous.shared() != shared)
+                || lost && (!previous.pos().equals(pos) || previous.frontFace() != front))) {
+            throw new IllegalArgumentException("Binding does not match the existing device");
+        }
+        var binding = previous == null ? new Device(pos, block, id, front, false, shared)
+                : new Device(pos, block, rotated(previous, previous.input(), front), rotated(previous, previous.output(), front),
+                        id, front, lost, shared);
+        if (binding.equals(previous)) return;
+
+        var graph = current.graph;
+        var nodes = new ArrayList<>(graph.nodes());
+        var devices = new HashMap<>(current.devices);
+        var members = new HashMap<>(current.members);
+        var policies = new HashMap<>(graph.policies());
+        if (member == 0) {
+            devices.put(node, binding);
+            if (previous == null) nodes.add(node);
+        } else {
+            if (!devices.containsKey(node)) throw new IllegalArgumentException("Missing array primary");
+            var group = new HashMap<>(members.getOrDefault(node, Map.of()));
+            group.put(member, binding);
+            members.put(node, group);
+            var ids = new ArrayList<>(graph.policy(node).members());
+            if (previous == null) ids.add(member);
+            updateMembers(policies, node, graph.policy(node), ids);
+        }
+        install(line, new DagLineState(new DagGraph(nodes, graph.edges(), graph.ports(), policies, graph.layout(), line.profile),
+                devices, members));
+    }
+
+    static void remove(Line line, int node, int member) {
+        var current = editable(line);
+        requireRegistered(current, node, member);
+        var graph = current.graph;
+        var nodes = new ArrayList<>(graph.nodes());
+        var edges = new ArrayList<>(graph.edges());
+        var ports = new ArrayList<>(graph.ports());
+        var devices = new HashMap<>(current.devices);
+        var members = new HashMap<>(current.members);
+        var policies = new HashMap<>(graph.policies());
+        var layout = new HashMap<>(graph.layout());
+        var ids = new ArrayList<>(graph.policy(node).members());
+        if (member != 0 || !ids.isEmpty()) {
+            var group = new HashMap<>(members.get(node));
+            int removed = member == 0 ? ids.getFirst() : member;
+            var remaining = group.remove(removed);
+            if (member == 0) devices.put(node, remaining);
+            ids.remove(Integer.valueOf(removed));
+            if (group.isEmpty()) members.remove(node);
+            else members.put(node, group);
+            updateMembers(policies, node, graph.policy(node), ids);
+        } else {
+            nodes.remove(Integer.valueOf(node));
+            devices.remove(node);
+            ports.removeIf(port -> port.node() == node);
+            policies.remove(node);
+            layout.remove(node);
+            edges.removeIf(edge -> edge.from() == node || edge.to() == node);
+            // Unregistering a gate must not allow its controlled transfer to start on its own.
+            edges.replaceAll(edge -> edge.relay() != node ? edge : new Edge(edge.id(), edge.from(), edge.to(),
+                    edge.allow(), false, DagGraph.NO_RELAY, edge.type(), edge.fromFace(), edge.toFace(),
+                    edge.role(), edge.priority(), edge.threshold(), edge.filter()));
+        }
+        install(line, new DagLineState(new DagGraph(nodes, edges, ports, policies, layout, line.profile), devices, members));
+    }
+
+    static void port(Line line, int node, MediaType media, int face) {
+        var current = editable(line);
+        var device = requireRegistered(current, node, 0);
+        if (device.relay() || media == null || !line.profile.allowedMedia().contains(media)) {
+            throw new IllegalArgumentException("Device cannot declare this media");
+        }
+        RelativeFace.fromCode(face);
+        var port = new Port(node, media, face);
+        var graph = current.graph;
+        var ports = new ArrayList<>(graph.ports());
+        if (ports.contains(port)) return;
+        ports.add(port);
+        install(line, new DagLineState(new DagGraph(graph.nodes(), graph.edges(), ports, graph.policies(), graph.layout(), line.profile),
+                current.devices, current.members));
+    }
+
+    private static Direction rotated(Device device, Direction side, Direction front) {
+        return RelativeFace.fromPhysical(device.frontFace(), side).resolve(front);
+    }
+
+    private static DagLineState editable(Line line) {
+        if (!line.dag.valid() || line.dag.invalidTransit != null) throw new IllegalArgumentException("Invalid graph or transit");
+        return line.dag;
+    }
+
+    private static Device requireRegistered(DagLineState dag, int node, int member) {
+        var device = dag.device(node, member);
+        if (device == null || device.deviceId() == null) throw new IllegalArgumentException("Missing registered binding");
+        return device;
+    }
+
+    private static void updateMembers(Map<Integer, NodePolicy> policies, int node, NodePolicy previous, List<Integer> ids) {
+        var policy = new NodePolicy(previous.handoff(), previous.mode(), ids);
+        if (policy.equals(NodePolicy.DEFAULT)) policies.remove(node);
+        else policies.put(node, policy);
+    }
+
+    private static void install(Line line, DagLineState next) {
+        var current = line.dag;
+        var retained = new boolean[DagGraph.MAX_EDGES];
+        for (var edge : next.graph.edges()) retained[edge.id()] = true;
+        for (var entry : current.transit.entrySet()) {
+            int id = entry.getKey();
+            var before = entry.getValue();
+            if (!retained[id]) {
+                if (!before.pending.isEmpty()) throw new IllegalArgumentException("Unlinking would discard in-flight items");
+                continue;
+            }
+            if (before.pending.isEmpty() && before.fault == null) continue;
+            var after = next.edge(id);
+            after.pending = before.pending.copy();
+            after.fault = before.fault;
+            after.lost = before.lost;
+            int node = before.telemetryFaultNode;
+            var binding = current.device(node, before.telemetryFaultMember);
+            if (binding != null && next.devices.containsKey(node)) {
+                for (int member : next.memberIds(node)) {
+                    var candidate = next.device(node, member);
+                    if (binding.equals(candidate) || binding.deviceId() != null && Objects.equals(binding.deviceId(), candidate.deviceId())) {
+                        after.faultLocation(node, member);
+                        break;
+                    }
+                }
+            }
+        }
+        // A new state refreshes handoffs, backoff and capability scan cursors without pausing the line.
+        line.installGraph(next);
+    }
+}

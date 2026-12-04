@@ -43,6 +43,7 @@ final class DagHandoffIndex {
         for (int node : graph.graph.nodes()) {
             if (!graph.graph.policy(node).handoff()) continue;
             var device = graph.devices.get(node);
+            if (device.lost() || device.deviceId() != null && !device.shared()) continue;
             var edges = graph.graph.edges().stream().filter(edge -> edge.from() == node || edge.to() == node).toList();
             var ports = new HashMap<PortUse, Long>();
             int reads = 0, writes = 0;
@@ -82,6 +83,7 @@ final class DagHandoffIndex {
         for (var reader : bucket.values()) {
             var line = reader.line();
             if (line == writer || !line.running || !device.block().equals(reader.device().block())
+                    || !sameIdentity(device, reader.device())
                     || (reader.reads() & medium(edge.type())) == 0) continue;
             long deferred = line.dag.waitingEdgeIds();
             if (deferred == 0) continue;
@@ -119,7 +121,8 @@ final class DagHandoffIndex {
         Map<PortUse, Storage> sourcePorts = null;
         // Buckets are limited to the owner's canvases; each endpoint has at most two uses per declared port.
         for (var target : bucket.values()) {
-            if (target.line() == line || ((source.writes() & target.reads()) | (source.reads() & target.writes())) == 0) continue;
+            if (target.line() == line || !sameIdentity(source.device(), target.device())
+                    || ((source.writes() & target.reads()) | (source.reads() & target.writes())) == 0) continue;
             if (sourcePorts == null) {
                 sourcePorts = probe.apply(source);
                 if (sourcePorts.isEmpty()) return List.of();
@@ -146,4 +149,6 @@ final class DagHandoffIndex {
     }
 
     private static int medium(MediaType type) { return 1 << type.ordinal(); }
+
+    private static boolean sameIdentity(Device a, Device b) { return java.util.Objects.equals(a.deviceId(), b.deviceId()); }
 }

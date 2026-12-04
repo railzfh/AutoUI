@@ -4,6 +4,7 @@ import dev.autoui.canvas.blueprint.WorkflowBlueprint.MemberSpec;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.registry.RelativeFace;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
@@ -16,6 +17,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /** Selects distinct physical devices for capability requirements without accessing the world. */
@@ -23,10 +25,11 @@ public final class BlueprintWorldMatcher {
     public static final int MAX_CANDIDATES = WorkflowBlueprint.MAX_BINDINGS;
     private static final int MAX_REPAIR_CHECKS = 65_536;
     private static final int FACES_PER_MASK = Long.SIZE / 3;
-    private static final Direction[] DIRECTIONS = Direction.values();
+    private static final Direction[] FRONTS = {Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST};
     private static final Comparator<Candidate> ORDER = Comparator.comparingLong(Candidate::distanceSqr)
             .thenComparingInt(d -> d.pos().getX()).thenComparingInt(d -> d.pos().getY())
             .thenComparingInt(d -> d.pos().getZ()).thenComparing(Candidate::block)
+            .thenComparing(Candidate::frontFace, Comparator.nullsFirst(Comparator.naturalOrder()))
             .thenComparingLong(candidate -> faceMask(candidate, true))
             .thenComparingLong(candidate -> faceMask(candidate, false));
 
@@ -54,13 +57,21 @@ public final class BlueprintWorldMatcher {
         }
 
         public boolean supports(Need required) {
-            return type == required.type && side == required.side && (input || output)
-                    && (!required.input || input) && (!required.output || output) && (!required.buffer || buffer);
+            return supports(required.type, required.side, required.input, required.output, required.buffer);
+        }
+
+        private boolean supports(MediaType type, Direction side, boolean input, boolean output, boolean buffer) {
+            return this.type == type && this.side == side && (this.input || this.output)
+                    && (!input || this.input) && (!output || this.output) && (!buffer || this.buffer);
         }
     }
 
-    public record Requirement(int id, ResourceLocation block, List<Need> ports, List<MemberSpec> members) {
-        public Requirement(int id, ResourceLocation block, List<Need> ports) {
+    public record RelativeNeed(MediaType type, RelativeFace face, boolean input, boolean output, boolean buffer) {
+        Need resolve(Direction front) { return new Need(type, face.resolve(front), input, output, buffer); }
+    }
+
+    public record Requirement(int id, ResourceLocation block, List<RelativeNeed> ports, List<MemberSpec> members) {
+        public Requirement(int id, ResourceLocation block, List<RelativeNeed> ports) {
             this(id, block, ports, List.of());
         }
 
@@ -72,15 +83,25 @@ public final class BlueprintWorldMatcher {
         public boolean relay() { return WorkflowBlueprint.RELAY_BLOCK.equals(block); }
     }
 
-    public record Candidate(BlockPos pos, ResourceLocation block, long distanceSqr, List<Need> ports) {
+    public record Candidate(BlockPos pos, ResourceLocation block, long distanceSqr, List<Need> ports, Direction frontFace) {
+        public Candidate(BlockPos pos, ResourceLocation block, long distanceSqr, List<Need> ports) {
+            this(pos, block, distanceSqr, ports, null);
+        }
+
         public Candidate {
+            if (frontFace != null && !frontFace.getAxis().isHorizontal()) throw new IllegalArgumentException("Invalid front");
             pos = pos.immutable();
             ports = List.copyOf(ports);
         }
     }
 
-    public record Placement(BlockPos pos, ResourceLocation block, List<Need> ports) {
+    public record Placement(BlockPos pos, ResourceLocation block, List<Need> ports, Direction frontFace) {
+        public Placement(BlockPos pos, ResourceLocation block, List<Need> ports) {
+            this(pos, block, ports, Direction.NORTH);
+        }
+
         public Placement {
+            if (frontFace == null || !frontFace.getAxis().isHorizontal()) throw new IllegalArgumentException("Invalid front");
             pos = pos.immutable();
             ports = List.copyOf(ports);
         }
@@ -93,6 +114,11 @@ public final class BlueprintWorldMatcher {
                 if (port.output()) faces.putIfAbsent(Port.of(port.type(), true), port.side());
             }
             return Map.copyOf(faces);
+        }
+
+        public List<RelativeNeed> relativePorts() {
+            return ports.stream().map(port -> new RelativeNeed(port.type(), RelativeFace.fromPhysical(frontFace, port.side()),
+                    port.input(), port.output(), port.buffer())).toList();
         }
     }
 
@@ -119,7 +145,7 @@ public final class BlueprintWorldMatcher {
             outgoing.add(new DagGraph.Port(edge.from(), edge.type(), edge.fromFace()));
         }
         return blueprint.nodes().stream().map(node -> new Requirement(node.id(), node.block(), node.ports().stream()
-                .map(port -> new Need(port.type(), DIRECTIONS[port.face()], incoming.contains(port), outgoing.contains(port),
+                .map(port -> new RelativeNeed(port.type(), RelativeFace.fromCode(port.face()), incoming.contains(port), outgoing.contains(port),
                         buffers.contains(port)))
                 .toList(), node.members())).toList();
     }
@@ -344,12 +370,25 @@ public final class BlueprintWorldMatcher {
 
     private static Placement placement(Requirement requirement, Candidate device) {
         if (requirement.relay() != WorkflowBlueprint.RELAY_BLOCK.equals(device.block())) return null;
+        if (requirement.ports().isEmpty() && !Objects.equals(requirement.block(), device.block())) return null;
+        if (device.frontFace() != null) return placement(requirement, device, device.frontFace());
+        for (var front : FRONTS) {
+            var match = placement(requirement, device, front);
+            if (match != null) return match;
+        }
+        return null;
+    }
+
+    private static Placement placement(Requirement requirement, Candidate device, Direction front) {
         required:
         for (var required : requirement.ports()) {
-            for (var available : device.ports()) if (available.supports(required)) continue required;
+            var side = required.face().resolve(front);
+            for (var available : device.ports()) {
+                if (available.supports(required.type(), side, required.input(), required.output(), required.buffer())) continue required;
+            }
             return null;
         }
-        return new Placement(device.pos(), device.block(), requirement.ports());
+        return new Placement(device.pos(), device.block(), requirement.ports().stream().map(port -> port.resolve(front)).toList(), front);
     }
 
     /** Follow an alternating path to a free device; a failed search leaves all assignments intact. */

@@ -12,6 +12,7 @@ import dev.autoui.logistics.chemical.ChemicalPort;
 import dev.autoui.logistics.chemical.ChemicalStorage;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.model.Availability;
+import dev.autoui.logistics.registry.RelativeFace;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
@@ -50,12 +51,14 @@ final class BlueprintDeviceScan {
         if (requirements.isEmpty()) return new Result(List.of(), Map.of(), false);
         var wanted = new EnumMap<MediaType, EnumSet<Direction>>(MediaType.class);
         var buffers = new EnumMap<MediaType, EnumSet<Direction>>(MediaType.class);
+        var bareBlocks = new HashSet<net.minecraft.resources.ResourceLocation>();
         boolean relayWanted = false;
         for (var requirement : requirements) {
             relayWanted |= requirement.relay();
+            if (requirement.ports().isEmpty()) bareBlocks.add(requirement.block());
             for (var need : requirement.ports()) {
-                wanted.computeIfAbsent(need.type(), ignored -> EnumSet.noneOf(Direction.class)).add(need.side());
-                if (need.buffer()) buffers.computeIfAbsent(need.type(), ignored -> EnumSet.noneOf(Direction.class)).add(need.side());
+                includeSides(wanted, need.type(), need.face());
+                if (need.buffer()) includeSides(buffers, need.type(), need.face());
             }
         }
         var level = player.serverLevel();
@@ -81,7 +84,7 @@ final class BlueprintDeviceScan {
                 ports = List.of();
             } else {
                 ports = ports(scope, pos, entity, wanted, buffers);
-                if (ports.isEmpty()) continue;
+                if (ports.isEmpty() && !bareBlocks.contains(block)) continue;
             }
             if (candidates.size() == WorkflowBlueprint.MAX_BINDINGS) {
                 truncated = true;
@@ -94,6 +97,13 @@ final class BlueprintDeviceScan {
             if (partner != null) included.add(partner);
         }
         return new Result(candidates, identities, truncated);
+    }
+
+    private static void includeSides(Map<MediaType, EnumSet<Direction>> sides, MediaType type, RelativeFace face) {
+        var wanted = sides.computeIfAbsent(type, ignored -> EnumSet.noneOf(Direction.class));
+        if (face == RelativeFace.UP) wanted.add(Direction.UP);
+        else if (face == RelativeFace.DOWN) wanted.add(Direction.DOWN);
+        else wanted.addAll(EnumSet.of(Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST));
     }
 
     private static Positions loadedPositions(ServerLevel level, BlockPos anchor, int radius, boolean relayWanted) {

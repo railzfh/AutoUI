@@ -104,7 +104,7 @@ final class DagHandoffBuffer {
 
     static Storage backing(ProbeScope scope, DagLineState dag, Device device, MediaType type, Direction face) {
         try {
-            return backing(scope, DagDeviceAccess.port(scope, device, type, face, true, dag.devices));
+            return backing(scope, DagDeviceAccess.port(scope, device, type, face, true, dag));
         } catch (RuntimeException invalidCapability) {
             return null;
         }
@@ -135,7 +135,7 @@ final class DagHandoffBuffer {
             }
         }
         for (var port : dag.ports.getOrDefault(node, List.of())) {
-            var face = DagDeviceAccess.face(port.face());
+            var face = DagDeviceAccess.face(device, port.face());
             if (storageHandler(scope, dag, device, port.type(), face, false) != null
                     || storageHandler(scope, dag, device, port.type(), face, true) != null) {
                 return BlockingReason.NONE;
@@ -152,7 +152,7 @@ final class DagHandoffBuffer {
     }
 
     private static BlockingReason physical(ProbeScope scope, DagLineState dag, Device device) {
-        if (device == null || device.relay()) return BlockingReason.MISSING;
+        if (device == null || device.relay() || device.lost()) return BlockingReason.MISSING;
         try {
             var access = DagDeviceAccess.access(scope, device.pos(), dag);
             if (access == Availability.INACCESSIBLE) return BlockingReason.INACCESSIBLE;
@@ -169,7 +169,7 @@ final class DagHandoffBuffer {
     private static Object storageHandler(ProbeScope scope, DagLineState dag, Device device, MediaType type,
                                          Direction face, boolean output) {
         try {
-            var port = DagDeviceAccess.port(scope, device, type, face, output, dag.devices);
+            var port = DagDeviceAccess.port(scope, device, type, face, output, dag);
             if (port.status() != Availability.AVAILABLE) return null;
             boolean storage = type == MediaType.ENERGY && port.handler() instanceof IEnergyStorage energy
                     ? energy.getMaxEnergyStored() > 0 && (output ? energy.canExtract() : energy.canReceive())
