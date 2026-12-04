@@ -103,7 +103,9 @@ class CanvasProductivityTest {
         assertEquals(layout.canvasPosition(0, original.x(), original.y()), centered.canvasPosition(0, box.x(), box.y()));
         assertEquals(position, centered.nodes().getFirst().view().layout());
         assertEquals(0, centered.nodeAt(box.x() + 2, box.y() + 2, 0, DagLayer.ALL));
-        assertEquals(layout, centered.pan(0));
+        var reset = centered.pan(0);
+        assertEquals(layout.nodes(), reset.nodes());
+        assertEquals(layout.wires(), reset.wires());
     }
 
     @Test

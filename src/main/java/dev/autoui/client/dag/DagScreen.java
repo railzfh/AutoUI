@@ -78,7 +78,7 @@ public final class DagScreen extends Screen {
         refresh.reopen();
         jump = null;
         if (history.pending() != null) abandonEdit();
-        DagNetwork.takeReply();
+        DagNetwork.clearRead();
         DagNetwork.clearJump();
         AutoUiClient.send(Action.SYNC);
     }
@@ -140,7 +140,7 @@ public final class DagScreen extends Screen {
         if (operation.op() == Op.READ) {
             xray.beginRead();
             refresh.waitForReply(true);
-            PacketDistributor.sendToServer(operation);
+            DagNetwork.requestRead(operation.expectedLine());
         } else if (ready()) {
             var live = liveState();
             if (operation.op() == Op.TOGGLE_LINE) {
@@ -211,7 +211,7 @@ public final class DagScreen extends Screen {
         } else if (history.pending() != null) {
             var result = CanvasEditNetwork.take(history.pending().id());
             if (result != null) receiveEdit(result);
-            else if (refresh.expired()) timeout();
+            else if (refresh.expired() && !CanvasEditNetwork.inProgress()) timeout();
         } else if (refresh.reading()) {
             if (reply != null && reply.focusedNode() < 0) {
                 boolean admitted = !"throttled".equals(reply.diagnostic());
@@ -221,7 +221,7 @@ public final class DagScreen extends Screen {
                 }
                 receive(reply);
                 if (admitted) xray.confirmRead(reply);
-            } else if (refresh.expired()) timeout();
+            } else if (refresh.expired() && !DagNetwork.readInProgress()) timeout();
         }
         if (refresh.readDue() && canRequest()) send(editor.request(Op.READ));
         updateControls();
@@ -255,7 +255,7 @@ public final class DagScreen extends Screen {
     private void receiveJump(DagNetwork.Reply reply) {
         var live = LiveLineNetwork.snapshot();
         var result = jump.receive(reply, live == null ? null : live.lineId());
-        if (result == null && !refresh.expired()) return;
+        if (result == null && (!refresh.expired() || DagNetwork.jumpInProgress())) return;
         var completed = jump;
         jump = null;
         DagNetwork.clearJump();
@@ -359,6 +359,8 @@ public final class DagScreen extends Screen {
     @Override public void onClose() { minecraft.setScreen(level == minecraft.level ? parent : null); }
     @Override public void removed() {
         panning = false;
+        DagNetwork.clearRead();
+        DagNetwork.clearJump();
         wiring.reset();
         if (canvas != null) {
             canvas.cancelDrag();
