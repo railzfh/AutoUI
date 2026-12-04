@@ -66,12 +66,16 @@ public record RegistrarPorts(long modes) {
     private static int index(MediaType media, int face) { return media.ordinal() * DagGraph.FACE_COUNT + face; }
 
     /** Vanilla cooking adapters expose the ingredient inlet and result outlet; fuel inventory is isolated. */
-    public static boolean canDeclare(ResourceLocation block, MediaType media, RelativeFace face) {
-        if (block == null) return false;
-        if (media != MediaType.ITEM || !"minecraft".equals(block.getNamespace())) return true;
+    public static int allowedModes(ResourceLocation block, MediaType media, RelativeFace face) {
+        if (block == null || "autoui".equals(block.getNamespace()) && "stock_relay".equals(block.getPath())) return 0;
+        if (media != MediaType.ITEM || !"minecraft".equals(block.getNamespace())) return Port.BOTH;
         return switch (block.getPath()) {
-            case "furnace", "blast_furnace", "smoker" -> face == RelativeFace.UP || face == RelativeFace.DOWN;
-            default -> true;
+            case "furnace", "blast_furnace", "smoker" -> switch (face) {
+                case UP -> Port.INPUT;
+                case DOWN -> Port.OUTPUT;
+                default -> 0;
+            };
+            default -> Port.BOTH;
         };
     }
 }

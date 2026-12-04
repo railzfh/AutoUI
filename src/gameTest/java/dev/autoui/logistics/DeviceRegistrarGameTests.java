@@ -62,6 +62,23 @@ public final class DeviceRegistrarGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void furnaceDraftRejectsUsingTheResultSlotAsAnInput(GameTestHelper helper) {
+        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            f.level.setBlockAndUpdate(f.target, Blocks.FURNACE.defaultBlockState());
+            hold(f);
+            var line = f.owned.active().id;
+            apply(f, "SELECT_SCOPE", line, "", 0);
+            click(f, f.target, NORTH, false);
+            var id = deviceAt(f, f.target).getString("id");
+            helper.assertTrue("unavailable".equals(RegistrarService.apply(f.owner, "PORT", line, id, 21)),
+                    "the bottom result slot cannot be configured as an input");
+            apply(f, "PORT", line, id, 22);
+            helper.assertValueEqual((int) device(f, id).getByteArray("ports")[5], 2, "bottom output accepted");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void libraryDraftSurvivesRemovalAndScopesKeepTheirOwnPorts(GameTestHelper helper) {
         try (var f = new FactoryControllerGameTests.Fixture(helper)) {
             hold(f);

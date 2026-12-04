@@ -13,6 +13,7 @@ import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.registry.RelativeFace;
+import dev.autoui.logistics.registry.RegistrarPorts;
 import net.minecraft.resources.ResourceLocation;
 
 import java.util.ArrayList;
@@ -290,18 +291,11 @@ final class DagEditor {
     }
 
     static List<Integer> faces(NodeView node, MediaType type, boolean output) {
-        var available = node == null || isRelay(node) ? List.<Integer>of() : node.ports().stream()
-                .filter(port -> port.type() == type && port.allows(output)).map(Port::face).sorted().toList();
-        if (available.isEmpty() || type != MediaType.ITEM || node.block() == null
-                || !"minecraft".equals(node.block().getNamespace())) return available;
-        return switch (node.block().getPath()) {
-            // These vanilla devices only admit ingredients from the top and expose results below.
-            case "furnace", "blast_furnace", "smoker" -> {
-                int face = (output ? RelativeFace.DOWN : RelativeFace.UP).code();
-                yield available.contains(face) ? List.of(face) : List.of();
-            }
-            default -> available;
-        };
+        if (node == null || isRelay(node)) return List.of();
+        int direction = output ? Port.OUTPUT : Port.INPUT;
+        return node.ports().stream().filter(port -> port.type() == type && port.allows(output))
+                .filter(port -> node.block() == null || (RegistrarPorts.allowedModes(node.block(), type,
+                        RelativeFace.fromCode(port.face())) & direction) != 0).map(Port::face).sorted().toList();
     }
 
     Request request(Op op) {

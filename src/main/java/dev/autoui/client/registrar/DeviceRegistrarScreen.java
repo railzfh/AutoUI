@@ -377,9 +377,11 @@ public final class DeviceRegistrarScreen extends Screen {
         if (media == null) return;
         for (var face : RelativeFace.values()) {
             var mode = device.mode(media, face);
+            var next = mode.next(device.block(), media, face);
+            boolean editable = device.active() && next != mode;
             faces.get(face).show(mode, face == choosingFace,
-                    device.active() ? () -> setPort(device, face, mode.next()) : null,
-                    device.active() ? () -> {
+                    editable ? () -> setPort(device, face, next) : null,
+                    editable ? () -> {
                         choosingFace = face == choosingFace ? null : face;
                         refresh();
                     } : null);
@@ -392,7 +394,8 @@ public final class DeviceRegistrarScreen extends Screen {
             var current = device.mode(media, face);
             for (var option : PortMode.values()) {
                 tool(option.ordinal(), RegistrarPorts.MODE_COUNT, option.label(),
-                        current == option ? null : () -> setPort(device, face, option), null, current == option, false);
+                        current == option || !option.allowed(device.block(), media, face) ? null : () -> setPort(device, face, option),
+                        null, current == option, false);
             }
             return;
         }
