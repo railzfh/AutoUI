@@ -3,6 +3,8 @@ package dev.autoui.logistics;
 import dev.autoui.AutoUi;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.ParallelDispatchMode;
+import dev.autoui.logistics.dag.DagGraph;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -16,7 +18,9 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
+import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -257,12 +261,42 @@ public final class DeviceRegistrarGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void blueprintCanReplaceTheCurrentCanvasNativeHalfOfAHandoffChest(GameTestHelper helper) {
+        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var near = f.source;
+            var far = near.south();
+            try {
+                var state = Blocks.CHEST.defaultBlockState().setValue(ChestBlock.FACING, EAST);
+                f.level.setBlockAndUpdate(near, state.setValue(ChestBlock.TYPE,
+                        ChestType.LEFT));
+                f.level.setBlockAndUpdate(far, state.setValue(ChestBlock.TYPE,
+                        ChestType.RIGHT));
+                var line = f.owned.active();
+                var chest = BuiltInRegistries.BLOCK.getKey(Blocks.CHEST);
+                var port = new DagGraph.Port(0, MediaType.ITEM, 0);
+                var original = new DagGraph(List.of(0), List.of(), List.of(port));
+                line.installGraph(new DagLineState(original, Map.of(0, new DagLineState.Device(far, chest, NORTH, NORTH))));
+                var blueprint = new WorkflowBlueprint(8, "Native to handoff", List.of(new WorkflowBlueprint.NodeSpec(
+                        0, chest, List.of(port), true, ParallelDispatchMode.ROUND_ROBIN, List.of())), List.of());
+                var reply = BlueprintScanService.scan(f.owner, BlueprintScanNetwork.ScanRequest.forBlueprint(UUID.randomUUID(), line.id, blueprint));
+                helper.assertValueEqual(reply.status(), BlueprintScanNetwork.Status.READY, "preview excludes only the native reservation it replaces");
+                helper.assertValueEqual(reply.slots().getFirst().placement().pos(), near, "closest half of same inventory was selected");
+                var result = BlueprintScanService.confirm(f.owner, new BlueprintScanNetwork.ConfirmRequest(UUID.randomUUID(), line.id, reply.token()));
+                helper.assertValueEqual(result.status(), BlueprintScanNetwork.Status.APPLIED, "same exception applies to precommit readiness");
+                helper.succeed();
+            } finally { f.level.removeBlock(far, false); }
+        }
+    }
+
+    @GameTest(template = "line_test", timeoutTicks = 1800)
     public static void breakNotificationAndRuntimeSweepDetectIndependentLosses(GameTestHelper helper) {
         var f = new FactoryControllerGameTests.Fixture(helper);
         try {
             hold(f);
             var line = f.owned.active();
             apply(f, "SELECT_SCOPE", line.id, "", 0);
+            apply(f, "TAG_CREATE", line.id, "old", 0);
+            apply(f, "TAG_TOGGLE", line.id, "old", 0);
             click(f, f.source, NORTH, false);
             click(f, f.target, NORTH, false);
             String first = deviceAt(f, f.source).getString("id"), second = deviceAt(f, f.target).getString("id");
@@ -271,15 +305,16 @@ public final class DeviceRegistrarGameTests {
             NeoForge.EVENT_BUS.post(new BlockEvent.BreakEvent(f.level, f.target, f.level.getBlockState(f.target), f.owner));
             f.level.removeBlock(f.target, false);
             f.level.setBlockAndUpdate(f.target, Blocks.CHEST.defaultBlockState());
+            apply(f, "TAG_DELETE", line.id, "old", 0); // changes metadata, not the identity observed by the event
             // World edits need not emit a player break event. The independent loaded-block sweep must handle this.
             f.level.setBlockAndUpdate(f.source, Blocks.BARREL.defaultBlockState());
-            helper.runAfterDelay(45, () -> {
-                try (f) {
-                    helper.assertValueEqual(device(f, second).getString("status"), "LOST", "same-kind replacement did not inherit identity");
-                    helper.assertValueEqual(device(f, first).getString("status"), "LOST", "silent type change detected by normal server ticks");
-                    helper.assertValueEqual(line.dag.graph.nodes().size(), 2, "both placeholders remain bound to their nodes");
-                    helper.succeed();
-                }
+            // The shared server world can contain earlier test runs. Wait for the real bounded scan
+            // to reach this owner; its turn is not guaranteed within a fixed 45 ticks.
+            helper.succeedWhen(() -> {
+                helper.assertValueEqual(device(f, second).getString("status"), "LOST", "same-kind replacement did not inherit identity");
+                helper.assertValueEqual(device(f, first).getString("status"), "LOST", "silent type change detected by normal server ticks");
+                helper.assertValueEqual(line.dag.graph.nodes().size(), 2, "both placeholders remain bound to their nodes");
+                f.close();
             });
         } catch (Throwable failure) {
             f.close();

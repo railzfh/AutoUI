@@ -29,7 +29,7 @@ final class RegistrarWorldEvents {
 
     private RegistrarWorldEvents() {}
 
-    private record BreakCheck(Located located, BlockEntity oldEntity) {}
+    private record BreakCheck(UUID deviceId, BlockEntity oldEntity) {}
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void breaking(BlockEvent.BreakEvent event) {
@@ -41,7 +41,10 @@ final class RegistrarWorldEvents {
             return;
         }
         var pending = BREAKS.computeIfAbsent(level, ignored -> new LinkedHashMap<>());
-        if (pending.size() < BREAK_LIMIT) pending.putIfAbsent(pos, new BreakCheck(at, level.getBlockEntity(pos)));
+        var old = pending.get(pos);
+        if (old == null ? pending.size() < BREAK_LIMIT : !old.deviceId().equals(at.device().id())) {
+            pending.put(pos, new BreakCheck(at.device().id(), level.getBlockEntity(pos)));
+        }
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
@@ -56,7 +59,7 @@ final class RegistrarWorldEvents {
                 // BreakEvent fires before removal; late cancellation must not turn a device into a tombstone.
                 pending.forEach((pos, check) -> {
                     var at = data.registrar.at(pos);
-                    if (at == check.located()) observe(level, data, at, check.oldEntity());
+                    if (at != null && at.device().id().equals(check.deviceId())) observe(level, data, at, check.oldEntity());
                 });
             }
             if (verify) {
@@ -101,6 +104,9 @@ final class RegistrarWorldEvents {
     static void recordLoss(ServerLevel level, LiveLineData data, Located at) {
         var before = at.device();
         if (before.lost() || data.registrar.at(before.pos()) != at) return;
+        // A later explicit rebind, even to the same coordinates, starts a new physical binding.
+        var pending = BREAKS.get(level);
+        if (pending != null) pending.remove(before.pos());
         at.library().put(before.withBinding(before.pos(), before.front(), true));
         data.setDirty();
         var id = at.library().owner();

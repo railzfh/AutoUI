@@ -55,20 +55,31 @@ public final class ControllerAccess {
         return new ProbeScope(level, null, new GameProfile(owner, "AutoUI"), anchor, LiveLineData.get(level).profile);
     }
 
+    static ProbeScope replacing(ServerLevel level, UUID owner, BlockPos anchor, LiveLineData.Line oldLine) {
+        return new ProbeScope(level, null, new GameProfile(owner, "AutoUI"), anchor, LiveLineData.get(level).profile, oldLine);
+    }
+
     public static final class ProbeScope {
         private final ServerLevel level;
         private final ServerPlayer player;
         private final GameProfile offline;
         private final BlockPos anchor;
         private final ExecutionProfile profile;
+        final LiveLineData.Line replacedLine;
 
         private ProbeScope(ServerLevel level, ServerPlayer player, GameProfile offline, BlockPos anchor,
                            ExecutionProfile profile) {
+            this(level, player, offline, anchor, profile, null);
+        }
+
+        private ProbeScope(ServerLevel level, ServerPlayer player, GameProfile offline, BlockPos anchor,
+                           ExecutionProfile profile, LiveLineData.Line replacedLine) {
             this.level = level;
             this.player = player;
             this.offline = offline;
             this.anchor = anchor;
             this.profile = profile;
+            this.replacedLine = replacedLine;
         }
 
         public ServerLevel level() { return level; }

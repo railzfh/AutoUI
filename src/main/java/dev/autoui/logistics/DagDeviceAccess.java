@@ -119,7 +119,7 @@ final class DagDeviceAccess {
         if (partner == null) return Availability.AVAILABLE;
         var data = LiveLineData.existing(scope.level());
         // NeoForge exposes both halves through this port, including reservations of offline owners.
-        return bound.test(partner) || data != null && (data.registrar.at(partner) != null || data.nativeBound(partner, null))
+        return bound.test(partner) || data != null && (data.registrar.at(partner) != null || data.nativeBound(partner, scope.replacedLine))
                 ? Availability.INACCESSIBLE : Availability.AVAILABLE;
     }
 

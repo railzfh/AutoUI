@@ -102,7 +102,7 @@ public final class BlueprintScanService {
         } catch (IllegalArgumentException error) {
             return new Reply(id, Status.INVALID_REQUIREMENTS, null, truncated, plan.slots());
         }
-        if (!bindingsReady(ControllerAccess.world(level, player.getUUID(), anchor), pausedDag)) {
+        if (!bindingsReady(ControllerAccess.replacing(level, player.getUUID(), anchor, line), pausedDag)) {
             return new Reply(id, Status.INVALID_REQUIREMENTS, null, truncated, plan.slots());
         }
         var token = UUID.randomUUID();
@@ -144,7 +144,7 @@ public final class BlueprintScanService {
         var line = owned.active();
         if (line.dag != preview.oldDag()) return status(id, Status.STALE_PREVIEW);
         if (line.hasPendingItems()) return status(id, Status.PENDING_ITEMS);
-        var scope = ControllerAccess.world(level, player.getUUID(), anchor);
+        var scope = ControllerAccess.replacing(level, player.getUUID(), anchor, line);
         for (var slot : preview.slots()) {
             if (!BlueprintDeviceScan.stillMatches(player, scope, slot, preview.identities().get(slot.placement().pos()))) {
                 return status(id, Status.DEVICE_CHANGED);
