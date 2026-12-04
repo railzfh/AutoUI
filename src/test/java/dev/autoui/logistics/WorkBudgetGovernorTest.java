@@ -1,0 +1,127 @@
+package dev.autoui.logistics;
+
+import dev.autoui.logistics.WorkBudgetGovernor.Context;
+import dev.autoui.logistics.WorkBudgetGovernor.Endpoint;
+import dev.autoui.logistics.WorkBudgetGovernor.Limits;
+import org.junit.jupiter.api.Test;
+
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class WorkBudgetGovernorTest {
+    private static final Context FIRST = new Context(new UUID(1, 0), "overworld", "line-1");
+    private static final Context SECOND = new Context(new UUID(2, 0), "overworld", "line-2");
+    private static final Context THIRD = new Context(new UUID(3, 0), "nether", "line-1");
+
+    @Test
+    void ordinaryProbesCannotUseTheReserveAndSameTickDoesNotResetAllowance() {
+        var governor = governor(new AtomicLong());
+        governor.beginTick(9);
+        try (var work = governor.work(FIRST)) {
+            assertTrue(work.probe(3));
+            assertFalse(work.probe(1));
+        }
+        governor.beginTick(9);
+        try (var work = governor.work(SECOND)) {
+            assertFalse(work.probe(1));
+            assertTrue(work.recheck(1));
+            assertFalse(work.recheck(1));
+        }
+        assertEquals(3, governor.snapshot().current().probe().units());
+        assertEquals(1, governor.snapshot().current().recheck().units());
+        assertEquals(3, governor.snapshot().current().deferred());
+
+        governor.beginTick(10);
+        try (var work = governor.work(SECOND)) {
+            assertTrue(work.probe(1));
+        }
+        assertEquals(1, governor.snapshot().current().probe().units());
+        assertEquals(4, governor.snapshot().total().probe().units());
+        assertEquals(0, governor.snapshot(FIRST).current().probe().units());
+    }
+
+    @Test
+    void settlesAfterSoftDeadlineAndOnlyChargesCallsActuallyStarted() {
+        var clock = new AtomicLong();
+        var governor = governor(clock);
+        governor.beginTick(1);
+        try (var work = governor.work(FIRST)) {
+            assertTrue(work.probe(1));
+            clock.addAndGet(10);
+            assertFalse(work.reserveCommit(3, 3), "probe shortage must not reserve any write units");
+            assertEquals(0, governor.snapshot().current().commit().units());
+            assertTrue(work.reserveCommit(3, 2));
+            clock.addAndGet(101);
+            work.finishCommit(2, 1);
+            assertFalse(work.reserveCommit(1), "only another transaction is refused");
+            assertTrue(work.compile(1), "compile retains its independent clock");
+            clock.addAndGet(101);
+            assertFalse(work.compile(1));
+            assertTrue(work.maintenance(2));
+            assertFalse(work.maintenance(1));
+        }
+        var current = governor.snapshot().current();
+        assertEquals(2, current.commit().units());
+        assertEquals(101, current.commit().nanos());
+        assertEquals(2, current.probe().units());
+        assertEquals(10, current.probe().nanos());
+        assertEquals(1, current.compile().units());
+        assertEquals(2, current.maintenance().units());
+    }
+
+    @Test
+    void oneSlowPhysicalFaceDoesNotCoolSiblingsAndCanBeRecheckedAtDeadline() {
+        var clock = new AtomicLong();
+        var governor = governor(clock);
+        var slow = new Endpoint("overworld", 3, 1, "ITEM");
+        var sibling = new Endpoint("overworld", 3, 2, "ITEM");
+        governor.beginTick(8);
+        try (var work = governor.work(FIRST)) {
+            assertTrue(work.endpointReady(slow));
+            long started = work.now();
+            clock.addAndGet(100);
+            work.recordEndpointCall(slow, started, true);
+            assertFalse(work.endpointReady(slow));
+            assertFalse(work.paused(), "cooldown is not global budget pressure");
+        }
+        try (var work = governor.work(SECOND)) {
+            assertTrue(work.endpointReady(sibling));
+            assertFalse(work.endpointReady(slow), "physical endpoint cooldown is independent of owner");
+        }
+        assertEquals(1, governor.snapshot(FIRST).total().slowCalls());
+        assertEquals(1, governor.ownerSnapshot(SECOND.owner()).total().cooldownSkips());
+        assertEquals(100, governor.snapshot().total().maxCallNanos());
+        var row = governor.slowEndpoints().get(slow);
+        assertTrue(row.commit());
+        assertEquals(100, row.lastNanos());
+        governor.beginTick(row.retryAtTick());
+        try (var work = governor.work(FIRST)) {
+            assertTrue(work.endpointReady(slow));
+            work.recordEndpointCall(slow, work.now());
+        }
+        assertFalse(governor.slowEndpoints().containsKey(slow));
+    }
+
+    @Test
+    void hostlessProfileRetentionDoesNotLimitSchedulingOrLoseServerTotals() {
+        var governor = governor(new AtomicLong());
+        for (var context : new Context[]{FIRST, SECOND, THIRD}) {
+            governor.beginTick(context.owner().getMostSignificantBits());
+            try (var work = governor.work(context)) {
+                assertTrue(work.probe(1));
+                work.progress(16);
+            }
+        }
+        assertEquals(2, governor.profiles().size());
+        assertEquals(0, governor.ownerSnapshot(FIRST.owner()).total().attempts());
+        assertEquals(3, governor.snapshot().total().attempts());
+        assertEquals(48, governor.snapshot().total().moved());
+    }
+
+    private static WorkBudgetGovernor governor(AtomicLong clock) {
+        var limits = new Limits(3, 1, 3, 2, 2, 100, 100, 100, 100, 100, 50, 2, 2, 2);
+        return new WorkBudgetGovernor(limits, clock::get);
+    }
+}
