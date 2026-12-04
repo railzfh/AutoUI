@@ -65,7 +65,7 @@ public final class DagParallelGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void fanoutSweepsAnEmptySourceSlotOnlyOncePerTurn(GameTestHelper helper) {
+    public static void fanoutSharesAnEmptySourceSlotBeforeEitherEdgeWrites(GameTestHelper helper) {
         try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
             int[] emptyReads = {0};
             var source = new ItemStackHandler(3) {
@@ -77,6 +77,7 @@ public final class DagParallelGameTests {
             source.setStackInSlot(1, new ItemStack(Items.IRON_INGOT, 4));
             source.setStackInSlot(2, new ItemStack(Items.GOLD_INGOT, 4));
             var exact = new ItemStackHandler();
+            exact.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 64));
             var fallback = new ItemStackHandler();
             f.install(ITEM, List.of(new DagGraph.Edge(0, 0, 1, List.of("minecraft:iron_ingot"), true, -1, ITEM, 0, 0),
                             edge(1, 0, 2, ITEM)),
@@ -86,7 +87,8 @@ public final class DagParallelGameTests {
             emptyReads[0] = 0;
             f.turn();
             helper.assertValueEqual(emptyReads[0], 1, "the sibling reuses the source's empty-slot observation");
-            helper.assertTrue(exact.getStackInSlot(0).is(Items.IRON_INGOT), "exact branch receives only iron");
+            helper.assertValueEqual(source.getStackInSlot(1).getCount(), 4, "the first edge only simulated");
+            helper.assertValueEqual(exact.getStackInSlot(0).getCount(), 64, "the exact target stayed full");
             helper.assertTrue(fallback.getStackInSlot(0).is(Items.GOLD_INGOT), "fallback receives only gold");
             helper.assertValueEqual(f.line.pendingCount(), 0, "no escrow is left over");
             source.setStackInSlot(0, new ItemStack(Items.GOLD_INGOT));

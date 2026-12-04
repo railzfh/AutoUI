@@ -15,7 +15,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 final class DagSourceRoundTest {
     @Test
-    void chemicalOverflowSharesTankReadsUntilAnIndexedWriteChangesTheSource() {
+    void oxygenCanBeClassifiedWhenTheLastObservedTankWasEmpty() {
+        var oxygen = new ChemicalStack(ResourceLocation.parse("mekanism:oxygen"), 1000);
+        var handler = new Tanks(1000, ChemicalStack.EMPTY);
+        var port = new DagDeviceAccess.Port(Availability.AVAILABLE, handler, null, BlockPos.ZERO);
+        var source = new DagSourceRound.Source(null, port, MediaType.CHEMICAL);
+        assertEquals(ChemicalStack.EMPTY, source.chemical().contents(0));
+
+        assertEquals(4L, source.routes(oxygen, () -> 4L));
+    }
+
+    @Test
+    void chemicalOverflowSharesTankReadsUntilAnOpaqueWrite() {
         var oxygen = new ChemicalStack(ResourceLocation.parse("mekanism:oxygen"), 2000);
         var source = new Tanks(2000, ChemicalStack.EMPTY, oxygen);
         var full = new Tanks(500, oxygen.withAmount(500));
@@ -30,7 +41,7 @@ final class DagSourceRoundTest {
         assertEquals(1000, output.stacks[0].amount());
 
         assertEquals(1000, move(observed, output, 1500).moved());
-        assertEquals(3, source.reads, "the written tank was observed again; the untouched tank was not");
+        assertEquals(4, source.reads, "a write invalidates both tank observations, even when indexed");
         assertEquals(0, source.stacks[1].amount());
         assertEquals(2000, output.stacks[0].amount());
     }

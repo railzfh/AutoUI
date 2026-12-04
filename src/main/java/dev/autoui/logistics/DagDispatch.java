@@ -372,8 +372,7 @@ final class DagDispatch {
                     return remember(NEXT_SOURCE);
                 }
             }
-            // A stock rule must see the current contents and capacity of its whole endpoint.
-            var reuse = edge.threshold().mode() == ThresholdRule.Mode.NONE ? sourceGroup : null;
+            var reuse = sharedSource();
             long returned = 0;
             try {
                 spent = switch (edge.type()) {
@@ -420,13 +419,6 @@ final class DagDispatch {
             } catch (RuntimeException unusableCapability) {
                 failed();
                 observation.state = "unavailable";
-            } finally {
-                if (round != null) {
-                    boolean sourceWrite = reuse != null && reuse.takeWrite();
-                    if (from >= 0 && (spent > 0 || sourceWrite)) round.invalidate(edge.from(), from, reuse);
-                    // The receiver may also be a source, even on another face or for another medium.
-                    if (spent > 0) round.invalidate(edge.to(), to, null);
-                }
             }
             if ((accessed & SOURCE & ~faults) != 0) dag.memberFault(edge.from(), from, edge.id(), false);
             if ((accessed & TARGET & ~faults) != 0) dag.memberFault(edge.to(), to, edge.id(), false);
@@ -472,13 +464,20 @@ final class DagDispatch {
             };
         }
 
+        private DagSourceRound.Source sharedSource() {
+            // Whole-endpoint threshold probes and their route classification must both be live.
+            return edge.threshold().mode() == ThresholdRule.Mode.NONE ? sourceGroup : null;
+        }
+
         private boolean routesItem(ItemStack stack) {
-            return sourceGroup == null ? dag.graph.routesTo(edge, stack)
-                    : routed(sourceGroup.routes(stack, () -> dag.graph.routedEdges(edge, stack)));
+            var shared = sharedSource();
+            return shared == null ? dag.graph.routesTo(edge, stack)
+                    : routed(shared.routes(stack, () -> dag.graph.routedEdges(edge, stack)));
         }
 
         private boolean routesFluid(FluidStack sample) {
-            long routes = sourceGroup == null ? fluidRoutes(sample) : sourceGroup.routes(sample, () -> fluidRoutes(sample));
+            var shared = sharedSource();
+            long routes = shared == null ? fluidRoutes(sample) : shared.routes(sample, () -> fluidRoutes(sample));
             if (routes == DagSourceRound.Source.UNCLASSIFIED) {
                 fluidHashPending = true;
                 return false;
@@ -499,8 +498,9 @@ final class DagDispatch {
         private IFluidHandler fluidTarget() { return (IFluidHandler) destination(); }
         private ChemicalPort chemicalTarget() { return (ChemicalPort) destination(); }
         private boolean routesChemical(ChemicalStack sample) {
-            return sourceGroup == null ? dag.graph.routesTo(edge, sample)
-                    : routed(sourceGroup.routes(sample, () -> dag.graph.routedEdges(edge, sample)));
+            var shared = sharedSource();
+            return shared == null ? dag.graph.routesTo(edge, sample)
+                    : routed(shared.routes(sample, () -> dag.graph.routedEdges(edge, sample)));
         }
 
         private boolean routed(long routes) { return (routes & 1L << edge.id()) != 0; }
@@ -536,15 +536,20 @@ final class DagDispatch {
         }
 
         @Override
+        public void attemptedWrite(boolean sourcePort) {
+            if (round != null) round.attemptedWrite(sourcePort ? source : target);
+        }
+
+        @Override
         public void failed() {
             faults |= lastAccessSource ? SOURCE : TARGET;
             pointToAccessedMember();
             if (lastAccessSource) {
                 dag.memberFault(edge.from(), fromMember, edge.id(), true);
-                if (round != null) round.invalidate(edge.from(), fromMember, null);
+                if (round != null) round.invalidate(edge.from(), fromMember);
             } else {
                 dag.memberFault(edge.to(), toMember, edge.id(), true);
-                if (round != null) round.invalidate(edge.to(), toMember, null);
+                if (round != null) round.invalidate(edge.to(), toMember);
             }
         }
 

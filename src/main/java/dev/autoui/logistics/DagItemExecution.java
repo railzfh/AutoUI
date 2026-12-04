@@ -20,6 +20,9 @@ final class DagItemExecution {
         void accessing(boolean source);
         void failed();
         default boolean portCurrent(boolean source) { return true; }
+
+        /** Called immediately before a real capability write, whatever it eventually returns. */
+        default void attemptedWrite(boolean sourcePort) {}
     }
 
     static int deliverPending(LiveLineData data, Transit transit, Destination destination, int budget, ThresholdRule rule) {
@@ -158,7 +161,7 @@ final class DagItemExecution {
                     var expected = offer.copy();
                     ItemStack extracted;
                     try {
-                        if (observations != null) observations.writeSlot(slot);
+                        destination.attemptedWrite(true);
                         extracted = source.extractItem(slot, room, false);
                     } catch (RuntimeException unknownCommit) {
                         extracted = null;
@@ -276,7 +279,9 @@ final class DagItemExecution {
             }
             int leftover;
             try {
-                var rest = target.insertItem(slot, stack.copyWithCount(remaining), simulate);
+                var offered = stack.copyWithCount(remaining);
+                if (!simulate) destination.attemptedWrite(false);
+                var rest = target.insertItem(slot, offered, simulate);
                 if (rest == null || !rest.isEmpty() && (!ItemStack.isSameItemSameComponents(stack, rest)
                         || rest.getCount() > remaining)) {
                     throw new IllegalStateException("Invalid item insertion remainder");

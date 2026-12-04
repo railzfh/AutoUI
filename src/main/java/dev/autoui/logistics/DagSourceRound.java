@@ -20,6 +20,7 @@ import net.neoforged.neoforge.items.IItemHandler;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -48,9 +49,19 @@ final class DagSourceRound {
         return source;
     }
 
-    void invalidate(int node, int member, Source keep) {
-        sources.entrySet().removeIf(entry -> entry.getKey().node == node && entry.getKey().member == member
-                && entry.getValue() != keep);
+    void invalidate(int node, int member) {
+        sources.keySet().removeIf(key -> key.node == node && key.member == member);
+    }
+
+    void attemptedWrite(DagDeviceAccess.Port written) {
+        // Even a zero return can change another slot, face, or medium on this device.
+        for (var source : sources.values()) {
+            var view = source.port;
+            if (view.pos().equals(written.pos()) || view.handler() == written.handler()
+                    || view.singleChemicalTank() != null && view.singleChemicalTank() == written.singleChemicalTank()) {
+                source.clearObservations();
+            }
+        }
     }
 
     static final class Source {
@@ -75,7 +86,6 @@ final class DagSourceRound {
         private Map<Integer, Sample> samples;
         private Sample last;
         private Integer shape;
-        private boolean written;
         private IFluidHandler fluid;
         private ChemicalPort chemical;
         private IEnergyStorage energy;
@@ -144,26 +154,14 @@ final class DagSourceRound {
             if (a instanceof FluidStack first && b instanceof FluidStack second) {
                 return FluidStack.isSameFluidSameComponents(first, second);
             }
-            return a instanceof ChemicalStack first && b instanceof ChemicalStack second && first.id().equals(second.id());
+            return a instanceof ChemicalStack first && b instanceof ChemicalStack second
+                    && Objects.equals(first.id(), second.id());
         }
 
-        void writeSlot(int slot) {
-            written = true;
-            if (samples != null) samples.remove(slot);
-            last = null;
-        }
-
-        private void writeOpaque() {
-            written = true;
+        private void clearObservations() {
             if (samples != null) samples.clear();
             last = null;
             shape = null;
-        }
-
-        boolean takeWrite() {
-            boolean touched = written;
-            written = false;
-            return touched;
         }
 
         IFluidHandler fluid() {
@@ -190,15 +188,15 @@ final class DagSourceRound {
             @Override public int getTankCapacity(int tank) { return handler.getTankCapacity(tank); }
             @Override public boolean isFluidValid(int tank, FluidStack stack) { return handler.isFluidValid(tank, stack); }
             @Override public int fill(FluidStack stack, FluidAction action) {
-                if (action.execute()) writeOpaque();
+                if (action.execute()) clearObservations();
                 return handler.fill(stack, action);
             }
             @Override public FluidStack drain(FluidStack request, FluidAction action) {
-                if (action.execute()) writeOpaque();
+                if (action.execute()) clearObservations();
                 return handler.drain(request, action);
             }
             @Override public FluidStack drain(int amount, FluidAction action) {
-                if (action.execute()) writeOpaque();
+                if (action.execute()) clearObservations();
                 return handler.drain(amount, action);
             }
         }
@@ -212,11 +210,11 @@ final class DagSourceRound {
             }
 
             @Override public FluidStack drainTank(int tank, FluidStack stack, FluidAction action) {
-                if (action.execute()) writeSlot(tank);
+                if (action.execute()) clearObservations();
                 return indexed.drainTank(tank, stack, action);
             }
             @Override public int fillTank(int tank, FluidStack stack, FluidAction action) {
-                if (action.execute()) writeSlot(tank);
+                if (action.execute()) clearObservations();
                 return indexed.fillTank(tank, stack, action);
             }
         }
@@ -232,11 +230,11 @@ final class DagSourceRound {
                 @Override public long capacity(int tank) { return handler.capacity(tank); }
                 @Override public boolean accepts(int tank, ChemicalStack stack) { return handler.accepts(tank, stack); }
                 @Override public ChemicalStack extract(int tank, long amount, boolean simulate) {
-                    if (!simulate) writeSlot(tank);
+                    if (!simulate) clearObservations();
                     return handler.extract(tank, amount, simulate);
                 }
                 @Override public ChemicalStack insert(int tank, ChemicalStack stack, boolean simulate) {
-                    if (!simulate) writeSlot(tank);
+                    if (!simulate) clearObservations();
                     return handler.insert(tank, stack, simulate);
                 }
                 @Override public Object backingIdentity() { return handler.backingIdentity(); }
@@ -250,7 +248,7 @@ final class DagSourceRound {
             return energy = new IEnergyStorage() {
                 @Override public int extractEnergy(int amount, boolean simulate) {
                     if (!simulate) {
-                        writeOpaque();
+                        clearObservations();
                         return handler.extractEnergy(amount, false);
                     }
                     var seen = lookup(0, amount, false);
@@ -260,7 +258,7 @@ final class DagSourceRound {
                     return offered;
                 }
                 @Override public int receiveEnergy(int amount, boolean simulate) {
-                    if (!simulate) writeOpaque();
+                    if (!simulate) clearObservations();
                     return handler.receiveEnergy(amount, simulate);
                 }
                 @Override public int getEnergyStored() { return handler.getEnergyStored(); }
