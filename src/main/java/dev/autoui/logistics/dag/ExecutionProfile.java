@@ -10,8 +10,8 @@ public record ExecutionProfile(int maxNodes, int maxEdges, int maxDepth, Set<Med
                                int intervalTicks, int controllerRadius, int directRadius,
                                int maxParallelMembersPerNode, int maxHandoffPeersPerBuffer,
                                int chemicalBudgetPerTurn, int maxBackoffMultiplier) {
-    private static final int MAX_EDGE_ATTEMPTS = 8, MAX_ITEMS = 8, MAX_FLUID = 1000, MAX_ENERGY = 4096;
-    private static final int MAX_CHEMICAL = 1000, MAX_BACKOFF = 8;
+    private static final int MAX_EDGE_ATTEMPTS = 8, MAX_ITEMS = 256, MAX_FLUID = 8_000, MAX_ENERGY = 32_768;
+    private static final int MAX_CHEMICAL = 8_000, MAX_BACKOFF = 8;
     private static final int MIN_INTERVAL = 20, MAX_CONTROLLER_RADIUS = 64, MAX_DIRECT_RADIUS = 128;
     public static final int MAX_PARALLEL_MEMBERS_PER_NODE = 16, MAX_HANDOFF_PEERS_PER_BUFFER = 8;
 

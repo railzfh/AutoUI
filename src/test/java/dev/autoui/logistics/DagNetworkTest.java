@@ -55,8 +55,8 @@ class DagNetworkTest {
 
     @Test
     void allDagOperationsRoundTripOnDistinctV25Channels() {
-        assertEquals("autoui:dag_request_v25", Request.ID.id().toString());
-        assertEquals("autoui:dag_reply_v25", Reply.ID.id().toString());
+        assertEquals("autoui:dag_request_v26", Request.ID.id().toString());
+        assertEquals("autoui:dag_reply_v26", Reply.ID.id().toString());
         for (var op : Op.values()) {
             var request = switch (op) {
                 case ADD_NODE -> new Request("line-42", op, -1, -1, CHEMICAL, -1, -1);
@@ -81,7 +81,7 @@ class DagNetworkTest {
 
     @Test
     void jumpHasABoundedDedicatedPacketWithTwoDistinctLinesAndNodeIds() {
-        assertEquals("autoui:dag_jump_v25", JumpRequest.ID.id().toString());
+        assertEquals("autoui:dag_jump_v26", JumpRequest.ID.id().toString());
         var jump = new JumpRequest("line-9223372036854775807", 31, "line-9223372036854775806", 30);
         withBuffer(buf -> {
             JumpRequest.CODEC.encode(buf, jump);

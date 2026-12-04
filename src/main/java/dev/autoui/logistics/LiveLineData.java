@@ -34,7 +34,7 @@ import java.util.stream.Collectors;
 public final class LiveLineData extends SavedData {
     static final String FILE_ID = "autoui_item_lines";
     static final int MAX_LINES = 8;
-    private static final int VERSION = 9;
+    private static final int VERSION = 10;
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Factory<LiveLineData> FACTORY = new Factory<>(LiveLineData::new, LiveLineData::load);
     // The diagnostics path must never load (and therefore migrate) a dormant dimension's table.

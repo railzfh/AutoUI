@@ -15,10 +15,10 @@ import java.util.HashMap;
 
 /**
  * Versioned binary form for logical graphs; world bindings and transit are stored separately.
- * Version 9 stores the direction mask for every declared relative port.
+ * Version 10 also permits namespace selectors in compiled filter rules.
  */
 public final class DagGraphCodec {
-    private static final int VERSION = 9;
+    private static final int VERSION = 10;
     private static final MediaType[] MEDIA = MediaType.values();
     private static final EdgeRole[] ROLES = EdgeRole.values();
     private static final ThresholdRule.Mode[] MODES = ThresholdRule.Mode.values();

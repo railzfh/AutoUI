@@ -36,7 +36,7 @@ import static dev.autoui.logistics.LineRequestLimits.Lane.CONSOLE_WRITE;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class LiveLineNetwork {
-    static final String PROTOCOL = "25";
+    static final String PROTOCOL = "26";
     public static final int MAX_LINE_ID_LENGTH = 24;
     private static final int MAX_LINE_ID_BYTES = 2 + MAX_LINE_ID_LENGTH;
     private static final Pattern LINE_ID = Pattern.compile("line-[1-9][0-9]{0,18}");

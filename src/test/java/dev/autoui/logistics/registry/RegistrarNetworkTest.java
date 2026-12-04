@@ -28,7 +28,7 @@ class RegistrarNetworkTest {
         try {
             var device = new UUID(0, 9).toString();
             var request = new RegistrarNetwork.Request(RegistrarNetwork.Op.PORT, "line-7", device, 95, VIEW);
-            assertEquals("autoui:registrar_request_v25", request.type().id().toString());
+            assertEquals("autoui:registrar_request_v26", request.type().id().toString());
             var codec = RegistrarNetwork.Request.CODEC;
             codec.encode(buf, request);
             assertEquals(request, codec.decode(buf));
@@ -60,7 +60,7 @@ class RegistrarNetworkTest {
         try {
             var snapshot = RegistrarSnapshot.empty();
             var response = new RegistrarNetwork.Response(true, VIEW, snapshot);
-            assertEquals("autoui:registrar_snapshot_v25", response.type().id().toString());
+            assertEquals("autoui:registrar_snapshot_v26", response.type().id().toString());
             var codec = RegistrarNetwork.Response.CODEC;
             codec.encode(buf, response);
             assertEquals(response, codec.decode(buf));

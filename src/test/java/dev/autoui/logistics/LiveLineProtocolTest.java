@@ -37,8 +37,8 @@ class LiveLineProtocolTest {
     void v25ReplacesEveryLiveLineChannelSoOldPeersCannotPartlyNegotiateIt() {
         var channels = List.of(LiveLineNetwork.Request.ID, LiveLineNetwork.Snapshot.ID, LiveLineNetwork.OpenConsolePayload.ID,
                 LiveLineNetwork.RenameLineRequest.ID, LiveLineNetwork.SelectLineRequest.ID);
-        assertEquals(List.of("autoui:line_request_v25", "autoui:line_snapshot_v25", "autoui:open_console_v25",
-                        "autoui:rename_line_v25", "autoui:select_line_v25"),
+        assertEquals(List.of("autoui:line_request_v26", "autoui:line_snapshot_v26", "autoui:open_console_v26",
+                        "autoui:rename_line_v26", "autoui:select_line_v26"),
                 channels.stream().map(CustomPacketPayload.Type::id).map(Object::toString).toList());
     }
 
@@ -217,7 +217,7 @@ class LiveLineProtocolTest {
     void sharedProfileCodecConsumesChemicalAndBackoffLimitsAndRejectsMalformedValues() {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
-            for (int[] limits : new int[][] {{321, 4}, {1001, 4}, {-1, 4}, {321, 0}, {321, 9}, {321, 16}}) {
+            for (int[] limits : new int[][] {{321, 4}, {8001, 4}, {-1, 4}, {321, 0}, {321, 9}, {321, 16}}) {
                 buf.clear();
                 buf.writeVarInt(32).writeVarInt(48).writeVarInt(8).writeVarInt(7)
                         .writeBoolean(true).writeBoolean(true)

@@ -18,7 +18,7 @@ import java.util.regex.Pattern;
 
 /** Immutable logical transfer graph. World bindings and run state are owned by the caller. */
 public final class DagGraph {
-    // Fixed v25/v9 limits. The node and edge counts are also exclusive stable ID bounds.
+    // Fixed v26/v10 limits. The node and edge counts are also exclusive stable ID bounds.
     public static final int MAX_NODES = 32;
     public static final int MAX_EDGES = 48;
     public static final int MAX_DEPTH = 8;

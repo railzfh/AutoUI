@@ -15,14 +15,14 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ExecutionProfileTest {
     @Test
-    void defaultProfileEnablesChemicalAndHandoffWithoutIncreasingExistingMediaLimits() {
+    void defaultProfileBatchesEachMediumWithoutIncreasingGraphOrEdgeAttemptLimits() {
         assertTrue(ExecutionProfile.DEFAULT.allowCrossCanvasHandoff());
         var expected = new ExecutionProfile(32, 48, 8, Set.of(ITEM, FLUID, ENERGY, CHEMICAL), true, true,
-                8, 8, 1000, 4096, 20, 64, 128, 16, 8, 1000, 8);
+                8, 256, 8000, 32768, 20, 64, 128, 16, 8, 8000, 8);
         assertEquals(expected, ExecutionProfile.DEFAULT);
         assertEquals(24, expected.maxPortsPerNode());
         var legacy = new ExecutionProfile(32, 48, 8, Set.of(ITEM, FLUID, ENERGY, CHEMICAL), true, true,
-                8, 8, 1000, 4096, 20, 64, 128, 16, 8);
+                8, 256, 8000, 32768, 20, 64, 128, 16, 8);
         assertEquals(expected, legacy);
     }
 
@@ -31,7 +31,7 @@ class ExecutionProfileTest {
         assertEquals(0, chemistry(0, 1).chemicalBudgetPerTurn());
         assertEquals(1, chemistry(0, 1).maxBackoffMultiplier());
         assertThrows(IllegalArgumentException.class, () -> chemistry(-1, 8));
-        assertThrows(IllegalArgumentException.class, () -> chemistry(1001, 8));
+        assertThrows(IllegalArgumentException.class, () -> chemistry(8001, 8));
         assertThrows(IllegalArgumentException.class, () -> chemistry(1000, 0));
         assertThrows(IllegalArgumentException.class, () -> chemistry(1000, 9));
     }
@@ -98,9 +98,9 @@ class ExecutionProfileTest {
                 () -> assertThrows(IllegalArgumentException.class, () -> profile(32, 49, 8, media)),
                 () -> assertThrows(IllegalArgumentException.class, () -> profile(32, 48, 9, media)),
                 () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 9, 8, 1000, 4096, 20, 64, 128)),
-                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 9, 1000, 4096, 20, 64, 128)),
-                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 1001, 4096, 20, 64, 128)),
-                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 1000, 4097, 20, 64, 128)),
+                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 257, 1000, 4096, 20, 64, 128)),
+                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 8001, 4096, 20, 64, 128)),
+                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 1000, 32769, 20, 64, 128)),
                 () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 1000, 4096, 19, 64, 128)),
                 () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 1000, 4096, 20, 65, 128)),
                 () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 1000, 4096, 20, 64, 129)),

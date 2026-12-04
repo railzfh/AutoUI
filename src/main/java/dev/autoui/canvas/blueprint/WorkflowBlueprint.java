@@ -22,7 +22,7 @@ import java.util.Optional;
 /** Portable native graph with block and array layout hints, but without absolute bindings or run state. */
 public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> nodes,
                                 List<DagGraph.Edge> edges) {
-    public static final int SCHEMA_VERSION = 9;
+    public static final int SCHEMA_VERSION = 10;
     public static final int MAX_NODES = DagGraph.MAX_NODES;
     public static final int MAX_MEMBERS_PER_NODE = ExecutionProfile.MAX_PARALLEL_MEMBERS_PER_NODE;
     public static final int MAX_BINDINGS = MAX_NODES * MAX_MEMBERS_PER_NODE;
