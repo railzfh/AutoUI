@@ -553,5 +553,8 @@
   "autoui.dag.status.filter_sample_required": "请从背包选取样本",
   "autoui.dag.status.filter_sample_changed": "背包样本已变化",
   "autoui.dag.status.filter_no_content": "此槽位没有匹配的材料",
-  "autoui.dag.status.filter_full": "选择项已满"
+  "autoui.dag.status.filter_full": "选择项已满",
+  "autoui.dag.status.edge_restart_required": "整条产线已暂停，请重新启动。",
+  "autoui.dag.status.edge_updated": "边已更新，产线仍暂停。",
+  "autoui.dag.edge_toggle_restart_tip": "切换此边会暂停整条产线。"
 }

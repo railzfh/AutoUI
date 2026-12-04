@@ -553,5 +553,8 @@
   "autoui.dag.status.filter_sample_required": "Take an inventory sample",
   "autoui.dag.status.filter_sample_changed": "Inventory sample changed",
   "autoui.dag.status.filter_no_content": "No matching material in this slot",
-  "autoui.dag.status.filter_full": "Selector grid is full"
+  "autoui.dag.status.filter_full": "Selector grid is full",
+  "autoui.dag.status.edge_restart_required": "Whole line paused. Select Run to resume.",
+  "autoui.dag.status.edge_updated": "Edge updated. Line remains paused.",
+  "autoui.dag.edge_toggle_restart_tip": "Changing this edge pauses the whole line."
 }
