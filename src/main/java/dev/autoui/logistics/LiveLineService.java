@@ -427,6 +427,7 @@ public final class LiveLineService {
         DagLineState candidate;
         try {
             candidate = DagGraphEditing.edit(scope, player, line.dag, request, line.profile);
+            if (candidate != line.dag) RegistrarService.validateGraphEdit(scope, line.dag, candidate);
         } catch (RuntimeException unusableDevice) {
             return editReply(scope, owner, line, editFailure(unusableDevice));
         }

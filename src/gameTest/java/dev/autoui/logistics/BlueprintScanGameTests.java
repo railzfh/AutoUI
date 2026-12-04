@@ -25,6 +25,7 @@ import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.media.FluidIdentity;
 import dev.autoui.logistics.productivity.CanvasEditNetwork;
+import dev.autoui.logistics.registry.RegistrarRegistry;
 import dev.autoui.logistics.registry.RelativeFace;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
@@ -549,6 +550,9 @@ public final class BlueprintScanGameTests {
             iron.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 8));
             ITEMS.put(primary, new ItemPort(NORTH, gold));
             ITEMS.put(member, new ItemPort(NORTH, iron));
+            var sharedId = UUID.randomUUID();
+            fixture.owned.registrar.put(new RegistrarRegistry.Device(sharedId, RegistrarRegistry.GLOBAL, shared, NORTH,
+                    id(Blocks.BARREL), false, Map.of()));
 
             var producer = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Producer", List.of(arrayNode(0, new BlockPos(0, 0, 2)),
                     handoffNode(1, Blocks.BARREL), node(2, Blocks.DISPENSER)), List.of(
@@ -559,6 +563,7 @@ public final class BlueprintScanGameTests {
             helper.assertValueEqual(preview.status(), Status.READY, "producer has a physical match for every member");
             helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "producer confirmed");
             helper.assertTrue(fixture.line.dag.graph.policy(1).handoff(), "shared buffer marking was applied");
+            helper.assertValueEqual(fixture.line.dag.device(1, 0).deviceId(), sharedId, "the producer references the local global buffer");
             helper.assertValueEqual(fixture.line.dag.members.get(0).get(7).pos(), member, "extra physical binding was applied");
             var exported = WorkflowBlueprint.fromSnapshot("Export", LiveLineService.snapshot(fixture.owner, fixture.owned));
             helper.assertValueEqual(exported.nodes().getFirst().members(), List.of(new MemberSpec(7, new BlockPos(0, 0, 2))),
@@ -575,6 +580,7 @@ public final class BlueprintScanGameTests {
             helper.assertValueEqual(BlueprintScanService.confirm(second,
                     new ConfirmRequest(UUID.randomUUID(), receiverLine.id, receiverPreview.token())).status(), Status.APPLIED, "consumer confirmed");
             helper.assertValueEqual(receiverLine.dag.devices.get(0).pos(), shared, "both graphs bind the same physical buffer");
+            helper.assertValueEqual(receiverLine.dag.device(0, 0).deviceId(), sharedId, "the consumer reuses the local global identity");
 
             var level = fixture.level;
             var storage = level.getDataStorage();
@@ -913,10 +919,15 @@ public final class BlueprintScanGameTests {
             helper.assertValueEqual(preview.slots().getLast().placement().ports(), List.of(new Need(ITEM, UP, true, false)),
                     "the target matches only its isolated recipe input slot");
             helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "confirm rechecks the used furnace faces");
-            helper.assertValueEqual(fixture.line.dag.devices, Map.of(
-                    0, new DagLineState.Device(source, id(Blocks.FURNACE), Direction.UP, Direction.DOWN),
-                    1, new DagLineState.Device(target, id(Blocks.BLAST_FURNACE), Direction.UP, Direction.DOWN)),
-                    "unspecified unused sides keep canonical furnace defaults");
+            for (var entry : Map.of(0, source, 1, target).entrySet()) {
+                var binding = fixture.line.dag.device(entry.getKey(), 0);
+                helper.assertValueEqual(binding.pos(), entry.getValue(), "the corresponding furnace was bound");
+                helper.assertValueEqual(binding.block(), BuiltInRegistries.BLOCK.getKey(fixture.level.getBlockState(entry.getValue()).getBlock()),
+                        "the binding preserves the actual furnace type");
+                helper.assertValueEqual(binding.input(), UP, "unused furnace input keeps its canonical face");
+                helper.assertValueEqual(binding.output(), DOWN, "unused furnace output keeps its canonical face");
+                helper.assertTrue(binding.deviceId() != null, "confirmation registers the local furnace");
+            }
             var state = LiveLineService.snapshot(fixture.owner, fixture.owned);
             helper.assertFalse(state.running() || state.runnable(), "confirmed furnace edges stay disabled");
             helper.succeed();
@@ -1233,6 +1244,10 @@ public final class BlueprintScanGameTests {
         }
 
         @Override public void close() {
+            // GameTest runs reuse SavedData; release this fixture's reservations at its fixed test coordinates.
+            for (var line : owned.all()) line.installGraph(DagLineState.empty());
+            for (var device : List.copyOf(owned.registrar.devices())) owned.registrar.remove(device.id());
+            data.setDirty();
             for (var pos : placed.reversed()) {
                 ITEMS.remove(pos);
                 ENERGY_PORTS.remove(pos);

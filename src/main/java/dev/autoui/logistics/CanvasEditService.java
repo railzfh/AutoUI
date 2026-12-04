@@ -28,7 +28,12 @@ final class CanvasEditService {
     private CanvasEditService() {}
 
     static Result handle(ServerPlayer player, Request request) {
-        return LiveLineService.admitGraphWrite(player) ? apply(player, request) : failure(request.ticket(), "throttled");
+        if (!LiveLineService.admitGraphWrite(player)) return failure(request.ticket(), "throttled");
+        if (request.change() instanceof Apply apply && switch (apply.operation().op()) {
+            case ADD_NODE, ADD_MEMBER -> true;
+            default -> false;
+        }) return failure(request.ticket(), "denied");
+        return apply(player, request);
     }
 
     static Result apply(ServerPlayer player, Request request) {
@@ -113,6 +118,7 @@ final class CanvasEditService {
                 && current.graph.equals(next.graph) && current.devices.equals(next.devices) && current.members.equals(next.members)) {
             return null;
         }
+        RegistrarService.validateGraphEdit(tx.scope(), current, next);
         LiveLineService.replaceGraph(tx.data(), line, next);
         var session = tx.session();
         session.revision = line.graphRevision;

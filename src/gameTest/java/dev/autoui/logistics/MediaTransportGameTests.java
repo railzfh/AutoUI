@@ -445,7 +445,7 @@ public final class MediaTransportGameTests {
 
             var registries = helper.getLevel().registryAccess();
             var tag = fixture.data.save(new CompoundTag(), registries);
-            helper.assertValueEqual(tag.getInt("version"), 7, "saved port graph uses v7");
+            helper.assertValueEqual(tag.getInt("version"), 8, "saved port graph uses v8");
             var loaded = LiveLineData.load(tag, registries).find(fixture.player.getUUID());
             helper.assertValueEqual(loaded.dag.graph, fixture.line().dag.graph, "both ports and the exact filter persisted");
             helper.assertValueEqual(loaded.dag.devices, fixture.line().dag.devices, "world positions, block identity and faces persisted");
@@ -963,7 +963,7 @@ public final class MediaTransportGameTests {
             f.start();
             dispatch.run();
             int firstDelivery = reserved.getFluidAmount();
-            helper.assertTrue(firstDelivery > 0, "a non-empty legacy patch still routes after loading v7 data");
+            helper.assertTrue(firstDelivery > 0, "a non-empty legacy patch still routes after loading v8 data");
             helper.assertValueEqual(legacyPatchEncodes, 1, "each edge on the port shares the same resolution");
             dispatch.run();
             int selected = reserved.getFluidAmount();

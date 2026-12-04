@@ -8,6 +8,7 @@ import dev.autoui.logistics.DagNetwork.Request;
 import dev.autoui.logistics.productivity.CanvasEditNetwork;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.CanvasPosition;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.telemetry.LineTelemetry.RateSnapshot;
@@ -466,16 +467,19 @@ public final class DagExecutionGraphGameTests {
             var read = new Request(fixture.line.id, READ, 0, 0);
             var add = new Request(fixture.line.id, ADD_NODE, 0, 0);
             fixture.aim(fixture.base.source, Direction.NORTH);
+            fixture.edit(ADD_NODE, 0, 0);
             helper.assertValueEqual(LiveLineService.handleGraph(player, read).diagnostic(), "ok", "first read admitted");
             helper.assertValueEqual(LiveLineService.handleGraph(player, add).diagnostic(), "invalid", "read channel cannot bypass versioned editing");
-            var edit = new CanvasEditNetwork.Apply(add);
-            var admitted = new CanvasEditNetwork.Request(java.util.UUID.randomUUID(), fixture.line.id, fixture.line.graphRevision, edit);
+            var accepted = new CanvasPosition(100, 100);
+            var admitted = new CanvasEditNetwork.Request(java.util.UUID.randomUUID(), fixture.line.id, fixture.line.graphRevision,
+                    new CanvasEditNetwork.Move(0, accepted));
             helper.assertValueEqual(CanvasEditService.handle(player, admitted).view().diagnostic(), "ok", "first edit independently admitted");
-            fixture.aim(fixture.base.target, Direction.NORTH);
-            var repeated = new CanvasEditNetwork.Request(java.util.UUID.randomUUID(), fixture.line.id, fixture.line.graphRevision, edit);
+            var repeated = new CanvasEditNetwork.Request(java.util.UUID.randomUUID(), fixture.line.id, fixture.line.graphRevision,
+                    new CanvasEditNetwork.Move(0, new CanvasPosition(200, 200)));
             helper.assertValueEqual(CanvasEditService.handle(player, repeated).view().diagnostic(), "throttled", "same-tick second edit refused");
             helper.assertValueEqual(LiveLineService.handleGraph(player, read).diagnostic(), "throttled", "same-tick second read refused");
-            helper.assertValueEqual(fixture.view().nodes().size(), 1, "rate-limited request did not bind a device");
+            helper.assertValueEqual(fixture.view().nodes().size(), 1, "rate-limited request did not add a device");
+            helper.assertValueEqual(fixture.line.dag.graph.position(0), accepted, "only the first edit changed the graph");
             helper.succeed();
         }
     }

@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
@@ -54,8 +55,8 @@ class DagNetworkTest {
 
     @Test
     void allDagOperationsRoundTripOnDistinctV23Channels() {
-        assertEquals("autoui:dag_request_v23", Request.ID.id().toString());
-        assertEquals("autoui:dag_reply_v23", Reply.ID.id().toString());
+        assertEquals("autoui:dag_request_v24", Request.ID.id().toString());
+        assertEquals("autoui:dag_reply_v24", Reply.ID.id().toString());
         for (var op : Op.values()) {
             var request = switch (op) {
                 case ADD_NODE -> new Request("line-42", op, -1, -1, CHEMICAL, -1, -1);
@@ -80,7 +81,7 @@ class DagNetworkTest {
 
     @Test
     void jumpHasABoundedDedicatedPacketWithTwoDistinctLinesAndNodeIds() {
-        assertEquals("autoui:dag_jump_v23", JumpRequest.ID.id().toString());
+        assertEquals("autoui:dag_jump_v24", JumpRequest.ID.id().toString());
         var jump = new JumpRequest("line-9223372036854775807", 31, "line-9223372036854775806", 30);
         withBuffer(buf -> {
             JumpRequest.CODEC.encode(buf, jump);
@@ -439,7 +440,8 @@ class DagNetworkTest {
         var peers = IntStream.range(0, 8).mapToObj(id -> new PeerView("line-" + (Long.MAX_VALUE - 9 - id),
                 "\u0800".repeat(32), id, "BIDIRECTIONAL", "BLOCKED", "INACCESSIBLE")).toList();
         return maximumNodes().stream().map(node -> {
-            var members = IntStream.range(0, 16).mapToObj(id -> new MemberView(id, node.pos().above(id), "m".repeat(32))).toList();
+            var members = IntStream.range(0, 16).mapToObj(id -> new MemberView(id, node.pos().above(id), "m".repeat(32),
+                    new UUID(0, 1L + 16L * node.id() + id), Direction.WEST, true)).toList();
             return handoff(node, members, peers);
         }).toList();
     }

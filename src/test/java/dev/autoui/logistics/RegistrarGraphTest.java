@@ -4,6 +4,7 @@ import dev.autoui.logistics.dag.CanvasPosition;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ThresholdRule;
+import dev.autoui.logistics.model.Availability;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.RegistryAccess;
@@ -49,6 +50,8 @@ class RegistrarGraphTest {
 
         RegistrarGraph.sync(line, 1, 0, TARGET, TO, BARREL, NORTH, true, false);
         assertEquals("lost", line.dag.memberStatus(1, 0));
+        assertEquals(Availability.MISSING, DagDeviceAccess.port(null, line.dag, EDGE, false).status(),
+                "a lost device must never reach world capability lookup");
         assertFalse(before.device(1, 0).lost(), "detached staging must not mutate the source graph");
         assertEquals(2, before.backoffMultiplier(7));
         var saved = new CompoundTag();
