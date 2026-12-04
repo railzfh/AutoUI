@@ -183,6 +183,10 @@ final class BufferCapacity {
         return clipItems(handler, rule, budget, ITEM_SLOTS);
     }
 
+    static int itemThresholdProbes(ThresholdRule rule, int slots) {
+        return 1 + Math.min(ITEM_SLOTS, slots) * (rule.unit() == ThresholdRule.Unit.PERCENT ? 2 : 1);
+    }
+
     static int clipItems(IItemHandler handler, ThresholdRule rule, int budget, int maxSlots) {
         if (rule.mode() == ThresholdRule.Mode.NONE) return budget;
         int slots = handler.getSlots();

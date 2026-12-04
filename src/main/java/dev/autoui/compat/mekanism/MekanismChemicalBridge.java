@@ -20,6 +20,7 @@ import org.slf4j.Logger;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import static java.lang.invoke.MethodType.methodType;
 
@@ -113,8 +114,13 @@ final class MekanismChemicalBridge implements ChemicalCapabilities.Bridge {
 
     @Override public ChemicalPort block(Level level, BlockPos pos, Direction side,
                                         Function<BlockCapability<?, Direction>, Object> lookup) {
+        return block(level, pos, side, lookup, null);
+    }
+
+    @Override public ChemicalPort block(Level level, BlockPos pos, Direction side,
+                                        Function<BlockCapability<?, Direction>, Object> lookup, Function<Supplier<Object>, Object> probe) {
         try {
-            return wrap(lookup == null ? level.getCapability(block, pos, side) : lookup.apply(block), side);
+            return wrap(lookup == null ? level.getCapability(block, pos, side) : lookup.apply(block), side, probe);
         } catch (Throwable failure) {
             throw endpointFailure(failure);
         }
@@ -122,21 +128,29 @@ final class MekanismChemicalBridge implements ChemicalCapabilities.Bridge {
 
     @Override public ChemicalPort item(ItemStack held) {
         try {
-            return wrap(held.getCapability(item), null);
+            return wrap(held.getCapability(item), null, null);
         } catch (Throwable failure) {
             throw endpointFailure(failure);
         }
     }
 
-    private ChemicalPort wrap(Object handler, Direction side) throws Throwable {
+    private ChemicalPort wrap(Object handler, Direction side, Function<Supplier<Object>, Object> probe) {
         if (handler == null) return null;
         Object backing = null;
-        if (side != null) {
+        if (side != null && (handler.getClass() == proxyType || sidedTanks.isInstance(handler))) {
             // The stock resolver constructs each proxy with the requested face. getTanksIfMekanism uses null.
-            if (handler.getClass() == proxyType) backing = internalHandler.invokeExact(handler);
-            else if (sidedTanks.isInstance(handler) && (Direction) sideFor.invokeExact(handler) == side) backing = handler;
+            backing = probe == null ? backing(handler, side) : probe.apply(() -> backing(handler, side));
         }
         return new SidedPort(handler, sidedTanks.isInstance(backing) ? backing : null, side);
+    }
+
+    private Object backing(Object handler, Direction side) {
+        try {
+            if (handler.getClass() == proxyType) return internalHandler.invokeExact(handler);
+            return (Direction) sideFor.invokeExact(handler) == side ? handler : null;
+        } catch (Throwable failure) {
+            throw endpointFailure(failure);
+        }
     }
 
     private ChemicalStack sample(Object raw) throws Throwable {

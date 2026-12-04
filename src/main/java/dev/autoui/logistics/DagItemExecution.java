@@ -333,7 +333,7 @@ final class DagItemExecution {
 
     private static int settlementProbes(ThresholdRule rule, int targetSlots) {
         if (rule.mode() != ThresholdRule.Mode.TARGET_BELOW) return 1; // isItemValid before the actual insert.
-        return 2 + targetSlots * (rule.unit() == ThresholdRule.Unit.PERCENT ? 2 : 1);
+        return 1 + BufferCapacity.itemThresholdProbes(rule, targetSlots);
     }
 
     private static Delivery insert(IItemHandler target, TransferSlots outputs, ItemStack stack, boolean simulate,

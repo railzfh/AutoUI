@@ -302,6 +302,7 @@ final class DagDispatch {
         private final Supplier<IFluidHandler> fluidTarget = this::fluidTarget;
         private final Supplier<ChemicalPort> chemicalTarget = this::chemicalTarget;
         private final Consumer<Boolean> mediaAccess = this::accessing;
+        private final DagEndpointWork endpointWork = new DagEndpointWork();
         private final MediaCommitAccess mediaCommits = new MediaCommitAccess() {
             @Override public boolean portCurrent(boolean sourcePort) {
                 accessing(sourcePort);
@@ -310,6 +311,9 @@ final class DagDispatch {
                 return false;
             }
             @Override public void attemptedWrite(boolean sourcePort) { WorldStep.this.attemptedWrite(sourcePort); }
+            @Override public boolean budgeted() { return WorldStep.this.budgeted(); }
+            @Override public boolean reserve(int writes, int probes) { return WorldStep.this.reserve(writes, probes); }
+            @Override public void settle() { WorldStep.this.settle(); }
         };
         private final ParallelDispatch.Attempt pair = this::tryPair;
         private ProbeScope scope;
@@ -331,6 +335,11 @@ final class DagDispatch {
 
         private int transfer(ProbeScope scope, LiveLineData data, Line line, int index, Edge edge, Transit observation,
                              int budget, DagSourceRound sources) {
+            return transfer(scope, data, line, index, edge, observation, budget, sources, line.dag.dispatchWork);
+        }
+
+        int transfer(ProbeScope scope, LiveLineData data, Line line, int index, Edge edge, Transit observation,
+                     int budget, DagSourceRound sources, WorkBudgetGovernor.Work work) {
             this.scope = scope;
             this.data = data;
             this.line = line;
@@ -350,6 +359,7 @@ final class DagDispatch {
             negativeFilter = edge.type() == MediaType.ITEM && !selection.isEmpty()
                     && (selection.mode() == EdgeFilter.Mode.DENYLIST
                     || selection.selectors().stream().anyMatch(selector -> selector.startsWith("!@")));
+            endpointWork.begin(work, scope);
             try {
                 if ((edge.type() == MediaType.ENERGY || edge.type() == MediaType.CHEMICAL) && !relayOpen()) return 0;
                 var inputs = observation.pending.isEmpty() ? dag.memberIds(edge.from()) : ESCROW;
@@ -363,6 +373,7 @@ final class DagDispatch {
                 }
                 return spent;
             } finally {
+                endpointWork.end();
                 this.scope = null;
                 this.data = null;
                 this.line = null;
@@ -385,24 +396,25 @@ final class DagDispatch {
             accessed = faults = 0;
             targetFailure = null;
             lastAccessSource = from >= 0;
-            if (from >= 0) {
-                if (cachedFrom != from || !current(source)) {
-                    cachedFrom = from;
-                    sourceBinding = dag.device(edge.from(), from);
-                    sourceGroup = round != null && dag.sharedSource(index)
-                            ? round.open(scope, dag, edge, from) : null;
-                    source = sourceGroup == null ? DagDeviceAccess.probeMember(scope, dag, edge, true, from)
-                            : sourceGroup.port;
-                }
-                if (source.status() != Availability.AVAILABLE) {
-                    observation.state = DagDeviceAccess.diagnostic(source.status());
-                    observation.faultLocation(edge.from(), fromMember);
-                    return remember(NEXT_SOURCE);
-                }
-            }
-            var reuse = sharedSource();
             long returned = 0;
             try {
+                if (from >= 0) {
+                    if (cachedFrom != from || !current(source)) {
+                        sourceBinding = dag.device(edge.from(), from);
+                        sourceGroup = round != null && dag.sharedSource(index)
+                                ? round.open(scope, dag, edge, from, endpointWork) : null;
+                        source = sourceGroup == null ? DagDeviceAccess.probeMember(scope, dag, edge, true, from, endpointWork)
+                                : sourceGroup.port;
+                        cachedFrom = from;
+                    }
+                    if (source.status() != Availability.AVAILABLE) {
+                        observation.state = DagDeviceAccess.diagnostic(source.status());
+                        observation.faultLocation(edge.from(), fromMember);
+                        return remember(NEXT_SOURCE);
+                    }
+                    source.ready();
+                }
+                var reuse = sharedSource();
                 spent = switch (edge.type()) {
                     case ITEM -> from < 0 ? DagItemExecution.deliverPending(data, observation, this, budget, edge.threshold())
                             : DagItemExecution.transfer(data, observation, (IItemHandler) source.handler(), this,
@@ -444,6 +456,11 @@ final class DagDispatch {
                         yield observeMedia(result.status(), result.moved(), returned, result.lost());
                     }
                 };
+            } catch (MediaCommitAccess.Deferred deferred) {
+                observation.partialScan = deferred == MediaCommitAccess.Deferred.BUDGET;
+                observation.state = observation.partialScan ? "waiting" : "unavailable";
+                if (!observation.partialScan) pointToAccessedMember();
+                return remember(observation.partialScan ? STOP : lastAccessSource ? NEXT_SOURCE : NEXT_TARGET);
             } catch (RuntimeException unusableCapability) {
                 failed();
                 observation.state = "unavailable";
@@ -453,6 +470,12 @@ final class DagDispatch {
             // A full refund still spends the allowance but delivers nothing and loses nothing.
             if (spent > 0) return spent == returned ? REFUNDED : USED;
             if (observation.fault != null) return remember(STOP);
+            if (endpointWork.wrote()) {
+                // Even a definite zero result may have changed the provider. Do not repeat a write in this visit.
+                observation.partialScan = false;
+                if ("waiting".equals(observation.state)) observation.state = "empty";
+                return remember(STOP);
+            }
             if (targetFailure != null) return remember(targetFailure);
             if ((faults & SOURCE) != 0) return remember(NEXT_SOURCE);
             if ((faults & TARGET) != 0) return remember(NEXT_TARGET);
@@ -534,6 +557,22 @@ final class DagDispatch {
         @Override public IItemHandler open() { return (IItemHandler) destination(); }
         @Override public boolean accepts(ItemStack stack) { return target.accepts(scope, stack); }
         @Override public TransferSlots.TargetCursor slots() { return observation.target(toMember); }
+        @Override public boolean budgeted() { return endpointWork.budgeted(); }
+
+        @Override public boolean reserve(int writes, int probes) {
+            if (budgeted()) {
+                if (writes > 1) {
+                    accessing(true);
+                    source.ready();
+                }
+                accessing(false);
+                target.ready();
+            }
+            return endpointWork.reserve(writes, probes);
+        }
+
+        @Override public void settle() { endpointWork.settle(); }
+
         @Override public boolean portCurrent(boolean sourcePort) {
             var port = sourcePort ? source : target;
             var binding = sourcePort ? sourceBinding : targetBinding;
@@ -563,6 +602,7 @@ final class DagDispatch {
 
         @Override
         public void attemptedWrite(boolean sourcePort) {
+            accessing(sourcePort);
             if (round != null) round.attemptedWrite(sourcePort ? source : target);
         }
 
@@ -594,14 +634,15 @@ final class DagDispatch {
         }
 
         private Object destination() {
+            accessing(false);
             if (!relayOpen()) {
                 targetFailure = STOP;
                 return null;
             }
             if (cachedTo != toMember || !current(target)) {
-                cachedTo = toMember;
                 targetBinding = dag.device(edge.to(), toMember);
-                target = DagDeviceAccess.probeMember(scope, dag, edge, false, toMember);
+                target = DagDeviceAccess.probeMember(scope, dag, edge, false, toMember, endpointWork);
+                cachedTo = toMember;
             }
             if (target.status() != Availability.AVAILABLE) {
                 observation.state = DagDeviceAccess.diagnostic(target.status());
@@ -609,8 +650,9 @@ final class DagDispatch {
                 targetFailure = NEXT_TARGET;
                 return null;
             }
+            target.ready();
             var handler = target.handler();
-            if (source != null && !DagDeviceAccess.canPair(scope, source, target, array)) {
+            if (source != null && !DagDeviceAccess.canPair(scope, source, target, array, mediaAccess)) {
                 targetFailure = INCOMPATIBLE;
             } else if (edge.role() == EdgeRole.FEEDBACK && edge.type() != MediaType.CHEMICAL
                     && !BufferCapacity.present(edge.type(), handler)) {

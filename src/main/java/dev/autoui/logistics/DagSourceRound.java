@@ -31,6 +31,10 @@ final class DagSourceRound {
     private final Map<Key, Source> sources = new HashMap<>();
 
     Source open(ProbeScope scope, DagLineState dag, Edge edge, int member) {
+        return open(scope, dag, edge, member, null);
+    }
+
+    Source open(ProbeScope scope, DagLineState dag, Edge edge, int member, DagEndpointWork work) {
         var binding = dag.device(edge.from(), member);
         // A legacy furnace face can resolve a different virtual item port on the same actual side.
         var key = new Key(edge.from(), member, DagDeviceAccess.side(binding, edge, true), edge.type(),
@@ -39,10 +43,11 @@ final class DagSourceRound {
         if (previous != null && previous.binding == binding
                 && DagDeviceAccess.access(scope, binding, dag) == Availability.AVAILABLE
                 && DagDeviceAccess.generationCurrent(previous.port)) {
+            previous.port.ready();
             dag.observeMember(edge.from(), member, Availability.AVAILABLE);
             return previous;
         }
-        var port = DagDeviceAccess.probeMember(scope, dag, edge, true, member);
+        var port = DagDeviceAccess.probeMember(scope, dag, edge, true, member, work);
         var source = new Source(binding, port, edge.type());
         if (DagDeviceAccess.generationCurrent(port)) sources.put(key, source);
         else sources.remove(key);
@@ -57,7 +62,7 @@ final class DagSourceRound {
         // Even a zero return can change another slot, face, or medium on this device.
         for (var source : sources.values()) {
             var view = source.port;
-            if (view.pos().equals(written.pos()) || view.handler() == written.handler()
+            if (view.pos().equals(written.pos()) || DagEndpointWork.raw(view.handler()) == DagEndpointWork.raw(written.handler())
                     || view.singleChemicalTank() != null && view.singleChemicalTank() == written.singleChemicalTank()) {
                 source.clearObservations();
             }

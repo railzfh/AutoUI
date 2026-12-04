@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /** Optional chemical capability entry points shared by world probes and held samples. */
 public final class ChemicalCapabilities {
@@ -26,6 +27,10 @@ public final class ChemicalCapabilities {
         default ChemicalPort block(Level level, BlockPos pos, Direction side,
                                    Function<BlockCapability<?, Direction>, Object> lookup) {
             return block(level, pos, side);
+        }
+        default ChemicalPort block(Level level, BlockPos pos, Direction side,
+                                   Function<BlockCapability<?, Direction>, Object> lookup, Function<Supplier<Object>, Object> probe) {
+            return block(level, pos, side, lookup);
         }
         default ChemicalPort item(ItemStack stack) { return null; }
     }
@@ -46,6 +51,12 @@ public final class ChemicalCapabilities {
     public static ChemicalPort block(Level level, BlockPos pos, Direction side,
                                      Function<BlockCapability<?, Direction>, Object> lookup) {
         return side == null || !level.hasChunkAt(pos) ? null : bridge().block(level, pos, side, lookup);
+    }
+
+    public static ChemicalPort block(Level level, BlockPos pos, Direction side,
+                                     Function<BlockCapability<?, Direction>, Object> lookup,
+                                     Function<Supplier<Object>, Object> probe) {
+        return side == null || !level.hasChunkAt(pos) ? null : bridge().block(level, pos, side, lookup, probe);
     }
 
     /** Returns the first visible nonempty chemical ID, or null. Does not drain or retain the held item. */
