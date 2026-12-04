@@ -18,19 +18,31 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 
 /** Server-owned world bindings and edge observations; no capability handles survive a turn. */
 final class DagLineState {
     private static final DagGraph EMPTY_GRAPH = new DagGraph(List.of(), List.of());
     private static final int[] PRIMARY_ONLY = {0};
 
-    record Device(BlockPos pos, ResourceLocation block, Direction input, Direction output) {
+    record Device(BlockPos pos, ResourceLocation block, Direction input, Direction output,
+                  UUID deviceId, Direction frontFace, boolean lost, boolean shared) {
+        Device(BlockPos pos, ResourceLocation block, Direction input, Direction output) {
+            this(pos, block, input, output, null, Direction.NORTH, false, false);
+        }
+
+        Device(BlockPos pos, ResourceLocation block, UUID deviceId, Direction frontFace, boolean lost, boolean shared) {
+            this(pos, block, frontFace, frontFace, deviceId, frontFace, lost, shared);
+        }
+
         Device {
+            if (pos == null || block == null || input == null || output == null || frontFace == null
+                    || !frontFace.getAxis().isHorizontal() || deviceId == null && (lost || shared)
+                    || block.getNamespace().isEmpty() || block.getPath().isEmpty()) {
+                throw new IllegalArgumentException("Invalid device binding");
+            }
             pos = pos.immutable();
-            Objects.requireNonNull(input);
-            Objects.requireNonNull(output);
             if (block.toString().length() > 256) throw new IllegalArgumentException("Block ID exceeds limit");
         }
 
@@ -64,8 +76,8 @@ final class DagLineState {
     }
 
     final DagGraph graph;
-    final Map<Integer, Device> devices;
-    final Map<Integer, Map<Integer, Device>> members;
+    Map<Integer, Device> devices;
+    Map<Integer, Map<Integer, Device>> members;
     private final Set<BlockPos> positions;
     private final int[][] memberIds = new int[DagGraph.MAX_NODES][];
     private final String[][] memberStatuses = new String[DagGraph.MAX_NODES][];
@@ -105,8 +117,9 @@ final class DagLineState {
             throw new IllegalArgumentException("Invalid parallel bindings");
         }
         var positions = new HashSet<BlockPos>();
+        var identities = new HashSet<UUID>();
         for (var device : devices.values()) {
-            if (device == null || !positions.add(device.pos())) throw new IllegalArgumentException("Invalid or duplicate device binding");
+            if (!uniqueBinding(device, positions, identities)) throw new IllegalArgumentException("Invalid or duplicate device binding");
         }
         var bindings = new HashMap<Integer, Map<Integer, Device>>();
         int max = ExecutionProfile.DEFAULT.directRadius();
@@ -125,7 +138,7 @@ final class DagLineState {
             for (int id : ids) {
                 var member = extras.get(id);
                 if (member == null || !primary.block().equals(member.block())
-                        || !ControllerAccess.inRange(primary.pos(), member.pos(), max) || !positions.add(member.pos())) {
+                        || !ControllerAccess.inRange(primary.pos(), member.pos(), max) || !uniqueBinding(member, positions, identities)) {
                     throw new IllegalArgumentException("Invalid or duplicate parallel device binding");
                 }
                 orderedIds[index++] = id;
@@ -221,10 +234,32 @@ final class DagLineState {
 
     boolean bound(BlockPos pos) { return positions.contains(pos); }
 
+    private static boolean uniqueBinding(Device device, Set<BlockPos> positions, Set<UUID> identities) {
+        return device != null && positions.add(device.pos()) && (device.deviceId() == null || identities.add(device.deviceId()));
+    }
+
     Device device(int node, int member) {
         if (member == 0) return devices.get(node);
         var extra = members.get(node);
         return extra == null ? null : extra.get(member);
+    }
+
+    // Loss changes only the binding snapshot, even when this state owns an active transfer.
+    void markLost(int node, int member) {
+        var before = device(node, member);
+        var lost = new Device(before.pos(), before.block(), before.input(), before.output(),
+                before.deviceId(), before.frontFace(), true, before.shared());
+        if (member == 0) {
+            var next = new HashMap<>(devices);
+            next.put(node, lost);
+            devices = Map.copyOf(next);
+        } else {
+            var next = new HashMap<>(members);
+            var group = new HashMap<>(members.get(node));
+            group.put(member, lost);
+            next.put(node, Map.copyOf(group));
+            members = Map.copyOf(next);
+        }
     }
 
     int[] memberIds(int node) {
@@ -233,7 +268,9 @@ final class DagLineState {
     }
 
     String memberStatus(int node, int member) {
-        if (device(node, member) == null) return "missing";
+        var device = device(node, member);
+        if (device == null) return "missing";
+        if (device.lost()) return "lost";
         var statuses = memberStatuses[node];
         if (statuses != null && statuses[member] != null) return statuses[member];
         var faults = memberFaults[node];
@@ -344,7 +381,9 @@ final class DagLineState {
     }
 
     boolean hasFault() {
-        return !valid() || transit.values().stream().anyMatch(t -> t.fault != null || switch (t.state) {
+        return !valid() || devices.values().stream().anyMatch(Device::lost)
+                || members.values().stream().anyMatch(group -> group.values().stream().anyMatch(Device::lost))
+                || transit.values().stream().anyMatch(t -> t.fault != null || switch (t.state) {
             case "blocked", "rejected", "unavailable", "denied" -> true;
             default -> false;
         });

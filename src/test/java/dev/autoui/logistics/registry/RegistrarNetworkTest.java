@@ -1,0 +1,104 @@
+package dev.autoui.logistics.registry;
+
+import io.netty.buffer.Unpooled;
+import io.netty.handler.codec.DecoderException;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.nbt.Tag;
+import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.resources.ResourceLocation;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.IntStream;
+
+import static dev.autoui.logistics.registry.RegistrarRegistry.GLOBAL;
+import static org.junit.jupiter.api.Assertions.*;
+
+class RegistrarNetworkTest {
+    private static final UUID VIEW = new UUID(1, 2);
+
+    @Test
+    void v24RequestRejectsStaleFormatTrailingBytesAndUnknownOperations() {
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            var request = new RegistrarNetwork.Request(RegistrarNetwork.Op.PORT, "line-7", "CHEMICAL:LEFT", 2, VIEW);
+            assertEquals("autoui:registrar_request_v24", request.type().id().toString());
+            var codec = RegistrarNetwork.Request.CODEC;
+            codec.encode(buf, request);
+            assertEquals(request, codec.decode(buf));
+            codec.encode(buf, request);
+            buf.writeByte(1);
+            assertThrows(DecoderException.class, () -> codec.decode(buf));
+            buf.clear();
+            buf.writeByte(255);
+            assertThrows(DecoderException.class, () -> codec.decode(buf));
+            buf.clear();
+            buf.writeZero(512);
+            assertThrows(DecoderException.class, () -> codec.decode(buf));
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    void responseKeepsOpenAndViewButRejectsMalformedSnapshots() {
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            var snapshot = RegistrarSnapshot.empty();
+            var response = new RegistrarNetwork.Response(true, VIEW, snapshot);
+            assertEquals("autoui:registrar_snapshot_v24", response.type().id().toString());
+            var codec = RegistrarNetwork.Response.CODEC;
+            codec.encode(buf, response);
+            assertEquals(response, codec.decode(buf));
+            snapshot.putString("highlight", "not a boolean");
+            buf.writeBoolean(false).writeUUID(VIEW).writeNbt(snapshot);
+            assertThrows(DecoderException.class, () -> codec.decode(buf));
+            buf.clear();
+            buf.writeZero(1024 * 1024);
+            assertThrows(DecoderException.class, () -> codec.decode(buf));
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    void everyDeviceAndReferenceFitsEvenWithLargeNamesAndResourceIds() {
+        var library = new RegistrarRegistry().library(new UUID(0, 1));
+        var lines = new LinkedHashMap<String, String>();
+        var tags = new LinkedHashMap<String, List<String>>();
+        var refs = new ArrayList<RegistrarRegistry.Ref>();
+        for (int i = 0; i < 8; i++) {
+            var line = "line-" + (Long.MAX_VALUE - i - 1);
+            lines.put(line, "\u4e2d".repeat(31) + i);
+            refs.add(new RegistrarRegistry.Ref(line, i, 15, -1));
+            var scope = library.scope(line);
+            var selected = IntStream.range(0, 12).mapToObj(n -> "\u4e2d".repeat(30) + (10 + n)).toList();
+            selected.forEach(scope::createTag);
+            for (int j = 0; j < 16; j++) scope.createArray("\u540d".repeat(30) + (10 + j));
+            tags.put(line, selected.subList(0, i < 4 ? 3 : 2).reversed());
+        }
+        var id = ResourceLocation.parse("test:" + "x".repeat(251));
+        for (int i = 0; i < RegistrarRegistry.MAX_DEVICES; i++) {
+            library.put(new RegistrarRegistry.Device(new UUID(0, i + 1), GLOBAL, BlockPos.ZERO.east(i),
+                    Direction.WEST, id, false, tags));
+        }
+        var state = RegistrarSnapshot.write(library, lines, lines.firstEntry().getKey(), id,
+                device -> true, device -> refs);
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            var codec = RegistrarNetwork.Response.CODEC;
+            codec.encode(buf, new RegistrarNetwork.Response(false, VIEW, state));
+            assertTrue(buf.readableBytes() < 1024 * 1024);
+            var decoded = codec.decode(buf);
+            assertEquals(512, decoded.state().getList("devices", Tag.TAG_COMPOUND).size());
+            assertEquals(state, decoded.state());
+        } finally {
+            buf.release();
+        }
+    }
+}

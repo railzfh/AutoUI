@@ -7,15 +7,13 @@ import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.dag.MediaType;
 import net.minecraft.client.gui.Font;
-import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.network.chat.Component;
-import net.minecraft.world.phys.BlockHitResult;
 
 import static dev.autoui.client.UiTheme.Color.*;
 import static dev.autoui.client.dag.DagText.*;
 
 record CanvasInspector(UiPainter p, Font font, UiTheme theme, Rect box, DagEditor editor, DagNodeInspector nodes) {
-    Component draw(int mouseX, int mouseY, ClientLevel level, BlockHitResult aim, int blockedNode, int blockedEdge) {
+    Component draw(int mouseX, int mouseY, int blockedNode, int blockedEdge) {
         p.frame(box.x(), box.y(), box.width(), box.height(), 4, theme.get(LINE), theme.get(PANEL));
         var edge = editor.edge();
         if (edge == null) {
@@ -28,11 +26,6 @@ record CanvasInspector(UiPainter p, Font font, UiTheme theme, Rect box, DagEdito
         if (node != null) return nodes.details() ? drawNode(node, mouseX, mouseY, node.id() == blockedNode)
                 : nodes.draw(p, theme, mouseX, mouseY);
         line(t("no_selection"), 23, MUTED, false);
-        if (level != null && aim != null && level.hasChunkAt(aim.getBlockPos())) {
-            line(t("world_target"), 47, MUTED, false);
-            line(level.getBlockState(aim.getBlockPos()).getBlock().getName(), 59, TEXT, true);
-            line(side(aim.getDirection()), 71, MUTED, false);
-        }
         return null;
     }
 
@@ -88,12 +81,15 @@ record CanvasInspector(UiPainter p, Font font, UiTheme theme, Rect box, DagEdito
     private Component drawNode(NodeView node, int x, int y, boolean blocked) {
         boolean tabs = nodes.hasTabs();
         var name = t("node_tooltip", node.id(), nodeName(node));
-        line(name, DeviceRow.NAME.y(tabs), blocked ? ALERT : DagEditor.isRelay(node) ? SIGNAL : NUMBER, true);
+        boolean lost = DagBadge.primaryLost(node);
+        line(name, DeviceRow.NAME.y(tabs), blocked || lost ? ALERT : DagEditor.isRelay(node) ? SIGNAL : NUMBER, true);
         var edges = editor.snapshot().edges().stream().filter(edge -> editor.layer().includes(edge.type())).toList();
         line(t("node_links", edges.stream().filter(e -> e.to() == node.id()).count(),
                 edges.stream().filter(e -> e.from() == node.id()).count()), DeviceRow.LINKS.y(tabs), MUTED, false);
         var pos = node.pos();
-        if (pos != null) {
+        if (lost) {
+            line(t("array.member.lost"), DeviceRow.POSITION.y(tabs), ALERT, true);
+        } else if (pos != null) {
             line(Component.translatable("autoui.live.machine_position", pos.getX(), pos.getY(), pos.getZ()),
                     DeviceRow.POSITION.y(tabs), MUTED, false);
         }

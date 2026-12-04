@@ -3,7 +3,11 @@ package dev.autoui.client.highlight;
 import java.util.Objects;
 
 /** A pinned block location; the manager sets its expiration using the manager's clock. */
-public record HighlightTarget(String dimensionId, int x, int y, int z, Kind kind, String label, long expiresAtMs) {
+public record HighlightTarget(String dimensionId, int x, int y, int z, Kind kind, String label, long expiresAtMs, int rgb) {
+    public HighlightTarget(String dimensionId, int x, int y, int z, Kind kind, String label, long expiresAtMs) {
+        this(dimensionId, x, y, z, kind, label, expiresAtMs, kind.rgb());
+    }
+
     public HighlightTarget {
         Objects.requireNonNull(dimensionId, "dimensionId");
         Objects.requireNonNull(kind, "kind");

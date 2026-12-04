@@ -31,7 +31,7 @@ class WorkflowBlueprintTest {
     private static final String RETURN_POLICY = "\"role\":\"feedback\",\"priority\":3,"
             + "\"threshold\":{\"mode\":\"target_below\",\"unit\":\"percent\",\"value\":50}";
     private static final String BRANCH = """
-            {"schemaVersion":7,"name":"Refinery","nodes":[
+            {"schemaVersion":8,"name":"Refinery","nodes":[
               {"id":0,"block":"test:machine","ports":[{"type":"item","face":2},{"type":"fluid","face":4},
                                                       {"type":"fluid","face":5},{"type":"energy","face":3}]},
               {"id":2,"block":"minecraft:furnace","ports":[{"type":"item","face":1},{"type":"item","face":0},
@@ -61,9 +61,10 @@ class WorkflowBlueprintTest {
                 "{\"schemaVersion\":4,\"nodes\":[{\"id\":0,\"worldPos\":[1,2,3]}],\"edges\":[]}");
         assertError(ErrorCode.LEGACY_VERSION, envelope("5", "[]", "[]"));
         assertError(ErrorCode.LEGACY_VERSION, envelope("6", "[{\"worldPos\":[1,2,3]}]", "[]"));
-        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("8", "[]", "[]"));
-        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("\"7\"", "[]", "[]"));
-        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("7.000000000000000000001", "[]", "[]"));
+        assertError(ErrorCode.LEGACY_VERSION, envelope("7", "[{\"worldPos\":[1,2,3]}]", "[]"));
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("9", "[]", "[]"));
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("\"8\"", "[]", "[]"));
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("8.000000000000000000001", "[]", "[]"));
     }
 
     @Test
@@ -126,14 +127,14 @@ class WorkflowBlueprintTest {
     }
 
     @Test
-    void bundledExampleUsesV7AndRejectsLegacyExamples() throws IOException {
+    void bundledExampleUsesV8AndRejectsLegacyExamples() throws IOException {
         net.neoforged.fml.loading.LoadingModList.of(List.of(), List.of(), List.of(), List.of(), java.util.Map.of());
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
         // A plain JUnit world has no datapack load; register the vanilla tag name for codec validation.
         net.minecraft.core.registries.BuiltInRegistries.ITEM.getOrCreateTag(net.minecraft.tags.TagKey.create(
                 net.minecraft.core.registries.Registries.ITEM, ResourceLocation.withDefaultNamespace("iron_ores")));
-        var example = decoded(Files.readString(Path.of("examples", "branched-workflow-v7.json")));
+        var example = decoded(Files.readString(Path.of("examples", "branched-workflow-v8.json")));
         var filter = example.edges().getFirst().filter().selection();
         assertTrue(filter.isExact());
         assertEquals(List.of("#minecraft:iron_ores"), filter.selectors());
@@ -148,6 +149,7 @@ class WorkflowBlueprintTest {
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v4.json")));
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v5.json")));
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v6.json")));
+        assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v7.json")));
     }
 
     @Test

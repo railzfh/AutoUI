@@ -1,12 +1,12 @@
 package dev.autoui.client;
 
-import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Need;
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.RelativeNeed;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ThresholdRule;
-import net.minecraft.core.Direction;
+import dev.autoui.logistics.registry.RelativeFace;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
 import org.junit.jupiter.api.Test;
@@ -52,8 +52,8 @@ class BlueprintPreviewScreenTest {
         translation((Component) threshold.getArgs()[2], "autoui.dag.policy.percent");
         var out = translation(labels.get(4), "autoui.blueprint.scan.port_output");
         var in = translation(labels.get(5), "autoui.blueprint.scan.port_input");
-        translation((Component) out.getArgs()[1], "autoui.live.side.north");
-        translation((Component) in.getArgs()[1], "autoui.live.side.down");
+        translation((Component) out.getArgs()[1], "autoui.dag.face.left");
+        translation((Component) in.getArgs()[1], "autoui.dag.face.front");
     }
 
     @Test
@@ -62,6 +62,7 @@ class BlueprintPreviewScreenTest {
         var sidecar = WorkflowBlueprint.decode("{\"schemaVersion\":2,\"nodes\":[],\"edges\":[]}");
         var typed = WorkflowBlueprint.decode("{\"schemaVersion\":3,\"nodes\":[],\"edges\":[]}");
         var feedback = WorkflowBlueprint.decode("{\"schemaVersion\":4,\"nodes\":[],\"edges\":[]}");
+        var previous = WorkflowBlueprint.decode("{\"schemaVersion\":7,\"nodes\":[],\"edges\":[]}");
         var generic = WorkflowBlueprint.decode("{}");
 
         assertEquals("autoui.blueprint.legacy_version",
@@ -72,26 +73,28 @@ class BlueprintPreviewScreenTest {
                 ((TranslatableContents) BlueprintPreviewScreen.clipboardError(typed).getContents()).getKey());
         assertEquals("autoui.blueprint.legacy_version",
                 ((TranslatableContents) BlueprintPreviewScreen.clipboardError(feedback).getContents()).getKey());
+        assertEquals("autoui.blueprint.legacy_version",
+                ((TranslatableContents) BlueprintPreviewScreen.clipboardError(previous).getContents()).getKey());
         assertEquals("autoui.blueprint.scan.invalid_clipboard",
                 ((TranslatableContents) BlueprintPreviewScreen.clipboardError(generic).getContents()).getKey());
     }
 
     @Test
     void previewPreservesMediaAndDistinguishesEachFaceRole() {
-        assertFace(new Need(MediaType.ITEM, Direction.EAST, true, false), "port_input", "item", "east");
-        assertFace(new Need(MediaType.FLUID, Direction.NORTH, false, true), "port_output", "fluid", "north");
-        assertFace(new Need(MediaType.FLUID, Direction.UP, true, true), "port_both", "fluid", "up");
-        assertFace(new Need(MediaType.ENERGY, Direction.WEST, false, false), "port_unused", "energy", "west");
+        assertFace(new RelativeNeed(MediaType.ITEM, RelativeFace.LEFT, true, false, false), "port_input", "item", "left");
+        assertFace(new RelativeNeed(MediaType.FLUID, RelativeFace.FRONT, false, true, false), "port_output", "fluid", "front");
+        assertFace(new RelativeNeed(MediaType.FLUID, RelativeFace.UP, true, true, false), "port_both", "fluid", "up");
+        assertFace(new RelativeNeed(MediaType.ENERGY, RelativeFace.RIGHT, false, false, false), "port_unused", "energy", "right");
     }
 
-    private static void assertFace(Need port, String role, String type, String direction) {
+    private static void assertFace(RelativeNeed port, String role, String type, String direction) {
         var content = assertInstanceOf(TranslatableContents.class, BlueprintPreviewScreen.portLabel(port).getContents());
         assertEquals("autoui.blueprint.scan." + role, content.getKey());
         assertEquals(2, content.getArgs().length);
         var media = assertInstanceOf(Component.class, content.getArgs()[0]);
         assertEquals("autoui.dag.layer." + type, assertInstanceOf(TranslatableContents.class, media.getContents()).getKey());
         var face = assertInstanceOf(Component.class, content.getArgs()[1]);
-        assertEquals("autoui.live.side." + direction, assertInstanceOf(TranslatableContents.class, face.getContents()).getKey());
+        assertEquals("autoui.dag.face." + direction, assertInstanceOf(TranslatableContents.class, face.getContents()).getKey());
     }
 
     private static TranslatableContents translation(Component component, String key) {

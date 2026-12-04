@@ -8,6 +8,7 @@ import dev.autoui.logistics.DagNetwork.Request;
 import dev.autoui.logistics.productivity.CanvasEditNetwork;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.CanvasPosition;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.telemetry.LineTelemetry.RateSnapshot;
@@ -73,8 +74,7 @@ public final class DagExecutionGraphGameTests {
             f.add(f.base.source, Direction.SOUTH);
             f.add(f.base.target, Direction.NORTH);
             f.connect(0, 1, Direction.NORTH, Direction.NORTH);
-            var feedback = new Request(f.line.id, ADD_EDGE, 1, 0, ITEM, Direction.NORTH.ordinal(),
-                    Direction.SOUTH.ordinal(), EdgeRole.FEEDBACK, 0, ThresholdRule.NONE);
+            var feedback = new Request(f.line.id, ADD_EDGE, 1, 0, ITEM, 0, 1, EdgeRole.FEEDBACK, 0, ThresholdRule.NONE);
             helper.assertValueEqual(LiveLineService.applyGraph(f.base.owner, feedback).diagnostic(), "ok", "close explicit loop");
             f.edit(TOGGLE_LINE, 0, 0);
             f.turn();
@@ -105,8 +105,7 @@ public final class DagExecutionGraphGameTests {
             f.add(f.base.source, Direction.NORTH);
             f.add(target, Direction.NORTH);
             var rule = new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.ABSOLUTE, 4);
-            var request = new Request(f.line.id, ADD_EDGE, 0, 1, ITEM, Direction.NORTH.ordinal(),
-                    Direction.NORTH.ordinal(), EdgeRole.NORMAL, 0, rule);
+            var request = new Request(f.line.id, ADD_EDGE, 0, 1, ITEM, 0, 0, EdgeRole.NORMAL, 0, rule);
             helper.assertValueEqual(LiveLineService.applyGraph(f.base.owner, request).diagnostic(), "ok", "add limited edge");
             f.edit(TOGGLE_LINE, 0, 0);
             f.turn();
@@ -131,8 +130,7 @@ public final class DagExecutionGraphGameTests {
             f.add(fallback, Direction.NORTH);
             f.connect(0, 2, Direction.NORTH, Direction.NORTH);
             var rule = new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.ABSOLUTE, 16);
-            var request = new Request(f.line.id, ADD_EDGE, 0, 1, ITEM, Direction.NORTH.ordinal(),
-                    Direction.NORTH.ordinal(), EdgeRole.NORMAL, 0, rule);
+            var request = new Request(f.line.id, ADD_EDGE, 0, 1, ITEM, 0, 0, EdgeRole.NORMAL, 0, rule);
             helper.assertValueEqual(LiveLineService.applyGraph(f.base.owner, request).diagnostic(), "ok", "add catalyst rule");
             f.base.owner.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.IRON_INGOT));
             f.edit(SET_HELD, 1, 0);
@@ -469,16 +467,19 @@ public final class DagExecutionGraphGameTests {
             var read = new Request(fixture.line.id, READ, 0, 0);
             var add = new Request(fixture.line.id, ADD_NODE, 0, 0);
             fixture.aim(fixture.base.source, Direction.NORTH);
+            fixture.edit(ADD_NODE, 0, 0);
             helper.assertValueEqual(LiveLineService.handleGraph(player, read).diagnostic(), "ok", "first read admitted");
             helper.assertValueEqual(LiveLineService.handleGraph(player, add).diagnostic(), "invalid", "read channel cannot bypass versioned editing");
-            var edit = new CanvasEditNetwork.Apply(add);
-            var admitted = new CanvasEditNetwork.Request(java.util.UUID.randomUUID(), fixture.line.id, fixture.line.graphRevision, edit);
+            var accepted = new CanvasPosition(100, 100);
+            var admitted = new CanvasEditNetwork.Request(java.util.UUID.randomUUID(), fixture.line.id, fixture.line.graphRevision,
+                    new CanvasEditNetwork.Move(0, accepted));
             helper.assertValueEqual(CanvasEditService.handle(player, admitted).view().diagnostic(), "ok", "first edit independently admitted");
-            fixture.aim(fixture.base.target, Direction.NORTH);
-            var repeated = new CanvasEditNetwork.Request(java.util.UUID.randomUUID(), fixture.line.id, fixture.line.graphRevision, edit);
+            var repeated = new CanvasEditNetwork.Request(java.util.UUID.randomUUID(), fixture.line.id, fixture.line.graphRevision,
+                    new CanvasEditNetwork.Move(0, new CanvasPosition(200, 200)));
             helper.assertValueEqual(CanvasEditService.handle(player, repeated).view().diagnostic(), "throttled", "same-tick second edit refused");
             helper.assertValueEqual(LiveLineService.handleGraph(player, read).diagnostic(), "throttled", "same-tick second read refused");
-            helper.assertValueEqual(fixture.view().nodes().size(), 1, "rate-limited request did not bind a device");
+            helper.assertValueEqual(fixture.view().nodes().size(), 1, "rate-limited request did not add a device");
+            helper.assertValueEqual(fixture.line.dag.graph.position(0), accepted, "only the first edit changed the graph");
             helper.succeed();
         }
     }

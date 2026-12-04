@@ -12,6 +12,7 @@ import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.NodePolicy;
 import dev.autoui.logistics.dag.ParallelDispatchMode;
+import dev.autoui.logistics.registry.RelativeFace;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -49,6 +50,7 @@ final class DagNodeEditing {
                 handoff = !handoff;
             }
             case ADD_MEMBER -> {
+                if (master.deviceId() != null) throw new Refused("denied");
                 if (ids.size() + 1 >= profile.maxParallelMembersPerNode()) throw new Refused("limit");
                 var hit = DagDeviceAccess.pick(player);
                 if (hit == null) throw new Refused("unavailable");
@@ -109,7 +111,8 @@ final class DagNodeEditing {
         var nodePorts = ports.stream().filter(port -> port.node() == node).toList();
         var refreshed = new HashMap<Integer, Device>();
         for (var entry : group.entrySet()) {
-            var device = sameBinding(devices.get(node), entry.getValue().pos());
+            var binding = entry.getValue();
+            var device = binding.deviceId() == null ? sameBinding(devices.get(node), binding.pos()) : binding;
             requireFaces(scope, node, device, devices, nodePorts, edges);
             if (memberAt(UniversalDeviceAdapter.connectedChestPartner(scope.level(), device.pos()), members)) {
                 throw new Refused("invalid");
@@ -124,7 +127,7 @@ final class DagNodeEditing {
             int node = output ? edge.from() : edge.to();
             for (var member : dag.members.getOrDefault(node, Map.of()).values()) {
                 requireEdgeDistance(scope, profile, dag.devices, member, edge, output);
-                var face = edgeFace(member, edge, output);
+                var face = DagDeviceAccess.side(member, edge, output);
                 requirePort(scope, member, edge.type(), face, output, true, dag.devices);
             }
         }
@@ -157,21 +160,16 @@ final class DagNodeEditing {
         for (var edge : edges) {
             if (edge.from() != node && edge.to() != node) continue;
             boolean output = edge.from() == node;
-            var face = edgeFace(device, edge, output);
+            var face = DagDeviceAccess.side(device, edge, output);
             requirePort(scope, device, edge.type(), face, output, true, devices);
-            used.add(new Port(node, edge.type(), face.ordinal()));
+            used.add(new Port(node, edge.type(), RelativeFace.fromPhysical(device.frontFace(), face).code()));
         }
         for (var port : ports) {
             if (used.contains(port)) continue;
-            var face = DagDeviceAccess.face(port.face());
+            var face = DagDeviceAccess.face(device, port.face());
             requirePort(scope, device, port.type(), face, furnace && face == Direction.DOWN, false, devices);
         }
         if (ports.isEmpty() && used.isEmpty()) throw new Refused("unavailable");
-    }
-
-    private static Direction edgeFace(Device device, Edge edge, boolean output) {
-        int face = output ? edge.fromFace() : edge.toFace();
-        return face < 0 ? output ? device.output() : device.input() : DagDeviceAccess.face(face);
     }
 
     private static void requirePort(ProbeScope scope, Device device, MediaType type, Direction face, boolean output,
@@ -196,6 +194,6 @@ final class DagNodeEditing {
     }
 
     private static Device sameBinding(Device master, BlockPos other) {
-        return new Device(other, master.block(), master.input(), master.output());
+        return new Device(other, master.block(), master.input(), master.output(), null, master.frontFace(), false, false);
     }
 }

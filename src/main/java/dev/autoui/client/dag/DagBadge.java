@@ -62,7 +62,15 @@ record DagBadge(Kind kind, Rect box, String label, Color tone) {
         };
     }
 
-    static boolean healthy(MemberView member) { return "healthy".equals(member.status()); }
+    static boolean healthy(MemberView member) {
+        return "healthy".equalsIgnoreCase(member.status()) || "active".equalsIgnoreCase(member.status());
+    }
+
+    static boolean lost(MemberView member) { return "lost".equalsIgnoreCase(member.status()); }
+
+    static boolean primaryLost(NodeView node) {
+        return node != null && node.members().stream().anyMatch(member -> member.id() == 0 && lost(member));
+    }
 
     boolean warning() { return tone == ALERT || tone == ITEM || tone == ENERGY; }
 }

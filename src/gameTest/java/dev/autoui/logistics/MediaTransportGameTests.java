@@ -79,6 +79,7 @@ import static dev.autoui.logistics.dag.EdgeFilter.Mode.ALLOWLIST;
 import static dev.autoui.logistics.dag.EdgeFilter.Mode.DENYLIST;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ThresholdRule;
+import dev.autoui.logistics.registry.RelativeFace;
 import static dev.autoui.logistics.dag.ThresholdRule.Mode.*;
 import static dev.autoui.logistics.dag.ThresholdRule.Unit.*;
 import static dev.autoui.logistics.dag.MediaType.*;
@@ -444,7 +445,7 @@ public final class MediaTransportGameTests {
 
             var registries = helper.getLevel().registryAccess();
             var tag = fixture.data.save(new CompoundTag(), registries);
-            helper.assertValueEqual(tag.getInt("version"), 7, "saved port graph uses v7");
+            helper.assertValueEqual(tag.getInt("version"), 8, "saved port graph uses v8");
             var loaded = LiveLineData.load(tag, registries).find(fixture.player.getUUID());
             helper.assertValueEqual(loaded.dag.graph, fixture.line().dag.graph, "both ports and the exact filter persisted");
             helper.assertValueEqual(loaded.dag.devices, fixture.line().dag.devices, "world positions, block identity and faces persisted");
@@ -469,7 +470,7 @@ public final class MediaTransportGameTests {
             fixture.start();
             fixture.cycle();
             var line = fixture.line();
-            var request = new Request(line.id, ADD_EDGE, 0, 1, FLUID, NORTH.ordinal(), SOUTH.ordinal());
+            var request = new Request(line.id, ADD_EDGE, 0, 1, FLUID, 0, 1);
             var reply = LiveLineService.applyGraph(fixture.player, new Request(line.id, READ, -1, -1));
             var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), fixture.level().registryAccess());
             try {
@@ -492,11 +493,11 @@ public final class MediaTransportGameTests {
                 assertInvalidRequest(helper, buf);
                 buf.clear();
                 buf.writeUtf(line.id).writeVarInt(99).writeVarInt(0).writeVarInt(1)
-                        .writeVarInt(FLUID.ordinal()).writeVarInt(NORTH.ordinal()).writeVarInt(SOUTH.ordinal());
+                        .writeVarInt(FLUID.ordinal()).writeVarInt(0).writeVarInt(1);
                 assertInvalidRequest(helper, buf);
                 buf.clear();
                 buf.writeUtf("x".repeat(25)).writeEnum(ADD_EDGE).writeVarInt(0).writeVarInt(1)
-                        .writeEnum(FLUID).writeVarInt(NORTH.ordinal()).writeVarInt(SOUTH.ordinal());
+                        .writeEnum(FLUID).writeVarInt(0).writeVarInt(1);
                 assertInvalidRequest(helper, buf);
             } finally {
                 buf.release();
@@ -962,7 +963,7 @@ public final class MediaTransportGameTests {
             f.start();
             dispatch.run();
             int firstDelivery = reserved.getFluidAmount();
-            helper.assertTrue(firstDelivery > 0, "a non-empty legacy patch still routes after loading v7 data");
+            helper.assertTrue(firstDelivery > 0, "a non-empty legacy patch still routes after loading v8 data");
             helper.assertValueEqual(legacyPatchEncodes, 1, "each edge on the port shares the same resolution");
             dispatch.run();
             int selected = reserved.getFluidAmount();
@@ -1027,7 +1028,7 @@ public final class MediaTransportGameTests {
         var rule = "minecraft:water#" + FluidIdentity.componentHash(sample, registries);
         var dag = f.line().dag;
         var edges = new ArrayList<>(dag.graph.edges());
-        edges.set(0, new DagGraph.Edge(0, 0, 1, List.of(rule), true, DagGraph.NO_RELAY, FLUID, NORTH.ordinal(), SOUTH.ordinal()));
+        edges.set(0, new DagGraph.Edge(0, 0, 1, List.of(rule), true, DagGraph.NO_RELAY, FLUID, 0, 1));
         var saved = new CompoundTag();
         DagLineStore.write(saved, new DagLineState(new DagGraph(dag.graph.nodes(), edges, dag.graph.ports()), dag.devices), registries);
         LiveLineService.replaceGraph(f.data, f.line(), DagLineStore.read(saved, registries));
@@ -1380,7 +1381,9 @@ public final class MediaTransportGameTests {
         }
         void policy(MediaType type, int from, int to, Direction output, Direction input, EdgeRole role, int priority,
                     ThresholdRule threshold) {
-            var request = new Request(line().id, ADD_EDGE, from, to, type, output.ordinal(), input.ordinal(),
+            var request = new Request(line().id, ADD_EDGE, from, to, type,
+                    RelativeFace.fromPhysical(NORTH, output).code(),
+                    RelativeFace.fromPhysical(NORTH, input).code(),
                     role, priority, threshold);
             helper.assertValueEqual(LiveLineService.applyGraph(player, request).diagnostic(), "ok", "add " + role);
         }

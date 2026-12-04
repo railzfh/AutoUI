@@ -85,13 +85,19 @@ final class DagLineStore {
             var block = ResourceLocation.tryParse(rawBlock);
             var input = Direction.byName(entry.getString("in"));
             var output = Direction.byName(entry.getString("out"));
+            var front = Direction.byName(entry.getString("front"));
             var pos = BlockPos.of(entry.getLong("pos"));
             if (!entry.contains("pos", Tag.TAG_LONG) || !validPosition(pos) || !positions.add(pos)
                     || block == null || block.getNamespace().isEmpty() || block.getPath().isEmpty()
-                    || !rawBlock.equals(block.toString()) || input == null || output == null) {
+                    || !rawBlock.equals(block.toString()) || input == null || output == null || front == null
+                    || entry.contains("device_id") && !entry.hasUUID("device_id")
+                    || entry.contains("lost") && !entry.contains("lost", Tag.TAG_BYTE)
+                    || entry.contains("shared") && !entry.contains("shared", Tag.TAG_BYTE)) {
                 throw new IllegalArgumentException("Invalid device binding");
             }
-            var device = new DagLineState.Device(pos, block, input, output);
+            var device = new DagLineState.Device(pos, block, input, output,
+                    entry.hasUUID("device_id") ? entry.getUUID("device_id") : null, front,
+                    entry.getBoolean("lost"), entry.getBoolean("shared"));
             var previous = member == 0 ? devices.putIfAbsent(id, device)
                     : members.computeIfAbsent(id, ignored -> new HashMap<>()).putIfAbsent(member, device);
             if (previous != null) throw new IllegalArgumentException("Duplicate device member");
@@ -193,6 +199,10 @@ final class DagLineStore {
         entry.putString("block", device.block().toString());
         entry.putString("in", device.input().getName());
         entry.putString("out", device.output().getName());
+        entry.putString("front", device.frontFace().getName());
+        if (device.deviceId() != null) entry.putUUID("device_id", device.deviceId());
+        if (device.lost()) entry.putBoolean("lost", true);
+        if (device.shared()) entry.putBoolean("shared", true);
         return entry;
     }
 }

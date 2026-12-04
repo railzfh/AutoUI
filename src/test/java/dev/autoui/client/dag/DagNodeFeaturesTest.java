@@ -17,6 +17,7 @@ import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.UUID;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -28,21 +29,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class DagNodeFeaturesTest {
     private static final PeerView UPSTREAM = new PeerView("line-2", "Ore supply", 7, "UPSTREAM", "PAUSED", "NONE");
     private static final PeerView DOWNSTREAM = new PeerView("line-3", "Smelting", 12, "DOWNSTREAM", "BLOCKED", "UNLOADED");
-    private static final MemberView PRIMARY = new MemberView(0, new BlockPos(0, 64, 0), "healthy");
-    private static final MemberView BROKEN = new MemberView(9, new BlockPos(9, 64, 0), "missing");
+    private static final MemberView PRIMARY = new MemberView(0, new BlockPos(0, 64, 0), "healthy",
+            UUID.fromString("cd487309-138f-4be1-a5bf-2cc3be562e26"), Direction.NORTH, true);
+    private static final MemberView BROKEN = new MemberView(9, new BlockPos(9, 64, 0), "missing",
+            UUID.fromString("a5774141-3692-44ef-a43f-5dacc2bca3df"), Direction.EAST, false);
     private static final NodeView BUFFER = node(5, MediaType.FLUID, true, List.of(PRIMARY, BROKEN), List.of(UPSTREAM, DOWNSTREAM));
 
     @Test
-    void editsUseTheLogicalNodeAndMemberIdsWithoutChangingTheReadBackState() {
+    void graphPolicyEditsCannotBypassRegistrarMembership() {
         var editor = new DagEditor("line-1");
         editor.receive(reply("line-1", BUFFER));
         editor.pickNode(5);
         assertEquals(new Request("line-1", Op.TOGGLE_HANDOFF, 5, -1), editor.request(Op.TOGGLE_HANDOFF));
-        assertEquals(new Request("line-1", Op.ADD_MEMBER, 5, -1), editor.request(Op.ADD_MEMBER));
-        assertEquals(new Request("line-1", Op.REMOVE_MEMBER, 5, 9), editor.nodeRequest(Op.REMOVE_MEMBER, 9));
+        assertNull(editor.request(Op.ADD_MEMBER));
+        assertNull(editor.nodeRequest(Op.REMOVE_MEMBER, 9));
         assertEquals(new Request("line-1", Op.SET_DISPATCH, 5, 1), editor.nodeRequest(Op.SET_DISPATCH, 1));
-        assertNull(editor.nodeRequest(Op.REMOVE_MEMBER, 0), "the primary device is not removable as an array member");
-        assertNull(editor.nodeRequest(Op.REMOVE_MEMBER, 8), "a row index is not a bound member id");
         assertNull(editor.nodeRequest(Op.SET_DISPATCH, 0), "the current mode is already applied");
         assertSame(BUFFER, editor.node());
         assertTrue(editor.node().handoff());

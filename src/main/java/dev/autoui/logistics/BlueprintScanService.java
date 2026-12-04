@@ -66,7 +66,8 @@ public final class BlueprintScanService {
             return status(id, decoded.errors().getFirst().code() == WorkflowBlueprint.ErrorCode.LEGACY_VERSION
                     ? Status.LEGACY_VERSION : Status.INVALID_REQUIREMENTS);
         }
-        var owned = LiveLineData.get(level).findLines(player.getUUID());
+        var data = LiveLineData.get(level);
+        var owned = data.findLines(player.getUUID());
         var anchor = owned == null ? null : owned.controllerPos;
         if (!BlueprintDeviceScan.loaded(level, anchor) || !ControllerAccess.available(level, player, anchor)) {
             return status(id, Status.CONTROLLER_REQUIRED);
@@ -82,19 +83,26 @@ public final class BlueprintScanService {
         } catch (IllegalArgumentException error) {
             return status(id, Status.INVALID_REQUIREMENTS);
         }
-        var requirements = BlueprintWorldMatcher.requirementsFrom(blueprint);
-        var candidates = BlueprintDeviceScan.collect(player, anchor, line.profile.controllerRadius(), requirements);
+        List<Requirement> requirements;
+        try {
+            requirements = BlueprintWorldMatcher.requirementsFrom(blueprint).stream()
+                    .map(requirement -> RegistrarBlueprint.pin(requirement, line.dag)).toList();
+        } catch (IllegalArgumentException incompatible) {
+            return status(id, Status.INVALID_REQUIREMENTS);
+        }
+        var candidates = BlueprintDeviceScan.collect(player, anchor, line.profile.controllerRadius(), line.id, requirements);
         var plan = BlueprintWorldMatcher.match(requirements, candidates.candidates());
         boolean truncated = candidates.truncated() || plan.truncated();
         if (!plan.isComplete()) return new Reply(id, Status.INCOMPLETE, null, truncated, plan.slots());
 
         DagLineState pausedDag;
         try {
-            pausedDag = prepare(pausedGraph, requirements, plan.slots(), candidates.identities());
+            pausedDag = prepare(pausedGraph, requirements, plan.slots(), candidates.identities(), line.dag);
+            RegistrarBlueprint.validate(ControllerAccess.graph(player, anchor), data, line, pausedDag);
         } catch (IllegalArgumentException error) {
             return new Reply(id, Status.INVALID_REQUIREMENTS, null, truncated, plan.slots());
         }
-        if (!bindingsReady(ControllerAccess.world(level, player.getUUID(), anchor), pausedDag)) {
+        if (!bindingsReady(ControllerAccess.replacing(level, player.getUUID(), anchor, line), pausedDag)) {
             return new Reply(id, Status.INVALID_REQUIREMENTS, null, truncated, plan.slots());
         }
         var token = UUID.randomUUID();
@@ -136,7 +144,7 @@ public final class BlueprintScanService {
         var line = owned.active();
         if (line.dag != preview.oldDag()) return status(id, Status.STALE_PREVIEW);
         if (line.hasPendingItems()) return status(id, Status.PENDING_ITEMS);
-        var scope = ControllerAccess.world(level, player.getUUID(), anchor);
+        var scope = ControllerAccess.replacing(level, player.getUUID(), anchor, line);
         for (var slot : preview.slots()) {
             if (!BlueprintDeviceScan.stillMatches(player, scope, slot, preview.identities().get(slot.placement().pos()))) {
                 return status(id, Status.DEVICE_CHANGED);
@@ -144,7 +152,7 @@ public final class BlueprintScanService {
         }
         DagLineState candidate;
         try {
-            candidate = prepare(preview.pausedGraph(), preview.requirements(), preview.slots(), preview.identities());
+            candidate = prepare(preview.pausedGraph(), preview.requirements(), preview.slots(), preview.identities(), line.dag);
         } catch (IllegalArgumentException invalid) {
             return status(id, Status.DEVICE_CHANGED);
         }
@@ -152,13 +160,17 @@ public final class BlueprintScanService {
         if (line.dag != preview.oldDag()) return status(id, Status.STALE_PREVIEW);
         if (line.hasPendingItems()) return status(id, Status.PENDING_ITEMS);
 
-        // The replacement is built and validated, and replaceGraph clears the line's run intent.
-        LiveLineService.replaceGraph(data, line, candidate);
+        try {
+            // Revalidate registry identities and publish the bindings and paused graph together.
+            RegistrarService.applyBlueprint(ControllerAccess.graph(player, anchor), data, line, candidate);
+        } catch (IllegalArgumentException | DagGraphEditing.Refused changed) {
+            return status(id, Status.DEVICE_CHANGED);
+        }
         return status(id, Status.APPLIED);
     }
 
     private static DagLineState prepare(DagGraph graph, List<Requirement> requirements, List<Slot> slots,
-                                        Map<BlockPos, Identity> identities) {
+                                        Map<BlockPos, Identity> identities, DagLineState current) {
         if (slots.size() != requirements.stream().mapToInt(requirement -> 1 + requirement.members().size()).sum()) {
             throw new IllegalArgumentException("Incomplete device bindings");
         }
@@ -166,10 +178,11 @@ public final class BlueprintScanService {
         var members = new HashMap<Integer, Map<Integer, DagLineState.Device>>();
         int index = 0;
         for (var requirement : requirements) {
-            var primary = device(requirement, 0, slots.get(index++), identities);
+            var primary = device(requirement, 0, slots.get(index++), identities, current.device(requirement.id(), 0));
             devices.put(requirement.id(), primary);
             for (var member : requirement.members()) {
-                var binding = device(requirement, member.id(), slots.get(index++), identities);
+                var binding = device(requirement, member.id(), slots.get(index++), identities,
+                        current.device(requirement.id(), member.id()));
                 if (!binding.block().equals(primary.block()) || !binding.pos().equals(primary.pos().offset(member.offset()))) {
                     throw new IllegalArgumentException("Member does not match the selected array");
                 }
@@ -179,20 +192,25 @@ public final class BlueprintScanService {
         return new DagLineState(graph, devices, members);
     }
 
-    private static DagLineState.Device device(Requirement requirement, int member, Slot slot, Map<BlockPos, Identity> identities) {
+    private static DagLineState.Device device(Requirement requirement, int member, Slot slot, Map<BlockPos, Identity> identities,
+                                              DagLineState.Device previous) {
         var placement = slot.placement();
         if (slot.id() != requirement.id() || slot.memberId() != member || slot.relay() != requirement.relay()
-                || placement == null || !DagLineStore.validPosition(placement.pos()) || !placement.ports().equals(requirement.ports())) {
+                || placement == null || !DagLineStore.validPosition(placement.pos()) || !placement.relativePorts().equals(requirement.ports())) {
             throw new IllegalArgumentException("Invalid device placement");
         }
         var identity = identities.get(placement.pos());
         var entity = identity == null ? null : identity.entity().get();
         if (entity == null || entity.isRemoved()) throw new IllegalArgumentException("Missing previewed device");
+        if (previous != null && identity.deviceId().equals(previous.deviceId()) && previous.pos().equals(placement.pos())
+                && previous.block().equals(placement.block()) && previous.frontFace() == placement.frontFace()
+                && !previous.lost() && previous.shared() == identity.shared()) return previous;
         boolean furnace = entity instanceof AbstractFurnaceBlockEntity;
         var roles = placement.faces();
-        var in = roles.getOrDefault(Port.ITEM_INPUT, furnace ? Direction.UP : Direction.NORTH);
-        var out = roles.getOrDefault(Port.ITEM_OUTPUT, furnace ? Direction.DOWN : Direction.NORTH);
-        return new DagLineState.Device(placement.pos(), placement.block(), in, out);
+        var in = roles.getOrDefault(Port.ITEM_INPUT, furnace ? Direction.UP : placement.frontFace());
+        var out = roles.getOrDefault(Port.ITEM_OUTPUT, furnace ? Direction.DOWN : placement.frontFace());
+        return new DagLineState.Device(placement.pos(), placement.block(), in, out,
+                identity.deviceId(), placement.frontFace(), false, identity.shared());
     }
 
     private static boolean bindingsReady(ControllerAccess.ProbeScope scope, DagLineState dag) {

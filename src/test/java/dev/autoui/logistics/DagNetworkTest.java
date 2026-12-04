@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
@@ -54,8 +55,8 @@ class DagNetworkTest {
 
     @Test
     void allDagOperationsRoundTripOnDistinctV23Channels() {
-        assertEquals("autoui:dag_request_v23", Request.ID.id().toString());
-        assertEquals("autoui:dag_reply_v23", Reply.ID.id().toString());
+        assertEquals("autoui:dag_request_v24", Request.ID.id().toString());
+        assertEquals("autoui:dag_reply_v24", Reply.ID.id().toString());
         for (var op : Op.values()) {
             var request = switch (op) {
                 case ADD_NODE -> new Request("line-42", op, -1, -1, CHEMICAL, -1, -1);
@@ -80,7 +81,7 @@ class DagNetworkTest {
 
     @Test
     void jumpHasABoundedDedicatedPacketWithTwoDistinctLinesAndNodeIds() {
-        assertEquals("autoui:dag_jump_v23", JumpRequest.ID.id().toString());
+        assertEquals("autoui:dag_jump_v24", JumpRequest.ID.id().toString());
         var jump = new JumpRequest("line-9223372036854775807", 31, "line-9223372036854775806", 30);
         withBuffer(buf -> {
             JumpRequest.CODEC.encode(buf, jump);
@@ -365,7 +366,8 @@ class DagNetworkTest {
             var node = node(0, "source");
             writeNodeHeader(buf, node);
             buf.writeVarInt(0).writeBoolean(true).writeVarInt(0).writeVarInt(1);
-            buf.writeVarInt(0).writeBlockPos(node.pos()).writeUtf("available").writeVarInt(9);
+            writeMember(buf, new MemberView(0, node.pos(), "available"));
+            buf.writeVarInt(9);
             var failure = assertThrows(DecoderException.class, () -> Reply.CODEC.decode(buf));
             assertTrue(failure.getMessage().contains("peer count"));
         });
@@ -438,7 +440,8 @@ class DagNetworkTest {
         var peers = IntStream.range(0, 8).mapToObj(id -> new PeerView("line-" + (Long.MAX_VALUE - 9 - id),
                 "\u0800".repeat(32), id, "BIDIRECTIONAL", "BLOCKED", "INACCESSIBLE")).toList();
         return maximumNodes().stream().map(node -> {
-            var members = IntStream.range(0, 16).mapToObj(id -> new MemberView(id, node.pos().above(id), "m".repeat(32))).toList();
+            var members = IntStream.range(0, 16).mapToObj(id -> new MemberView(id, node.pos().above(id), "m".repeat(32),
+                    new UUID(0, 1L + 16L * node.id() + id), Direction.WEST, true)).toList();
             return handoff(node, members, peers);
         }).toList();
     }
@@ -484,7 +487,7 @@ class DagNetworkTest {
                 buf.writeVarInt(node.ports().size());
                 for (var port : node.ports()) buf.writeEnum(port.type()).writeVarInt(port.face());
                 buf.writeBoolean(node.handoff()).writeEnum(node.mode()).writeVarInt(node.members().size());
-                for (var member : node.members()) buf.writeVarInt(member.id()).writeBlockPos(member.pos()).writeUtf(member.status());
+                for (var member : node.members()) writeMember(buf, member);
                 buf.writeVarInt(node.peers().size());
                 for (var peer : node.peers()) {
                     buf.writeUtf(peer.lineId()).writeUtf(peer.name()).writeVarInt(peer.nodeId())
@@ -533,6 +536,12 @@ class DagNetworkTest {
     private static void writeNodeHeader(FriendlyByteBuf buf, NodeView node) {
         buf.writeVarInt(node.id()).writeUtf(node.name());
         buf.writeBlockPos(node.pos()).writeUtf(node.block().toString()).writeEnum(node.input()).writeEnum(node.output());
+    }
+
+    private static void writeMember(FriendlyByteBuf buf, MemberView member) {
+        buf.writeVarInt(member.id()).writeBlockPos(member.pos()).writeUtf(member.status());
+        buf.writeEnum(member.frontFace()).writeBoolean(member.deviceId() != null);
+        if (member.deviceId() != null) buf.writeUUID(member.deviceId()).writeBoolean(member.shared());
     }
 
     private static void withBuffer(Consumer<FriendlyByteBuf> action) {

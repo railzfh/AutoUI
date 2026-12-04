@@ -1,6 +1,7 @@
 package dev.autoui.client.dag;
 
 import dev.autoui.client.UiTheme.Color;
+import dev.autoui.client.registrar.RegistrarClient;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.MemberView;
 import dev.autoui.logistics.DagNetwork.NodeView;
@@ -9,9 +10,9 @@ import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ThresholdRule.Mode;
 import dev.autoui.logistics.dag.ThresholdRule.Unit;
+import dev.autoui.logistics.registry.RelativeFace;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.resources.language.I18n;
-import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
@@ -49,7 +50,7 @@ public final class DagText {
 
     static Color statusColor(String state) {
         return switch (state) {
-            case "running", "moved", "ok", "quick_connected", "port_recorded", "rules_copied", "rules_pasted" -> ACCENT;
+            case "running", "moved", "ok", "quick_connected", "relay_added", "rules_copied", "rules_pasted" -> ACCENT;
             case "held", "gated" -> SIGNAL;
             case "paused", "connecting", "waiting", "empty", "threshold_met", "unknown" -> MUTED;
             case "edge_target", "edge_confirm", "edge_policy", "relay_target", "applying" -> NUMBER;
@@ -58,6 +59,8 @@ public final class DagText {
     }
 
     static Component nodeName(NodeView node) {
+        var array = RegistrarClient.arrayName(node.id());
+        if (array != null) return Component.literal(array);
         var id = node.block();
         if (id != null && id.toString().equals(node.name()) && BuiltInRegistries.BLOCK.containsKey(id)) {
             return Component.literal(ChatFormatting.stripFormatting(BuiltInRegistries.BLOCK.get(id).getName().getString()));
@@ -79,7 +82,7 @@ public final class DagText {
     }
 
     static Component memberState(MemberView member) {
-        String key = "array.member." + member.status();
+        String key = "array.member." + member.status().toLowerCase(Locale.ROOT);
         return I18n.exists("autoui.dag." + key) ? t(key) : t("status.unknown");
     }
 
@@ -105,12 +108,8 @@ public final class DagText {
                 : t("policy.threshold_summary", policyMode(rule.mode()), rule.value(), policyUnit(rule.unit(), edge.type()));
     }
 
-    static Component side(Direction direction) {
-        return Component.translatable("autoui.live.side." + direction.getName());
-    }
-
-    static Component side(int face) {
-        return face < 0 ? t("default_face") : side(Direction.values()[face]);
+    public static Component side(int face) {
+        return face < 0 ? t("default_face") : t("face." + RelativeFace.fromCode(face).name().toLowerCase(Locale.ROOT));
     }
 
     static Component sides(List<Integer> faces) {

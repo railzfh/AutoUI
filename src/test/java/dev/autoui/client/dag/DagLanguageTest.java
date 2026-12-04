@@ -62,9 +62,9 @@ class DagLanguageTest {
                     "handoff.empty", "handoff.off", "handoff.visible", "handoff.jump",
                     "handoff.direction.upstream", "handoff.direction.downstream", "handoff.direction.bidirectional",
                     "handoff.state.running", "handoff.state.paused", "handoff.state.blocked",
-                    "array.round_robin", "array.priority_fill", "array.add", "array.aiming", "array.primary",
+                    "array.round_robin", "array.priority_fill", "array.primary", "array.member.lost",
                     "array.locate", "array.remove", "array.summary", "array.member.healthy", "array.member.missing",
-                    "array.member.unloaded", "array.member.inaccessible", "array.member.fault", "status.member_added")) {
+                    "array.member.unloaded", "array.member.inaccessible", "array.member.fault", "status.relay_added")) {
                 label(catalog, key);
             }
         }
@@ -89,7 +89,9 @@ class DagLanguageTest {
                 assertFits(catalog, locale, latin, metrics, panel.dispatch().getFirst().width(), "array.rotate");
                 assertFits(catalog, locale, latin, metrics, panel.dispatch().getLast().width(), "array.priority");
                 assertFits(catalog, locale, latin, metrics, panel.action().width(),
-                        "array.add", "handoff.enable", "handoff.disable");
+                        "handoff.enable", "handoff.disable");
+                assertTextFits(locale, latin, metrics, panel.action().width() - 6,
+                        catalog.get("autoui.registrar.tab.bindings").getAsString());
             }
         }
     }
@@ -115,8 +117,8 @@ class DagLanguageTest {
                 assertFits(catalog, locale, latin, metrics, policy.apply().width(), "confirm_edge", "policy.apply");
                 assertFits(catalog, locale, latin, metrics, frame.inspector().width() - 58,
                         "policy.open", "policy.details", "policy.new_link");
-                for (var face : List.of("up", "down", "north", "south", "east", "west")) {
-                    var name = catalog.get("autoui.live.side." + face).getAsString();
+                for (var face : List.of("front", "back", "left", "right", "up", "down")) {
+                    var name = label(catalog, "face." + face);
                     assertTextFits(locale, latin, metrics, policy.faces().getFirst().width() - 6, name);
                     assertTextFits(locale, latin, metrics, policy.faces().getLast().width() - 6, name);
                 }
@@ -150,7 +152,8 @@ class DagLanguageTest {
             for (int width : new int[] {320, 427}) {
                 var frame = DagLayout.frame(width, 240);
                 var toolbar = frame.toolbarControls();
-                assertFits(catalog, locale, latin, metrics, toolbar.get(1).width(), "add_node");
+                assertFits(catalog, locale, latin, metrics, toolbar.get(0).width(), "devices");
+                assertTextFits(locale, latin, metrics, toolbar.get(1).width() - 2 * DagScreen.PORT_PADDING, label(catalog, "ports"));
                 assertFits(catalog, locale, latin, metrics, toolbar.get(2).width(), "connect");
                 assertFits(catalog, locale, latin, metrics, toolbar.get(3).width(), "quick_connect");
                 assertFits(catalog, locale, latin, metrics, toolbar.get(4).width(), "start", "stop");

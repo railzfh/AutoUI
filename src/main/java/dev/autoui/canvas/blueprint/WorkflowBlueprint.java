@@ -22,7 +22,7 @@ import java.util.Optional;
 /** Portable native graph with block and array layout hints, but without absolute bindings or run state. */
 public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> nodes,
                                 List<DagGraph.Edge> edges) {
-    public static final int SCHEMA_VERSION = 7;
+    public static final int SCHEMA_VERSION = 8;
     public static final int MAX_NODES = DagGraph.MAX_NODES;
     public static final int MAX_EDGES = DagGraph.MAX_EDGES;
     public static final int MAX_MEMBERS_PER_NODE = ExecutionProfile.MAX_PARALLEL_MEMBERS_PER_NODE;
@@ -44,7 +44,7 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
         }
     }
 
-    /** Block IDs are preferences except for relay nodes; port faces and the array's footprint are exact. */
+    /** Block IDs are preferences except for relays; relative port faces and the array's footprint are exact. */
     public record NodeSpec(int id, ResourceLocation block, List<DagGraph.Port> ports, boolean handoff,
                            ParallelDispatchMode mode, List<MemberSpec> members, CanvasPosition layout) {
         public NodeSpec(int id, ResourceLocation block, List<DagGraph.Port> ports, boolean handoff,
@@ -139,9 +139,10 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
                 throw new InvalidBlueprint(ErrorCode.INVALID_NODE, path + ".block", "Invalid block ID");
             }
             var ports = node.ports();
-            if (ports.size() > DagGraph.MAX_PORTS_PER_NODE || node.relay() != ports.isEmpty()) {
+            if (ports.size() > DagGraph.MAX_PORTS_PER_NODE || node.relay() && !ports.isEmpty()
+                    || ports.isEmpty() && node.block() == null) {
                 throw new InvalidBlueprint(ErrorCode.INVALID_NODE, path + ".ports",
-                        "Expected distinct device ports, and none for a relay");
+                        "Expected device ports or a concrete block binding, and no ports for a relay");
             }
             var unique = new HashSet<DagGraph.Port>();
             for (var port : ports) {

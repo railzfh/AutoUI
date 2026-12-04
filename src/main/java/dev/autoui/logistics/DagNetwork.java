@@ -185,8 +185,14 @@ public final class DagNetwork {
     public enum PeerDirection { DOWNSTREAM, UPSTREAM, BIDIRECTIONAL }
     public enum PeerState { RUNNING, PAUSED, BLOCKED }
 
-    public record MemberView(int id, BlockPos pos, String status) {
+    public record MemberView(int id, BlockPos pos, String status, UUID deviceId, Direction frontFace, boolean shared) {
         public MemberView { if (pos != null) pos = pos.immutable(); }
+
+        public MemberView(int id, BlockPos pos, String status) {
+            this(id, pos, status, null, Direction.NORTH, false);
+        }
+
+        public boolean lost() { return "lost".equals(status); }
     }
 
     public record PeerView(String lineId, String name, int nodeId, String direction, String state, String reason) {}
@@ -216,6 +222,10 @@ public final class DagNetwork {
         public NodeView(int id, String name, BlockPos pos, ResourceLocation block, Direction input, Direction output) {
             this(id, name, pos, block, input, output, List.of());
         }
+
+        public Direction frontFace() { return members.getFirst().frontFace(); }
+        public UUID deviceId() { return members.getFirst().deviceId(); }
+        public boolean lost() { return members.getFirst().lost(); }
     }
 
     public record EdgeView(int id, int from, int to, List<String> allow, boolean enabled, int relay,
@@ -375,6 +385,8 @@ public final class DagNetwork {
             buf.writeBoolean(node.handoff()).writeEnum(node.mode()).writeVarInt(node.members().size());
             for (var member : node.members()) {
                 buf.writeVarInt(member.id()).writeBlockPos(member.pos()).writeUtf(member.status(), MAX_KEY);
+                buf.writeEnum(member.frontFace()).writeBoolean(member.deviceId() != null);
+                if (member.deviceId() != null) buf.writeUUID(member.deviceId()).writeBoolean(member.shared());
             }
             buf.writeVarInt(node.peers().size());
             for (var peer : node.peers()) {
@@ -427,7 +439,11 @@ public final class DagNetwork {
             var members = new ArrayList<MemberView>(memberCount);
             for (int m = 0; m < memberCount; m++) {
                 int member = readRange(buf, 0, NodePolicy.MAX_MEMBER_ID, "DAG member id");
-                members.add(new MemberView(member, buf.readBlockPos(), buf.readUtf(MAX_KEY)));
+                var location = buf.readBlockPos();
+                var status = buf.readUtf(MAX_KEY);
+                var front = FACES[readRange(buf, 0, FACES.length - 1, "DAG member front")];
+                var device = readFlag(buf, "DAG registry binding") ? buf.readUUID() : null;
+                members.add(new MemberView(member, location, status, device, front, device != null && readFlag(buf, "DAG shared binding")));
             }
             int peerCount = readRange(buf, 0, handoff && profile.allowCrossCanvasHandoff()
                     ? profile.maxHandoffPeersPerBuffer() : 0, "DAG peer count");
@@ -484,6 +500,7 @@ public final class DagNetwork {
             throw new IllegalArgumentException("DAG exceeds profile limits");
         }
         var positions = new HashSet<BlockPos>();
+        var deviceIds = new HashSet<UUID>();
         for (var node : nodes) {
             if (!validName(node.name()) || node.pos() == null || node.block() == null
                     || node.block().getNamespace().isEmpty() || node.block().getPath().isEmpty()
@@ -492,7 +509,7 @@ public final class DagNetwork {
                     || node.ports().stream().anyMatch(port -> port.node() != node.id())) {
                 throw new IllegalArgumentException("Invalid DAG node view");
             }
-            validateNodeBindings(node, positions, profile);
+            validateNodeBindings(node, positions, deviceIds, profile);
         }
         for (var edge : edges) {
             if (edge.moved() < 0 || !validKey(edge.state())
@@ -505,7 +522,8 @@ public final class DagNetwork {
         DagGraph.validateTopology(logical.nodes(), logical.edges(), logical.ports(), logical.policies(), profile);
     }
 
-    private static void validateNodeBindings(NodeView node, HashSet<BlockPos> positions, ExecutionProfile profile) {
+    private static void validateNodeBindings(NodeView node, HashSet<BlockPos> positions, HashSet<UUID> deviceIds,
+                                             ExecutionProfile profile) {
         if (node.mode() == null || node.members().isEmpty() || node.members().size() > profile.maxParallelMembersPerNode()
                 || node.members().getFirst().id() != 0 || !node.pos().equals(node.members().getFirst().pos())
                 || node.handoff() && !profile.allowCrossCanvasHandoff() || !node.handoff() && !node.peers().isEmpty()
@@ -516,7 +534,9 @@ public final class DagNetwork {
         for (var member : node.members()) {
             var pos = member.pos();
             if (!validMemberId(member.id()) || pos == null || !pos.equals(BlockPos.of(pos.asLong())) || !positions.add(pos)
-                    || (ids & 1 << member.id()) != 0 || !validKey(member.status())) {
+                    || (ids & 1 << member.id()) != 0 || !validKey(member.status())
+                    || member.frontFace() == null || !member.frontFace().getAxis().isHorizontal()
+                    || (member.deviceId() == null ? member.shared() || member.lost() : !deviceIds.add(member.deviceId()))) {
                 throw new IllegalArgumentException("Invalid DAG member");
             }
             ids |= 1 << member.id();

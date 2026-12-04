@@ -12,10 +12,12 @@ import dev.autoui.logistics.chemical.ChemicalPort;
 import dev.autoui.logistics.chemical.ChemicalStorage;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.model.Availability;
+import dev.autoui.logistics.registry.RelativeFace;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
@@ -33,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.PriorityQueue;
+import java.util.UUID;
 
 /** Bounded discovery of loaded block-entity devices with explicit binding faces. */
 final class BlueprintDeviceScan {
@@ -41,21 +44,25 @@ final class BlueprintDeviceScan {
     private static final int MAX_PROBED_ENTITIES = 1024;
 
     record Result(List<Candidate> candidates, Map<BlockPos, Identity> identities, boolean truncated) {}
-    record Identity(WeakReference<BlockEntity> entity, BlockPos partner, WeakReference<BlockEntity> pairedEntity) {}
+    record Identity(WeakReference<BlockEntity> entity, BlockPos partner, WeakReference<BlockEntity> pairedEntity,
+                    UUID deviceId, boolean shared) {}
     private record Positions(List<BlockPos> entries, boolean truncated) {}
 
     private BlueprintDeviceScan() {}
 
-    static Result collect(ServerPlayer player, BlockPos anchor, int radius, List<Requirement> requirements) {
-        if (requirements.isEmpty()) return new Result(List.of(), Map.of(), false);
+    static Result collect(ServerPlayer player, BlockPos anchor, int radius, String line, List<Requirement> requirements) {
+        var registryScope = ControllerAccess.graph(player, anchor);
+        if (requirements.isEmpty() || registryScope == null) return new Result(List.of(), Map.of(), false);
         var wanted = new EnumMap<MediaType, EnumSet<Direction>>(MediaType.class);
         var buffers = new EnumMap<MediaType, EnumSet<Direction>>(MediaType.class);
+        var bareBlocks = new HashSet<ResourceLocation>();
         boolean relayWanted = false;
         for (var requirement : requirements) {
             relayWanted |= requirement.relay();
+            if (requirement.ports().isEmpty()) bareBlocks.add(requirement.block());
             for (var need : requirement.ports()) {
-                wanted.computeIfAbsent(need.type(), ignored -> EnumSet.noneOf(Direction.class)).add(need.side());
-                if (need.buffer()) buffers.computeIfAbsent(need.type(), ignored -> EnumSet.noneOf(Direction.class)).add(need.side());
+                includeSides(wanted, need.type(), need.face());
+                if (need.buffer()) includeSides(buffers, need.type(), need.face());
             }
         }
         var level = player.serverLevel();
@@ -71,6 +78,8 @@ final class BlueprintDeviceScan {
             if (entity == null || entity.isRemoved()) continue;
             var block = BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock());
             if (!WorkflowBlueprint.validBlockId(block)) continue;
+            var binding = RegistrarService.blueprintCandidate(registryScope, line, pos, block);
+            if (binding == null) continue;
             var partner = UniversalDeviceAdapter.connectedChestPartner(level, pos);
             var pairedEntity = partner == null ? null : level.getBlockEntity(partner);
             if (partner != null && (pairedEntity == null || pairedEntity.isRemoved()
@@ -81,19 +90,27 @@ final class BlueprintDeviceScan {
                 ports = List.of();
             } else {
                 ports = ports(scope, pos, entity, wanted, buffers);
-                if (ports.isEmpty()) continue;
+                if (ports.isEmpty() && !bareBlocks.contains(block)) continue;
             }
             if (candidates.size() == WorkflowBlueprint.MAX_BINDINGS) {
                 truncated = true;
                 break;
             }
-            candidates.add(new Candidate(pos, block, (long) anchor.distSqr(pos), ports));
-            identities.put(pos, new Identity(new WeakReference<>(entity), partner, new WeakReference<>(pairedEntity)));
+            candidates.add(new Candidate(pos, block, (long) anchor.distSqr(pos), ports, binding.front()));
+            identities.put(pos, new Identity(new WeakReference<>(entity), partner, new WeakReference<>(pairedEntity),
+                    binding.id() == null ? UUID.randomUUID() : binding.id(), binding.shared()));
             // Only one half of a double chest enters the matcher as a physical device.
             included.add(pos);
             if (partner != null) included.add(partner);
         }
         return new Result(candidates, identities, truncated);
+    }
+
+    private static void includeSides(Map<MediaType, EnumSet<Direction>> sides, MediaType type, RelativeFace face) {
+        var wanted = sides.computeIfAbsent(type, ignored -> EnumSet.noneOf(Direction.class));
+        if (face == RelativeFace.UP) wanted.add(Direction.UP);
+        else if (face == RelativeFace.DOWN) wanted.add(Direction.DOWN);
+        else wanted.addAll(EnumSet.of(Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST));
     }
 
     private static Positions loadedPositions(ServerLevel level, BlockPos anchor, int radius, boolean relayWanted) {

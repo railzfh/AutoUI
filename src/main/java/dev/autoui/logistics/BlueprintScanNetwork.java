@@ -9,6 +9,7 @@ import dev.autoui.canvas.blueprint.WorkflowBlueprint;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.registry.RelativeFace;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -37,7 +38,7 @@ public final class BlueprintScanNetwork {
     private static final int MAX_SCAN_BYTES = UUID_BYTES + 1 + MAX_LINE_ID + 3 + 3 * WorkflowBlueprint.MAX_JSON_LENGTH;
     private static final int MAX_CONFIRM_BYTES = 2 * UUID_BYTES + 1 + MAX_LINE_ID;
     private static final int MAX_SLOT_BYTES = 4 + Long.BYTES + 2 + WorkflowBlueprint.MAX_BLOCK_ID_LENGTH
-            + 1 + 3 * DagGraph.MAX_PORTS_PER_NODE;
+            + 2 + 3 * DagGraph.MAX_PORTS_PER_NODE;
     private static final int MAX_PREVIEW_BYTES = 2 * UUID_BYTES + 8 + WorkflowBlueprint.MAX_BINDINGS * MAX_SLOT_BYTES;
     private static volatile Reply latest;
 
@@ -148,7 +149,8 @@ public final class BlueprintScanNetwork {
                 var primary = primaries[slot.id()];
                 var placement = slot.placement();
                 if (primary == null || primary.relay() || placement != null && (primary.placement() == null
-                        || !placement.block().equals(primary.placement().block()) || !placement.ports().equals(primary.placement().ports()))) {
+                        || !placement.block().equals(primary.placement().block())
+                        || !placement.relativePorts().equals(primary.placement().relativePorts()))) {
                     throw new IllegalArgumentException("Preview member does not match the primary");
                 }
             }
@@ -160,12 +162,12 @@ public final class BlueprintScanNetwork {
     private static void validatePlacement(Placement p, boolean relay) {
         if (!DagLineStore.validPosition(p.pos()) || !WorkflowBlueprint.validBlockId(p.block())
                 || relay != WorkflowBlueprint.RELAY_BLOCK.equals(p.block())
-                || p.ports().isEmpty() != relay || p.ports().size() > DagGraph.MAX_PORTS_PER_NODE) {
+                || relay && !p.ports().isEmpty() || p.ports().size() > DagGraph.MAX_PORTS_PER_NODE) {
             throw new IllegalArgumentException("Invalid preview placement");
         }
         int seen = 0;
         for (var port : p.ports()) {
-            int bit = 1 << (port.type().ordinal() * DagGraph.FACE_COUNT + port.side().ordinal());
+            int bit = 1 << (port.type().ordinal() * DagGraph.FACE_COUNT + RelativeFace.fromPhysical(p.frontFace(), port.side()).code());
             if ((seen & bit) != 0 || port.buffer() && !port.input()) throw new IllegalArgumentException("Invalid preview port");
             seen |= bit;
         }
@@ -173,10 +175,11 @@ public final class BlueprintScanNetwork {
 
     private static void writePlacement(FriendlyByteBuf buf, Placement placement) {
         buf.writeBlockPos(placement.pos()).writeUtf(placement.block().toString(), WorkflowBlueprint.MAX_BLOCK_ID_LENGTH);
+        buf.writeEnum(placement.frontFace());
         var ports = placement.ports();
         buf.writeVarInt(ports.size());
         for (var port : ports) {
-            buf.writeEnum(port.type()).writeEnum(port.side());
+            buf.writeEnum(port.type()).writeVarInt(RelativeFace.fromPhysical(placement.frontFace(), port.side()).code());
             buf.writeByte((port.input() ? 1 : 0) | (port.output() ? 2 : 0) | (port.buffer() ? 4 : 0));
         }
     }
@@ -189,21 +192,23 @@ public final class BlueprintScanNetwork {
                 || relay != WorkflowBlueprint.RELAY_BLOCK.equals(block)) {
             throw new DecoderException("Invalid blueprint preview block");
         }
+        var front = readEnum(buf, Direction.values());
+        if (!front.getAxis().isHorizontal()) throw new DecoderException("Invalid blueprint placement front");
         int count = buf.readVarInt();
-        if (count < 0 || count > DagGraph.MAX_PORTS_PER_NODE || (count == 0) != relay) {
+        if (count < 0 || count > DagGraph.MAX_PORTS_PER_NODE || relay && count != 0) {
             throw new DecoderException("Invalid blueprint preview port count");
         }
         var ports = new ArrayList<Need>(count);
         for (int i = 0; i < count; i++) {
             var type = readEnum(buf, MediaType.values());
-            var side = readEnum(buf, Direction.values());
+            var side = RelativeFace.fromCode(buf.readVarInt()).resolve(front);
             int flags = buf.readUnsignedByte();
             if ((flags & ~7) != 0) {
                 throw new DecoderException("Invalid blueprint preview port");
             }
             ports.add(new Need(type, side, (flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0));
         }
-        return new Placement(pos, block, ports);
+        return new Placement(pos, block, ports, front);
     }
 
     private static <T extends CustomPacketPayload> Type<T> id(String path) {

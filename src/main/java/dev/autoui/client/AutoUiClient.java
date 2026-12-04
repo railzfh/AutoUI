@@ -3,9 +3,9 @@ package dev.autoui.client;
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.autoui.AutoUi;
 import dev.autoui.client.dag.DagScreen;
-import dev.autoui.client.dag.WorldPortCapture;
 import dev.autoui.client.highlight.HighlightTarget;
 import dev.autoui.client.highlight.WorldHighlighter;
+import dev.autoui.client.registrar.RegistrarClient;
 import dev.autoui.logistics.DagNetwork;
 import dev.autoui.logistics.productivity.CanvasEditNetwork;
 import dev.autoui.logistics.DagFilterNetwork;
@@ -28,6 +28,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.ClientChatReceivedEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
@@ -40,18 +41,15 @@ import java.util.Locale;
 public final class AutoUiClient {
     private static final KeyMapping OPEN = new KeyMapping("key.autoui.open", InputConstants.Type.KEYSYM,
             GLFW.GLFW_KEY_F8, "key.categories.autoui");
-    private static final WorldPortCapture PORT_CAPTURE = new WorldPortCapture();
     private static DemoCanvasScreen demo;
-    private static DagScreen aimingDag;
     private static ClientLevel lastLevel;
-    private static boolean requestedLineSync, openAfterCapture;
+    private static boolean requestedLineSync;
 
     private AutoUiClient() {}
 
     @SubscribeEvent
     public static void registerKeys(RegisterKeyMappingsEvent event) {
         event.register(OPEN);
-        PORT_CAPTURE.register(event);
     }
 
     static boolean matchesKey(int key, int scanCode) {
@@ -71,8 +69,6 @@ public final class AutoUiClient {
     }
     public static boolean canEditFilters() { return hasChannel(DagFilterNetwork.Request.ID) && hasChannel(CanvasEditNetwork.Result.ID); }
     public static boolean canJump() { return hasChannel(DagNetwork.JumpRequest.ID) && hasChannel(DagNetwork.JumpResult.ID); }
-    public static Component portKey(MediaType type) { return PORT_CAPTURE.keyName(type); }
-
     static void renameLine(String lineId, String name) {
         if (canRenameLine()) PacketDistributor.sendToServer(new LiveLineNetwork.RenameLineRequest(lineId, name));
     }
@@ -142,16 +138,7 @@ public final class AutoUiClient {
 
     static void openDag(Screen parent, LiveLineNetwork.LineSelection line, int edge, MediaType layer) {
         if (line == null || !hasDag()) return;
-        Minecraft.getInstance().setScreen(new DagScreen(parent, line, OPEN, AutoUiClient::aimDag, edge, layer));
-    }
-
-    private static void aimDag(DagScreen screen) {
-        var client = Minecraft.getInstance();
-        if (client.screen != screen || client.player == null) return;
-        aimingDag = screen;
-        client.setScreen(null);
-        client.player.displayClientMessage(screen.memberAim() == null ? Component.translatable("autoui.dag.aiming")
-                : Component.translatable("autoui.dag.array.aiming", portKey(MediaType.ITEM), OPEN.getTranslatedKeyMessage()), true);
+        Minecraft.getInstance().setScreen(new DagScreen(parent, line, OPEN, edge, layer));
     }
 
     @EventBusSubscriber(modid = AutoUi.ID, value = Dist.CLIENT)
@@ -159,41 +146,38 @@ public final class AutoUiClient {
         private GameEvents() {}
 
         @SubscribeEvent
+        public static void onSystemChat(ClientChatReceivedEvent.System event) {
+            if (event.isOverlay()) RegistrarClient.feedback(event.getMessage());
+        }
+
+        @SubscribeEvent
         public static void onClientTick(ClientTickEvent.Post event) {
             var client = Minecraft.getInstance();
             if (client.level != lastLevel) {
                 lastLevel = client.level;
-                aimingDag = null;
                 BlueprintPreviewScreen.forgetExport();
                 LiveLineNetwork.clearSnapshot();
                 DagNetwork.clearJump();
                 DagNetwork.takeReply();
                 CanvasEditNetwork.clear();
-                PORT_CAPTURE.reset();
-                requestedLineSync = openAfterCapture = false;
+                requestedLineSync = false;
             }
+            boolean connected = hasServer();
             if (client.level == null) {
                 demo = null;
+                RegistrarClient.tick(client);
                 return;
             }
-            if (client.player != null && LiveLineNetwork.takeOpenConsoleRequest() && hasServer()) {
-                aimingDag = null;
-                openAfterCapture = false;
-                PORT_CAPTURE.reset();
+            if (client.player != null && LiveLineNetwork.takeOpenConsoleRequest() && connected) {
                 openLive();
             }
-            if (client.player != null && !requestedLineSync && hasServer()) {
+            if (client.player != null && !requestedLineSync && connected) {
                 requestedLineSync = true;
                 send(Action.SYNC);
             }
-            PORT_CAPTURE.tick(client, aimingDag);
-            if (OPEN.consumeClick() && client.screen == null) openAfterCapture = true;
-            if (openAfterCapture && !PORT_CAPTURE.pending() && client.screen == null) {
-                openAfterCapture = false;
-                var returning = aimingDag;
-                aimingDag = null;
-                if (returning != null && hasDag()) client.setScreen(returning);
-                else if (hasServer()) openLive();
+            RegistrarClient.tick(client);
+            if (OPEN.consumeClick() && client.screen == null) {
+                if (connected) openLive();
                 else openDemo();
             }
         }

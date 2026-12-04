@@ -63,9 +63,9 @@ class DagHandoffIndexTest {
         var source = bind(owned, BUFFER, ITEM, true, false, false);
         var target = bind(owned, BUFFER, ITEM, false, true, true);
         var matching = target.dag.graph.edges().getFirst();
-        var unmatched = new Edge(2, 0, 2, List.of(), true, -1, ITEM, Direction.SOUTH.ordinal(), 2);
+        var unmatched = new Edge(2, 0, 2, List.of(), true, -1, ITEM, 1, 0);
         var ports = new ArrayList<>(target.dag.graph.ports());
-        ports.add(new Port(0, ITEM, Direction.SOUTH.ordinal()));
+        ports.add(new Port(0, ITEM, 1));
         target.installGraph(new DagLineState(new DagGraph(target.dag.graph.nodes(), List.of(matching, unmatched),
                 ports, target.dag.graph.policies(), target.profile), target.dag.devices));
 
@@ -158,10 +158,10 @@ class DagHandoffIndexTest {
     private static DagLineState lineGraph(ExecutionProfile profile, BlockPos pos, MediaType type,
                                           boolean receives, boolean sends) {
         var edges = new ArrayList<Edge>();
-        if (receives) edges.add(new Edge(0, 1, 0, List.of(), true, -1, type, 2, 2));
-        if (sends) edges.add(new Edge(1, 0, 2, List.of(), true, -1, type, 2, 2));
+        if (receives) edges.add(new Edge(0, 1, 0, List.of(), true, -1, type, 0, 0));
+        if (sends) edges.add(new Edge(1, 0, 2, List.of(), true, -1, type, 0, 0));
         var ids = List.of(0, 1, 2);
-        return new DagLineState(new DagGraph(ids, edges, ids.stream().map(id -> new Port(id, type, 2)).toList(),
+        return new DagLineState(new DagGraph(ids, edges, ids.stream().map(id -> new Port(id, type, 0)).toList(),
                 Map.of(0, new NodePolicy(true, ParallelDispatchMode.ROUND_ROBIN, List.of())), profile),
                 Map.of(0, device(pos), 1, device(pos.west()), 2, device(pos.east())));
     }
