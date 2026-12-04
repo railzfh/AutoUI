@@ -10,7 +10,7 @@
   "autoui.dag.advanced_filter.ignore": "忽略组件",
   "autoui.dag.advanced_filter.exact": "精确组件",
   "autoui.dag.advanced_filter.count": "规则 %1$s / %2$s",
-  "autoui.dag.advanced_filter.selector": "物料 ID 或标签",
+  "autoui.dag.advanced_filter.selector": "物料 ID、标签或命名空间",
   "autoui.dag.advanced_filter.add": "添加规则",
   "autoui.dag.advanced_filter.remove": "移除规则",
   "autoui.dag.advanced_filter.previous": "上一页",
@@ -541,7 +541,7 @@
   "autoui.dag.advanced_filter.sample": "组件样本",
   "autoui.dag.advanced_filter.ghost_tip": "将材料拖入此处。可展开背包抽屉取样。",
   "autoui.dag.advanced_filter.ghost_keep_tip": "将保留原有组件样本。可拖入新的背包样本替换。",
-  "autoui.dag.advanced_filter.reset_sample_tip": "右键丢弃此样本",
+  "autoui.dag.advanced_filter.reset_sample_tip": "右键清除样本 / 中键添加 @命名空间",
   "autoui.dag.advanced_filter.inventory_tip": "Shift 点击或拖动取样，右键查看标签。",
   "autoui.dag.advanced_filter.inventory_tank": "罐 %1$s：%2$s mB",
   "autoui.dag.advanced_filter.tag_name": "标签：%s",
@@ -556,5 +556,14 @@
   "autoui.dag.status.filter_full": "选择项已满",
   "autoui.dag.status.edge_restart_required": "整条产线已暂停，请重新启动。",
   "autoui.dag.status.edge_updated": "边已更新，产线仍暂停。",
-  "autoui.dag.edge_toggle_restart_tip": "切换此边会暂停整条产线。"
+  "autoui.dag.edge_toggle_restart_tip": "切换此边会暂停整条产线。",
+  "autoui.dag.advanced_filter.held_namespace": "添加手持物料的命名空间",
+  "autoui.dag.advanced_filter.inventory_namespace_tip": "中键添加其 @命名空间。",
+  "autoui.dag.advanced_filter.namespace_contents": "选择命名空间来源",
+  "autoui.dag.advanced_filter.namespace_name": "命名空间：%s",
+  "autoui.dag.advanced_filter.namespace_veto_name": "命名空间否决：%s",
+  "autoui.dag.advanced_filter.selector_syntax": "命名空间:ID、#命名空间:标签、@命名空间、!@命名空间\n否决项仅用于至少有一个正选择项的允许列表。",
+  "autoui.dag.advanced_filter.remove_or_namespace": "左键移除 / 中键添加 @命名空间",
+  "autoui.dag.advanced_filter.veto_mode_tip": "切换前请移除命名空间否决项。",
+  "autoui.dag.status.filter_namespace_positive": "请先添加正选择项"
 }
