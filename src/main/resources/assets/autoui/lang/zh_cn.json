@@ -571,5 +571,8 @@
   "autoui.dag.status.graph_pending": "正在载入画布…",
   "autoui.dag.status.graph_limit": "画布超出同步预算，仍可操作产线。",
   "autoui.dag.status.graph_busy": "画布同步繁忙，请稍后重试。",
-  "autoui.dag.status.edit_applied_refresh": "编辑已应用，请刷新画布。"
+  "autoui.dag.status.edit_applied_refresh": "编辑已应用，请刷新画布。",
+  "autoui.blueprint.status.transfer_busy": "预览传输繁忙，请重新扫描。",
+  "autoui.blueprint.status.transfer_limit": "预览超出传输上限。",
+  "autoui.dag.status.edit_reply_unknown": "未收到编辑回执，编辑可能已生效；重试前请刷新。"
 }

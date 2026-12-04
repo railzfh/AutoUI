@@ -571,5 +571,8 @@
   "autoui.dag.status.graph_pending": "Loading canvas…",
   "autoui.dag.status.graph_limit": "Canvas exceeds the sync budget; line controls are available.",
   "autoui.dag.status.graph_busy": "Canvas sync is busy; retry shortly.",
-  "autoui.dag.status.edit_applied_refresh": "Edit applied. Refresh to see the current canvas."
+  "autoui.dag.status.edit_applied_refresh": "Edit applied. Refresh to see the current canvas.",
+  "autoui.blueprint.status.transfer_busy": "Preview transfer is busy; scan again.",
+  "autoui.blueprint.status.transfer_limit": "The preview exceeds the transfer limit.",
+  "autoui.dag.status.edit_reply_unknown": "No edit receipt. Refresh before retrying; the edit may have applied."
 }
