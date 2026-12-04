@@ -15,15 +15,17 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ExecutionProfileTest {
     @Test
-    void defaultProfileBatchesEachMediumWithoutIncreasingGraphOrEdgeAttemptLimits() {
+    void defaultProfileBatchesEachMediumWithoutSettingFixedGraphLimits() {
         assertTrue(ExecutionProfile.DEFAULT.allowCrossCanvasHandoff());
-        var expected = new ExecutionProfile(32, 48, 8, Set.of(ITEM, FLUID, ENERGY, CHEMICAL), true, true,
+        var expected = new ExecutionProfile(Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE,
+                Set.of(ITEM, FLUID, ENERGY, CHEMICAL), true, true,
                 8, 256, 8000, 32768, 20, 64, 128, 16, 8, 8000, 8);
         assertEquals(expected, ExecutionProfile.DEFAULT);
         assertEquals(24, expected.maxPortsPerNode());
-        var legacy = new ExecutionProfile(32, 48, 8, Set.of(ITEM, FLUID, ENERGY, CHEMICAL), true, true,
+        var compatibilityConstructor = new ExecutionProfile(Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE,
+                Set.of(ITEM, FLUID, ENERGY, CHEMICAL), true, true,
                 8, 256, 8000, 32768, 20, 64, 128, 16, 8);
-        assertEquals(expected, legacy);
+        assertEquals(expected, compatibilityConstructor);
     }
 
     @Test
@@ -94,9 +96,9 @@ class ExecutionProfileTest {
     void aRestrictedProfileCannotExceedAnyHardLimit() {
         var media = Set.of(ITEM);
         assertAll(
-                () -> assertThrows(IllegalArgumentException.class, () -> profile(33, 48, 8, media)),
-                () -> assertThrows(IllegalArgumentException.class, () -> profile(32, 49, 8, media)),
-                () -> assertThrows(IllegalArgumentException.class, () -> profile(32, 48, 9, media)),
+                () -> assertThrows(IllegalArgumentException.class, () -> profile(-1, 48, 8, media)),
+                () -> assertThrows(IllegalArgumentException.class, () -> profile(32, -1, 8, media)),
+                () -> assertThrows(IllegalArgumentException.class, () -> profile(32, 48, -1, media)),
                 () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 9, 8, 1000, 4096, 20, 64, 128)),
                 () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 257, 1000, 4096, 20, 64, 128)),
                 () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 8001, 4096, 20, 64, 128)),

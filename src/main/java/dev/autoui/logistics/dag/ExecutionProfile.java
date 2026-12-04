@@ -14,9 +14,10 @@ public record ExecutionProfile(int maxNodes, int maxEdges, int maxDepth, Set<Med
     private static final int MAX_CHEMICAL = 8_000, MAX_BACKOFF = 8;
     private static final int MIN_INTERVAL = 20, MAX_CONTROLLER_RADIUS = 64, MAX_DIRECT_RADIUS = 128;
     public static final int MAX_PARALLEL_MEMBERS_PER_NODE = 16, MAX_HANDOFF_PEERS_PER_BUFFER = 8;
+    public static final int UNLIMITED = Integer.MAX_VALUE;
 
-    public static final ExecutionProfile DEFAULT = new ExecutionProfile(DagGraph.MAX_NODES, DagGraph.MAX_EDGES,
-            DagGraph.MAX_DEPTH, EnumSet.allOf(MediaType.class), true, true, MAX_EDGE_ATTEMPTS, MAX_ITEMS,
+    public static final ExecutionProfile DEFAULT = new ExecutionProfile(UNLIMITED, UNLIMITED,
+            UNLIMITED, EnumSet.allOf(MediaType.class), true, true, MAX_EDGE_ATTEMPTS, MAX_ITEMS,
             MAX_FLUID, MAX_ENERGY, MIN_INTERVAL, MAX_CONTROLLER_RADIUS, MAX_DIRECT_RADIUS,
             MAX_PARALLEL_MEMBERS_PER_NODE, MAX_HANDOFF_PEERS_PER_BUFFER, MAX_CHEMICAL, MAX_BACKOFF);
 
@@ -41,9 +42,9 @@ public record ExecutionProfile(int maxNodes, int maxEdges, int maxDepth, Set<Med
     }
 
     public ExecutionProfile {
-        limit(maxNodes, DagGraph.MAX_NODES, "nodes");
-        limit(maxEdges, DagGraph.MAX_EDGES, "edges");
-        limit(maxDepth, DagGraph.MAX_DEPTH, "depth");
+        limit(maxNodes, UNLIMITED, "nodes");
+        limit(maxEdges, UNLIMITED, "edges");
+        limit(maxDepth, UNLIMITED, "depth");
         limit(maxEdgeAttempts, MAX_EDGE_ATTEMPTS, "edge attempts");
         limit(maxItems, MAX_ITEMS, "items");
         limit(maxFluid, MAX_FLUID, "fluid");
