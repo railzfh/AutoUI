@@ -21,6 +21,8 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import net.neoforged.neoforge.items.ItemStackHandler;
@@ -161,6 +163,37 @@ public final class DeviceRegistrarGameTests {
                 f.level.removeBlock(buffer, false);
                 f.level.removeBlock(replacement, false);
             }
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void breakNotificationAndRuntimeSweepDetectIndependentLosses(GameTestHelper helper) {
+        var f = new FactoryControllerGameTests.Fixture(helper);
+        try {
+            hold(f);
+            var line = f.owned.active();
+            apply(f, "SELECT_SCOPE", line.id, "", 0);
+            click(f, f.source, NORTH, false);
+            click(f, f.target, NORTH, false);
+            String first = deviceAt(f, f.source).getString("id"), second = deviceAt(f, f.target).getString("id");
+            // The event precedes vanilla's removal. A same-type replacement in the same tick
+            // can only be distinguished by the old block entity, not by looking up the block ID later.
+            NeoForge.EVENT_BUS.post(new BlockEvent.BreakEvent(f.level, f.target, f.level.getBlockState(f.target), f.owner));
+            f.level.removeBlock(f.target, false);
+            f.level.setBlockAndUpdate(f.target, Blocks.CHEST.defaultBlockState());
+            // World edits need not emit a player break event. The independent loaded-block sweep must handle this.
+            f.level.setBlockAndUpdate(f.source, Blocks.BARREL.defaultBlockState());
+            helper.runAfterDelay(45, () -> {
+                try (f) {
+                    helper.assertValueEqual(device(f, second).getString("status"), "LOST", "same-kind replacement did not inherit identity");
+                    helper.assertValueEqual(device(f, first).getString("status"), "LOST", "silent type change detected by normal server ticks");
+                    helper.assertValueEqual(line.dag.graph.nodes().size(), 2, "both placeholders remain bound to their nodes");
+                    helper.succeed();
+                }
+            });
+        } catch (Throwable failure) {
+            f.close();
+            throw failure;
         }
     }
 
