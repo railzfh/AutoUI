@@ -533,5 +533,21 @@
   "autoui.registrar.feedback.array_joined": "设备已加入阵列。",
   "autoui.registrar.feedback.rebound": "丢失设备已重绑。",
   "autoui.registrar.feedback.delete_hint": "潜行使用以注销此设备。",
-  "autoui.registrar.feedback.unregistered": "设备已注销。"
+  "autoui.registrar.feedback.unregistered": "设备已注销。",
+  "key.autoui.clear_pins": "清除定位标记",
+  "autoui.locate.cleared": "已清除定位标记",
+  "autoui.dag.array.locate_all": "定位全部",
+  "autoui.locate.group": "已定位 %1$s 台设备",
+  "autoui.locate.group_remote": "共 %1$s 个目标，%2$s 个不可见（见聊天）",
+  "autoui.locate.remote": "%1$s：%2$s（%3$s，%4$s，%5$s）",
+  "autoui.locate.bearing": "%1$s，距离 %2$s 格",
+  "autoui.locate.direction.north": "北",
+  "autoui.locate.direction.northeast": "东北",
+  "autoui.locate.direction.east": "东",
+  "autoui.locate.direction.southeast": "东南",
+  "autoui.locate.direction.south": "南",
+  "autoui.locate.direction.southwest": "西南",
+  "autoui.locate.direction.west": "西",
+  "autoui.locate.direction.northwest": "西北",
+  "autoui.locate.direction.here": "就在这里"
 }
