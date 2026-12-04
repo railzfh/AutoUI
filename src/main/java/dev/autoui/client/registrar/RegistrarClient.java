@@ -12,6 +12,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
@@ -94,7 +95,8 @@ public final class RegistrarClient {
         boolean ongoing = hud || view != null && view.highlight()
                 || client.screen instanceof DeviceRegistrarScreen || client.screen instanceof DagScreen
                 || player.getMainHandItem().is(registrar) || player.getOffhandItem().is(registrar);
-        if (reads.tick(ongoing, aim == null ? null : aim.pos(), player.blockPosition())) {
+        if (reads.tick(ongoing, aim == null ? null : aim.pos(), player.blockPosition(),
+                player.getMainHandItem().get(DataComponents.CUSTOM_NAME))) {
             RegistrarNetwork.send("SYNC", line == null ? RegistrarView.GLOBAL : line, "", 0);
             reads.sent();
         }

@@ -70,11 +70,26 @@ class HighlightGeometryTest {
     }
 
     @Test
-    void frameIncludesTheFarCornerWhenViewedDiagonallyThroughAWall() {
+    void allTwelveEdgesSpanTheCubeWhenViewedDiagonallyThroughAWall() {
         var camera = CENTER.add(3, 3, 3);
         var vertices = geometry(mark(Direction.NORTH, OWNER_RGB, true), INSPECTION, camera, 1_000);
-        assertTrue(vertices.stream().anyMatch(v -> v.x() < -3.52 && v.y() < -3.52 && v.z() < -3.52),
-                "all three back edges meet at the far corner");
+        for (int axis = 0; axis < 3; axis++) {
+            for (int first : List.of(-1, 1)) for (int second : List.of(-1, 1)) {
+                boolean spanned = false;
+                for (int i = 0; i < vertices.size(); i += 3) {
+                    double min = 1, max = -1;
+                    boolean onEdge = true;
+                    for (var v : vertices.subList(i, i + 3)) {
+                        double[] xyz = {v.x() + 3, v.y() + 3, v.z() + 3};
+                        onEdge &= first * xyz[(axis + 1) % 3] > 0.47 && second * xyz[(axis + 2) % 3] > 0.47;
+                        min = Math.min(min, xyz[axis]);
+                        max = Math.max(max, xyz[axis]);
+                    }
+                    if (onEdge && min < -0.47 && max > 0.47) { spanned = true; break; }
+                }
+                assertTrue(spanned, "missing edge on axis " + axis + " at signs " + first + ", " + second);
+            }
+        }
     }
 
     @Test

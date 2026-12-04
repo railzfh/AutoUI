@@ -539,7 +539,7 @@
   "autoui.dag.array.locate_all": "定位全部",
   "autoui.locate.group": "已定位 %1$s 台设备",
   "autoui.locate.group_remote": "共 %1$s 个目标，%2$s 个不可见（见聊天）",
-  "autoui.locate.remote": "%1$s：%2$s（%3$s，%4$s，%5$s）",
+  "autoui.locate.remote": "%1$s：%2$s",
   "autoui.locate.bearing": "%1$s，距离 %2$s 格",
   "autoui.locate.direction.north": "北",
   "autoui.locate.direction.northeast": "东北",

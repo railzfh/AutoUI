@@ -98,18 +98,19 @@ public final class AutoUiClient {
         return Component.translatable("autoui.live.blocking." + reason.name().toLowerCase(Locale.ROOT));
     }
 
-    public static void locateGraphNode(String lineId, NodeView node, boolean fault) {
-        if (!currentLine(lineId) || node.pos() == null) return;
+    static void locateGraphNode(String lineId, NodeView node, boolean fault) {
         var label = node.block() != null && node.block().toString().equals(node.name())
                 ? BuiltInRegistries.BLOCK.getOptional(node.block()).map(block -> block.getName())
                     .orElseGet(() -> Component.literal(node.name()))
                 : Component.literal(node.name());
-        locateBlock(node.pos(), graphNodeKind(node, fault), label);
+        locateCanvasNode(lineId, node, 0, fault, label);
     }
 
-    public static void locateGraphMember(String lineId, MemberView member, Component label) {
-        if (!currentLine(lineId) || member.pos() == null) return;
-        locateBlock(member.pos(), "healthy".equals(member.status()) ? HighlightTarget.Kind.MACHINE : HighlightTarget.Kind.FAULT, label);
+    public static void locatePeerMember(String lineId, String peerLine, int node, MemberView member, Component label) {
+        var client = Minecraft.getInstance();
+        if (currentLine(lineId) && inLocateWorld(client) && member.pos() != null) {
+            CanvasLocator.locatePeer(client, peerLine, node, member.id(), member.pos(), label);
+        }
     }
 
     public static void locateCanvasNode(String lineId, NodeView node, int member, boolean fault, Component label) {

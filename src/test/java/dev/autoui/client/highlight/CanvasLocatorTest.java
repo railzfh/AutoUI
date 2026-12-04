@@ -9,6 +9,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.IntStream;
@@ -66,6 +67,17 @@ class CanvasLocatorTest {
         var oldFace = new WorldDeviceMark(DEVICE.toString(), DIMENSION, POSITION, Direction.NORTH, 0xFFFFFF, true, false);
         assertNull(CanvasLocator.markFor(member, DIMENSION, List.of(active, oldFace)));
         assertNull(CanvasLocator.markFor(member, DIMENSION, List.of()));
+    }
+
+    @Test
+    void onlyLoadedInRangeLocationsRegisterAPin() {
+        var pins = new ArrayList<BlockPos>();
+        for (var distance : List.of(8.0, 64.0)) {
+            for (var loaded : List.of(false, true)) {
+                CanvasLocator.locateOrGuide(ORIGIN, ORIGIN, POSITION, distance, loaded, () -> pins.add(POSITION));
+            }
+        }
+        assertEquals(List.of(POSITION), pins);
     }
 
     @Test

@@ -539,7 +539,7 @@
   "autoui.dag.array.locate_all": "Locate all",
   "autoui.locate.group": "Located %1$s devices",
   "autoui.locate.group_remote": "%1$s targets, %2$s out of view (see chat)",
-  "autoui.locate.remote": "%1$s: %2$s (%3$s, %4$s, %5$s)",
+  "autoui.locate.remote": "%1$s: %2$s",
   "autoui.locate.bearing": "%1$s, %2$s blocks away",
   "autoui.locate.direction.north": "North",
   "autoui.locate.direction.northeast": "Northeast",

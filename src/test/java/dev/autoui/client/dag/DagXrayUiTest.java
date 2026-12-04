@@ -109,9 +109,9 @@ class DagXrayUiTest {
     @Test
     void worldLocateAndPeerJumpConfirmTheMemberAndNeverFallBackToThePrimary() {
         var main = new BlockPos(8, 20, 1);
-        var member = new MemberView(7, main.above(), "fault");
+        var member = new MemberView(7, main.above(), "fault", java.util.UUID.randomUUID(), net.minecraft.core.Direction.WEST, false);
         var fault = new EdgeDiagnostic.Cause(FAULTED, 3, 2, null, member.id());
-        var locator = new DagXray.LocateRequest("line-2", 3, fault, member.pos());
+        var locator = new DagXray.LocateRequest("line-2", 3, fault, member);
         var peer = new PeerView("line-2", "Peer", 0, "DOWNSTREAM", "BLOCKED", "NONE");
         var handoff = new EdgeDiagnostic.Handoff(1, peer.lineId(), peer.nodeId(), member.pos());
         var jump = new DagJump(peer, new EdgeDiagnostic.Cause(FAULTED, 3, 2, handoff, member.id()));
@@ -119,6 +119,8 @@ class DagXrayUiTest {
         assertEquals(member, locator.confirm(refreshed));
         assertEquals(3, jump.rootEdge(refreshed));
 
+        assertNull(locator.confirm(memberFaultReply(main, new MemberView(member.id(), member.pos(), "fault",
+                java.util.UUID.randomUUID(), member.frontFace(), false), member.id())));
         for (var changed : List.of(memberFaultReply(main, member, -1), memberFaultReply(main, member, 0),
                 memberFaultReply(main, new MemberView(member.id(), main.above(2), "fault"), member.id()))) {
             assertNull(locator.confirm(changed));

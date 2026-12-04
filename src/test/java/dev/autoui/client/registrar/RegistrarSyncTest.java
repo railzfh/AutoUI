@@ -12,36 +12,48 @@ class RegistrarSyncTest {
 
     @Test
     void startsWithOneReadAndDoesNotPollWhileIdle() {
-        assertTrue(sync.tick(false, null, PLAYER));
+        assertTrue(sync.tick(false, null, PLAYER, null));
         sync.sent();
-        for (int i = 0; i < 100; i++) assertFalse(sync.tick(false, null, PLAYER));
+        for (int i = 0; i < 100; i++) assertFalse(sync.tick(false, null, PLAYER, null));
     }
 
     @Test
     void keepsAnExplicitRefreshPendingUntilTheReadCooldownEnds() {
         sync.sent();
         sync.request();
-        for (int i = 0; i < 39; i++) assertFalse(sync.tick(false, null, PLAYER));
-        assertTrue(sync.tick(false, null, PLAYER));
+        for (int i = 0; i < 39; i++) assertFalse(sync.tick(false, null, PLAYER, null));
+        assertTrue(sync.tick(false, null, PLAYER, null));
     }
 
     @Test
     void aNewAimIsDebouncedAndProbedOnceEvenWithoutTheRegistrar() {
         sync.sent();
-        for (int i = 0; i < 45; i++) assertFalse(sync.tick(false, TARGET.offset(i, 0, 0), PLAYER));
-        for (int i = 0; i < 5; i++) assertFalse(sync.tick(false, TARGET, PLAYER));
-        assertTrue(sync.tick(false, TARGET, PLAYER));
+        for (int i = 0; i < 45; i++) assertFalse(sync.tick(false, TARGET.offset(i, 0, 0), PLAYER, null));
+        for (int i = 0; i < 5; i++) assertFalse(sync.tick(false, TARGET, PLAYER, null));
+        assertTrue(sync.tick(false, TARGET, PLAYER, null));
         sync.sent();
-        for (int i = 0; i < 70; i++) assertFalse(sync.tick(false, TARGET, PLAYER));
-        for (int i = 0; i < 5; i++) assertFalse(sync.tick(false, TARGET, PLAYER.east()));
-        assertTrue(sync.tick(false, TARGET, PLAYER.east()));
+        for (int i = 0; i < 70; i++) assertFalse(sync.tick(false, TARGET, PLAYER, null));
+        for (int i = 0; i < 5; i++) assertFalse(sync.tick(false, TARGET, PLAYER.east(), null));
+        assertTrue(sync.tick(false, TARGET, PLAYER.east(), null));
+    }
+
+    @Test
+    void changingTheLockKeyReprobesTheSameBlockWithoutPollingForever() {
+        assertTrue(sync.tick(false, TARGET, PLAYER, null));
+        sync.sent();
+        for (int i = 0; i < 60; i++) assertFalse(sync.tick(false, TARGET, PLAYER, null));
+        var key = net.minecraft.network.chat.Component.literal("key");
+        for (int i = 0; i < 5; i++) assertFalse(sync.tick(false, TARGET, PLAYER, key));
+        assertTrue(sync.tick(false, TARGET, PLAYER, key));
+        sync.sent();
+        for (int i = 0; i < 60; i++) assertFalse(sync.tick(false, TARGET, PLAYER, key));
     }
 
     @Test
     void displayDemandRefreshesAVisibleProjectionAtABoundedRate() {
-        assertTrue(sync.tick(true, TARGET, PLAYER));
+        assertTrue(sync.tick(true, TARGET, PLAYER, null));
         sync.sent();
-        for (int i = 0; i < 39; i++) assertFalse(sync.tick(true, TARGET, PLAYER));
-        assertTrue(sync.tick(true, TARGET, PLAYER));
+        for (int i = 0; i < 39; i++) assertFalse(sync.tick(true, TARGET, PLAYER, null));
+        assertTrue(sync.tick(true, TARGET, PLAYER, null));
     }
 }

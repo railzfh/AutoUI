@@ -15,12 +15,12 @@ import dev.autoui.logistics.EdgeDiagnostic.Cause;
 import dev.autoui.logistics.EdgeDiagnostic.State;
 import dev.autoui.logistics.dag.MediaType;
 import net.minecraft.client.gui.components.Tooltip;
-import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 import static dev.autoui.client.UiTheme.Color.*;
 import static dev.autoui.client.dag.DagText.*;
@@ -272,7 +272,7 @@ final class DagXray {
         var cause = sample == null ? null : sample.cause();
         var member = worldMember(editor.snapshot(), cause);
         if (member != null && member.pos() != null && screen.ready()) {
-            requestedLocation = new LocateRequest(editor.expectedLine(), rowEdge, cause, member.pos());
+            requestedLocation = new LocateRequest(editor.expectedLine(), rowEdge, cause, member);
         }
     }
 
@@ -292,21 +292,22 @@ final class DagXray {
         var member = pending.confirm(reply);
         if (member == null) return;
         var cause = pending.cause();
-        if (cause.handoff() == null && member.id() == 0) {
-            var node = editor.node(cause.node());
-            if (node != null) AutoUiClient.locateGraphNode(pending.lineId(), node, cause.state() == FAULTED);
+        if (cause.handoff() == null) {
+            reply.nodes().stream().filter(node -> node.id() == cause.node()).findFirst().ifPresent(node ->
+                    AutoUiClient.locateCanvasNode(pending.lineId(), node, member.id(), cause.state() == FAULTED, rootText(cause)));
         } else {
-            AutoUiClient.locateGraphMember(pending.lineId(), new MemberView(member.id(), member.pos(), "fault"), rootText(cause));
+            AutoUiClient.locatePeerMember(pending.lineId(), cause.handoff().lineId(), cause.node(), member, rootText(cause));
         }
     }
 
-    record LocateRequest(String lineId, int edge, Cause cause, BlockPos pos) {
+    record LocateRequest(String lineId, int edge, Cause cause, MemberView selected) {
         MemberView confirm(Reply reply) {
             if (!lineId.equals(reply.lineId()) || !"ok".equals(reply.diagnostic())) return null;
             var evidence = reply.xray().get(edge);
             if (evidence == null || !cause.equals(evidence.cause())) return null;
             var target = worldMember(reply, cause);
-            return target != null && pos.equals(target.pos()) ? target : null;
+            return target != null && selected.pos().equals(target.pos())
+                    && Objects.equals(selected.deviceId(), target.deviceId()) ? target : null;
         }
     }
 

@@ -24,7 +24,6 @@ public final class CanvasLocator {
         var dimension = client.level.dimension().location();
         var cached = members.stream().anyMatch(member -> member.deviceId() != null)
                 ? RegistrarClient.locateMarks(line, node.id(), memberId) : List.<WorldDeviceMark>of();
-        var pins = new ArrayList<WorldDeviceMark>(members.size());
         var locations = new ArrayList<NamedPosition>(members.size());
         for (var member : members) {
             var label = node.members().size() > 1 || memberId >= 0
@@ -32,21 +31,22 @@ public final class CanvasLocator {
                             ? Component.translatable("autoui.dag.array.primary") : Component.literal("#" + member.id()))
                     : nodeLabel;
             var pin = markFor(member, dimension.toString(), cached);
-            if (pin != null) pins.add(pin);
-            else if (member.deviceId() == null) {
-                var kind = memberId == -1 && member.id() == 0 && !member.lost() ? primaryKind
-                        : "healthy".equals(member.status()) ? HighlightTarget.Kind.MACHINE : HighlightTarget.Kind.FAULT;
-                WorldHighlighter.locate(dimension, member.pos(), kind, label.getString());
-            }
-            locations.add(new NamedPosition(member.pos(), label, pin != null || member.deviceId() == null));
+            var kind = member.deviceId() != null ? null : member.id() == 0 && !member.lost() ? primaryKind
+                    : "healthy".equals(member.status()) ? HighlightTarget.Kind.MACHINE : HighlightTarget.Kind.FAULT;
+            locations.add(new NamedPosition(member.pos(), label, pin, kind));
         }
-        if (!pins.isEmpty()) WorldHighlighter.locateDevices(pins);
         finish(client, locations);
     }
 
     public static void locateBlock(Minecraft client, BlockPos pos, HighlightTarget.Kind kind, Component label) {
-        WorldHighlighter.locate(client.level.dimension().location(), pos, kind, label.getString());
-        finish(client, List.of(new NamedPosition(pos, label, true)));
+        finish(client, List.of(new NamedPosition(pos, label, null, kind)));
+    }
+
+    /** A fresh peer diagnostic carries a server-authorized coordinate, but no UUID on v24. */
+    public static void locatePeer(Minecraft client, String peerLine, int node, int member, BlockPos pos, Component label) {
+        var marks = RegistrarClient.locateMarks(peerLine, node, member);
+        var mark = marks.stream().filter(m -> m.pos().equals(pos)).findFirst().orElse(null);
+        finish(client, List.of(new NamedPosition(pos, label, mark, marks.isEmpty() ? HighlightTarget.Kind.FAULT : null)));
     }
 
     static List<MemberView> membersFor(NodeView node, int memberId) {
@@ -69,27 +69,40 @@ public final class CanvasLocator {
         var player = client.player;
         var origin = player.position();
         var camera = client.gameRenderer.getMainCamera().getPosition();
+        var dimension = client.level.dimension().location();
         double renderBlocks = client.gameRenderer.getRenderDistance();
+        var pins = new ArrayList<WorldDeviceMark>();
         Component single = null;
         int remote = 0;
         for (var target : locations) {
             var pos = target.pos();
-            var direction = bearing(origin, camera, pos, renderBlocks, target.pinned() && client.level.isLoaded(pos));
+            boolean authorized = target.mark() != null || target.legacy() != null;
+            var direction = locateOrGuide(origin, camera, pos, renderBlocks, authorized && client.level.isLoaded(pos), () -> {
+                if (target.mark() != null) pins.add(target.mark());
+                else WorldHighlighter.locate(dimension, pos, target.legacy(), target.label().getString());
+            });
             if (direction == null) {
                 single = Component.translatable("autoui.live.located", target.label(), pos.getX(), pos.getY(), pos.getZ());
             } else {
                 var bearing = direction.text();
                 player.displayClientMessage(Component.translatable("autoui.locate.remote",
-                        target.label(), bearing, pos.getX(), pos.getY(), pos.getZ()), false);
+                        target.label(), bearing), false);
                 single = bearing;
                 remote++;
             }
         }
+        if (!pins.isEmpty()) WorldHighlighter.locateDevices(pins);
         var summary = locations.size() == 1 ? single : remote == 0
                 ? Component.translatable("autoui.locate.group", locations.size())
                 : Component.translatable("autoui.locate.group_remote", locations.size(), remote);
         player.displayClientMessage(summary, true);
         client.setScreen(null);
+    }
+
+    static Bearing locateOrGuide(Vec3 origin, Vec3 camera, BlockPos pos, double range, boolean eligible, Runnable pin) {
+        var guide = bearing(origin, camera, pos, range, eligible);
+        if (guide == null) pin.run();
+        return guide;
     }
 
     static Bearing bearing(Vec3 origin, Vec3 camera, BlockPos target, double renderBlocks, boolean loaded) {
@@ -112,5 +125,5 @@ public final class CanvasLocator {
         }
     }
 
-    private record NamedPosition(BlockPos pos, Component label, boolean pinned) {}
+    private record NamedPosition(BlockPos pos, Component label, WorldDeviceMark mark, HighlightTarget.Kind legacy) {}
 }
