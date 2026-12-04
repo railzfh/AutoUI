@@ -74,6 +74,7 @@ public final class DagScaleGameTests {
                 turn(f);
                 helper.assertTrue(ItemStack.matches(stock, line.dag.edge(HELD_EDGE).pending),
                         "real extraction holds the exact named stack after simulated insert succeeds");
+                ScaleRoundTrip.verify(helper, f, HELD_EDGE, stock);
                 assertStock(f, source, decoy, storage, 32);
                 int formerIndex = line.dag.ordered.indexOf(line.dag.graph.edgeById(HELD_EDGE));
                 helper.assertTrue(formerIndex > 64, "the live edge is beyond the first schedule word");
