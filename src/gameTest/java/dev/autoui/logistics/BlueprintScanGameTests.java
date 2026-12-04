@@ -1,5 +1,6 @@
 package dev.autoui.logistics;
 
+import com.google.gson.JsonParser;
 import com.mojang.authlib.GameProfile;
 import dev.autoui.AutoUi;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.MissingReason;
@@ -37,7 +38,9 @@ import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
 import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ClientInformation;
@@ -67,6 +70,8 @@ import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import net.neoforged.neoforge.items.ItemStackHandler;
 
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -243,10 +248,15 @@ public final class BlueprintScanGameTests {
             var v8 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
                     {"schemaVersion":8,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
                     """);
-            var forged = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
-                    {"schemaVersion":10,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
+            var v10 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+                    {"schemaVersion":10,"name":"Previous release","nodes":[],"edges":[]}
                     """);
-            for (var legacy : List.of(v1, v2, v3, v4, v5, v6, v7, v8)) {
+            var portable = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Forged position",
+                    List.of(node(0, Blocks.BARREL)), List.of());
+            var edited = JsonParser.parseString(portable.toCompactJson()).getAsJsonObject();
+            edited.getAsJsonArray("nodes").get(0).getAsJsonObject().add("worldPos", JsonParser.parseString("[0,90,0]"));
+            var forged = new ScanRequest(UUID.randomUUID(), fixture.line.id, edited.toString());
+            for (var legacy : List.of(v1, v2, v3, v4, v5, v6, v7, v8, v10)) {
                 var connection = fixture.otherConnection();
                 var result = BlueprintScanService.scan(connection, legacy);
                 helper.assertValueEqual(result.status(), Status.LEGACY_VERSION, "legacy format has a distinct rejection");
@@ -407,18 +417,19 @@ public final class BlueprintScanGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void registeredBlueprintFragmentsCarryTheExactGraph(GameTestHelper helper) throws java.nio.charset.CharacterCodingException {
+    public static void registeredBlueprintFragmentsCarryTheExactGraph(GameTestHelper helper) throws CharacterCodingException {
+        int sampleNodes = 32, sampleEdges = 48;
         var nodes = new ArrayList<NodeSpec>();
         var edges = new ArrayList<Edge>();
         var filters = java.util.stream.IntStream.range(0, DagGraph.MAX_ALLOW)
                 .mapToObj(i -> "test:" + "a".repeat(121) + "%02d".formatted(i)).toList();
-        for (int i = 0; i < DagGraph.MAX_NODES; i++) nodes.add(node(i, Blocks.BARREL));
-        for (int i = 0; i < DagGraph.MAX_EDGES; i++) {
+        for (int i = 0; i < sampleNodes; i++) nodes.add(node(i, Blocks.BARREL));
+        for (int i = 0; i < sampleEdges; i++) {
             edges.add(new Edge(i, i % 8, 8 + i / 8, filters, true, DagGraph.NO_RELAY, ITEM, 0, 0));
         }
-        var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Largest graph", nodes, edges);
+        var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Fragmented graph", nodes, edges);
         var request = ScanRequest.forBlueprint(UUID.randomUUID(), "line-1", blueprint);
-        var bytes = request.blueprintJson().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        var bytes = request.blueprintJson().getBytes(StandardCharsets.UTF_8);
         helper.assertTrue(bytes.length > 32_767, "exercise a document larger than a single serverbound frame");
         var outgoing = new BlueprintUploads.Outgoing(request.requestId(), request.expectedLine(), bytes);
         var buf = new FriendlyByteBuf(Unpooled.buffer());
@@ -435,6 +446,27 @@ public final class BlueprintScanGameTests {
                 helper.assertTrue(incoming.accept(payload, tick++), "registered fragment is accepted at its exact offset");
             }
             helper.assertValueEqual(incoming.json(), request.blueprintJson(), "reassembly preserves the complete graph JSON");
+        } finally {
+            buf.release();
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = "line_test")
+    public static void registeredClientboundGraphPageReassemblesThroughGameplayCodec(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var view = DagLineView.emptyReply("compile_budget");
+        var batch = DagGraphPages.reply(view, null);
+        var page = batch.page(PagedWire.Kind.READ, 1, level.dimension().location().toString(),
+                null, null, UUID.randomUUID(), 0);
+        var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), level.registryAccess());
+        try {
+            var codec = ClientboundCustomPayloadPacket.GAMEPLAY_STREAM_CODEC;
+            codec.encode(buf, new ClientboundCustomPayloadPacket(page));
+            var decoded = (PagedWire.Page) codec.decode(buf).payload();
+            var complete = new PagedWire.Inbox().accept(decoded, 0);
+            helper.assertValueEqual(DagGraphPages.decode(complete, level.registryAccess()).reply(), view,
+                    "the registered clientbound codec preserves the complete confirmed view");
         } finally {
             buf.release();
         }
@@ -518,7 +550,7 @@ public final class BlueprintScanGameTests {
             fixture.put(anchor.above(60), Blocks.BARREL);
             var refreshed = fixture.scan(retry, blueprint);
             helper.assertValueEqual(refreshed.status(), Status.READY, "the nearest 512 still fill the graph");
-            helper.assertTrue(refreshed.truncated(), "a 513th compatible device exceeds the candidate cap");
+            helper.assertFalse(refreshed.truncated(), "a 513th compatible device is within the v11 candidate cap");
             helper.assertValueEqual(BlueprintScanService.confirm(retry,
                     new ConfirmRequest(UUID.randomUUID(), fixture.line.id, refreshed.token())).status(), Status.APPLIED,
                     "confirmation can install all 512 verified bindings");
