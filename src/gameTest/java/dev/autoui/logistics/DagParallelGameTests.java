@@ -285,6 +285,38 @@ public final class DagParallelGameTests {
         }
     }
 
+    @GameTest(template = "line_test")
+    public static void lockingSourceAfterFirstPacketPreservesCreditAndStopsExtraction(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
+            var chest = f.box(f.base.source);
+            chest.clearContent();
+            for (int i = 0; i < 3; i++) chest.setItem(i, new ItemStack(Items.IRON_INGOT, 64));
+            var receiver = new ItemStackHandler(3) {
+                private boolean locked;
+                @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+                    var remainder = super.insertItem(slot, stack, simulate);
+                    if (!locked && !simulate && remainder.getCount() < stack.getCount()) {
+                        locked = true;
+                        chest.lockKey = new LockCode("locked on first delivery");
+                    }
+                    return remainder;
+                }
+            };
+            f.install(ITEM, List.of(edge(0, 0, 1, ITEM)),
+                    Map.of(0, f.base.source, 1, f.port(2, new Ports(receiver, null, null))), Map.of());
+            f.start();
+            f.turn();
+            helper.assertValueEqual(f.count(f.base.source), 128, "locked source keeps both later packets");
+            helper.assertValueEqual(f.line.dag.edge(0).moved, 64, "first confirmed delivery retains credit");
+            helper.assertValueEqual(receiver.getStackInSlot(0).getCount(), 64, "receiver got the first packet");
+            chest.lockKey = LockCode.NO_LOCK;
+            f.turn();
+            helper.assertValueEqual(f.count(f.base.source), 0, "next authorized turn recovers");
+            helper.assertValueEqual(f.line.dag.edge(0).moved, 128, "only the remaining items moved");
+            helper.succeed();
+        }
+    }
+
     private static IItemHandler view(ItemStackHandler handler, int slots) {
         return new IItemHandler() {
             @Override public int getSlots() { return slots; }

@@ -292,6 +292,7 @@ final class DagDispatch {
         private Edge edge;
         private Transit observation;
         private DagDeviceAccess.Port source, target;
+        private DagLineState.Device sourceBinding, targetBinding;
         private DagSourceRound round;
         private DagSourceRound.Source sourceGroup;
         private int fromMember, toMember, cachedFrom, cachedTo, budget, spent, accessed, faults;
@@ -341,6 +342,7 @@ final class DagDispatch {
                 this.edge = null;
                 this.observation = null;
                 source = target = null;
+                sourceBinding = targetBinding = null;
                 round = null;
                 sourceGroup = null;
             }
@@ -358,6 +360,7 @@ final class DagDispatch {
             if (from >= 0) {
                 if (cachedFrom != from || !current(source)) {
                     cachedFrom = from;
+                    sourceBinding = dag.device(edge.from(), from);
                     sourceGroup = round != null && (dag.sharedSourceEdges & 1L << edge.id()) != 0
                             ? round.open(scope, dag, edge, from) : null;
                     source = sourceGroup == null ? DagDeviceAccess.probeMember(scope, dag, edge, true, from)
@@ -505,7 +508,17 @@ final class DagDispatch {
         @Override public IItemHandler open() { return (IItemHandler) destination(); }
         @Override public boolean accepts(ItemStack stack) { return target.accepts(scope, stack); }
         @Override public TransferSlots.TargetCursor slots() { return observation.target(toMember); }
-        @Override public boolean portCurrent(boolean sourcePort) { return current(sourcePort ? source : target); }
+        @Override public boolean portCurrent(boolean sourcePort) {
+            var port = sourcePort ? source : target;
+            var binding = sourcePort ? sourceBinding : targetBinding;
+            int node = sourcePort ? edge.from() : edge.to();
+            int member = sourcePort ? fromMember : toMember;
+            // Providers can change a lock or replace a binding during another handler's callback.
+            return line.dag == dag && port != null && port.status() == Availability.AVAILABLE
+                    && current(port) && binding != null && dag.device(node, member) == binding
+                    && DagDeviceAccess.access(scope, binding, dag) == Availability.AVAILABLE
+                    && line.dag == dag && current(port) && dag.device(node, member) == binding;
+        }
 
         private TransferSlots.HintScope hintScope() {
             return negativeFilter && DagDeviceAccess.generationCurrent(source)
@@ -556,6 +569,7 @@ final class DagDispatch {
             }
             if (cachedTo != toMember || !current(target)) {
                 cachedTo = toMember;
+                targetBinding = dag.device(edge.to(), toMember);
                 target = DagDeviceAccess.probeMember(scope, dag, edge, false, toMember);
             }
             if (target.status() != Availability.AVAILABLE) {

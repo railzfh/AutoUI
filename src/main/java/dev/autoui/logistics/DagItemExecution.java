@@ -268,6 +268,7 @@ final class DagItemExecution {
             try {
                 if (!destination.portCurrent(false)) throw new IllegalStateException("Destination capability invalidated");
                 if (!target.isItemValid(slot, stack)) continue;
+                if (!simulate && !destination.portCurrent(false)) throw new IllegalStateException("Destination access revoked");
             } catch (RuntimeException unavailableSlot) {
                 if (simulate) throw unavailableSlot;
                 destination.failed();
