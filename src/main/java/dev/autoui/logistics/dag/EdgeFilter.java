@@ -107,6 +107,7 @@ public final class EdgeFilter {
     public Selection selection() { return selection; }
     public boolean isEmpty() { return selection.isEmpty(); }
     public boolean supports(MediaType type) { return isEmpty() || media == type; }
+    int patchBytes() { return encoded.length; }
 
     /** Detached patch already validated when this rule was compiled. */
     public DataComponentPatch componentPatch() { return exact == null ? DataComponentPatch.EMPTY : exact.patch; }

@@ -479,7 +479,7 @@ public final class LiveLineNetwork {
         PagedNetwork.register(registrar);
         RegistrarNetwork.register(registrar, RegistrarSessions::request);
         DagNetwork.register(registrar);
-        CanvasEditNetwork.register(registrar, CanvasEditService::handle, LiveLineNetwork::syncActive);
+        CanvasEditNetwork.register(registrar, CanvasEditService::enqueue);
         registrar.playToServer(Request.ID, Request.CODEC, (req, ctx) -> {
             if (ctx.player() instanceof ServerPlayer player) handleAction(player, req);
         });

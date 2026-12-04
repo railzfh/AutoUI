@@ -7,6 +7,7 @@ import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
 import dev.autoui.logistics.LiveLineService.Readiness;
 import dev.autoui.logistics.PagedWire.GraphState;
+import dev.autoui.logistics.dag.CompileBudget;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.DagGraphCodec;
@@ -14,12 +15,14 @@ import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.productivity.CanvasEditNetwork.*;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 
 import java.util.ArrayList;
 import java.util.Map;
 import java.util.UUID;
 import java.util.WeakHashMap;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 import static dev.autoui.logistics.LineRequestLimits.Lane.GRAPH_WRITE;
@@ -64,15 +67,67 @@ final class CanvasEditService {
     }
 
     static Result handle(ServerPlayer player, Request request) {
-        if (!LineRequestLimits.admit(player, GRAPH_WRITE)) return failure(request.ticket(), "throttled");
+        var error = admissionError(player, request);
+        return error == null ? apply(player, request) : failure(request.ticket(), error);
+    }
+
+    private static String admissionError(ServerPlayer player, Request request) {
+        if (!LineRequestLimits.admit(player, GRAPH_WRITE)) return "throttled";
         if (request.change() instanceof Apply apply && switch (apply.operation().op()) {
             case ADD_NODE, ADD_MEMBER -> true;
             default -> false;
-        }) return failure(request.ticket(), "denied");
-        return apply(player, request);
+        }) return "denied";
+        return null;
+    }
+
+    static void enqueue(ServerPlayer player, Request request) {
+        var error = admissionError(player, request);
+        if (error != null) {
+            PagedNetwork.sendEdit(player, failure(request.ticket(), error));
+            return;
+        }
+        if (request.change() instanceof Run || request.change() instanceof Copy) {
+            deliver(player, apply(player, request), !(request.change() instanceof Copy));
+            return;
+        }
+        boolean usesHeld = request.change() instanceof Apply apply && apply.operation().op() == DagNetwork.Op.SET_HELD;
+        enqueue(player, request.ticket(), request.change() instanceof Restore, usesHeld,
+                compiler -> deliver(player, apply(player, request, compiler), true));
+    }
+
+    static void enqueue(ServerPlayer player, Ticket ticket, boolean restore, boolean usesHeld,
+                        Consumer<GraphWorkQueue.Compiler> execute) {
+        var graph = ControllerAccess.activeGraph(player);
+        var error = graph.targetError(ticket.line());
+        if (error != null) {
+            PagedNetwork.sendEdit(player, failure(ticket, error));
+            return;
+        }
+        var target = new GraphWorkQueue.Target(graph);
+        if (!target.revision().equals(ticket.expectedRevision())) {
+            PagedNetwork.sendEdit(player, new Result(ticket.id(),
+                    DagLineView.compactReply(target.line(), "edit_conflict", GraphState.PENDING), null, null));
+            return;
+        }
+        var held = usesHeld ? player.getMainHandItem().copy() : null;
+        int estimate = restore ? Integer.MAX_VALUE : GraphWorkQueue.estimate(target.line().dag.graph);
+        GraphWorkQueue.submit(player, ticket.line(), ticket.id(), estimate, 0, () -> {
+            var changed = target.error(ControllerAccess.activeGraph(player), "edit_conflict");
+            if (changed != null) return changed;
+            return held != null && !ItemStack.matches(held, player.getMainHandItem()) ? "filter_sample_changed" : null;
+        }, execute, diagnostic -> PagedNetwork.sendEdit(player, failure(ticket, diagnostic)));
+    }
+
+    static void deliver(ServerPlayer player, Result result, boolean refresh) {
+        PagedNetwork.sendEdit(player, result);
+        if (refresh && result.applied()) GraphWorkQueue.refreshAfterReceipt(player);
     }
 
     static Result apply(ServerPlayer player, Request request) {
+        return apply(player, request, GraphWorkQueue.Compiler.DIRECT);
+    }
+
+    static Result apply(ServerPlayer player, Request request, GraphWorkQueue.Compiler compiler) {
         return transact(player, request.ticket(), tx -> switch (request.change()) {
             case Run run -> {
                 if (run.start()) {
@@ -88,17 +143,26 @@ final class CanvasEditService {
                 if (!tx.line().dag.valid()) throw new Refused("invalid");
                 yield tx.reply("ok", null, tx.session().copy(CanvasGraphEdits.edge(tx.line().dag, copy.edge())));
             }
-            default -> tx.reply("ok", edit(tx, request.change()), null);
+            default -> tx.reply("ok", edit(tx, request.change(), compiler), null);
         });
     }
 
     /** Feature-specific packets use the same guards, pause behavior and history as native canvas edits. */
     static Result applyExternal(ServerPlayer player, Ticket ticket, Mutation mutation) {
-        return transact(player, ticket, tx -> tx.reply("ok", commit(tx, -1, mutation), null));
+        return applyExternal(player, ticket, GraphWorkQueue.Compiler.DIRECT,
+                (scope, current, profile, budget) -> mutation.build(scope, current, profile));
+    }
+
+    static Result applyExternal(ServerPlayer player, Ticket ticket, GraphWorkQueue.Compiler compiler, Preparation mutation) {
+        return transact(player, ticket, tx -> tx.reply("ok", commit(tx, -1, compiler, mutation), null));
     }
 
     interface Mutation {
         DagLineState build(ProbeScope scope, DagLineState current, ExecutionProfile profile);
+    }
+
+    interface Preparation {
+        DagLineState build(ProbeScope scope, DagLineState current, ExecutionProfile profile, CompileBudget budget);
     }
 
     private record Transaction(Ticket ticket, ProbeScope scope, LiveLineData data, PlayerLines owner, Line line, Session session) {
@@ -143,32 +207,38 @@ final class CanvasEditService {
         }
     }
 
-    private static Step edit(Transaction tx, Change change) {
+    private static Step edit(Transaction tx, Change change, GraphWorkQueue.Compiler compiler) {
         var session = tx.session();
         int checkpoint = change instanceof Restore restore ? session.neighbor(restore.checkpoint()) : -1;
-        return commit(tx, checkpoint, (scope, current, profile) -> switch (change) {
-            case Apply apply -> DagGraphEditing.edit(scope, scope.player(), current, apply.operation(), profile);
-            case Move move -> CanvasGraphEdits.move(current, profile, move.node(), move.position());
-            case AutoLayout ignored -> CanvasGraphEdits.autoLayout(current, profile);
-            case Paste paste -> CanvasGraphEdits.paste(scope, current, profile, paste.edge(), session.clipboard(paste.clipboard()));
-            case Restore ignored -> CanvasGraphEdits.restore(scope, current, profile, session.path.get(checkpoint).configuration());
+        return commit(tx, checkpoint, compiler, (scope, current, profile, budget) -> switch (change) {
+            case Apply apply -> DagGraphEditing.edit(scope, scope.player(), current, apply.operation(), profile, budget);
+            case Move move -> CanvasGraphEdits.move(current, profile, move.node(), move.position(), budget);
+            case AutoLayout ignored -> CanvasGraphEdits.autoLayout(current, profile, budget);
+            case Paste paste -> CanvasGraphEdits.paste(scope, current, profile, paste.edge(), session.clipboard(paste.clipboard()), budget);
+            case Restore ignored -> CanvasGraphEdits.restore(scope, current, profile, session.path.get(checkpoint).configuration(), budget);
             default -> throw new Refused("invalid");
         });
     }
 
-    private static Step commit(Transaction tx, int checkpoint, Mutation mutation) {
+    private static Step commit(Transaction tx, int checkpoint, GraphWorkQueue.Compiler compiler, Preparation mutation) {
+        return compiler.prepare(tx.line().id, budget -> commit(tx, checkpoint, mutation, budget));
+    }
+
+    private static Step commit(Transaction tx, int checkpoint, Preparation mutation, CompileBudget budget) {
         var line = tx.line();
         var current = line.dag;
         if (current.invalidTransit != null) throw new Refused("held");
         if (!current.valid()) throw new Refused("invalid");
-        var next = mutation.build(tx.scope(), current, line.profile);
+        var next = mutation.build(tx.scope(), current, line.profile, budget);
         requireCurrent(tx, current);
-        if (next == current || checkpoint == -1 && next.valid() && next.invalidTransit == null && next.pendingCount() == 0
+        if (next == current) return null;
+        budget.reserve(GraphWorkQueue.geometry(current.graph) + GraphWorkQueue.publicationUnits(next.graph));
+        if (checkpoint == -1 && next.valid() && next.invalidTransit == null && next.pendingCount() == 0
                 && current.graph.equals(next.graph) && current.devices.equals(next.devices) && current.members.equals(next.members)) {
             return null;
         }
         validateRegisteredBindings(tx.data(), current, next);
-        LiveLineService.editGraph(tx.data(), line, current, next);
+        LiveLineService.editGraph(tx.data(), line, current, next, budget::checkpoint);
         var session = tx.session();
         session.revision = line.graphRevision;
         if (checkpoint != -1) {

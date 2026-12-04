@@ -99,11 +99,6 @@ final class RegistrarBlueprint {
     }
 
     static void apply(ProbeScope scope, LiveLineData data, Line line, DagLineState graph,
-                      FactoryController.Entity controller, UUID expectedRevision, Map<BlockPos, Identity> identities) {
-        apply(scope, data, line, graph, controller, expectedRevision, identities, () -> {});
-    }
-
-    static void apply(ProbeScope scope, LiveLineData data, Line line, DagLineState graph,
                       FactoryController.Entity controller, UUID expectedRevision, Map<BlockPos, Identity> identities,
                       Runnable beforePublish) {
         var ctx = context(scope, data, line);

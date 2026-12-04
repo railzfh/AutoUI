@@ -7,6 +7,7 @@ import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.dag.CanvasPosition;
+import dev.autoui.logistics.dag.CompileBudget;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.NodePolicy;
@@ -139,11 +140,18 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
     public DagGraph pausedGraph() { return pausedGraph(ExecutionProfile.DEFAULT); }
 
     public DagGraph pausedGraph(ExecutionProfile profile) {
+        return pausedGraph(profile, CompileBudget.candidate());
+    }
+
+    public DagGraph pausedGraph(ExecutionProfile profile, CompileBudget budget) {
+        budget.reserve(4L * nodes.size() + edges.size());
+        for (var node : nodes) budget.work((long) node.ports().size() + node.members().size());
         var topology = topology(nodes);
+        budget.checkpoint();
         var paused = edges.stream().map(edge -> edge.enabled() ? new DagGraph.Edge(edge.id(), edge.from(), edge.to(),
                 edge.allow(), false, edge.relay(), edge.type(), edge.fromFace(), edge.toFace(),
                 edge.role(), edge.priority(), edge.threshold(), edge.filter()) : edge).toList();
-        return DagGraph.compileCandidate(topology.ids(), paused, topology.ports(), topology.policies(), topology.layout(), profile);
+        return DagGraph.compileCandidate(topology.ids(), paused, topology.ports(), topology.policies(), topology.layout(), profile, budget);
     }
 
     private static Topology topology(List<NodeSpec> nodes) {

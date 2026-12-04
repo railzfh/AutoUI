@@ -7,7 +7,6 @@ import net.neoforged.neoforge.fluids.FluidStack;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.TimeUnit;
 import java.util.function.IntPredicate;
 import java.util.regex.Pattern;
 
@@ -23,8 +22,6 @@ public final class DagGraph {
     public static final int MAX_PRIORITY = 3;
     public static final int SCHEDULE_BUCKETS = 3 * (MAX_PRIORITY + 1);
 
-    private static final long EDIT_WORK_LIMIT = 2_000_000;
-    private static final long EDIT_TIMEOUT_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
     private static final Pattern ID = Pattern.compile("[a-z0-9_.-]+:[a-z0-9/._-]+");
     private static final Pattern COMPONENT_HASH = Pattern.compile("[a-f0-9]{64}");
 
@@ -55,24 +52,34 @@ public final class DagGraph {
 
     private DagGraph(DagGraphCompiler.Compiled compiled) { this.compiled = compiled; }
 
+    /** Size-dependent selector and patch work, cached with the immutable graph for edit admission. */
+    public long materialRuleWork() { return compiled.materialRuleWork(); }
+
     /** Builds an isolated edit candidate; the owner must still check revision and authorization before publication. */
     public static DagGraph compileCandidate(List<Integer> nodes, List<Edge> edges, List<Port> ports,
                                             Map<Integer, NodePolicy> policies, Map<Integer, CanvasPosition> layout,
                                             ExecutionProfile profile) {
-        return compileCandidate(nodes, edges, ports, policies, layout, profile, EDIT_WORK_LIMIT);
+        return compileCandidate(nodes, edges, ports, policies, layout, profile, CompileBudget.candidate());
     }
 
     public static DagGraph compileCandidate(List<Integer> nodes, List<Edge> edges, List<Port> ports,
                                             Map<Integer, NodePolicy> policies, Map<Integer, CanvasPosition> layout,
                                             ExecutionProfile profile, long workLimit) {
-        return compileCandidate(nodes, edges, ports, policies, layout, profile, workLimit, EDIT_TIMEOUT_NANOS);
+        return compileCandidate(nodes, edges, ports, policies, layout, profile, workLimit, CompileBudget.EDIT_TIMEOUT_NANOS);
     }
 
     /** Limits size-dependent work and checks a monotonic deadline cooperatively, not by preempting allocations. */
     public static DagGraph compileCandidate(List<Integer> nodes, List<Edge> edges, List<Port> ports,
                                             Map<Integer, NodePolicy> policies, Map<Integer, CanvasPosition> layout,
                                             ExecutionProfile profile, long workLimit, long timeoutNanos) {
-        var budget = new CompileBudget(workLimit, timeoutNanos, System::nanoTime);
+        return compileCandidate(nodes, edges, ports, policies, layout, profile,
+                new CompileBudget(workLimit, timeoutNanos, System::nanoTime));
+    }
+
+    /** Use the same cooperative guard for caller-side preparation and execution-index compilation. */
+    public static DagGraph compileCandidate(List<Integer> nodes, List<Edge> edges, List<Port> ports,
+                                            Map<Integer, NodePolicy> policies, Map<Integer, CanvasPosition> layout,
+                                            ExecutionProfile profile, CompileBudget budget) {
         return new DagGraph(DagGraphCompiler.compile(nodes, edges, ports, policies, layout, profile, budget));
     }
 

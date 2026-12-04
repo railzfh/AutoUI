@@ -14,10 +14,12 @@ import dev.autoui.logistics.BlueprintScanNetwork.Status;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
+import dev.autoui.logistics.dag.CompileBudget;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraphCodec;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.registry.RegistrarPorts;
+import dev.autoui.logistics.registry.RegistrarRegistry;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceKey;
@@ -28,6 +30,7 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 
 import java.lang.ref.WeakReference;
+import java.nio.charset.CharacterCodingException;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -55,17 +58,102 @@ public final class BlueprintScanService {
                            DagLineState oldDag, UUID revision, DagGraph pausedGraph, List<Requirement> requirements,
                            List<Slot> slots, Map<BlockPos, Identity> identities) {}
 
+    static void enqueueScan(ServerPlayer player, BlueprintUploads.Incoming upload) {
+        GraphWorkQueue.submit(player, upload.line, upload.request, 64 + 2 * upload.bytes.length, upload.bytes.length,
+                () -> upload.authorized.getAsBoolean() ? null : "stale", compiler -> {
+                    var json = compiler.prepare(upload.line, budget -> {
+                        budget.reserve(1 + upload.bytes.length / 8);
+                        try {
+                            return upload.json();
+                        } catch (CharacterCodingException malformed) {
+                            return null;
+                        }
+                    });
+                    var reply = json == null ? status(upload.request, Status.INVALID_REQUIREMENTS)
+                            : scan(player, new ScanRequest(upload.request, upload.line, json), compiler);
+                    deliver(player, upload.line, reply);
+                }, diagnostic -> BlueprintScanNetwork.sendStatus(player, upload.request,
+                        "throttled".equals(diagnostic) ? Status.THROTTLED : Status.STALE_PREVIEW));
+    }
+
+    static void enqueueConfirm(ServerPlayer player, ConfirmRequest request) {
+        if (!request.valid()) {
+            BlueprintScanNetwork.sendStatus(player, request.requestId(), Status.INVALID_REQUIREMENTS);
+            return;
+        }
+        var session = SESSIONS.get(player);
+        var preview = session == null ? null : session.preview;
+        if (preview == null || !preview.token().equals(request.token())) {
+            BlueprintScanNetwork.sendStatus(player, request.requestId(), Status.STALE_PREVIEW);
+            return;
+        }
+        if (expired(preview.tick(), player.serverLevel().getServer().getTickCount())) {
+            session.preview = null;
+            BlueprintScanNetwork.sendStatus(player, request.requestId(), Status.STALE_PREVIEW);
+            return;
+        }
+        if (!ControllerAccess.canAct(player)) {
+            session.preview = null;
+            BlueprintScanNetwork.sendStatus(player, request.requestId(), Status.UNAUTHORIZED);
+            return;
+        }
+        var graph = ControllerAccess.activeGraph(player);
+        if (graph.scope() == null || !graph.scope().anchored()) {
+            session.preview = null;
+            BlueprintScanNetwork.sendStatus(player, request.requestId(), Status.CONTROLLER_REQUIRED);
+            return;
+        }
+        if (graph.targetError(request.expectedLine()) != null || graph.line() != preview.line().get()) {
+            session.preview = null;
+            BlueprintScanNetwork.sendStatus(player, request.requestId(), Status.STALE_LINE);
+            return;
+        }
+        if (!currentRevision(graph.line(), preview)) {
+            session.preview = null;
+            BlueprintScanNetwork.sendStatus(player, request.requestId(), Status.STALE_PREVIEW);
+            return;
+        }
+        var target = new GraphWorkQueue.Target(graph);
+        int estimate = (int) Math.min(Integer.MAX_VALUE, (long) GraphWorkQueue.estimate(preview.pausedGraph())
+                + GraphWorkQueue.geometry(preview.oldDag().graph) + 16L * preview.slots().size());
+        GraphWorkQueue.submit(player, request.expectedLine(), request.requestId(), estimate, 0, () -> {
+            var diagnostic = target.error(ControllerAccess.activeGraph(player), "stale");
+            if (diagnostic != null) return diagnostic;
+            return SESSIONS.get(player) != session || session.preview != preview ? "stale" : null;
+        }, compiler -> deliver(player, request.expectedLine(), confirm(player, request, compiler)), diagnostic -> {
+            if (!"throttled".equals(diagnostic) && session.preview == preview) session.preview = null;
+            BlueprintScanNetwork.sendStatus(player, request.requestId(), switch (diagnostic) {
+                    case "throttled" -> Status.THROTTLED;
+                    case "denied" -> ControllerAccess.canAct(player) ? Status.CONTROLLER_REQUIRED : Status.UNAUTHORIZED;
+                    default -> Status.STALE_PREVIEW;
+            });
+        });
+    }
+
+    private static void deliver(ServerPlayer player, String line, Reply reply) {
+        if (reply.status() == Status.TRANSFER_LIMIT) BlueprintScanNetwork.sendStatus(player, reply.requestId(), reply.status());
+        else BlueprintScanNetwork.sendPreview(player, line, reply);
+        if (reply.status() == Status.APPLIED) GraphWorkQueue.refreshAfterReceipt(player);
+    }
+
     static Reply scan(ServerPlayer player, ScanRequest request) {
+        return scan(player, request, GraphWorkQueue.Compiler.DIRECT);
+    }
+
+    private static Reply scan(ServerPlayer player, ScanRequest request, GraphWorkQueue.Compiler compiler) {
         var id = request.requestId();
         int now = player.serverLevel().getServer().getTickCount();
         var session = SESSIONS.computeIfAbsent(player, ignored -> new Session());
         if (session.lastScan != null && now - session.lastScan < SCAN_INTERVAL) return status(id, Status.THROTTLED);
         session.lastScan = now;
         session.preview = null;
-        if (!request.valid()) return status(id, Status.INVALID_REQUIREMENTS);
         if (!ControllerAccess.canAct(player)) return status(id, Status.UNAUTHORIZED);
         var level = player.serverLevel();
-        var decoded = WorkflowBlueprint.decode(request.blueprintJson(), level.registryAccess());
+        var decoded = compiler.prepare(request.expectedLine(), budget -> {
+            if (request.blueprintJson() != null) budget.reserve(1 + request.blueprintJson().length() / 8);
+            return request.valid() ? WorkflowBlueprint.decode(request.blueprintJson(), level.registryAccess()) : null;
+        });
+        if (decoded == null) return status(id, Status.INVALID_REQUIREMENTS);
         if (!decoded.isSuccess()) {
             return status(id, decoded.errors().getFirst().code() == WorkflowBlueprint.ErrorCode.LEGACY_VERSION
                     ? Status.LEGACY_VERSION : Status.INVALID_REQUIREMENTS);
@@ -89,8 +177,12 @@ public final class BlueprintScanService {
         var revision = line.graphRevision;
         DagGraph pausedGraph;
         try {
-            pausedGraph = blueprint.pausedGraph(line.profile);
-            DagGraphCodec.checkBudget(pausedGraph);
+            pausedGraph = compiler.prepare(line.id, budget -> {
+                var graph = blueprint.pausedGraph(line.profile, budget);
+                budget.reserve(GraphWorkQueue.publicationUnits(graph));
+                DagGraphCodec.checkBudget(graph);
+                return graph;
+            });
         } catch (DagGraph.CompileLimitExceeded | DagGraphCodec.StorageLimitExceeded limit) {
             return new Reply(id, Status.INCOMPLETE, null, true, List.of());
         } catch (IllegalArgumentException error) {
@@ -116,8 +208,14 @@ public final class BlueprintScanService {
 
         DagLineState pausedDag;
         try {
-            pausedDag = prepare(pausedGraph, requirements, plan.slots(), candidates.identities(), oldDag);
-            RegistrarBlueprint.validate(ControllerAccess.graph(player, anchor), data, line, pausedDag);
+            pausedDag = compiler.prepare(line.id, budget -> {
+                var candidate = prepare(pausedGraph, requirements, plan.slots(), candidates.identities(), oldDag, budget);
+                budget.reserve(slotsWork(candidate, plan.slots()));
+                RegistrarBlueprint.validate(ControllerAccess.graph(player, anchor), data, line, candidate);
+                return candidate;
+            });
+        } catch (RegistrarRegistry.StorageLimitExceeded limit) {
+            return status(id, Status.TRANSFER_LIMIT);
         } catch (IllegalArgumentException error) {
             return new Reply(id, Status.INVALID_REQUIREMENTS, null, truncated, plan.slots());
         }
@@ -140,6 +238,10 @@ public final class BlueprintScanService {
     }
 
     static Reply confirm(ServerPlayer player, ConfirmRequest request) {
+        return confirm(player, request, GraphWorkQueue.Compiler.DIRECT);
+    }
+
+    private static Reply confirm(ServerPlayer player, ConfirmRequest request, GraphWorkQueue.Compiler compiler) {
         var id = request.requestId();
         int now = player.serverLevel().getServer().getTickCount();
         var session = SESSIONS.computeIfAbsent(player, ignored -> new Session());
@@ -175,10 +277,12 @@ public final class BlueprintScanService {
         }
         DagLineState candidate;
         try {
-            var proposed = preview.pausedGraph();
-            var compiled = DagGraph.compileCandidate(proposed.nodes(), proposed.edges(), proposed.ports(), proposed.policies(),
-                    proposed.layout(), line.profile);
-            candidate = prepare(compiled, preview.requirements(), preview.slots(), preview.identities(), line.dag);
+            candidate = compiler.prepare(line.id, budget -> {
+                var proposed = preview.pausedGraph();
+                var compiled = DagGraph.compileCandidate(proposed.nodes(), proposed.edges(), proposed.ports(), proposed.policies(),
+                        proposed.layout(), line.profile, budget);
+                return prepare(compiled, preview.requirements(), preview.slots(), preview.identities(), line.dag, budget);
+            });
         } catch (DagGraph.CompileLimitExceeded limit) {
             return new Reply(id, Status.INCOMPLETE, null, true, List.of());
         } catch (IllegalArgumentException invalid) {
@@ -190,10 +294,17 @@ public final class BlueprintScanService {
 
         try {
             // Revalidate registry identities and publish the bindings and paused graph together.
-            RegistrarBlueprint.apply(ControllerAccess.graph(player, anchor), data, line, candidate, controller,
-                    preview.revision(), preview.identities());
-        } catch (DagGraphCodec.StorageLimitExceeded limit) {
+            compiler.prepare(line.id, budget -> {
+                budget.reserve(slotsWork(candidate, preview.slots()) + GraphWorkQueue.publicationUnits(candidate.graph)
+                        + GraphWorkQueue.geometry(line.dag.graph));
+                RegistrarBlueprint.apply(ControllerAccess.graph(player, anchor), data, line, candidate, controller,
+                        preview.revision(), preview.identities(), budget::checkpoint);
+                return null;
+            });
+        } catch (DagGraphCodec.StorageLimitExceeded | DagGraph.CompileLimitExceeded limit) {
             return new Reply(id, Status.INCOMPLETE, null, true, List.of());
+        } catch (RegistrarRegistry.StorageLimitExceeded limit) {
+            return status(id, Status.TRANSFER_LIMIT);
         } catch (IllegalArgumentException | DagGraphEditing.Refused changed) {
             return status(id, Status.DEVICE_CHANGED);
         }
@@ -201,7 +312,8 @@ public final class BlueprintScanService {
     }
 
     private static DagLineState prepare(DagGraph graph, List<Requirement> requirements, List<Slot> slots,
-                                        Map<BlockPos, Identity> identities, DagLineState current) {
+                                        Map<BlockPos, Identity> identities, DagLineState current, CompileBudget budget) {
+        budget.reserve((long) requirements.size() + slots.size());
         if (slots.size() != requirements.stream().mapToInt(requirement -> 1 + requirement.members().size()).sum()) {
             throw new IllegalArgumentException("Incomplete device bindings");
         }
@@ -220,7 +332,11 @@ public final class BlueprintScanService {
                 members.computeIfAbsent(requirement.id(), ignored -> new HashMap<>()).put(member.id(), binding);
             }
         }
-        return new DagLineState(graph, devices, members);
+        return GraphWorkQueue.prepareState(budget, graph, devices, members);
+    }
+
+    private static long slotsWork(DagLineState candidate, List<Slot> slots) {
+        return GraphWorkQueue.geometry(candidate.graph) + 2L * slots.size();
     }
 
     private static DagLineState.Device device(Requirement requirement, int member, Slot slot, Map<BlockPos, Identity> identities,

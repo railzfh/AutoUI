@@ -12,6 +12,7 @@ import dev.autoui.logistics.registry.RegistrarRegistry.Device;
 import dev.autoui.logistics.registry.RegistrarSnapshot;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.SectionPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
@@ -174,15 +175,47 @@ public final class RegistrarSessions {
             RegistrarService.feedback(player, "unavailable");
             return;
         }
-        var ctx = RegistrarService.context(player, true);
-        if (ctx == null) {
+        var graph = ControllerAccess.activeGraph(player);
+        if (graph.scope() == null) {
             RegistrarService.feedback(player, "denied");
             return;
         }
-        var before = ctx.owner().active().graphRevision;
-        RegistrarService.feedback(player, RegistrarService.click(ctx, pos, side, sneak));
-        send(player, ctx, false);
-        syncChangedGraph(player, ctx, before);
+        var level = player.serverLevel();
+        var clicked = pos.immutable();
+        int chunkX = SectionPos.blockToSectionCoord(clicked.getX()), chunkZ = SectionPos.blockToSectionCoord(clicked.getZ());
+        var chunk = level.getChunkSource().getChunkNow(chunkX, chunkZ);
+        if (chunk == null) {
+            RegistrarService.feedback(player, "unavailable");
+            return;
+        }
+        var block = chunk.getBlockState(clicked).getBlock();
+        var entity = chunk.getBlockEntities().get(clicked);
+        var owner = graph.owner();
+        var target = owner == null ? null : new GraphWorkQueue.Target(graph);
+        var revision = owner == null ? 0 : owner.registrar.revision();
+        var estimate = owner == null ? 64 : owner.all().stream()
+                .mapToLong(line -> 3L * GraphWorkQueue.estimate(line.dag.graph)).sum();
+        GraphWorkQueue.submit(player, target == null ? null : target.line().id, UUID.randomUUID(),
+                (int) Math.min(Integer.MAX_VALUE, estimate), 0, () -> {
+                    if (!RegistrarService.held(player) || !player.canInteractWithBlock(clicked, 1.0)) return "denied";
+                    var current = ControllerAccess.activeGraph(player);
+                    if (!graph.scope().sameAuthority(current.scope())) return "denied";
+                    if ((target != null && target.error(current, "stale") != null) || current.owner() != owner
+                            || owner != null && owner.registrar.revision() != revision
+                            || level.getChunkSource().getChunkNow(chunkX, chunkZ) != chunk || chunk.getBlockState(clicked).getBlock() != block
+                            || chunk.getBlockEntities().get(clicked) != entity) return "stale";
+                    return null;
+                }, compiler -> {
+                    var ctx = RegistrarService.context(player, true);
+                    if (ctx == null) {
+                        RegistrarService.feedback(player, "denied");
+                        return;
+                    }
+                    var before = ctx.owner().active().graphRevision;
+                    RegistrarService.feedback(player, RegistrarService.click(ctx, clicked, side, sneak, compiler));
+                    send(player, ctx, false);
+                    syncChangedGraph(player, ctx, before);
+                }, diagnostic -> RegistrarService.feedback(player, diagnostic));
     }
 
     static void request(ServerPlayer player, Request request) {
@@ -197,6 +230,24 @@ public final class RegistrarSessions {
         }
         if (!sync && (session.view == null || !session.view.token().equals(request.view()) || !session.view.current(ctx))) {
             RegistrarService.feedback(player, "stale");
+        } else if (request.op().canvasEdit()) {
+            var view = session.view;
+            var line = ctx.owner().active();
+            int estimate = (int) Math.min(Integer.MAX_VALUE, 2L * GraphWorkQueue.estimate(line.dag.graph));
+            GraphWorkQueue.submit(player, line.id, UUID.randomUUID(), estimate, 0, () -> {
+                var current = RegistrarService.context(player, false);
+                if (current == null || !ctx.access().sameAuthority(current.access())) return "denied";
+                return SESSIONS.get(player) == session && session.view == view && view.current(current) ? null : "stale";
+            }, compiler -> {
+                var before = line.graphRevision;
+                RegistrarService.feedback(player, RegistrarService.apply(player, ctx, request, compiler));
+                send(player, ctx, false);
+                syncChangedGraph(player, ctx, before);
+            }, diagnostic -> {
+                RegistrarService.feedback(player, diagnostic);
+                send(player, RegistrarService.context(player, false), false);
+            });
+            return;
         } else {
             var before = ctx.owner().active().graphRevision;
             RegistrarService.feedback(player, RegistrarService.apply(player, ctx, request));
@@ -207,7 +258,7 @@ public final class RegistrarSessions {
     }
 
     private static void syncChangedGraph(ServerPlayer player, Context ctx, UUID before) {
-        if (!before.equals(ctx.owner().active().graphRevision)) LiveLineNetwork.syncActive(player);
+        if (!before.equals(ctx.owner().active().graphRevision)) GraphWorkQueue.refreshAfterReceipt(player);
     }
 
     private static void send(ServerPlayer player, Context ctx, boolean open) {

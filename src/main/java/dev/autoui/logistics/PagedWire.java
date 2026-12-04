@@ -215,6 +215,11 @@ public final class PagedWire {
         int size() { return parts.size(); }
         int cost() { return cost; }
 
+        int maintenanceUnits(int index) {
+            var part = parts.get(index);
+            return 1 + part.writers.size() + Math.ceilDiv(part.bytes, 1024);
+        }
+
         Page page(Kind kind, long sequence, String dimension, String line, UUID revision, UUID request, int index) {
             var part = parts.get(index);
             var buf = new FriendlyByteBuf(Unpooled.buffer(part.bytes, part.bytes));

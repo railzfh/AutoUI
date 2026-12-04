@@ -395,9 +395,7 @@ public final class BlueprintScanNetwork {
         registrar.playToServer(ConfirmRequest.ID, ConfirmRequest.CODEC, (request, ctx) -> {
             if (ctx.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, PagedWire.Page.ID)) {
                 BlueprintUploads.drop(player);
-                var reply = BlueprintScanService.confirm(player, request);
-                if (reply.status() == Status.APPLIED) LiveLineNetwork.syncActive(player);
-                sendPreview(player, request.expectedLine(), reply);
+                BlueprintScanService.enqueueConfirm(player, request);
             }
         });
     }

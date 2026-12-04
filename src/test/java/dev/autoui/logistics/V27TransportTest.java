@@ -151,6 +151,46 @@ class V27TransportTest {
     }
 
     @Test
+    void maintenancePausesBeforeAuthorizationAndResumesTheNextUnsentPage() {
+        var outbox = new PagedNetwork.Outbox<String>();
+        var writable = new AtomicBoolean();
+        var authorized = new AtomicBoolean(true);
+        var checked = new AtomicInteger();
+        var sent = new ArrayList<Integer>();
+        var aborted = new ArrayList<PagedNetwork.Failure>();
+        assertTrue(outbox.offer("owner", READ, LINE, REV, transfer(3, 18_000), 1, () -> {
+            checked.incrementAndGet();
+            return authorized.get();
+        }, writable::get, sent::add, aborted::add));
+        writable.set(true);
+
+        outbox.pump(1, (owner, line, units, work) -> false);
+        assertEquals(1, checked.get(), "do not probe the blocked backlog before charging");
+        assertTrue(sent.isEmpty());
+
+        var credit = new AtomicInteger(1);
+        PagedNetwork.Outbox.Maintenance<String> budget = (owner, line, units, work) -> {
+            assertEquals("owner", owner);
+            assertEquals(LINE, line);
+            assertTrue(units > 0);
+            if (credit.getAndDecrement() <= 0) return false;
+            work.run();
+            return true;
+        };
+        outbox.pump(2, budget);
+        assertEquals(List.of(0), sent);
+        credit.set(1);
+        outbox.pump(3, budget);
+        assertEquals(List.of(0, 1), sent);
+
+        authorized.set(false);
+        credit.set(1);
+        outbox.pump(4, budget);
+        assertEquals(List.of(0, 1), sent);
+        assertEquals(List.of(PagedNetwork.Failure.STALE), aborted);
+    }
+
+    @Test
     void healthyThreeHundredPageBatchesFinishWithTwentyPlayersUnderTheServerCap() {
         var outbox = new PagedNetwork.Outbox<Integer>();
         var batch = transfer(38_400, 32);

@@ -114,6 +114,86 @@ public final class DagScaleGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void deferredScaleEditPublishesOnceAndRejectsTheSupersededTicket(GameTestHelper helper) {
+        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            installScaleGraph(f, f.anchor.above(2));
+            var line = f.owned.active();
+            var before = line.dag;
+            var governor = new WorkBudgetGovernor(WorkBudgetGovernor.Limits.DEFAULT, () -> 0);
+            var context = GraphWorkQueue.context(f.level, f.owner.getUUID(), line.id);
+            var queue = new GraphWorkQueue.Dispatcher(governor);
+            var results = new ArrayList<CanvasEditNetwork.Result>();
+            exhaustCompile(governor, context);
+            var position = new CanvasPosition(11, 22);
+            var first = enqueue(f, queue, context, position, results);
+            var stale = enqueue(f, queue, context, new CanvasPosition(33, 44), results);
+            helper.assertTrue(results.isEmpty() && line.dag == before, "budget denial did not start or publish either edit");
+
+            queue.pump(2);
+            helper.assertValueEqual(results.size(), 1, "one edit got the new tick's first admission");
+            helper.assertValueEqual(results.getFirst().id(), first, "success is correlated to the original ticket");
+            helper.assertTrue(results.getFirst().applied(), "production-scale graph edit succeeded");
+            helper.assertValueEqual(line.dag.graph.position(SOURCE), position, "the selected layout was published");
+            helper.assertValueEqual(line.dag.graph.depth(), 39, "the edit conserves the 39-layer topology");
+            helper.assertTrue(governor.snapshot(context).current().compile().units() > 10_000, "real preparation and compiler work was charged");
+
+            var installed = line.dag;
+            var revision = line.graphRevision;
+            queue.pump(3);
+            helper.assertValueEqual(results.size(), 2, "superseded request got a terminal receipt");
+            helper.assertValueEqual(results.getLast().id(), stale, "conflict uses the superseded ticket");
+            helper.assertValueEqual(results.getLast().view().diagnostic(), "edit_conflict", "revision is checked on resumption");
+            helper.assertTrue(line.dag == installed && line.graphRevision.equals(revision), "superseded edit performed no writes");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void deferredEditRechecksAuthorizationBeforePreparing(GameTestHelper helper) {
+        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var line = f.owned.active();
+            f.bindItems(line, f.source, f.target);
+            var before = line.dag;
+            var revision = line.graphRevision;
+            var governor = new WorkBudgetGovernor(WorkBudgetGovernor.Limits.DEFAULT, () -> 0);
+            var context = GraphWorkQueue.context(f.level, f.owner.getUUID(), line.id);
+            var queue = new GraphWorkQueue.Dispatcher(governor);
+            var results = new ArrayList<CanvasEditNetwork.Result>();
+            exhaustCompile(governor, context);
+            var id = enqueue(f, queue, context, new CanvasPosition(11, 22), results);
+            f.owner.spectator = true;
+            queue.pump(2);
+            helper.assertValueEqual(results.getFirst().id(), id, "refusal uses the queued ticket");
+            helper.assertValueEqual(results.getFirst().view().diagnostic(), "denied", "permission is checked on resumption");
+            helper.assertTrue(line.dag == before && line.graphRevision.equals(revision), "revoked edit performed no writes");
+            helper.assertValueEqual(governor.snapshot(context).current().compile().units(), 0L, "revoked edit prepared no graph");
+            helper.succeed();
+        }
+    }
+
+    private static UUID enqueue(FactoryControllerGameTests.Fixture f, GraphWorkQueue.Dispatcher queue,
+                                WorkBudgetGovernor.Context context, CanvasPosition position,
+                                List<CanvasEditNetwork.Result> results) {
+        var target = new GraphWorkQueue.Target(ControllerAccess.activeGraph(f.owner));
+        var ticket = ticket(target.line());
+        int node = target.line().dag.devices.containsKey(SOURCE) ? SOURCE : 0;
+        var request = new CanvasEditNetwork.Request(ticket.id(), ticket.line(), ticket.expectedRevision(),
+                new CanvasEditNetwork.Move(node, position));
+        queue.submit(context, f.owner, ticket.id(), GraphWorkQueue.estimate(target.line().dag.graph), 0, 1, () -> true,
+                () -> target.error(ControllerAccess.activeGraph(f.owner), "edit_conflict"),
+                compiler -> results.add(CanvasEditService.apply(f.owner, request, compiler)),
+                diagnostic -> results.add(CanvasEditService.failure(ticket, diagnostic)));
+        return ticket.id();
+    }
+
+    private static void exhaustCompile(WorkBudgetGovernor governor, WorkBudgetGovernor.Context context) {
+        governor.beginTick(1);
+        try (var work = governor.work(context)) {
+            if (!work.compile(governor.limits().compile())) throw new IllegalStateException("Fresh test budget was exhausted");
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void stagedCanvasEditsCannotOverwriteANewerRevision(GameTestHelper helper) {
         try (var f = new FactoryControllerGameTests.Fixture(helper)) {
             var line = f.owned.active();

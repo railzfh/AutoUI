@@ -304,7 +304,7 @@ final class LiveLineService {
         installEditedGraph(data, line, candidate);
     }
 
-    static void editGraph(LiveLineData data, Line line, DagLineState expected, DagLineState candidate) {
+    static void editGraph(LiveLineData data, Line line, DagLineState expected, DagLineState candidate, Runnable beforePublish) {
         if (line.dag != expected || expected.dispatching) throw new DagGraphEditing.Refused("edit_conflict");
         if (!candidate.valid()) throw new DagGraphEditing.Refused("invalid");
         if (expected.invalidTransit != null || candidate.invalidTransit != null || candidate.pendingCount() > 0) {
@@ -312,6 +312,7 @@ final class LiveLineService {
         }
         validateCandidate(line, candidate);
         CanvasGraphEdits.retainEscrow(expected, candidate);
+        beforePublish.run();
         installEditedGraph(data, line, candidate);
     }
 
