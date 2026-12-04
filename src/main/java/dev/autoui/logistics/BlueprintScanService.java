@@ -160,7 +160,8 @@ public final class BlueprintScanService {
             return status(id, Status.CONTROLLER_REQUIRED);
         }
         if (!current(owned, request.expectedLine()) || owned.active() != preview.line().get()) return status(id, Status.STALE_LINE);
-        if (!preview.anchor().equals(anchor) || FactoryController.loaded(level, anchor) != preview.controller().get()) {
+        var controller = preview.controller().get();
+        if (controller == null || !preview.anchor().equals(anchor) || FactoryController.loaded(level, anchor) != controller) {
             return status(id, Status.STALE_PREVIEW);
         }
         var line = owned.active();
@@ -189,7 +190,9 @@ public final class BlueprintScanService {
 
         try {
             // Revalidate registry identities and publish the bindings and paused graph together.
-            RegistrarBlueprint.apply(ControllerAccess.graph(player, anchor), data, line, candidate, preview.revision());
+            RegistrarBlueprint.apply(ControllerAccess.graph(player, anchor), data, line, candidate, controller, preview.revision());
+        } catch (DagGraphCodec.StorageLimitExceeded limit) {
+            return new Reply(id, Status.INCOMPLETE, null, true, List.of());
         } catch (IllegalArgumentException | DagGraphEditing.Refused changed) {
             return status(id, Status.DEVICE_CHANGED);
         }

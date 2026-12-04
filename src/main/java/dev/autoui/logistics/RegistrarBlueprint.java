@@ -57,8 +57,16 @@ final class RegistrarBlueprint {
     }
 
     static List<Device> validate(ProbeScope scope, LiveLineData data, Line line, DagLineState graph) {
+        return validate(context(scope, data, line), line, graph);
+    }
+
+    private static RegistrarService.Context context(ProbeScope scope, LiveLineData data, Line line) {
         var ctx = scope == null || scope.player() == null ? null : RegistrarService.context(scope.player(), false);
-        require(ctx != null && ctx.data() == data && ctx.owner().active() == line, "denied");
+        require(ctx != null && scope.sameAuthority(ctx.access()) && ctx.data() == data && ctx.owner().active() == line, "denied");
+        return ctx;
+    }
+
+    private static List<Device> validate(RegistrarService.Context ctx, Line line, DagLineState graph) {
         require(graph.valid() && !line.hasPendingItems() && graph.pendingCount() == 0, "held");
         require(RegistrarGraphEdits.retainsRegisteredSlots(line.dag, graph), "occupied");
         graph.graph.validate(line.profile);
@@ -87,15 +95,23 @@ final class RegistrarBlueprint {
         return additions;
     }
 
-    static void apply(ProbeScope scope, LiveLineData data, Line line, DagLineState graph, UUID expectedRevision) {
-        var ctx = scope == null || scope.player() == null ? null : RegistrarService.context(scope.player(), false);
-        require(ctx != null && ctx.data() == data && ctx.owner().active() == line && line.graphRevision.equals(expectedRevision), "stale");
+    static void apply(ProbeScope scope, LiveLineData data, Line line, DagLineState graph,
+                      FactoryController.Entity controller, UUID expectedRevision) {
+        var ctx = context(scope, data, line);
+        require(ownsController(ctx, controller) && line.graphRevision.equals(expectedRevision), "stale");
         long libraryRevision = ctx.library().revision();
-        var additions = validate(scope, data, line, graph);
-        require(ctx.owner().active() == line && line.graphRevision.equals(expectedRevision)
-                && ctx.library().revision() == libraryRevision, "stale");
+        var additions = validate(ctx, line, graph);
+        // The placement checks may call modded access hooks. Verify live authority again before any write.
+        var current = context(scope, data, line);
+        require(current.owner() == ctx.owner() && ownsController(current, controller)
+                && line.graphRevision.equals(expectedRevision) && current.library().revision() == libraryRevision, "stale");
         LiveLineService.replaceGraph(data, line, graph);
-        additions.forEach(ctx.library()::put);
-        ctx.dirty();
+        additions.forEach(current.library()::put);
+        current.dirty();
+    }
+
+    private static boolean ownsController(RegistrarService.Context ctx, FactoryController.Entity controller) {
+        return controller != null && controller == FactoryController.loaded(ctx.access().level(), ctx.owner().controllerPos)
+                && controller.ownedBy(ctx.library().owner());
     }
 }

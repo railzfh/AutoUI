@@ -79,6 +79,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
 import static dev.autoui.logistics.dag.MediaType.*;
@@ -286,12 +288,11 @@ public final class BlueprintScanGameTests {
                     new CanvasEditNetwork.Request(UUID.randomUUID(), line.id, expected, move));
             helper.assertValueEqual(wrongOwner.view().diagnostic(), "denied", "foreign revision grants no authority");
             before.edge(0).pending = new ItemStack(Items.IRON_INGOT, 6);
-            var held = fixture.canvas(expected, move);
-            helper.assertValueEqual(held.view().diagnostic(), "held", "layout cannot discard held stock");
-            helper.assertTrue(line.dag == before && line.running && held.step() == null, "held rejection writes nothing");
-            before.edge(0).pending = ItemStack.EMPTY;
-
             var result = fixture.canvas(expected, move);
+            helper.assertValueEqual(result.view().diagnostic(), "ok", "layout succeeds without changing the held route");
+            var held = line.dag.edge(0).pending;
+            helper.assertTrue(held.is(Items.IRON_INGOT) && held.getCount() == 6, "the same stable edge retains all six items");
+            line.dag.edge(0).pending = ItemStack.EMPTY;
             helper.assertValueEqual(result.view().nodes().getFirst().layout(), move.position(), "confirmed layout on the wire view");
             helper.assertFalse(line.running || line.desiredRunning, "layout transaction follows edit pause rules");
             var stale = fixture.canvas(expected, new CanvasEditNetwork.AutoLayout());
@@ -471,6 +472,87 @@ public final class BlueprintScanGameTests {
             buf.release();
         }
         helper.succeed();
+    }
+
+    @GameTest(template = "line_test")
+    public static void largeSparseBlueprintBindsAndExportsTheRealWorldGraph(GameTestHelper helper) {
+        var anchor = new BlockPos(2_002_823, 100, 2_002_823);
+        helper.getLevel().getChunk(anchor);
+        try (var fixture = new Fixture(helper, anchor)) {
+            var start = anchor.offset(-7, 2, -7);
+            var layout = new CanvasPosition(3300, 777);
+            var ids = IntStream.range(0, 500).map(i -> 1_000_003 + 33 * i).toArray();
+            var nodes = new ArrayList<NodeSpec>();
+            for (int i = 0; i < ids.length; i++) {
+                fixture.put(start.offset(i % 16, i / 256, (i / 16) % 16), Blocks.BARREL);
+                var ports = List.of(port(ids[i], ITEM, NORTH), port(ids[i], ITEM, UP));
+                nodes.add(new NodeSpec(ids[i], id(Blocks.BARREL), ports, false, ParallelDispatchMode.ROUND_ROBIN,
+                        List.of(), i == 0 ? layout : null));
+            }
+            var edges = new ArrayList<Edge>();
+            for (int i = 0; i < 38; i++) edges.add(edge(2_000_005 + i, ids[i], ids[i + 1], ITEM, NORTH, UP));
+            for (int from = 39; from < 76; from++) {
+                for (int to = 76; to < 102; to++) edges.add(edge(2_000_005 + edges.size(), ids[from], ids[to], ITEM, NORTH, UP));
+            }
+            var blueprint = new WorkflowBlueprint(11, "World scale", nodes, edges);
+            var before = fixture.line.dag;
+            var preview = fixture.scan(blueprint);
+            helper.assertValueEqual(preview.status(), Status.READY, "all sparse IDs can be matched");
+            helper.assertValueEqual(preview.slots().size(), 500, "all loaded device positions are in the preview");
+            helper.assertTrue(!preview.truncated() && fixture.line.dag == before, "preview is complete and read-only");
+            helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "the isolated candidate is committed only on confirm");
+            helper.assertValueEqual(fixture.owned.registrar.devices().size(), 500, "all 500 identities are registered");
+            var graph = fixture.line.dag.graph;
+            helper.assertValueEqual(graph.depth(), 39, "deep topology remains intact");
+            helper.assertValueEqual(graph.edges().size(), 1_000, "all edges are present");
+            helper.assertValueEqual(graph.position(ids[0]), layout, "layout is stored by stable node ID");
+            helper.assertTrue(!fixture.line.running && graph.edges().stream().noneMatch(Edge::enabled), "the line stays paused");
+            var exported = WorkflowBlueprint.fromSnapshot("Re-exported factory", DagLineView.snapshot(fixture.owner, fixture.owned));
+            var imported = WorkflowBlueprint.decode(exported.toCompactJson(), fixture.level.registryAccess());
+            helper.assertTrue(imported.isSuccess(), "the large canvas exports valid portable JSON");
+            helper.assertValueEqual(imported.blueprint().graph(), graph, "re-import keeps stable IDs, ports and layout");
+            var rescan = fixture.scan(fixture.otherConnection(), imported.blueprint());
+            helper.assertValueEqual(rescan.status(), Status.READY, "the registered devices and their port drafts can be matched again");
+            helper.assertValueEqual(rescan.slots(), preview.slots(), "existing sparse references keep their physical identities");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void blueprintScanBudgetDoesNotChangeAnExistingLine(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper)) {
+            var original = fixture.bindRunningPair();
+            var nodes = IntStream.range(0, 1_025).mapToObj(i -> node(1_000_003 + 33 * i, Blocks.BARREL)).toList();
+            var blueprint = new WorkflowBlueprint(11, "Portable but needs too many bindings", nodes, List.of());
+            var preview = fixture.scan(blueprint);
+            helper.assertValueEqual(preview.status(), Status.INCOMPLETE, "a file larger than the scan budget is still portable");
+            helper.assertTrue(preview.truncated() && preview.token() == null && preview.slots().isEmpty(),
+                    "an over-budget scan never supplies an actionable preview");
+            helper.assertTrue(fixture.line.dag == original && fixture.line.running, "the existing line was not changed");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void blueprintConfirmationRechecksControllerAfterTheLastDeviceAuthorization(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper)) {
+            var original = fixture.bindRunningPair();
+            var candidate = fixture.put(fixture.anchor.north(4), Blocks.TRAPPED_CHEST);
+            var preview = fixture.scan(itemBlueprint(node(0, Blocks.TRAPPED_CHEST)));
+            helper.assertValueEqual(preview.status(), Status.READY, "the device can initially be bound");
+            helper.assertValueEqual(preview.slots().getFirst().placement().pos(), candidate, "the preview selected this device");
+            var before = fixture.data.save(new CompoundTag(), fixture.level.registryAccess());
+            var authorizations = new AtomicInteger();
+            fixture.owner.onAccess = pos -> {
+                if (pos.equals(candidate) && authorizations.incrementAndGet() == 2) fixture.owner.denied = fixture.anchor;
+            };
+            helper.assertValueEqual(fixture.confirm(preview), Status.DEVICE_CHANGED,
+                    "losing access to the controller during final device validation prevents publication");
+            helper.assertTrue(fixture.line.dag == original && fixture.line.running, "the previously active graph stays active");
+            helper.assertValueEqual(fixture.data.save(new CompoundTag(), fixture.level.registryAccess()), before,
+                    "confirmation without authority writes no bindings or registry rows");
+            helper.succeed();
+        }
     }
 
     @GameTest(template = "line_test")
@@ -1086,7 +1168,7 @@ public final class BlueprintScanGameTests {
             helper.assertFalse(json.contains(fixture.owner.getUUID().toString()) || json.contains("\"pos\""),
                     "export omits the owner and coordinates");
             var decoded = WorkflowBlueprint.decode(json);
-            helper.assertTrue(decoded.isSuccess(), "the actual line exports portable v10 JSON");
+            helper.assertTrue(decoded.isSuccess(), "the actual line exports portable v11 JSON");
             helper.assertValueEqual(decoded.blueprint().graph(), graph, "re-export keeps the paused routes and ports");
 
             var registries = fixture.level.registryAccess();
@@ -1239,6 +1321,7 @@ public final class BlueprintScanGameTests {
 
     private static final class Owner extends ServerPlayer {
         private BlockPos denied;
+        private Consumer<BlockPos> onAccess;
 
         Owner(ServerLevel level) { this(level, new GameProfile(UUID.randomUUID(), "blueprint-fixture")); }
 
@@ -1249,6 +1332,7 @@ public final class BlueprintScanGameTests {
         @Override protected int getPermissionLevel() { return 0; }
         @Override public void displayClientMessage(Component message, boolean overlay) {}
         @Override public boolean mayInteract(Level level, BlockPos pos) {
+            if (onAccess != null) onAccess.accept(pos);
             return !pos.equals(denied) && super.mayInteract(level, pos);
         }
     }
