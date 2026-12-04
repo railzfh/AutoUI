@@ -44,7 +44,7 @@ class GraphWorkQueueTest {
         assertEquals(List.of(active, affected), compiled);
         assertEquals(110_000, governor.snapshot().current().compile().units());
         assertEquals(0, governor.snapshot(otherOwner).current().compile().units());
-        assertEquals(new WorkBudgetGovernor.Usage(110_000, 3_000_000), governor.snapshot(affected).current().compile());
+        assertEquals(new WorkBudgetGovernor.Usage(110_000, 3_000_000, 0), governor.snapshot(affected).current().compile());
         assertFalse(GraphWorkQueue.admit(governor, active, 1, () -> fail("overrun consumed the tick")));
 
         governor.beginTick(3);
