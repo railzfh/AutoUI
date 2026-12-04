@@ -49,22 +49,32 @@ public final class MediaCapabilityAdapter {
     }
 
     public static ProbeResult<IEnergyStorage> probeEnergy(ProbeScope scope, BlockPos pos, Direction side) {
-        return probe(scope, pos, side, Capabilities.EnergyStorage.BLOCK);
+        return probeEnergy(scope, pos, side, null);
     }
 
     public static ProbeResult<IFluidHandler> probeFluid(ProbeScope scope, BlockPos pos, Direction side) {
-        return probe(scope, pos, side, Capabilities.FluidHandler.BLOCK);
+        return probeFluid(scope, pos, side, null);
+    }
+
+    public static ProbeResult<IEnergyStorage> probeEnergy(ProbeScope scope, BlockPos pos, Direction side,
+                                                         Supplier<IEnergyStorage> selected) {
+        return probe(scope, pos, side, Capabilities.EnergyStorage.BLOCK, selected);
+    }
+
+    public static ProbeResult<IFluidHandler> probeFluid(ProbeScope scope, BlockPos pos, Direction side,
+                                                        Supplier<IFluidHandler> selected) {
+        return probe(scope, pos, side, Capabilities.FluidHandler.BLOCK, selected);
     }
 
     private static <T> ProbeResult<T> probe(ProbeScope scope, BlockPos pos, Direction side,
-                                            BlockCapability<T, Direction> capability) {
+                                            BlockCapability<T, Direction> capability, Supplier<T> selected) {
         var access = UniversalDeviceAdapter.containerAccessQuietly(scope, pos);
         if (access != Availability.AVAILABLE) {
             return new ProbeResult<>(access == Availability.UNBOUND ? Availability.MISSING : access, null);
         }
         var level = scope.level();
         if (side != null) {
-            var value = level.getCapability(capability, pos, side);
+            var value = selected == null ? level.getCapability(capability, pos, side) : selected.get();
             if (value != null) return new ProbeResult<>(Availability.AVAILABLE, value);
         }
         for (var face : Direction.values()) {

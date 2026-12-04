@@ -19,6 +19,7 @@ import org.slf4j.Logger;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
+import java.util.function.Function;
 
 import static java.lang.invoke.MethodType.methodType;
 
@@ -107,8 +108,13 @@ final class MekanismChemicalBridge implements ChemicalCapabilities.Bridge {
     }
 
     @Override public ChemicalPort block(Level level, BlockPos pos, Direction side) {
+        return block(level, pos, side, null);
+    }
+
+    @Override public ChemicalPort block(Level level, BlockPos pos, Direction side,
+                                        Function<BlockCapability<?, Direction>, Object> lookup) {
         try {
-            return wrap(level.getCapability(block, pos, side), side);
+            return wrap(lookup == null ? level.getCapability(block, pos, side) : lookup.apply(block), side);
         } catch (Throwable failure) {
             throw endpointFailure(failure);
         }
