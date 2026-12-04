@@ -97,7 +97,7 @@ class DagDispatchTest {
         blocking.set(winner);
         blocking.set(start, edges.size());
         var reads = new AtomicInteger();
-        var competition = new DagDispatch.Competition(graph);
+        var competition = graph.newContention();
         competition.refresh(blocking, index -> {
             reads.incrementAndGet();
             return false;

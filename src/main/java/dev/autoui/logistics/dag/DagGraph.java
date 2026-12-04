@@ -4,7 +4,6 @@ import dev.autoui.logistics.chemical.ChemicalStack;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.fluids.FluidStack;
 
-import java.util.BitSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -14,10 +13,6 @@ import java.util.regex.Pattern;
 
 /** Immutable logical transfer graph. World bindings and run state are owned by the caller. */
 public final class DagGraph {
-    // Wave 23 integration bridge for callers still using the v26/v10 format. Not domain limits.
-    public static final int MAX_NODES = 32;
-    public static final int MAX_EDGES = 48;
-    public static final int MAX_DEPTH = 8;
     public static final int FACE_COUNT = 6;
     public static final int MAX_PORTS_PER_NODE = 4 * FACE_COUNT; // One declaration per face for each of the four media.
     public static final int MAX_ALLOW = 16;
@@ -198,10 +193,8 @@ public final class DagGraph {
     /** The first schedule index in the given bucket, or the size for the end sentinel. */
     public int bucketStart(int bucket) { return compiled.schedule().buckets()[bucket]; }
 
-    /** Checks eligible higher-bucket edges sharing this edge's source or destination and medium. A null predicate allows all. */
-    public boolean hasHigherCompetitor(int scheduleIndex, BitSet eligibleScheduleIndices, IntPredicate allowedScheduleIndex) {
-        return compiled.schedule().hasHigherCompetitor(scheduleIndex, eligibleScheduleIndices, allowedScheduleIndex);
-    }
+    /** Allocate one reusable admission workspace; immutable row mappings are shared with this graph. */
+    public DagContention newContention() { return compiled.schedule().newContention(); }
 
     /** Validates a host's additional restrictions without rebuilding the graph. */
     public void validate(ExecutionProfile profile) {
@@ -284,50 +277,6 @@ public final class DagGraph {
         } catch (NullPointerException error) {
             throw new IllegalArgumentException("Allowlist list contains null", error);
         }
-    }
-
-    // Temporary v26 runtime bridge. New runtime callers must use the dense APIs above.
-    public int edgeIdSlots() {
-        int slots = 0;
-        for (var edge : edges()) {
-            legacyBit(edge.id());
-            slots = Math.max(slots, edge.id() + 1);
-        }
-        return slots;
-    }
-
-    public long higherCompetitorScheduleMask(int index) {
-        var legacySchedule = new BitSet(MAX_EDGES);
-        legacySchedule.set(0, MAX_EDGES);
-        long[] mask = {0L};
-        hasHigherCompetitor(index, legacySchedule, candidate -> {
-            mask[0] |= legacyBit(candidate);
-            return false;
-        });
-        return mask[0];
-    }
-
-    public long edgeIdsForScheduleMask(long scheduleMask) {
-        long ids = 0;
-        for (; scheduleMask != 0; scheduleMask &= scheduleMask - 1) {
-            ids |= legacyBit(orderedEdges().get(Long.numberOfTrailingZeros(scheduleMask)).id());
-        }
-        return ids;
-    }
-
-    public long routedEdges(Edge edge, ItemStack sample) { return legacyBits(routeOwners(edge, sample)); }
-
-    public long routedEdges(Edge edge, FluidStack sample, String legacyHash) {
-        return legacyBits(routeOwners(edge, sample, legacyHash));
-    }
-
-    public long routedEdges(Edge edge, ChemicalStack sample) { return legacyBits(routeOwners(edge, sample)); }
-
-    private static long legacyBits(RouteOwners owners) { return legacyBit(owners.primary()) | legacyBit(owners.overflow()); }
-
-    private static long legacyBit(int id) {
-        if (id >= MAX_EDGES) throw new UnsupportedOperationException("Use a dense edge index or a stable edge lookup");
-        return id < 0 ? 0L : 1L << id;
     }
 
     @Override

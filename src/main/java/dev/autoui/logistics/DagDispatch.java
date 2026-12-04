@@ -29,7 +29,6 @@ import org.slf4j.Logger;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.function.Consumer;
-import java.util.function.IntPredicate;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -233,43 +232,6 @@ final class DagDispatch {
         if (!observation.pending.isEmpty()) return false; // This delivery does not extract from the source.
         observation.state = "waiting";
         return true;
-    }
-
-    /** Earliest live contender at each endpoint and medium, shared by an entire admission window. */
-    static final class Competition {
-        private static final int NONE = Integer.MAX_VALUE;
-        private final int[] fromRows, toRows, firstFrom, firstTo;
-
-        Competition(DagGraph graph) {
-            int edges = graph.orderedEdges().size();
-            fromRows = new int[edges];
-            toRows = new int[edges];
-            int rows = edges == 0 ? 0 : Math.multiplyExact(graph.nodes().size(), MEDIA.length);
-            firstFrom = new int[rows];
-            firstTo = new int[rows];
-            for (int i = 0; i < edges; i++) {
-                var edge = graph.orderedEdges().get(i);
-                int media = edge.type().ordinal();
-                fromRows[i] = graph.nodeIndex(edge.from()) * MEDIA.length + media;
-                toRows[i] = graph.nodeIndex(edge.to()) * MEDIA.length + media;
-            }
-        }
-
-        void refresh(BitSet blocking, IntPredicate suppressed) {
-            Arrays.fill(firstFrom, NONE);
-            Arrays.fill(firstTo, NONE);
-            // Unattempted and incomplete scans both protect lower-priority routes during this turn.
-            for (int i = blocking.nextSetBit(0); i >= 0; i = blocking.nextSetBit(i + 1)) {
-                int from = fromRows[i], to = toRows[i];
-                if (firstFrom[from] != NONE && firstTo[to] != NONE || suppressed.test(i)) continue;
-                if (firstFrom[from] == NONE) firstFrom[from] = i;
-                if (firstTo[to] == NONE) firstTo[to] = i;
-            }
-        }
-
-        boolean hasHigher(int index, int bucketStart) {
-            return firstFrom[fromRows[index]] < bucketStart || firstTo[toRows[index]] < bucketStart;
-        }
     }
 
     private static BitSet includeQuietProbe(DagLineState dag, BitSet eligible, int attempts) {

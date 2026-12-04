@@ -41,7 +41,6 @@ import java.util.function.Function;
 import java.util.regex.Pattern;
 
 public final class DagNetwork {
-    public static final int MAX_NODES = DagGraph.MAX_NODES, MAX_EDGES = DagGraph.MAX_EDGES;
     // The aggregate codec is retained for local view fixtures, not registered for transport.
     static final int MAX_GRAPH_PACKET_BYTES = 256 * 1024;
     private static final int POLICY_BYTES = 4 + Integer.BYTES;

@@ -157,12 +157,18 @@ class DagLargeGraphTest {
         eligible.set(graph.scheduleIndex(reverseEndpoint.id()));
 
         assertTrue(sourceIndex >= 70 && targetIndex >= 70);
-        assertFalse(graph.hasHigherCompetitor(at, eligible, null));
+        var index = graph.newContention();
+        int bucket = graph.bucketStart(DagSchedule.bucket(lower));
+        index.refresh(eligible, ignored -> false);
+        assertFalse(index.hasHigher(at, bucket));
         eligible.set(sourceIndex);
-        assertTrue(graph.hasHigherCompetitor(at, eligible, null));
-        assertFalse(graph.hasHigherCompetitor(at, eligible, index -> index != sourceIndex));
+        index.refresh(eligible, ignored -> false);
+        assertTrue(index.hasHigher(at, bucket));
+        index.refresh(eligible, i -> i == sourceIndex);
+        assertFalse(index.hasHigher(at, bucket));
         eligible.set(targetIndex);
-        assertTrue(graph.hasHigherCompetitor(at, eligible, index -> index != sourceIndex));
+        index.refresh(eligible, i -> i == sourceIndex);
+        assertTrue(index.hasHigher(at, bucket));
     }
 
     @Test

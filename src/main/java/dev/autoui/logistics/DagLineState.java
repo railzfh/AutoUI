@@ -3,6 +3,7 @@ package dev.autoui.logistics;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.chemical.ChemicalTransfer;
 import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.DagContention;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.model.Availability;
@@ -104,7 +105,7 @@ final class DagLineState {
     final int[] turnVisits = new int[MediaType.values().length], turnBudget = new int[turnVisits.length];
     final BitSet[] feedbackReceipts = new BitSet[turnVisits.length];
     final int[] bucketCursors = new int[DagGraph.SCHEDULE_BUCKETS];
-    final DagDispatch.Competition competition;
+    final DagContention competition;
     final DagDispatch.WorldStep worldStep = new DagDispatch.WorldStep();
     private final BitSet itemOutputs = new BitSet();
     private final BitSet sharedSourceEdges = new BitSet();
@@ -210,7 +211,7 @@ final class DagLineState {
         this.registeredSlots = Map.copyOf(slots);
         this.incidentEdges = Map.copyOf(incident);
         ordered = graph.orderedEdges();
-        competition = new DagDispatch.Competition(graph);
+        competition = graph.newContention();
         edgeTelemetry = new EdgeTelemetry[ordered.size()];
         Arrays.setAll(edgeTelemetry, ignored -> new EdgeTelemetry());
         Arrays.setAll(feedbackReceipts, ignored -> new BitSet());
@@ -251,7 +252,7 @@ final class DagLineState {
         memberIds = new int[0][];
         memberStatuses = new String[0][];
         ordered = List.of();
-        competition = new DagDispatch.Competition(graph);
+        competition = graph.newContention();
         edgeTelemetry = new EdgeTelemetry[0];
         backoff = new AdaptiveEdgeBackoff(0);
         edgeMemberFaults = new int[0];
