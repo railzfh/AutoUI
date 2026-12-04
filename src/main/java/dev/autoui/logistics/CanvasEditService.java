@@ -103,7 +103,8 @@ final class CanvasEditService {
             if (line.dag.dispatching) throw new Refused("edit_conflict");
             return operation.apply(tx);
         } catch (RuntimeException rejected) {
-            return tx.reply(editFailure(rejected), null, null);
+            String unavailable = changedTarget(tx);
+            return unavailable == null ? tx.reply(editFailure(rejected), null, null) : failure(ticket, unavailable);
         }
     }
 
@@ -144,12 +145,18 @@ final class CanvasEditService {
 
     private static void requireCurrent(Transaction tx, DagLineState expected) {
         // Material and capability checks can run callbacks. Reacquire authority and compare the base after them.
-        var target = ControllerAccess.activeGraph(tx.scope().player());
-        if (!tx.scope().sameAuthority(target.scope())) throw new Refused("denied");
-        if (target.data() != tx.data() || target.owner() != tx.owner() || target.line() != tx.line()
-                || tx.line().dag != expected || !tx.line().graphRevision.equals(tx.ticket().expectedRevision())) {
+        var unavailable = changedTarget(tx);
+        if (unavailable != null) throw new Refused(unavailable);
+        if (tx.line().dag != expected || !tx.line().graphRevision.equals(tx.ticket().expectedRevision())) {
             throw new Refused("edit_conflict");
         }
+    }
+
+    private static String changedTarget(Transaction tx) {
+        var target = ControllerAccess.activeGraph(tx.scope().player());
+        if (!tx.scope().sameAuthority(target.scope())) return "denied";
+        return target.data() != tx.data() || target.owner() != tx.owner() || target.line() != tx.line()
+                ? "edit_conflict" : null;
     }
 
     // Only registrar operations can change registered slots or claim their world positions.

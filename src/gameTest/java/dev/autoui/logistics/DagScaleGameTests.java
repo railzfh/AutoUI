@@ -133,6 +133,27 @@ public final class DagScaleGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void losingAuthorityDuringAStagedEditDoesNotPublishOrRevealTheGraph(GameTestHelper helper) {
+        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var line = f.owned.active();
+            f.bindItems(line, f.source, f.target);
+            var before = line.dag;
+            var revision = line.graphRevision;
+            var result = CanvasEditService.applyExternal(f.owner, ticket(line), (scope, current, profile) -> {
+                var next = CanvasGraphEdits.move(current, profile, 0, new CanvasPosition(60, 70));
+                f.owner.spectator = true;
+                return next;
+            });
+            helper.assertValueEqual(result.view().diagnostic(), "denied", "authority is checked again at publication");
+            helper.assertTrue(result.view().nodes().isEmpty() && result.view().edges().isEmpty(),
+                    "loss of authority cannot produce a graph snapshot");
+            helper.assertTrue(before == line.dag, "the staged candidate is discarded");
+            helper.assertValueEqual(line.graphRevision, revision, "the live graph revision stays unchanged");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void exhaustedCompilationDoesNotPublishOrChangeRunIntent(GameTestHelper helper) {
         try (var f = new FactoryControllerGameTests.Fixture(helper)) {
             var line = f.owned.active();
