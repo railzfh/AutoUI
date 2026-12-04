@@ -6,12 +6,14 @@ import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeFilterCodec;
 import dev.autoui.logistics.dag.EdgeFilter.Selection;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.media.InventoryFilterSample;
 import io.netty.buffer.ByteBufInputStream;
 import io.netty.buffer.ByteBufOutputStream;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
@@ -25,18 +27,31 @@ import java.util.UUID;
 public final class DagFilterNetwork {
     private static final MediaType[] MEDIA = MediaType.values();
     private static final int UUID_BYTES = 2 * Long.BYTES;
+    private static final int SAMPLE_BYTES = 2 + 3 + DagGraph.MAX_ITEM_ID_LENGTH + InventoryFilterSample.HASH_LENGTH;
     private static final int MAX_REQUEST_BYTES = 2 * UUID_BYTES + 1 + LiveLineNetwork.MAX_LINE_ID_LENGTH
-            + 3 * 5 + EdgeFilterCodec.MAX_SELECTION_BYTES;
+            + 3 * 5 + EdgeFilterCodec.MAX_SELECTION_BYTES + SAMPLE_BYTES;
 
     private DagFilterNetwork() {}
 
     public record Request(UUID id, String line, int edge, MediaType media, UUID expected, Selection selection,
-                          boolean captureHeld) implements CustomPacketPayload {
+                          boolean captureHeld, InventoryFilterSample.Source sample) implements CustomPacketPayload {
+        public Request(UUID id, String line, int edge, MediaType media, UUID expected, Selection selection,
+                       boolean captureHeld) {
+            this(id, line, edge, media, expected, selection, captureHeld, null);
+        }
+
         public static final Type<Request> ID = new Type<>(LiveLineNetwork.channel("dag_filter_edit"));
         public static final StreamCodec<FriendlyByteBuf, Request> CODEC = StreamCodec.of((buf, request) -> {
             if (!request.valid()) throw new IllegalArgumentException("Invalid filter edit");
             buf.writeUUID(request.id()).writeUtf(request.line(), LiveLineNetwork.MAX_LINE_ID_LENGTH)
-                    .writeVarInt(request.edge()).writeEnum(request.media()).writeUUID(request.expected()).writeBoolean(request.captureHeld());
+                    .writeVarInt(request.edge()).writeEnum(request.media()).writeUUID(request.expected());
+            buf.writeByte(request.sample() != null ? 2 : request.captureHeld() ? 1 : 0);
+            if (request.sample() != null) {
+                var sample = request.sample();
+                buf.writeByte(sample.slot()).writeByte(sample.tank());
+                buf.writeUtf(sample.id().toString(), DagGraph.MAX_ITEM_ID_LENGTH);
+                buf.writeUtf(sample.hash(), InventoryFilterSample.HASH_LENGTH);
+            }
             try {
                 EdgeFilterCodec.writeSelection(new ByteBufOutputStream(buf), request.selection());
             } catch (IOException impossible) {
@@ -48,10 +63,12 @@ public final class DagFilterNetwork {
             int edge = DagNetwork.readRange(input, 0, DagGraph.MAX_EDGES - 1, "filter edge");
             var media = MEDIA[DagNetwork.readRange(input, 0, MEDIA.length - 1, "filter medium")];
             var expected = input.readUUID();
-            boolean capture = DagNetwork.readFlag(input, "filter sample");
+            int source = input.readUnsignedByte();
+            if (source > 2) throw new DecoderException("Invalid filter sample");
+            var sample = source == 2 ? readInventorySample(input) : null;
             try {
                 var request = new Request(id, line, edge, media, expected,
-                        EdgeFilterCodec.readSelection(new ByteBufInputStream(input)), capture);
+                        EdgeFilterCodec.readSelection(new ByteBufInputStream(input)), source == 1, sample);
                 if (!request.valid()) throw new DecoderException("Invalid filter edit");
                 return request;
             } catch (IOException malformed) {
@@ -59,9 +76,18 @@ public final class DagFilterNetwork {
             }
         }));
 
+        private static InventoryFilterSample.Source readInventorySample(FriendlyByteBuf input) {
+            int slot = input.readUnsignedByte(), tank = input.readByte();
+            String raw = input.readUtf(DagGraph.MAX_ITEM_ID_LENGTH);
+            var id = ResourceLocation.tryParse(raw);
+            if (id == null || !id.toString().equals(raw)) throw new DecoderException("Invalid filter sample ID");
+            return new InventoryFilterSample.Source(slot, tank, id, input.readUtf(InventoryFilterSample.HASH_LENGTH));
+        }
+
         boolean valid() {
             if (id == null || !LiveLineNetwork.validLineId(line) || edge < 0 || edge >= DagGraph.MAX_EDGES
                     || media == null || expected == null || selection == null) return false;
+            if (sample != null && (captureHeld || !selection.isExact() || !sample.validFor(media))) return false;
             return switch (media) {
                 case ITEM, FLUID -> !captureHeld || selection.isExact();
                 case CHEMICAL -> !selection.isExact() && (!captureHeld || selection.isEmpty());
@@ -77,7 +103,8 @@ public final class DagFilterNetwork {
                 (scope, current, profile) -> {
                     var edge = CanvasGraphEdits.edge(current, request.edge());
                     if (edge.type() != request.media()) throw new DagGraphEditing.Refused("filter_conflict");
-                    return DagGraphEditing.editFilter(scope, current, edge, request.selection(), request.captureHeld(), profile);
+                    return DagGraphEditing.editFilter(scope, current, edge, request.selection(), request.captureHeld(),
+                            request.sample(), profile);
                 });
     }
 

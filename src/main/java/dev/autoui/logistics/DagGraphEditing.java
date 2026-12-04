@@ -14,6 +14,7 @@ import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.media.FluidIdentity;
+import dev.autoui.logistics.media.InventoryFilterSample;
 import dev.autoui.logistics.media.MediaCapabilityAdapter;
 import dev.autoui.logistics.model.Availability;
 import dev.autoui.logistics.registry.RelativeFace;
@@ -102,6 +103,11 @@ final class DagGraphEditing {
 
     static DagLineState editFilter(ProbeScope scope, DagLineState current, Edge edge, EdgeFilter.Selection selection,
                                    boolean captureHeld, ExecutionProfile profile) {
+        return editFilter(scope, current, edge, selection, captureHeld, null, profile);
+    }
+
+    static DagLineState editFilter(ProbeScope scope, DagLineState current, Edge edge, EdgeFilter.Selection selection,
+                                   boolean captureHeld, InventoryFilterSample.Source sample, ExecutionProfile profile) {
         requireFilterAccess(scope, current, edge);
 
         EdgeFilter filter;
@@ -111,6 +117,11 @@ final class DagGraphEditing {
                 var id = heldChemical(scope.player().getMainHandItem());
                 filter = EdgeFilter.create(MediaType.CHEMICAL, new EdgeFilter.Selection(EdgeFilter.Mode.ALLOWLIST,
                         EdgeFilter.ComponentMode.IGNORE_COMPONENTS, List.of(id)), DataComponentPatch.EMPTY, null);
+            } else if (sample != null) {
+                var registries = scope.level().registryAccess();
+                var patch = sample.resolve(edge.type(), scope.player().getInventory()::getItem, registries)
+                        .orElseThrow(() -> new Refused("filter_sample_changed"));
+                filter = EdgeFilter.create(edge.type(), selection, patch, registries);
             } else {
                 filter = captureHeld ? EdgeFilter.create(edge.type(), selection, heldPatch(scope, edge.type()),
                         scope.level().registryAccess()) : edge.filter().reselect(edge.type(), selection);
