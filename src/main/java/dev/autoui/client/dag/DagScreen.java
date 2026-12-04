@@ -288,7 +288,8 @@ public final class DagScreen extends Screen {
         history.observe(result.lineId(), result.revision());
         canvas.reset();
         viewport.rebuild(editor.snapshot());
-        viewport.center(result.focusedNode());
+        if (result.hasTopology()) viewport.center(result.focusedNode());
+        else refresh.showNotice(result.graphState().diagnostic());
         int rootEdge = completed.rootEdge(result);
         if (rootEdge >= 0) {
             editor.selectEdge(rootEdge);

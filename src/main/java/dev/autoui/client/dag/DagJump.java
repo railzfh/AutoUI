@@ -36,7 +36,7 @@ final class DagJump {
     Reply receive(Reply reply, String activeLine, java.util.UUID activeRevision) {
         if (reply != null) {
             if (reply.lineId() == null) return reply;
-            if (target.lineId().equals(reply.lineId()) && target.nodeId() == reply.focusedNode()
+            if (target.lineId().equals(reply.lineId()) && (!reply.hasTopology() || target.nodeId() == reply.focusedNode())
                     && "ok".equals(reply.diagnostic())) confirmed = reply;
         }
         // The reply authorizes the jump; the live snapshot confirms what the server will edit next.

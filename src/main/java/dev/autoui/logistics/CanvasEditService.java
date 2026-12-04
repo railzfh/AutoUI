@@ -39,7 +39,8 @@ final class CanvasEditService {
         var scope = current.scope();
         var owned = current.owner();
         var target = owned.byId(request.peerLine());
-        var base = current.line().graphRevision;
+        var source = current.line();
+        var base = source.graphRevision;
         var targetRevision = target == null ? null : target.graphRevision;
         if (target == null || DagHandoffView.links(scope, owned, current.line(), request.node()).stream().noneMatch(link ->
                 link.endpoint().line() == target && link.endpoint().node() == request.peerNode())) {
@@ -47,11 +48,12 @@ final class CanvasEditService {
         }
         var checked = ControllerAccess.activeGraph(player);
         if (!scope.sameAuthority(checked.scope())) return DagLineView.emptyReply("denied");
-        if (checked.data() != current.data() || checked.owner() != owned || checked.line() != current.line()
+        if (checked.data() != current.data() || checked.owner() != owned || checked.line() != source
                 || !base.equals(checked.line().graphRevision) || owned.byId(target.id) != target
                 || !targetRevision.equals(target.graphRevision)) return DagLineView.emptyReply("stale");
         LiveLineService.selectLine(current.data(), owned, target.id);
-        var allowed = PagedNetwork.graphGuard(player, target.id, targetRevision);
+        // Selection deliberately rotates the target revision. Guard the reply with that new revision.
+        var allowed = PagedNetwork.graphGuard(player, target.id, target.graphRevision);
         DagNetwork.Reply reply;
         try {
             reply = DagLineView.reply(scope, owned, target, "ok", LiveLineService.readiness(scope, target), request.peerNode());

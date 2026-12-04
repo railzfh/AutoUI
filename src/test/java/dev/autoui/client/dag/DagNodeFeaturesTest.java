@@ -77,6 +77,22 @@ class DagNodeFeaturesTest {
     }
 
     @Test
+    void compactJumpFollowsTheConfirmedLineWithoutExposingStaleNodeGeometry() {
+        var editor = new DagEditor("line-1");
+        editor.receive(reply("line-1", BUFFER));
+        editor.pickNode(5);
+        var jump = new DagJump(UPSTREAM);
+        var revision = java.util.UUID.randomUUID();
+        var compact = new Reply("line-2", false, List.of(), List.of(), "ok", ExecutionProfile.DEFAULT,
+                -1, -1, -1, java.util.Map.of(), revision, dev.autoui.logistics.PagedWire.GraphState.LIMIT);
+        assertNull(jump.receive(compact, "line-2", java.util.UUID.randomUUID()));
+        assertTrue(editor.focus(jump.receive(null, "line-2", revision)));
+        assertEquals("line-2", editor.expectedLine());
+        assertNull(editor.node());
+        assertFalse(editor.snapshot().hasTopology());
+    }
+
+    @Test
     void deniedAndWrongFocusRepliesCannotRetargetTheSource() {
         var editor = new DagEditor("line-1");
         editor.receive(reply("line-1", BUFFER));

@@ -38,7 +38,15 @@ final class DagEditor {
     DagEditor(String expectedLine) { this.expectedLine = expectedLine; }
 
     boolean focus(Reply reply) {
-        if (reply.lineId() == null || reply.focusedNode() < 0 || !"ok".equals(reply.diagnostic())) return false;
+        if (reply.lineId() == null || !"ok".equals(reply.diagnostic())) return false;
+        if (!reply.hasTopology()) {
+            // The jump selected this line; an omitted graph doesn't authorize picking any node.
+            deselect();
+            expectedLine = reply.lineId();
+            receive(reply);
+            return true;
+        }
+        if (reply.focusedNode() < 0) return false;
         var target = reply.nodes().stream().filter(node -> node.id() == reply.focusedNode()).findFirst().orElse(null);
         if (target == null) return false;
         deselect();
