@@ -567,5 +567,9 @@
   "autoui.dag.advanced_filter.veto_mode_tip": "Remove namespace vetoes before switching modes.",
   "autoui.dag.status.filter_namespace_positive": "Add a match first",
   "autoui.dag.status.compile_budget": "Edit took too long; try a smaller change.",
-  "autoui.registrar.feedback.compile_budget": "Edit took too long; try a smaller change."
+  "autoui.registrar.feedback.compile_budget": "Edit took too long; try a smaller change.",
+  "autoui.dag.status.graph_pending": "Loading canvas…",
+  "autoui.dag.status.graph_limit": "Canvas exceeds the sync budget; line controls are available.",
+  "autoui.dag.status.graph_busy": "Canvas sync is busy; retry shortly.",
+  "autoui.dag.status.edit_applied_refresh": "Edit applied. Refresh to see the current canvas."
 }

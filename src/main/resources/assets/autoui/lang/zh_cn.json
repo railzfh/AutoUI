@@ -567,5 +567,9 @@
   "autoui.dag.advanced_filter.veto_mode_tip": "切换前请移除命名空间否决项。",
   "autoui.dag.status.filter_namespace_positive": "请先添加正选择项",
   "autoui.dag.status.compile_budget": "编辑耗时过长，请分步修改。",
-  "autoui.registrar.feedback.compile_budget": "编辑耗时过长，请分步修改。"
+  "autoui.registrar.feedback.compile_budget": "编辑耗时过长，请分步修改。",
+  "autoui.dag.status.graph_pending": "正在载入画布…",
+  "autoui.dag.status.graph_limit": "画布超出同步预算，仍可操作产线。",
+  "autoui.dag.status.graph_busy": "画布同步繁忙，请稍后重试。",
+  "autoui.dag.status.edit_applied_refresh": "编辑已应用，请刷新画布。"
 }
