@@ -133,6 +133,19 @@ class HighlightManagerTest {
     }
 
     @Test
+    void clearsLegacyPinsWithoutDroppingLegacyRegistry() {
+        var registryMark = new HighlightTarget(OVERWORLD, 0, 64, 0, FAULT, "Registry", 0);
+        manager.showRegistry(List.of(registryMark));
+        manager.pin(target(OVERWORLD, 0));
+        manager.pin(target(NETHER, 0));
+
+        manager.clearPins();
+
+        assertEquals(List.of(registryMark), manager.activeForDimension(OVERWORLD));
+        assertTrue(manager.activeForDimension(NETHER).isEmpty());
+    }
+
+    @Test
     void prunesAtInclusiveThreeDimensionalRadiusFromBlockCenter() {
         manager.pin(target(OVERWORLD, 0));
         manager.pin(target(OVERWORLD, -1));

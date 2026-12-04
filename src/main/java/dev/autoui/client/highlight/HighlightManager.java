@@ -45,9 +45,11 @@ public final class HighlightManager {
     public void showRegistry(List<HighlightTarget> targets) { registry = List.copyOf(targets); }
 
     public void clear() {
-        targets.clear();
+        clearPins();
         registry = List.of();
     }
+
+    void clearPins() { targets.clear(); }
 
     public void clearAt(String dimensionId, int x, int y, int z) {
         targets.remove(new Location(dimensionId, x, y, z));

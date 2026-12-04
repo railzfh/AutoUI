@@ -1,13 +1,24 @@
 package dev.autoui.client.registrar;
 
+import dev.autoui.client.dag.DagScreen;
+import dev.autoui.client.highlight.WorldDeviceMark;
 import dev.autoui.client.highlight.WorldHighlighter;
+import dev.autoui.item.DeviceRegistrar;
 import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.registry.RegistrarNetwork;
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
 import java.util.List;
@@ -15,85 +26,145 @@ import java.util.Map;
 import java.util.Objects;
 
 public final class RegistrarClient {
-    private static final int SYNC_INTERVAL = 40;
     private static ClientLevel level;
+    private static ClientPacketListener connection;
+    private static LocalPlayer player;
     private static RegistrarNetwork.Response packet;
     private static RegistrarView view;
     private static Map<Integer, String> arrayNames = Map.of();
     private static String liveLine;
-    private static int syncIn;
+    private static RegistrarSync reads = new RegistrarSync();
     private static Component feedback;
     private static long feedbackUntil;
+
+    public record HudDevice(ResourceLocation block, String ownerName, boolean global, int rgb, List<String> tags,
+                            String arrayName) {}
+
+    private record Aim(BlockPos pos, ResourceLocation block) {}
 
     private RegistrarClient() {}
 
     public static boolean available() {
-        var connection = Minecraft.getInstance().getConnection();
-        return connection != null && NetworkRegistry.hasChannel(connection, RegistrarNetwork.Request.ID.id())
-                && NetworkRegistry.hasChannel(connection, RegistrarNetwork.Response.ID.id());
+        return supports(Minecraft.getInstance().getConnection());
+    }
+
+    private static boolean supports(ClientPacketListener listener) {
+        return listener != null && NetworkRegistry.hasChannel(listener, RegistrarNetwork.Request.ID.id())
+                && NetworkRegistry.hasChannel(listener, RegistrarNetwork.Response.ID.id());
     }
 
     public static void tick(Minecraft client) {
-        boolean levelChanged = client.level != level;
-        if (levelChanged) {
-            level = client.level;
-            view = null;
-            arrayNames = Map.of();
-            liveLine = null;
-            syncIn = 0;
-            feedback = null;
-        }
-        if (level == null || client.player == null || !available()) {
-            if (packet != null || levelChanged) RegistrarNetwork.clear();
-            packet = null;
-            if (levelChanged) WorldHighlighter.showRegistry(List.of());
+        var listener = client.getConnection();
+        var local = client.player;
+        if (client.level == null || local == null || !local.isAlive() || local.isSpectator() || !supports(listener)) {
+            if (level != null || RegistrarNetwork.received() != null) reset();
             return;
         }
-        boolean open = RegistrarNetwork.takeOpen();
+        if (client.level != level || local != player || listener != connection) {
+            if (level != null) reset();
+            level = client.level;
+            player = local;
+            connection = listener;
+        }
+        var dimension = level.dimension().location().toString();
+        var current = RegistrarNetwork.received();
+        boolean viewChanged = false;
+        if (current != packet) {
+            if (!Objects.equals(current, packet)) {
+                var received = current == null ? null : RegistrarView.read(current.state());
+                var next = received != null && received.dimension().equals(dimension) ? received : null;
+                viewChanged = view != next;
+                view = next;
+            }
+            packet = current;
+        }
         var line = currentLine();
         boolean lineChanged = !Objects.equals(line, liveLine);
-        var current = RegistrarNetwork.received();
-        boolean packetChanged = packet != current;
-        if (open || packetChanged || lineChanged || levelChanged) {
-            var dimension = level.dimension().location().toString();
-            if (open || packetChanged || levelChanged) {
-                packet = current;
-                var received = current == null ? null : RegistrarView.read(current.state());
-                view = received == null || !received.dimension().isEmpty() && !dimension.equals(received.dimension())
-                        ? null : received;
-            }
-            if (lineChanged) syncIn = 0;
-            liveLine = line;
-            arrayNames = view == null || line == null ? Map.of() : view.arrayNames(line);
-            WorldHighlighter.showRegistry(view == null ? List.of()
-                    : view.highlightTargets(dimension, view.line().isEmpty() ? line : view.line()));
+        liveLine = line;
+        if (lineChanged && (view == null || !Objects.equals(line, view.line()))) reads.request();
+        if (viewChanged || lineChanged) {
+            var displayLine = displayLine(view);
+            arrayNames = view == null ? Map.of() : view.arrayNames(displayLine);
+            WorldHighlighter.showDevices(view == null ? List.of() : view.worldMarks(dimension, displayLine));
         }
-        if (open) client.setScreen(new DeviceRegistrarScreen());
-        if (syncIn > 0) syncIn--;
-        if (syncIn == 0 && (lineChanged || levelChanged || view == null || view.highlight()
-                || client.screen instanceof DeviceRegistrarScreen)) sync();
+        if (RegistrarNetwork.takeOpen() && view != null) client.setScreen(new DeviceRegistrarScreen());
+
+        var aim = aim(client);
+        boolean hud = aim != null && view != null && view.activeAt(dimension, aim.pos(), aim.block()) != null;
+        var registrar = DeviceRegistrar.ITEM.get();
+        boolean ongoing = hud || view != null && view.highlight()
+                || client.screen instanceof DeviceRegistrarScreen || client.screen instanceof DagScreen
+                || player.getMainHandItem().is(registrar) || player.getOffhandItem().is(registrar);
+        if (reads.tick(ongoing, aim == null ? null : aim.pos(), player.blockPosition(),
+                player.getMainHandItem().get(DataComponents.CUSTOM_NAME))) {
+            RegistrarNetwork.send("SYNC", line == null ? RegistrarView.GLOBAL : line, "", 0);
+            reads.sent();
+        }
     }
 
-    static RegistrarView view() { return view; }
+    private static void reset() {
+        RegistrarNetwork.clear();
+        if (level != null) WorldHighlighter.showDevices(List.of());
+        level = null;
+        player = null;
+        connection = null;
+        packet = null;
+        view = null;
+        liveLine = null;
+        arrayNames = Map.of();
+        reads = new RegistrarSync();
+        feedback = null;
+    }
+
+    static RegistrarView view() {
+        var client = Minecraft.getInstance();
+        return level == client.level && player == client.player && connection == client.getConnection()
+                && player != null && player.isAlive() && !player.isSpectator() ? view : null;
+    }
 
     static String currentLine() {
         var live = LiveLineNetwork.snapshot();
         return live == null ? null : live.lineId();
     }
 
-    public static void sync() {
-        if (!available()) return;
-        var line = currentLine();
-        RegistrarNetwork.send("SYNC", line == null ? RegistrarView.GLOBAL : line, "", 0);
-        syncIn = SYNC_INTERVAL;
+    private static String displayLine(RegistrarView snapshot) {
+        return liveLine != null ? liveLine : snapshot == null ? null : snapshot.line();
     }
 
+    public static void sync() { reads.request(); }
+
     public static Integer canvasColor(String line) {
-        var scope = view == null ? null : view.scope(line);
+        var snapshot = view();
+        var scope = snapshot == null ? null : snapshot.scope(line);
         return scope == null ? null : scope.color();
     }
 
-    public static String arrayName(int node) { return arrayNames.get(node); }
+    public static String arrayName(int node) {
+        return view() == null ? null : arrayNames.get(node);
+    }
+
+    /** Member zero is the primary. Minus one locates the whole node, including the primary. */
+    public static List<WorldDeviceMark> locateMarks(String line, int node, int member) {
+        var snapshot = view();
+        return snapshot == null ? List.of() : snapshot.locateMarks(line, node, member);
+    }
+
+    public static HudDevice hudDevice(Minecraft client) {
+        var snapshot = view();
+        var aim = snapshot == null ? null : aim(client);
+        if (aim == null) return null;
+        return snapshot.hudDevice(snapshot.dimension(), aim.pos(), aim.block(), displayLine(snapshot));
+    }
+
+    private static Aim aim(Minecraft client) {
+        if (client.screen != null || client.getOverlay() != null || client.options.hideGui
+                || !client.options.getCameraType().isFirstPerson()
+                || !(client.hitResult instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK) return null;
+        var pos = hit.getBlockPos();
+        if (!client.level.hasChunkAt(pos)) return null;
+        var state = client.level.getBlockState(pos);
+        return state.isAir() ? null : new Aim(pos, BuiltInRegistries.BLOCK.getKey(state.getBlock()));
+    }
 
     public static void feedback(Component message) {
         if (message.getContents() instanceof TranslatableContents text && text.getKey().startsWith("autoui.registrar.feedback.")) {
@@ -105,12 +176,14 @@ public final class RegistrarClient {
     public static Component feedback() { return Util.getMillis() < feedbackUntil ? feedback : null; }
 
     static boolean currentCanvas(String line) {
-        return level != null && view != null && line.equals(currentLine()) && line.equals(view.line()) && view.scope(line) != null;
+        var snapshot = view();
+        return snapshot != null && line.equals(currentLine()) && line.equals(snapshot.line()) && snapshot.scope(line) != null;
     }
 
     static void send(RegistrarCommand command) {
-        if (level != null && view != null && packet != null && available()) {
+        if (view() != null && packet != null && available()) {
             RegistrarNetwork.send(command.operation(), command.scope(), command.value(), command.number(), packet.view());
+            if (RegistrarNetwork.Op.CLEAR.name().equals(command.operation())) WorldHighlighter.clearPins();
         }
     }
 }

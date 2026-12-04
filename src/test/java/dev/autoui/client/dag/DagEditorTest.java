@@ -249,11 +249,13 @@ class DagEditorTest {
     }
 
     @Test
-    void lostPrimaryRemainsInTheGraphButCannotBeLocatedOrUsedForANewLink() {
-        var lost = new NodeView(5, "Source", new BlockPos(5, 64, 0), ResourceLocation.withDefaultNamespace("chest"),
+    void lostPrimaryCanBeLocatedAtItsSavedPositionButNotUsedForANewLink() {
+        var pos = new BlockPos(5, 64, 0);
+        var lost = new NodeView(5, "Source", pos, ResourceLocation.withDefaultNamespace("chest"),
                 Direction.UP, Direction.DOWN, List.of(new Port(5, MediaType.FLUID, RelativeFace.FRONT.code())), false,
                 ParallelDispatchMode.ROUND_ROBIN,
-                List.of(new MemberView(0, new BlockPos(5, 64, 0), "lost")), List.of());
+                List.of(new MemberView(0, pos, "lost",
+                        UUID.fromString("6f423bf9-a83c-45bf-9e4e-6ee32ab98daa"), Direction.NORTH, false)), List.of());
         var edge = new EdgeView(1, 5, 7, List.of(), true, -1, "waiting", 0, MediaType.FLUID, 0, 2);
         var editor = new DagEditor("line-2");
         editor.receive(new Reply("line-2", false, List.of(lost, fluidDevice(7, 2)), List.of(edge), "ok"));
@@ -261,8 +263,20 @@ class DagEditorTest {
         editor.pickNode(5);
         assertEquals(lost, editor.node());
         assertEquals(List.of(edge), editor.snapshot().edges());
-        assertFalse(editor.canLocate(true, false));
+        assertTrue(editor.canLocate(true, false));
         assertFalse(editor.begin(DagEditor.Mode.EDGE_TARGET));
+    }
+
+    @Test
+    void arrayCanBeLocatedWhenOnlyANonprimaryMemberHasASavedPosition() {
+        var editor = new DagEditor("line-2");
+        var primary = new MemberView(0, null, "missing");
+        var member = new MemberView(7, new BlockPos(20, 64, 5), "unloaded");
+        var array = new NodeView(5, "Array", null, ResourceLocation.withDefaultNamespace("chest"),
+                Direction.NORTH, Direction.NORTH, List.of(), false,
+                ParallelDispatchMode.ROUND_ROBIN, List.of(primary, member), List.of());
+        editor.receive(new Reply("line-2", false, List.of(array), List.of(), "ok"));
+        assertTrue(editor.canLocate(true, false, 5));
     }
 
     @Test
