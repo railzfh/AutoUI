@@ -35,9 +35,9 @@ final class DagGraphCompiler {
                             Map<Integer, CanvasPosition> layout, ExecutionProfile profile, CompileBudget budget) {
         budget.checkpoint();
         validateSizes(nodes, edges, ports, profile);
-        nodes = snapshot(nodes, "Node", budget);
-        edges = snapshot(edges, "Edge", budget);
-        ports = snapshot(ports, "Port", budget);
+        nodes = snapshot(nodes, "Node", profile.maxNodes(), budget);
+        edges = snapshot(edges, "Edge", profile.maxEdges(), budget);
+        ports = snapshot(ports, "Port", DagGraph.portLimit(nodes.size()), budget);
         var structure = inspect(nodes, edges, ports, profile, budget);
         var policyOverrides = policies(policies, structure.nodeIndices(), profile, true, budget);
         var positions = positions(layout, structure.nodeIndices(), budget);
@@ -53,13 +53,14 @@ final class DagGraphCompiler {
                                  Map<Integer, NodePolicy> policies, ExecutionProfile profile) {
         var budget = CompileBudget.UNMETERED;
         validateSizes(nodes, edges, ports, profile);
-        var structure = inspect(snapshot(nodes, "Node", budget), snapshot(edges, "Edge", budget),
-                snapshot(ports, "Port", budget), profile, budget);
+        var structure = inspect(snapshot(nodes, "Node", profile.maxNodes(), budget), snapshot(edges, "Edge", profile.maxEdges(), budget),
+                snapshot(ports, "Port", DagGraph.portLimit(nodes.size()), budget), profile, budget);
         policies(policies, structure.nodeIndices(), profile, false, budget);
     }
 
     private static Structure inspect(List<Integer> nodes, List<Edge> edges, List<Port> ports,
                                      ExecutionProfile profile, CompileBudget budget) {
+        validateSizes(nodes, edges, ports, profile); // Validate what this generation actually captured.
         int size = nodes.size();
         var nodeIndices = newIndex(size, budget);
         var nodeIds = budget.ints(size);
@@ -350,42 +351,44 @@ final class DagGraphCompiler {
 
     private static Map<Integer, NodePolicy> policies(Map<Integer, NodePolicy> policies, Map<Integer, Integer> nodeIndices,
                                                     ExecutionProfile profile, boolean snapshot, CompileBudget budget) {
-        if (policies == null || policies.size() > nodeIndices.size()) throw new IllegalArgumentException("Invalid node policies");
-        if (policies.isEmpty()) return Map.of();
-        budget.reserve(snapshot ? 3L * policies.size() : 0);
-        var overrides = snapshot ? HashMap.<Integer, NodePolicy>newHashMap(policies.size()) : null;
-        for (var entry : policies.entrySet()) {
+        int count = policies == null ? -1 : policies.size();
+        if (count < 0 || count > nodeIndices.size()) throw new IllegalArgumentException("Invalid node policies");
+        if (count == 0) return Map.of();
+        budget.reserve(snapshot ? 3L * count : 0);
+        var overrides = snapshot ? HashMap.<Integer, NodePolicy>newHashMap(count) : null;
+        int found = 0;
+        for (var id : nodeIndices.keySet()) {
             budget.work(1);
-            var policy = entry.getValue();
-            if (!nodeIndices.containsKey(entry.getKey()) || policy == null) {
-                throw new IllegalArgumentException("Missing node or node policy");
-            }
+            var policy = policies.get(id);
+            if (policy == null) continue;
+            found++;
             if (policy.members().size() >= profile.maxParallelMembersPerNode()) {
                 throw new IllegalArgumentException("Parallel member count exceeds limit " + profile.maxParallelMembersPerNode());
             }
             if (policy.handoff() && (!profile.allowCrossCanvasHandoff() || profile.maxHandoffPeersPerBuffer() == 0)) {
                 throw new IllegalArgumentException("Handoff not allowed by the execution profile");
             }
-            if (snapshot && !NodePolicy.DEFAULT.equals(policy)) overrides.put(entry.getKey(), policy);
+            if (snapshot && !NodePolicy.DEFAULT.equals(policy)) overrides.put(id, policy);
         }
         budget.checkpoint();
+        if (found != count) throw new IllegalArgumentException("Missing node or node policy");
         return snapshot ? Collections.unmodifiableMap(overrides) : Map.of();
     }
 
     private static Map<Integer, CanvasPosition> positions(Map<Integer, CanvasPosition> positions,
                                                           Map<Integer, Integer> nodeIndices, CompileBudget budget) {
-        if (positions == null || positions.size() > nodeIndices.size()) throw new IllegalArgumentException("Invalid canvas layout");
-        if (positions.isEmpty()) return Map.of();
-        budget.reserve(3L * positions.size());
-        var copy = HashMap.<Integer, CanvasPosition>newHashMap(positions.size());
-        for (var entry : positions.entrySet()) {
+        int count = positions == null ? -1 : positions.size();
+        if (count < 0 || count > nodeIndices.size()) throw new IllegalArgumentException("Invalid canvas layout");
+        if (count == 0) return Map.of();
+        budget.reserve(3L * count);
+        var copy = HashMap.<Integer, CanvasPosition>newHashMap(count);
+        for (var id : nodeIndices.keySet()) {
             budget.work(1);
-            if (!nodeIndices.containsKey(entry.getKey()) || entry.getValue() == null) {
-                throw new IllegalArgumentException("Invalid canvas layout");
-            }
-            copy.put(entry.getKey(), entry.getValue());
+            var value = positions.get(id);
+            if (value != null) copy.put(id, value);
         }
         budget.checkpoint();
+        if (copy.size() != count) throw new IllegalArgumentException("Invalid canvas layout");
         return Collections.unmodifiableMap(copy);
     }
 
@@ -396,17 +399,21 @@ final class DagGraphCompiler {
         return HashMap.newHashMap(size);
     }
 
-    private static <T> List<T> snapshot(List<T> values, String name, CompileBudget budget) {
-        budget.reserve(values.size());
-        if (values.isEmpty()) return List.of();
-        var copy = new ArrayList<T>(values.size());
+    private static <T> List<T> snapshot(List<T> values, String name, int limit, CompileBudget budget) {
+        int size = values.size();
+        if (size > limit) throw new IllegalArgumentException(name + " count exceeds limit " + limit);
+        budget.reserve(size);
+        if (size == 0) return List.of();
+        var copy = new ArrayList<T>(size);
         budget.checkpoint();
         for (var value : values) {
             budget.work(1);
             if (value == null) throw new IllegalArgumentException(name + " list contains null");
+            if (copy.size() == size) throw new IllegalArgumentException(name + " list grew while compiling");
             copy.add(value);
         }
         budget.checkpoint();
+        if (copy.size() != size) throw new IllegalArgumentException(name + " list shrank while compiling");
         return Collections.unmodifiableList(copy);
     }
 

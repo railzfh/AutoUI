@@ -24,6 +24,29 @@ import static dev.autoui.logistics.dag.MediaType.ITEM;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DagLargeGraphTest {
+    @Test
+    void candidateRejectsInputGrowthAndOnlyLooksUpOverridesForKnownNodes() {
+        var grows = new java.util.concurrent.CopyOnWriteArrayList<>(List.of(1)) {
+            @Override public java.util.Iterator<Integer> iterator() {
+                addIfAbsent(2);
+                return super.iterator();
+            }
+        };
+        assertThrows(IllegalArgumentException.class, () -> DagGraph.compileCandidate(grows, List.of(), List.of(),
+                Map.of(), Map.of(), profile(1, 1, 1)));
+        // A sparse provider may have a huge backing table despite containing just one override.
+        var sparse = new java.util.HashMap<Integer, CanvasPosition>() {
+            @Override public Set<Map.Entry<Integer, CanvasPosition>> entrySet() {
+                throw new AssertionError("the compiler should probe known node IDs");
+            }
+        };
+        sparse.put(99, new CanvasPosition(10, 20));
+        assertDoesNotThrow(() -> DagGraph.compileCandidate(List.of(10, 99), List.of(), List.of(),
+                Map.of(), sparse, ExecutionProfile.DEFAULT));
+        sparse.put(123, new CanvasPosition(0, 0));
+        assertThrows(IllegalArgumentException.class, () -> DagGraph.compileCandidate(List.of(10, 99),
+                List.of(), List.of(), Map.of(), sparse, ExecutionProfile.DEFAULT));
+    }
     private static final List<Integer> NODES = IntStream.range(0, 500).mapToObj(DagLargeGraphTest::node).toList();
     private static final List<DagGraph.Edge> EDGES = forwardEdges();
 
