@@ -27,6 +27,22 @@ final class CanvasEditService {
 
     private CanvasEditService() {}
 
+    static DagNetwork.Reply jump(ServerPlayer player, DagNetwork.JumpRequest request) {
+        if (request == null || !request.valid()) return DagLineView.emptyReply("invalid");
+        var current = ControllerAccess.activeGraph(player);
+        var error = current.targetError(request.expectedLine());
+        if (error != null) return DagLineView.emptyReply(error);
+        var scope = current.scope();
+        var owned = current.owner();
+        var target = owned.byId(request.peerLine());
+        if (target == null || DagHandoffView.links(scope, owned, current.line(), request.node()).stream().noneMatch(link ->
+                link.endpoint().line() == target && link.endpoint().node() == request.peerNode())) {
+            return DagLineView.emptyReply("denied");
+        }
+        LiveLineService.selectLine(current.data(), owned, target.id);
+        return DagLineView.reply(scope, owned, target, "ok", LiveLineService.readiness(scope, target), request.peerNode());
+    }
+
     static Result handle(ServerPlayer player, Request request) {
         if (!LineRequestLimits.admit(player, GRAPH_WRITE)) return failure(request.ticket(), "throttled");
         if (request.change() instanceof Apply apply && switch (apply.operation().op()) {

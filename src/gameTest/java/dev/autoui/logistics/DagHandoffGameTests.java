@@ -63,9 +63,9 @@ public final class DagHandoffGameTests {
                 assertPeer(f, 0, upstream.id, "UPSTREAM", "RUNNING", "NONE");
                 var back = new JumpRequest(downstream.id, 0, upstream.id, 1);
                 var wrongNode = new JumpRequest(downstream.id, 0, upstream.id, 0);
-                helper.assertTrue(DagNetwork.applyJump(f.owner, wrongNode).lineId() == null
+                helper.assertTrue(CanvasEditService.jump(f.owner, wrongNode).lineId() == null
                         && f.owned.active() == downstream, "a forged endpoint cannot select a canvas");
-                var selected = DagNetwork.applyJump(f.owner, back);
+                var selected = CanvasEditService.jump(f.owner, back);
                 helper.assertTrue(f.owned.active() == upstream && upstream.id.equals(selected.lineId()),
                         "the checked target becomes active");
                 helper.assertValueEqual(selected.focusedNode(), 1, "jump locates the shared node, not the source chest");
@@ -89,7 +89,7 @@ public final class DagHandoffGameTests {
 
                 var forward = new JumpRequest(upstream.id, 1, downstream.id, 0);
                 f.owner.spectator = true;
-                helper.assertTrue(DagNetwork.applyJump(f.owner, forward).lineId() == null,
+                helper.assertTrue(CanvasEditService.jump(f.owner, forward).lineId() == null,
                         "jump gets no target after viewer access is revoked");
                 f.owner.spectator = false;
                 helper.assertTrue(f.owned.active() == upstream, "denied jump does not select another canvas");
@@ -98,13 +98,13 @@ public final class DagHandoffGameTests {
                 f.owner.setPos(f.anchor.getX() + 256.5, f.anchor.getY() + 1, f.anchor.getZ() + 0.5);
                 helper.assertTrue(DagLineView.snapshot(f.owner, f.owned).nodes().stream().allMatch(n -> n.peers().isEmpty()),
                         "direct access outside the buffer's range discloses no peer count or details");
-                helper.assertTrue(DagNetwork.applyJump(f.owner, forward).lineId() == null && f.owned.active() == upstream,
+                helper.assertTrue(CanvasEditService.jump(f.owner, forward).lineId() == null && f.owned.active() == upstream,
                         "the range check is repeated even for direct access");
                 f.owned.controllerPos = f.anchor;
                 f.owner.permission = 0;
                 moveOwner(f);
                 expect(f, upstream, Op.TOGGLE_HANDOFF, 1, -1, "ok");
-                helper.assertTrue(DagNetwork.applyJump(f.owner, forward).lineId() == null,
+                helper.assertTrue(CanvasEditService.jump(f.owner, forward).lineId() == null,
                         "a stale jump is denied after the source is unmarked");
                 helper.succeed();
             } finally {

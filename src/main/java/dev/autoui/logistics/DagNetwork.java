@@ -685,23 +685,7 @@ public final class DagNetwork {
 
     static Reply handleJump(ServerPlayer player, JumpRequest request) {
         if (!LineRequestLimits.admit(player, LineRequestLimits.Lane.GRAPH_WRITE)) return DagLineView.emptyReply("throttled");
-        return applyJump(player, request);
-    }
-
-    static Reply applyJump(ServerPlayer player, JumpRequest request) {
-        if (request == null || !request.valid()) return DagLineView.emptyReply("invalid");
-        var current = ControllerAccess.activeGraph(player);
-        var error = current.targetError(request.expectedLine());
-        if (error != null) return DagLineView.emptyReply(error);
-        var scope = current.scope();
-        var owned = current.owner();
-        var target = owned.byId(request.peerLine());
-        if (target == null || DagHandoffView.links(scope, owned, current.line(), request.node()).stream().noneMatch(link ->
-                link.endpoint().line() == target && link.endpoint().node() == request.peerNode())) {
-            return DagLineView.emptyReply("denied");
-        }
-        LiveLineService.selectLine(current.data(), owned, target.id);
-        return DagLineView.reply(scope, owned, target, "ok", LiveLineService.readiness(scope, target), request.peerNode());
+        return CanvasEditService.jump(player, request);
     }
 
     static void register(PayloadRegistrar registrar) {

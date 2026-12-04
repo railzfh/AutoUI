@@ -289,7 +289,7 @@ public final class DagXrayGameTests {
                 };
                 var hidden = GraphGameTestEdits.apply(denied, new Request(upstream.id, READ, -1, -1)).xray().get(0).cause();
                 helper.assertTrue(hidden.handoff() == null, "the same owner can no longer receive that peer root");
-                var jumped = DagNetwork.applyJump(denied, new JumpRequest(upstream.id, 1, downstream.id, 0));
+                var jumped = CanvasEditService.jump(denied, new JumpRequest(upstream.id, 1, downstream.id, 0));
                 helper.assertValueEqual(jumped.diagnostic(), "ok", "the independent gateway can still be opened");
                 helper.assertValueEqual(jumped.xray().get(0).cause().member(), -1, "revoked access suppresses the location");
                 helper.succeed();

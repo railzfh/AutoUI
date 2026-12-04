@@ -326,14 +326,14 @@ public final class DagHandoffStorageGameTests {
             helper.assertValueEqual(List.of(visible.state(), visible.reason()), List.of("BLOCKED", "UNLOADED"),
                     "an authorized peer can report an unloaded edge, not a denial");
             var jump = new JumpRequest(upstream.id, 1, downstream.id, 0);
-            helper.assertValueEqual(DagNetwork.applyJump(owner, jump).lineId(), downstream.id,
+            helper.assertValueEqual(CanvasEditService.jump(owner, jump).lineId(), downstream.id,
                     "the shared barrel itself is verified");
 
             upstream.installGraph(savedItemEdge(stock, unloaded, 1));
             downstream.installGraph(savedItemEdge(unloaded, buffer, 0));
             LiveLineService.selectLine(data, owned, upstream.id);
             helper.assertTrue(peers(owned, owner, 1).isEmpty(), "unloaded storage cannot establish a visible match");
-            helper.assertValueEqual(DagNetwork.applyJump(owner, jump).diagnostic(), "denied", "unverified jump is denied");
+            helper.assertValueEqual(CanvasEditService.jump(owner, jump).diagnostic(), "denied", "unverified jump is denied");
             helper.assertTrue(owned.active() == upstream, "unverified jump leaves selection unchanged");
             helper.assertFalse(level.hasChunkAt(unloaded), "summary and jump did not load the chunk");
             helper.succeed();
@@ -396,14 +396,14 @@ public final class DagHandoffStorageGameTests {
     private static void assertHidden(FactoryControllerGameTests.Fixture f, ServerPlayer viewer, LiveLineData.Line from,
                                      int node, LiveLineData.Line to, int peerNode) {
         var summary = peers(f, viewer, node);
-        var reply = DagNetwork.applyJump(viewer, new JumpRequest(from.id, node, to.id, peerNode));
+        var reply = CanvasEditService.jump(viewer, new JumpRequest(from.id, node, to.id, peerNode));
         f.helper.assertValueEqual(List.of(summary.size(), reply.diagnostic()), List.of(0, "denied"), "peer count and jump stay private");
         f.helper.assertTrue(reply.lineId() == null && f.owned.active() == from, "denial does not disclose or select the target");
     }
 
     private static void assertJump(FactoryControllerGameTests.Fixture f, ServerPlayer viewer, LiveLineData.Line from,
                                    int node, LiveLineData.Line to, int peerNode) {
-        var reply = DagNetwork.applyJump(viewer, new JumpRequest(from.id, node, to.id, peerNode));
+        var reply = CanvasEditService.jump(viewer, new JumpRequest(from.id, node, to.id, peerNode));
         f.helper.assertTrue(to.id.equals(reply.lineId()) && f.owned.active() == to, "verified peer can be selected");
         f.helper.assertValueEqual(reply.focusedNode(), peerNode, "jump focuses the verified shared node");
     }
