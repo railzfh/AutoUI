@@ -14,13 +14,13 @@ import dev.autoui.logistics.EdgeDiagnostic;
 import dev.autoui.logistics.EdgeDiagnostic.Cause;
 import dev.autoui.logistics.EdgeDiagnostic.State;
 import dev.autoui.logistics.dag.MediaType;
-import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.network.chat.Component;
 
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.function.IntConsumer;
 
 import static dev.autoui.client.UiTheme.Color.*;
 import static dev.autoui.client.dag.DagText.*;
@@ -32,7 +32,7 @@ final class DagXray {
     private static final int LIMIT_FILTER_LABELS = 2;
     private static final State[] STATES = State.values();
     private final DagEditor editor;
-    private DagScreen.Control toggle, filterButton, previous, row, next, locate;
+    private DagButton toggle, filterButton, previous, row, next, locate;
     private boolean enabled, available, fresh, canLocate;
     private State filter;
     private Reply last;
@@ -46,9 +46,9 @@ final class DagXray {
 
     record Controls(Rect toggle, Rect filter, Rect previous, Rect row, Rect next, Rect locate) {}
 
-    static int titleLimit(Frame frame) { return DagCanvasTools.titleLimit(frame) - TOGGLE_WIDTH - GAP; }
+    static int titleLimit(Frame frame) { return frame.canvasTitleLimit() - TOGGLE_WIDTH - GAP; }
 
-    static Controls controls(Frame frame, int width) {
+    static Controls controls(Frame frame) {
         var board = frame.board();
         int y = board.y() + GAP;
         int filterWidth = Math.clamp(board.width() / 4, 32, 52);
@@ -88,9 +88,9 @@ final class DagXray {
     Frame frame(Frame original) { return enabled ? fit(original) : original; }
     boolean active() { return enabled && available; }
 
-    void init(DagScreen screen, Frame original, int width, Runnable reflow, java.util.function.IntConsumer center) {
+    void init(DagScreen screen, Frame original, Runnable reflow, IntConsumer center) {
         available = fits(original);
-        var boxes = controls(original, width);
+        var boxes = controls(original);
         toggle = screen.control(boxes.toggle(), x("toggle"), () -> {
             enabled = !enabled;
             reflow.run();
@@ -133,7 +133,7 @@ final class DagXray {
             if (!entries.contains(rowEdge)) rowEdge = entries.isEmpty() ? -1 : entries.getFirst();
         }
         filterButton.setMessage(filter == null ? x("all") : shortState(filter));
-        filterButton.setTooltip(Tooltip.create(x("filter_state", filter == null ? x("all") : stateName(filter))));
+        filterButton.tooltip(x("filter_state", filter == null ? x("all") : stateName(filter)));
         filterButton.selected = filter != null;
         previous.active = next.active = fresh && entries.size() > 1;
         var edge = fresh ? editor.edge(rowEdge) : null;
@@ -141,7 +141,7 @@ final class DagXray {
         row.setMessage(sample != null ? x("entry", sample.cause() == null ? edge.id() : sample.cause().edge(),
                 shortState(sample.cause() == null ? sample.state() : sample.cause().state()))
                 : x(!fresh || snapshot == null || snapshot.xray().isEmpty() ? "no_data" : "no_matches"));
-        row.setTooltip(sample == null ? null : Tooltip.create(tooltip(edge, true)));
+        row.tooltip(sample == null ? null : tooltip(edge, true));
         row.active = sample != null && editor.mode() == DagEditor.Mode.SELECT;
         row.selected = row.active && editor.edge() != null && (sample.cause() == null ? editor.edge().id() == rowEdge
                 : sample.cause().handoff() == null && editor.edge().id() == sample.cause().edge());
@@ -285,7 +285,7 @@ final class DagXray {
 
     void cancelLocate() { requestedLocation = inFlightLocation = null; }
 
-    void confirmLocate(Reply reply) {
+    private void confirmLocate(Reply reply) {
         var pending = requestedLocation;
         cancelLocate();
         if (pending == null) return;

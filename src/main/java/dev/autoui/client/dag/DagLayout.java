@@ -15,9 +15,11 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.stream.IntStream;
 
 record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLayout.Wire> wires, int maxScroll, int panOffset) {
     private static final int NODE_H = 24, ROW = 32, SIDE = 6;
+    private static final int TOOL = 17, TOOL_GAP = 3, TITLE_TOOLS = 6;
 
     record Rect(int x, int y, int width, int height) {
         int right() { return x + width; }
@@ -42,6 +44,26 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
     record Frame(Rect toolbar, Rect layers, Rect layerAction, Rect board, Rect graph, Rect inspector, Rect footer) {
         List<Rect> toolbarControls() { return toolbar.split(62, 44, 62, 44); }
         List<Rect> layerControls() { return layers.splitWithGap(2, 28, 39, 34, 44, 39); }
+        int canvasTitleLimit() { return toolbar.right() - TITLE_TOOLS * (TOOL + TOOL_GAP) - 2; }
+
+        CanvasControls canvasControls() {
+            var tools = IntStream.range(0, TITLE_TOOLS)
+                    .mapToObj(i -> new Rect(canvasTitleLimit() + 5 + i * (TOOL + TOOL_GAP), 4, TOOL, TOOL)).toList();
+            int y = layers.y(), right = layers.right();
+            var locate = new Rect(right - TOOL, y, TOOL, TOOL);
+            var next = new Rect(locate.x() - TOOL_GAP - TOOL, y, TOOL, TOOL);
+            var count = new Rect(next.x() - TOOL_GAP - 29, y, 29, TOOL);
+            var previous = new Rect(count.x() - TOOL_GAP - TOOL, y, TOOL, TOOL);
+            var query = new Rect(layers.x(), y, previous.x() - layers.x() - TOOL_GAP, TOOL);
+            return new CanvasControls(tools, query, previous, count, next, locate);
+        }
+
+        EdgeHeader edgeHeader() {
+            int y = inspector.y() + 4, right = inspector.right();
+            return new EdgeHeader(new Rect(inspector.x() + 6, y, inspector.width() - 58, 15),
+                    new Rect(right - 46, y, 18, 15), new Rect(right - 24, y, 18, 15));
+        }
+
         Rect inspectorControl(int y) {
             return new Rect(inspector.x() + 6, inspector.y() + y, inspector.width() - 12, 16);
         }
@@ -69,6 +91,8 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
             return new NodeRow(new Rect(bounds.x() + 2, bounds.y(), actionX - bounds.x() - 6, height), List.copyOf(cells));
         }
     }
+    record CanvasControls(List<Rect> tools, Rect query, Rect previous, Rect count, Rect next, Rect locate) {}
+    record EdgeHeader(Rect policy, Rect previous, Rect next) {}
     record PolicyControls(List<Rect> role, List<Rect> mode, List<Rect> amount,
                           List<Rect> presets, Rect apply) {}
     record NodeControls(List<Rect> tabs, List<Rect> dispatch, PagedRows peers, PagedRows members, Rect action) {}
@@ -317,11 +341,6 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
             if (port.type() == type && port.output() == output) return port.anchor(face);
         }
         return portCenter(node.box(), type, output);
-    }
-
-    int revealNode(int id, int scroll) {
-        var node = node(id);
-        return node == null ? scroll : reveal(node.box().y(), bottom(node), scroll);
     }
 
     int centerNode(int id, int scroll) {

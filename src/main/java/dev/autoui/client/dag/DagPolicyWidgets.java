@@ -1,13 +1,11 @@
 package dev.autoui.client.dag;
 
 import dev.autoui.client.dag.DagEditor.Mode;
-import dev.autoui.client.dag.DagScreen.Control;
 import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.Request;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ThresholdRule.Unit;
 import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.network.chat.Component;
 
 import java.util.ArrayList;
@@ -21,9 +19,9 @@ import static dev.autoui.logistics.dag.DagGraph.MAX_PRIORITY;
 final class DagPolicyWidgets {
     private final DagScreen screen;
     private final DagEditor editor;
-    private final Control role, priority, mode, unit, minus, plus, apply;
+    private final DagButton role, priority, mode, unit, minus, plus, apply;
     private final EditBox amount;
-    private final List<Control> presets = new ArrayList<>(3);
+    private final List<DagButton> presets = new ArrayList<>(3);
 
     DagPolicyWidgets(DagScreen screen, DagEditor editor, DagLayout.PolicyControls rows) {
         this.screen = screen;
@@ -47,29 +45,29 @@ final class DagPolicyWidgets {
             preset.padding = 2;
             presets.add(preset);
         }
-        apply = screen.control(rows.apply(), Component.empty(), () -> screen.send(policyRequest()), null);
+        apply = screen.control(rows.apply(), t("policy.apply"), () -> screen.send(policyRequest()), null);
     }
 
-    void update(boolean ready, boolean canChange) {
+    void update(boolean ready) {
         var draft = editor.policy();
         boolean visible = draft != null;
         boolean enabled = visible && draft.enabled();
-        show(role, visible, canChange && editor.hasRoleChoice());
-        show(priority, visible, canChange);
-        show(mode, visible, canChange);
-        for (var button : List.of(unit, minus, plus)) show(button, visible, enabled && canChange);
-        for (var preset : presets) show(preset, enabled, canChange);
-        show(apply, visible, ready && policyRequest() != null);
+        role.show(visible, ready && editor.hasRoleChoice());
+        priority.show(visible, ready);
+        mode.show(visible, ready);
+        for (var button : List.of(unit, minus, plus)) button.show(visible, enabled && ready);
+        for (var preset : presets) preset.show(enabled, ready);
+        apply.show(visible, ready && policyRequest() != null);
         amount.setVisible(enabled);
-        amount.active = enabled && canChange;
+        amount.active = enabled && ready;
         amount.setEditable(amount.active);
         if (!amount.active && screen.getFocused() == amount) screen.setFocused(null);
         if (!visible) return;
         role.setMessage(policyRole(draft.role()));
         priority.setMessage(t("policy.priority", draft.priority()));
-        priority.setTooltip(Tooltip.create(t("policy.priority_tip", draft.priority(), MAX_PRIORITY)));
+        priority.tooltip(t("policy.priority_tip", draft.priority(), MAX_PRIORITY));
         mode.setMessage(policyMode(draft.mode()));
-        mode.setTooltip(Tooltip.create(policyModeTip(draft.mode())));
+        mode.tooltip(policyModeTip(draft.mode()));
         unit.setMessage(enabled ? policyUnit(draft.unit(), medium()) : Component.literal("-"));
         amount.setTextColor(screen.c(TEXT));
         amount.setTextColorUneditable(screen.c(MUTED));
@@ -78,7 +76,6 @@ final class DagPolicyWidgets {
         for (int i = 0; i < presets.size(); i++) {
             presets.get(i).setMessage(Component.literal(choices.get(i) + (draft.unit() == Unit.PERCENT ? "%" : "")));
         }
-        apply.setMessage(t("policy.apply"));
     }
 
     private MediaType medium() { return editor.edge() == null ? editor.activeMedia() : editor.edge().type(); }
@@ -100,10 +97,5 @@ final class DagPolicyWidgets {
             action.run();
             screen.updateControls();
         }
-    }
-
-    private static void show(Control button, boolean visible, boolean active) {
-        button.visible = visible;
-        button.active = visible && active;
     }
 }

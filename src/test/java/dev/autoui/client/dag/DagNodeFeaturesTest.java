@@ -122,7 +122,7 @@ class DagNodeFeaturesTest {
         var last = layout.nodes().getLast();
         var peer = last.badges().getFirst().box();
         var array = last.badges().getLast().box();
-        int scroll = layout.revealNode(last.id(), 0);
+        int scroll = layout.centerNode(last.id(), 0);
         int x = peer.x() + peer.width() / 2;
         int y = peer.y() + 2 - scroll;
         assertTrue(scroll > 0);

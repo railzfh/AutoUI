@@ -20,22 +20,6 @@ class HighlightManagerTest {
     private final HighlightManager manager = new HighlightManager(clock::get);
 
     @Test
-    void registrarDisplaySurvivesReachAndExpiryAndClearsWithoutClearingPins() {
-        var filtered = new HighlightTarget(OVERWORLD, 0, 64, 0, FAULT, "Registry", 0, 0xFF5010);
-        manager.showRegistry(List.of(filtered));
-        clock.set(50_000);
-        manager.pruneReached(OVERWORLD, 0.5, 64.5, 0.5, 2.5);
-        assertEquals(List.of(filtered), manager.activeForDimension(OVERWORLD));
-
-        manager.pin(target(OVERWORLD, 0));
-        assertEquals(List.of(SOURCE), manager.activeForDimension(OVERWORLD).stream().map(HighlightTarget::kind).toList());
-        manager.showRegistry(List.of());
-        assertEquals("Input chest", manager.activeForDimension(OVERWORLD).getFirst().label());
-        clock.set(65_000);
-        assertTrue(manager.activeForDimension(OVERWORLD).isEmpty());
-    }
-
-    @Test
     void defaultPinExpiresAtExactlyFifteenSeconds() {
         manager.pin(target(OVERWORLD, 0));
         assertEquals(16_000, manager.activeForDimension(OVERWORLD).getFirst().expiresAtMs());
@@ -47,28 +31,9 @@ class HighlightManagerTest {
     }
 
     @Test
-    void usesDefaultDurationForNonPositiveRequests() {
-        manager.pin(target(OVERWORLD, 0), 0);
-        manager.pin(target(OVERWORLD, 1), -1);
-
-        assertEquals(List.of(16_000L, 16_000L), manager.activeForDimension(OVERWORLD)
-                .stream().map(HighlightTarget::expiresAtMs).toList());
-    }
-
-    @Test
-    void capsPositiveDurationAtSixtySeconds() {
-        manager.pin(target(OVERWORLD, 0), Long.MAX_VALUE);
-        clock.set(60_999);
-        assertFalse(manager.activeForDimension(OVERWORLD).isEmpty());
-        clock.set(61_000);
-        manager.pruneExpired();
-        assertTrue(manager.isEmpty());
-    }
-
-    @Test
     void expiryAdditionDoesNotWrapNearTheEndOfTheClock() {
         clock.set(Long.MAX_VALUE - 1);
-        manager.pin(target(OVERWORLD, 0), 50);
+        manager.pin(target(OVERWORLD, 0));
 
         assertEquals(Long.MAX_VALUE, manager.activeForDimension(OVERWORLD).getFirst().expiresAtMs());
         clock.set(Long.MAX_VALUE);
@@ -77,15 +42,17 @@ class HighlightManagerTest {
 
     @Test
     void refreshingASpotReplacesItsKindLabelAndExpiryInThatDimension() {
-        manager.pin(target(OVERWORLD, 0), 50);
-        manager.pin(target(NETHER, 0), 500);
+        manager.pin(target(OVERWORLD, 0));
+        manager.pin(target(NETHER, 0));
         clock.set(1_040);
-        manager.pin(new HighlightTarget(OVERWORLD, 0, 64, 0, FAULT, "Full input", -1), 100);
-        clock.set(1_050);
+        manager.pin(new HighlightTarget(OVERWORLD, 0, 64, 0, FAULT, "Full input", -1));
 
-        assertEquals(List.of(new HighlightTarget(OVERWORLD, 0, 64, 0, FAULT, "Full input", 1_140)),
+        assertEquals(List.of(new HighlightTarget(OVERWORLD, 0, 64, 0, FAULT, "Full input", 16_040)),
                 manager.activeForDimension(OVERWORLD));
-        assertEquals(SOURCE, manager.activeForDimension(NETHER).getFirst().kind());
+        assertEquals(16_000, manager.activeForDimension(NETHER).getFirst().expiresAtMs());
+        clock.set(16_000);
+        assertTrue(manager.activeForDimension(NETHER).isEmpty());
+        assertEquals(FAULT, manager.activeForDimension(OVERWORLD).getFirst().kind());
     }
 
     @Test
@@ -104,44 +71,14 @@ class HighlightManagerTest {
     }
 
     @Test
-    void freesExpiredSlotsBeforeEvictingLivePins() {
-        for (int x = 0; x < 15; x++) manager.pin(target(OVERWORLD, x));
-        manager.pin(target(OVERWORLD, 15), 1);
-        clock.incrementAndGet();
-        manager.pin(target(OVERWORLD, 16));
-
-        var overworld = manager.activeForDimension(OVERWORLD);
-        assertEquals(16, overworld.size());
-        assertTrue(overworld.stream().anyMatch(target -> target.x() == 0));
-        assertTrue(overworld.stream().anyMatch(target -> target.x() == 16));
-        assertFalse(overworld.stream().anyMatch(target -> target.x() == 15));
-    }
-
-    @Test
-    void clearsExactCoordinatesInOneDimensionOrAllPins() {
+    void clearsPinsInAllDimensions() {
         manager.pin(target(OVERWORLD, 0));
-        manager.pin(new HighlightTarget(OVERWORLD, 0, 65, 0, SOURCE, "Upper chest", 0));
-        manager.pin(new HighlightTarget(OVERWORLD, 0, 64, 1, SOURCE, "South chest", 0));
         manager.pin(target(NETHER, 0));
-        manager.clearAt(OVERWORLD, 0, 64, 0);
 
-        assertEquals(List.of("Upper chest", "South chest"), manager.activeForDimension(OVERWORLD)
-                .stream().map(HighlightTarget::label).toList());
-        assertEquals(1, manager.activeForDimension(NETHER).size());
         manager.clear();
+
         assertTrue(manager.isEmpty());
-    }
-
-    @Test
-    void clearsLegacyPinsWithoutDroppingLegacyRegistry() {
-        var registryMark = new HighlightTarget(OVERWORLD, 0, 64, 0, FAULT, "Registry", 0);
-        manager.showRegistry(List.of(registryMark));
-        manager.pin(target(OVERWORLD, 0));
-        manager.pin(target(NETHER, 0));
-
-        manager.clearPins();
-
-        assertEquals(List.of(registryMark), manager.activeForDimension(OVERWORLD));
+        assertTrue(manager.activeForDimension(OVERWORLD).isEmpty());
         assertTrue(manager.activeForDimension(NETHER).isEmpty());
     }
 

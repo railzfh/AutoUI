@@ -5,6 +5,7 @@ import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.dag.ParallelDispatchMode;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
@@ -85,6 +86,20 @@ class CanvasLocatorTest {
         assertNull(CanvasLocator.bearing(ORIGIN, ORIGIN, POSITION, 13, true));
         assertEquals(new CanvasLocator.Bearing("northeast", 13), CanvasLocator.bearing(ORIGIN, ORIGIN, POSITION, 12, true));
         assertEquals(new CanvasLocator.Bearing("northeast", 13), CanvasLocator.bearing(ORIGIN, ORIGIN, POSITION, 64, false));
+    }
+
+    @Test
+    void localAndRemoteFeedbackSeparateCoordinatesFromBearing() {
+        var lost = Component.translatable("autoui.registrar.device_lost", Component.literal("Chest"));
+        var local = CanvasLocator.feedback(POSITION, lost, CanvasLocator.bearing(ORIGIN, ORIGIN, POSITION, 64, true));
+        assertEquals(Component.translatable("autoui.live.located", lost, 12, 64, -5), local.actionBar());
+        assertNull(local.chat());
+
+        var remote = CanvasLocator.feedback(POSITION, lost, CanvasLocator.bearing(ORIGIN, ORIGIN, POSITION, 64, false));
+        var bearing = Component.translatable("autoui.locate.bearing",
+                Component.translatable("autoui.locate.direction.northeast"), 13L);
+        assertEquals(bearing, remote.actionBar());
+        assertEquals(Component.translatable("autoui.locate.remote", lost, bearing), remote.chat());
     }
 
     @Test

@@ -3,16 +3,22 @@ package dev.autoui.client.registrar;
 import dev.autoui.client.highlight.WorldDeviceMark;
 import dev.autoui.logistics.registry.RegistrarSnapshot;
 import dev.autoui.logistics.registry.RelativeFace;
+import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.StringTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.Bootstrap;
+import net.neoforged.fml.loading.LoadingModList;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static dev.autoui.logistics.dag.MediaType.*;
@@ -20,6 +26,13 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class RegistrarViewTest {
     static final String LINE = "line-1", OTHER = "line-2", WORLD = "minecraft:overworld";
+
+    @BeforeAll
+    static void bootstrap() {
+        LoadingModList.of(List.of(), List.of(), List.of(), List.of(), Map.of());
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+    }
 
     @Test
     void worldFiltersIncludeLostByOwnershipReferencesAndScopedTagsOnlyInThisDimension() {
@@ -136,8 +149,19 @@ class RegistrarViewTest {
         assertEquals("8", mark.id());
         assertEquals(at(2), mark.pos());
         assertTrue(mark.lost(), "the old binding remains independently locatable");
-        assertEquals(mark, view.locateLost("8"));
+        assertEquals(mark, view.locateLost("8").mark());
         assertNull(view.locateLost("2"));
+    }
+
+    @Test
+    void lostLocationKeepsTheScopedDeviceIdentitySeparateFromItsSavedPosition() {
+        var view = RegistrarView.read(snapshot("ALL", "", LINE));
+        var location = view.locateLost("8");
+
+        assertEquals(at(8), location.mark().pos());
+        assertEquals(Component.translatable("autoui.registrar.bound_scope", Component.literal(LINE),
+                Component.translatable("autoui.registrar.device_lost", Component.translatable("block.minecraft.chest"))),
+                location.label());
     }
 
     @Test

@@ -18,15 +18,12 @@ import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
-import dev.autoui.logistics.dag.CanvasPosition;
-import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.productivity.CanvasEditNetwork;
 import dev.autoui.logistics.productivity.CanvasEditNetwork.*;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.resources.language.I18n;
@@ -38,7 +35,6 @@ import net.minecraft.world.phys.HitResult;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.lwjgl.glfw.GLFW;
 
-import java.util.EnumMap;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Function;
@@ -47,33 +43,21 @@ import static dev.autoui.client.UiTheme.Color.*;
 import static dev.autoui.client.dag.DagText.*;
 
 public final class DagScreen extends Screen {
-    private static final int READ_INTERVAL = 12, RESPONSE_TICKS = 50, NOTICE_TICKS = 90;
     private final Screen parent;
     private Component lineName;
     private final DagEditor editor;
     private final DagSocketDrag wiring;
     private final DagXray xray;
     private final CanvasHistory history = new CanvasHistory();
+    private final DagViewport viewport = new DagViewport();
+    private final DagRefresh refresh;
     private final KeyMapping opener;
-    private final EnumMap<Op, Control> edits = new EnumMap<>(Op.class);
-    private final EnumMap<DagLayer, Control> layerTabs = new EnumMap<>(DagLayer.class);
     private ClientLevel level;
     private List<UiTheme> themes;
     private UiTheme theme;
-    private DagLayout layout;
-    private Control devices, relayAdd, themeButton, wireRole, bindRelay, prevEdge, nextEdge, locate;
-    private Control policyToggle, advancedFilter, deviceSettings;
-    private EdgeRole connectionRole = EdgeRole.NORMAL;
-    private DagPolicyWidgets policyWidgets;
+    private DagControls controls;
     private DagCanvasTools canvas;
-    private DagNodeInspector nodeInspector;
-    private Op editAction;
-    private boolean reading;
     private DagJump jump;
-    private String notice;
-    private int scroll, ticks, nextRead, responseAt, noticeUntil, lastSnapshotTick;
-    private boolean awaitingSnapshot;
-    private int requestedEdge, restoreNode = -1;
 
     public DagScreen(Screen parent, LineSelection line, KeyMapping opener, int requestedEdge, MediaType initialLayer) {
         super(t("title"));
@@ -82,18 +66,16 @@ public final class DagScreen extends Screen {
         this.editor = new DagEditor(line.id());
         this.wiring = new DagSocketDrag(editor);
         this.xray = new DagXray(editor);
+        this.refresh = new DagRefresh(editor, viewport, requestedEdge);
         this.editor.layer(DagLayer.of(initialLayer));
         this.opener = opener;
-        this.requestedEdge = requestedEdge;
     }
 
     public String lineId() { return editor.expectedLine(); }
 
     @Override public void added() {
-        awaitingSnapshot = true;
-        reading = false;
+        refresh.reopen();
         jump = null;
-        nextRead = ticks;
         if (history.pending() != null) abandonEdit();
         DagNetwork.takeReply();
         DagNetwork.clearJump();
@@ -107,83 +89,22 @@ public final class DagScreen extends Screen {
         String preferred = UiTheme.preferred();
         theme = themes.stream().filter(option -> option.id().equals(preferred)).findFirst().orElse(themes.getFirst());
         var baseFrame = DagLayout.frame(width, height);
-        layout = DagLayout.create(xray.frame(baseFrame), editor.snapshot());
-        scroll = Math.min(scroll, layout.maxScroll());
-        edits.clear();
-        var top = layout.frame().toolbarControls();
-        devices = control(top.get(0), t("devices"), () -> openDevices(null, -1), null);
-        edit(top.get(1), "start", Op.TOGGLE_LINE, null);
-        themeButton = control(top.get(2), themeName(), this::cycleTheme, null);
-        themeButton.setTooltip(Tooltip.create(Component.translatable("autoui.theme.button", themeName())));
-        control(top.get(3), t("back"), this::onClose, null);
-
-        var tabs = layout.frame().layerControls();
-        for (var layer : DagLayer.values()) {
-            var label = layer == DagLayer.CHEMICAL ? t("layer.chemical.short")
-                    : layer == DagLayer.ALL ? t("layer.all") : media(layer.type());
-            var tab = control(tabs.get(layer.ordinal()), label, () -> {
-                editor.layer(layer);
-                updateControls();
-            }, layer == DagLayer.CHEMICAL ? "layer.chemical" : null);
-            tab.layerTab = layer;
-            layerTabs.put(layer, tab);
-        }
-        wireRole = control(layout.frame().layerAction(), Component.empty(), () -> {
-            var roles = editor.wireRoles();
-            if (roles.size() > 1) connectionRole = roles.get((roles.indexOf(connectionRole) + 1) % roles.size());
-            updateControls();
-        }, "wire_role_tip");
-        initInspector();
-        xray.init(this, baseFrame, width, () -> {
-            refreshLayout();
+        viewport.resize(xray.frame(baseFrame), editor.snapshot());
+        controls = new DagControls(this, editor, viewport, baseFrame, controls);
+        xray.init(this, baseFrame, () -> {
+            viewport.reflow(xray.frame(baseFrame), editor.snapshot());
             updateControls();
         }, node -> {
-            centerNode(node);
+            viewport.center(node);
             updateControls();
         });
-        canvas = new DagCanvasTools(this, editor, history, layout.frame(), canvas);
+        canvas = new DagCanvasTools(this, editor, history, viewport, baseFrame, canvas);
         updateControls();
     }
 
-    private void initInspector() {
-        var frame = layout.frame();
-        var box = frame.inspector();
-        prevEdge = control(new Rect(box.right() - 46, box.y() + 4, 18, 15), Component.literal("<"),
-                () -> cycleEdge(-1), "previous_edge");
-        nextEdge = control(new Rect(box.right() - 24, box.y() + 4, 18, 15), Component.literal(">"),
-                () -> cycleEdge(1), "next_edge");
-        policyToggle = control(new Rect(box.x() + 6, box.y() + 4, box.width() - 58, 15),
-                t("policy.open"), this::togglePolicy, null);
-        var filters = frame.inspectorRow(91);
-        advancedFilter = control(filters.getFirst(), t("advanced_filter.open"), () ->
-                minecraft.setScreen(new AdvancedFilterScreen(this, theme, editor.snapshot(), editor.edge())), "advanced_filter.tip");
-        edit(filters.getLast(), "clear_filter", Op.CLEAR_FILTER, "clear_filter_tooltip");
-        var relays = frame.inspectorRow(108);
-        bindRelay = control(relays.getFirst(), t("bind_relay"), () -> pick(Mode.RELAY_TARGET), "bind_relay_tooltip");
-        edit(relays.getLast(), "clear_relay", Op.CLEAR_RELAY, "clear_relay_tooltip");
-        var actions = frame.inspectorRow(125);
-        edit(actions.getFirst(), "pause_edge", Op.TOGGLE_EDGE, null);
-        edit(actions.getLast(), "remove", Op.REMOVE_EDGE, null);
-
-        relayAdd = control(frame.inspectorControl(91), t("relay_add"), () -> send(editor.addRelay()), "relay_add_tip");
-        relayAdd.crosshair = true;
-        locate = control(frame.inspectorControl(108), Component.translatable("autoui.live.locate"), this::locateNode, null);
-        edit(frame.inspectorControl(125), "remove_node", Op.REMOVE_NODE, null);
-        deviceSettings = control(frame.inspectorControl(125), Component.translatable("autoui.registrar.configure"),
-                () -> openDevice(editor.node().deviceId()), null);
-        policyWidgets = new DagPolicyWidgets(this, editor, frame.policyControls());
-        nodeInspector = new DagNodeInspector(this, editor, frame.nodeControls(), nodeInspector);
-    }
-
-    private void togglePolicy() {
-        if (editor.mode() == Mode.EDGE_POLICY) editor.cancel();
-        else if (ready()) editor.begin(Mode.EDGE_POLICY);
-        updateControls();
-    }
-
-    Control control(Rect box, Component label, Runnable press, String tip, Object... args) {
-        var button = addRenderableWidget(new Control(box, label, press));
-        if (tip != null) button.setTooltip(Tooltip.create(t(tip, args)));
+    DagButton control(Rect box, Component label, Runnable press, String tip) {
+        var button = addRenderableWidget(new DagButton(box, label, press, font, this::c));
+        if (tip != null) button.tooltip(t(tip));
         return button;
     }
 
@@ -200,10 +121,6 @@ public final class DagScreen extends Screen {
         return field;
     }
 
-    private void edit(Rect box, String label, Op op, String tip) {
-        edits.put(op, control(box, t(label), () -> send(editor.request(op)), tip));
-    }
-
     private boolean currentLine() {
         var live = LiveLineNetwork.snapshot();
         return level == minecraft.level && (live == null || editor.expectedLine().equals(live.lineId()));
@@ -216,25 +133,24 @@ public final class DagScreen extends Screen {
 
     private boolean canRequest() { return history.pending() == null && jump == null && AutoUiClient.hasDag() && currentLine(); }
 
-    boolean ready() { return !awaitingSnapshot && canRequest() && editor.snapshot() != null && editor.snapshot().revision() != null; }
+    boolean ready() { return refresh.ready() && canRequest(); }
 
     void send(Request operation) {
         if (operation == null) return;
         if (operation.op() == Op.READ) {
             xray.beginRead();
-            reading = true;
-            responseAt = ticks + RESPONSE_TICKS;
+            refresh.waitForReply(true);
             PacketDistributor.sendToServer(operation);
         } else if (ready()) {
             var live = liveState();
             Change change = operation.op() == Op.TOGGLE_LINE
                     ? new Run(!(live == null ? editor.snapshot().running() : live.canStop())) : new Apply(operation);
-            submit(history.begin(change), operation.op());
+            submit(history.begin(change));
         }
     }
 
-    void submit(Change change) { if (ready()) submit(history.begin(change), null); }
-    void restore(boolean redo) { if (ready()) submit(redo ? history.redo() : history.undo(), null); }
+    void submit(Change change) { if (ready()) submit(history.begin(change)); }
+    void restore(boolean redo) { if (ready()) submit(redo ? history.redo() : history.undo()); }
 
     boolean submitExternal(Function<Ticket, ? extends CustomPacketPayload> packetFactory) {
         if (!ready()) return false;
@@ -245,25 +161,23 @@ public final class DagScreen extends Screen {
             packet = packetFactory.apply(ticket);
         } catch (IllegalArgumentException invalid) {
             history.abandon();
-            showNotice("invalid");
+            refresh.showNotice("invalid");
             return false;
         }
         if (packet == null) {
             history.abandon();
             return false;
         }
-        sendEdit(ticket, packet, null);
+        sendEdit(ticket, packet);
         return true;
     }
 
-    private void submit(CanvasEditNetwork.Request request, Op action) {
-        if (request != null) sendEdit(request.ticket(), request, action);
+    private void submit(CanvasEditNetwork.Request request) {
+        if (request != null) sendEdit(request.ticket(), request);
     }
 
-    private void sendEdit(Ticket ticket, CustomPacketPayload packet, Op action) {
-        reading = false;
-        editAction = action;
-        responseAt = ticks + RESPONSE_TICKS;
+    private void sendEdit(Ticket ticket, CustomPacketPayload packet) {
+        refresh.beginEdit(history.pending().change(), liveState());
         CanvasEditNetwork.send(ticket, packet);
         updateControls();
     }
@@ -274,13 +188,13 @@ public final class DagScreen extends Screen {
     }
 
     @Override public void tick() {
-        ticks++;
+        refresh.tick();
         if (!minecraft.isWindowActive()) {
             wiring.reset();
             canvas.cancelDrag();
         }
         if (level != minecraft.level) jump = null;
-        if (ticks % 20 == 0 && (jump != null || currentLine())) AutoUiClient.send(Action.SYNC);
+        if (refresh.syncDue() && (jump != null || currentLine())) AutoUiClient.send(Action.SYNC);
         var reply = DagNetwork.takeReply();
         if (jump != null) {
             receiveJump(DagNetwork.takeJumpReply());
@@ -289,41 +203,40 @@ public final class DagScreen extends Screen {
             if (editor.snapshot() != null) {
                 editor.invalidate("stale");
                 canvas.reset();
-                refreshLayout();
+                viewport.update(null);
             }
             history.observe(null, null);
             abandonEdit();
         } else if (history.pending() != null) {
             var result = CanvasEditNetwork.take(history.pending().id());
             if (result != null) receiveEdit(result);
-            else if (ticks >= responseAt) timeout();
-        } else if (reading) {
+            else if (refresh.expired()) timeout();
+        } else if (refresh.reading()) {
             if (reply != null && reply.focusedNode() < 0) {
-                reading = false;
-                if (!"throttled".equals(reply.diagnostic())) {
+                boolean admitted = !"throttled".equals(reply.diagnostic());
+                if (admitted) {
                     if (editor.revisionChanged(reply)) editor.deselect();
                     history.observe(reply.lineId(), reply.revision());
                 }
                 receive(reply);
-                if (!"throttled".equals(reply.diagnostic())) xray.confirmRead(reply);
-            } else if (ticks >= responseAt) timeout();
+                if (admitted) xray.confirmRead(reply);
+            } else if (refresh.expired()) timeout();
         }
-        if (ticks >= nextRead && !reading && canRequest()) send(editor.request(Op.READ));
+        if (refresh.readDue() && canRequest()) send(editor.request(Op.READ));
         updateControls();
     }
 
     private void timeout() {
         xray.cancelLocate();
-        showNotice("timeout");
+        refresh.showNotice("timeout");
         abandonEdit();
-        nextRead = ticks + READ_INTERVAL;
+        refresh.postponeRead();
     }
 
     private void abandonEdit() {
         history.abandon();
         CanvasEditNetwork.clear();
-        reading = false;
-        editAction = null;
+        refresh.abandon();
     }
 
     void jump(PeerView peer) {
@@ -332,9 +245,8 @@ public final class DagScreen extends Screen {
 
     void jumpFrom(NodeView node, PeerView peer, dev.autoui.logistics.EdgeDiagnostic.Cause root) {
         if (!ready() || !AutoUiClient.canJump() || node == null || !node.handoff() || !node.peers().contains(peer)) return;
-        reading = false;
         jump = new DagJump(peer, root);
-        responseAt = ticks + RESPONSE_TICKS;
+        refresh.waitForReply(false);
         DagNetwork.jump(lineId(), node.id(), peer.lineId(), peer.nodeId());
         updateControls();
     }
@@ -342,52 +254,31 @@ public final class DagScreen extends Screen {
     private void receiveJump(DagNetwork.Reply reply) {
         var live = LiveLineNetwork.snapshot();
         var result = jump.receive(reply, live == null ? null : live.lineId());
-        if (result == null && ticks < responseAt) return;
+        if (result == null && !refresh.expired()) return;
         var completed = jump;
         jump = null;
         DagNetwork.clearJump();
-        nextRead = ticks + READ_INTERVAL;
+        refresh.postponeRead();
         if (result == null || !editor.focus(result)) {
-            notice = result == null ? "timeout" : result.diagnostic();
-            noticeUntil = ticks + NOTICE_TICKS;
+            refresh.showNotice(result == null ? "timeout" : result.diagnostic());
             return;
         }
         lineName = Component.literal(live.selection().name());
-        requestedEdge = -1;
-        awaitingSnapshot = false;
-        lastSnapshotTick = ticks;
-        notice = null;
+        refresh.jumped();
         history.observe(result.lineId(), result.revision());
         canvas.reset();
-        refreshLayout();
-        centerNode(result.focusedNode());
+        viewport.rebuild(editor.snapshot());
+        viewport.center(result.focusedNode());
         int rootEdge = completed.rootEdge(result);
         if (rootEdge >= 0) {
             editor.selectEdge(rootEdge);
-            centerNode(completed.rootNode());
+            viewport.center(completed.rootNode());
         }
-        connectionRole = EdgeRole.NORMAL;
+        controls.resetRole();
     }
 
     private void receive(DagNetwork.Reply reply) {
-        var old = editor.snapshot();
-        editor.receive(reply);
-        var snapshot = editor.snapshot();
-        if (!sameLayout(old, snapshot)) refreshLayout();
-        if (snapshot != null && editor.expectedLine().equals(reply.lineId())) {
-            awaitingSnapshot = false;
-            lastSnapshotTick = ticks;
-            if (requestedEdge >= 0) {
-                editor.selectEdge(requestedEdge);
-                revealEdge();
-                requestedEdge = -1;
-            }
-            if (restoreNode >= 0) {
-                editor.focusNode(restoreNode);
-                restoreNode = -1;
-            }
-        }
-        nextRead = ticks + READ_INTERVAL;
+        refresh.receive(reply);
         canvas.refreshSearch();
     }
 
@@ -395,119 +286,28 @@ public final class DagScreen extends Screen {
         var change = history.pending().change();
         if (!history.accept(result)) return;
         var diagnostic = result.view().diagnostic();
+        var request = change instanceof Apply apply ? apply.operation() : null;
+        var op = request == null ? null : request.op();
+        boolean ok = "ok".equals(diagnostic);
         if ("edit_conflict".equals(diagnostic)) editor.deselect();
-        else if ("ok".equals(diagnostic) && (editAction == Op.ADD_EDGE || editAction == Op.SET_POLICY || change instanceof Restore)) {
+        else if (ok && (op == Op.ADD_EDGE || op == Op.SET_POLICY || change instanceof Restore)) {
             editor.cancel();
         }
         receive(result.view());
-        if ("ok".equals(diagnostic) && change instanceof Apply apply && apply.operation().op() == Op.ADD_EDGE) {
-            var request = apply.operation();
+        if (ok && op == Op.ADD_EDGE) {
             result.view().edges().stream().filter(edge -> edge.from() == request.a() && edge.to() == request.b()
                     && edge.type() == request.mediaType() && edge.fromFace() == request.fromFace()
-                    && edge.toFace() == request.toFace()).findFirst().ifPresent(edge -> {
-                editor.selectEdge(edge.id());
-                revealEdge();
-            });
+                    && edge.toFace() == request.toFace()).findFirst().ifPresent(edge -> refresh.selectEdge(edge.id()));
         }
-        showNotice("held".equals(diagnostic) ? "pending" : !"ok".equals(diagnostic) ? diagnostic
-                : editAction == Op.ADD_NODE ? "relay_added"
-                : change instanceof Copy ? "rules_copied" : change instanceof Paste ? "rules_pasted" : "ok");
-        editAction = null;
-    }
-
-    private void showNotice(String key) {
-        notice = key;
-        noticeUntil = ticks + NOTICE_TICKS;
-    }
-
-    private static boolean sameLayout(DagNetwork.Reply old, DagNetwork.Reply next) {
-        if (old == null || next == null) return old == next;
-        if (!old.nodes().equals(next.nodes()) || old.edges().size() != next.edges().size()) return false;
-        for (int i = 0; i < old.edges().size(); i++) {
-            var a = old.edges().get(i);
-            var b = next.edges().get(i);
-            if (a.id() != b.id() || a.from() != b.from() || a.to() != b.to()
-                    || a.type() != b.type() || a.fromFace() != b.fromFace() || a.toFace() != b.toFace()
-                    || a.role() != b.role()) return false;
-        }
-        return true;
-    }
-
-    void refreshLayout() {
-        layout = DagLayout.create(xray.frame(DagLayout.frame(width, height)), editor.snapshot()).pan(layout.panOffset());
-        scroll = Math.min(scroll, layout.maxScroll());
-    }
-
-    DagLayout graphLayout() { return layout; }
-    int graphScroll() { return scroll; }
-
-    void previewMove(int node, CanvasPosition position) {
-        layout = DagLayout.create(layout.frame(), editor.snapshot(), node, position).pan(layout.panOffset());
-    }
-
-    void resetCanvasPan() { layout = layout.pan(0); }
-
-    void focusCanvasNode(int id) {
-        if (!editor.focusNode(id)) return;
-        centerNode(id);
-        updateControls();
-    }
-
-    private void centerNode(int id) {
-        layout = layout.panToNode(id);
-        scroll = layout.centerNode(id, scroll);
+        refresh.edited(change, result);
     }
 
     void updateControls() {
-        var edge = editor.edge();
-        var node = editor.node();
         var live = liveState();
-        boolean ready = ready();
-        boolean policyOpen = editor.mode() == Mode.EDGE_POLICY, edgeDetails = edge != null && !policyOpen;
-        boolean locating = ready && editor.canLocate(freshSnapshot(), jump != null);
-        nodeInspector.update(ready, locating);
-        boolean nodeDetails = node != null && nodeInspector.details();
-        for (var entry : edits.entrySet()) entry.getValue().active = ready && editor.request(entry.getKey()) != null;
-        var type = edge == null ? null : edge.type();
-        boolean filters = edgeDetails && type != MediaType.ENERGY;
-        advancedFilter.visible = filters;
-        advancedFilter.active = filters && ready && AutoUiClient.canEditFilters();
-        edits.get(Op.CLEAR_FILTER).visible = filters && (!edge.allow().isEmpty() || !edge.filter().isEmpty());
-        for (var op : List.of(Op.CLEAR_RELAY, Op.TOGGLE_EDGE, Op.REMOVE_EDGE)) edits.get(op).visible = edgeDetails;
-        edits.get(Op.REMOVE_NODE).visible = nodeDetails && !DagEditor.registered(node) && editor.layer() == DagLayer.ALL;
-        deviceSettings.visible = nodeDetails && node.deviceId() != null;
-        deviceSettings.active = deviceSettings.visible && ready && RegistrarClient.available();
-        var run = edits.get(Op.TOGGLE_LINE);
-        boolean running = editor.snapshot() != null && editor.snapshot().running();
-        boolean canStop = live != null ? live.canStop() : running;
-        run.setMessage(t(canStop ? "stop" : "start"));
-        run.active &= canStop || live != null && live.runnable();
-        run.setTooltip(!running && live != null && live.blockingReason() != BlockingReason.NONE
-                ? Tooltip.create(AutoUiClient.blockingText(live.blockingReason())) : null);
-        edits.get(Op.TOGGLE_EDGE).setMessage(t(edge != null && edge.enabled() ? "pause_edge" : "enable_edge"));
-        devices.active = canRequest() && RegistrarClient.available();
-        relayAdd.visible = node == null && edge == null && aimedRelay();
-        relayAdd.active = relayAdd.visible && ready && editor.addRelay() != null;
-        bindRelay.active = ready && editor.canBegin(Mode.RELAY_TARGET);
-        bindRelay.visible = edgeDetails;
-        prevEdge.active = nextEdge.active = editor.hasVisibleEdges();
-        var roles = editor.wireRoles();
-        if (!roles.isEmpty() && !roles.contains(connectionRole)) connectionRole = roles.getFirst();
-        wireRole.active = ready && roles.size() > 1;
-        wireRole.setMessage(t("wire_role", policyRole(connectionRole)));
-        locate.visible = nodeDetails;
-        locate.active = locate.visible && locating;
-        if (locate.visible) locate.setMessage(node.members().size() > 1 ? t("array.locate_all")
-                : Component.translatable("autoui.live.locate"));
-        policyToggle.visible = edge != null;
-        policyToggle.active = policyOpen || ready && editor.canBegin(Mode.EDGE_POLICY);
-        policyToggle.setMessage(t(policyOpen ? "policy.details" : "policy.open"));
-        policyToggle.setTooltip(edgeDetails ? Tooltip.create(policySummary(edge).append("\n").append(thresholdSummary(edge))) : null);
-        policyWidgets.update(ready, ready);
+        boolean allowed = canRequest(), ready = allowed && refresh.ready(), fresh = freshSnapshot();
+        controls.update(ready, allowed, ready && editor.canLocate(fresh, jump != null), live, canvas.searching());
         canvas.update(ready);
-        wireRole.visible = !canvas.searching();
-        for (var tab : layerTabs.values()) tab.visible = !canvas.searching();
-        xray.update(freshSnapshot(), live != null && ready);
+        xray.update(fresh, live != null && ready);
     }
 
     private boolean canLocate() { return editor.canLocate(ready() && freshSnapshot(), jump != null); }
@@ -522,52 +322,34 @@ public final class DagScreen extends Screen {
     }
 
     private void locate(NodeView node, int member) {
-        AutoUiClient.locateCanvasNode(lineId(), node, member, node.id() == blockedNode(), t("node_tooltip", node.id(), nodeName(node)));
+        AutoUiClient.locateCanvasNode(lineId(), node, member, node.id() == blockedNode(liveState()),
+                t("node_tooltip", node.id(), nodeName(node)));
     }
 
     void openDevices(String device, int targetArray) {
         if (!canRequest() || !RegistrarClient.available()) return;
         var node = editor.node();
-        restoreNode = node == null ? -1 : node.id();
+        refresh.rememberNode(node == null ? -1 : node.id());
         minecraft.setScreen(new DeviceRegistrarScreen(this, lineId(), editor.allowedMedia(), editor.activeMedia(), device, targetArray));
     }
 
     void openDevice(UUID id) { if (id != null) openDevices(id.toString(), -1); }
 
-    private boolean aimedRelay() {
+    void openFilter() { minecraft.setScreen(new AdvancedFilterScreen(this, theme, editor.snapshot(), editor.edge())); }
+
+    boolean aimedRelay() {
         if (!(minecraft.hitResult instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK) return false;
         var pos = hit.getBlockPos();
         return minecraft.level != null && minecraft.level.hasChunkAt(pos)
                 && DagEditor.STOCK_RELAY.equals(BuiltInRegistries.BLOCK.getKey(minecraft.level.getBlockState(pos).getBlock()));
     }
 
-    private void pick(Mode mode) {
-        if (!ready()) return;
-        if (editor.mode() == mode) editor.cancel();
-        else editor.begin(mode);
-        updateControls();
-    }
-
-    private void cycleEdge(int step) {
-        editor.cycleEdge(step);
-        revealEdge();
-        updateControls();
-    }
-
-    private void revealEdge() {
-        var edge = editor.edge();
-        if (edge != null) scroll = layout.revealEdge(edge.id(), scroll);
-    }
-
-    private void cycleTheme() {
+    void cycleTheme() {
         theme = themes.get((themes.indexOf(theme) + 1) % themes.size());
         UiTheme.savePreference(theme.id());
-        var name = themeName();
-        themeButton.setMessage(name);
-        themeButton.setTooltip(Tooltip.create(Component.translatable("autoui.theme.button", name)));
     }
 
-    private Component themeName() {
+    Component themeName() {
         String key = "theme." + theme.id();
         return I18n.exists("autoui.dag." + key) ? t(key) : theme.name();
     }
@@ -598,20 +380,22 @@ public final class DagScreen extends Screen {
             onClose();
             return true;
         }
-        if ((key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) && policyWidgets.submitAmount()) return true;
+        if ((key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) && controls.policy.submitAmount()) return true;
         return super.keyPressed(key, scanCode, modifiers);
     }
 
     @Override public boolean mouseClicked(double x, double y, int button) {
         if (wiring.captured()) return true;
+        var layout = viewport.layout();
         if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && layout.frame().graph().contains(x, y)) {
             setFocused(null);
+            int scroll = viewport.scroll();
             var hit = DagGraphView.hit(layout, editor.layer(), x, y, scroll);
-            if (wiring.press(layout, scroll, x, y, ready(), connectionRole)) canvas.cancelDrag();
+            if (wiring.press(layout, scroll, x, y, ready(), controls.connectionRole())) canvas.cancelDrag();
             else if (hit.node() >= 0) {
                 if (editor.mode() == Mode.SELECT || ready()) {
                     send(editor.pickNode(hit.node()));
-                    if (hit.badge() != null && editor.mode() == Mode.SELECT) nodeInspector.open(hit.badge().kind());
+                    if (hit.badge() != null && editor.mode() == Mode.SELECT) controls.nodes.open(hit.badge().kind());
                     else if (hit.port() == null && ready() && editor.mode() == Mode.SELECT) canvas.arm(hit.node(), x, y);
                 }
             } else if (hit.edge() >= 0) editor.selectEdge(hit.edge());
@@ -626,7 +410,7 @@ public final class DagScreen extends Screen {
 
     @Override public boolean mouseDragged(double x, double y, int button, double dx, double dy) {
         if (wiring.captured()) {
-            wiring.update(layout, scroll, x, y, ready());
+            wiring.update(viewport.layout(), viewport.scroll(), x, y, ready());
             return true;
         }
         return button == GLFW.GLFW_MOUSE_BUTTON_LEFT && canvas.drag(x, y) || super.mouseDragged(x, y, button, dx, dy);
@@ -634,24 +418,21 @@ public final class DagScreen extends Screen {
 
     @Override public boolean mouseReleased(double x, double y, int button) {
         if (wiring.captured()) {
-            if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) send(wiring.release(layout, scroll, x, y, ready()));
+            if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) send(wiring.release(viewport.layout(), viewport.scroll(), x, y, ready()));
             return true;
         }
         return button == GLFW.GLFW_MOUSE_BUTTON_LEFT && canvas.release(x, y) || super.mouseReleased(x, y, button);
     }
 
     @Override public boolean mouseScrolled(double x, double y, double horizontal, double vertical) {
-        if (layout.frame().graph().contains(x, y) && layout.maxScroll() > 0) {
-            scroll = Math.clamp(scroll - (int) Math.round(vertical * 24), 0, layout.maxScroll());
-            return true;
-        }
-        if (wiring.captured()) return true;
-        return super.mouseScrolled(x, y, horizontal, vertical);
+        return viewport.scrollAt(x, y, vertical) || wiring.captured() || super.mouseScrolled(x, y, horizontal, vertical);
     }
 
     @Override public void render(GuiGraphics g, int x, int y, float delta) {
         var p = new UiPainter(g, font);
         p.rect(0, 0, width, height, c(BACKGROUND));
+        var layout = viewport.layout();
+        int scroll = viewport.scroll();
         int titleLimit = DagXray.titleLimit(layout.frame());
         p.textLine(getTitle(), 8, 9, Math.min(103, titleLimit - 8), c(ACCENT), true);
         var color = RegistrarClient.canvasColor(lineId());
@@ -662,19 +443,23 @@ public final class DagScreen extends Screen {
         var graph = new DagGraphView(g, p, theme, layout, editor, scroll, xray, wiring);
         var hit = DagGraphView.hit(layout, editor.layer(), x, y, scroll);
         boolean fresh = freshSnapshot();
-        graph.draw(hit, blockedNode(), blockedEdge(), fresh, x, y);
-        var tip = new CanvasInspector(p, font, theme, layout.frame().inspector(), editor, nodeInspector)
-                .draw(x, y, blockedNode(), blockedEdge());
+        var live = liveState();
+        int blockedNode = blockedNode(live), blockedEdge = blockedEdge(live);
+        graph.draw(hit, blockedNode, blockedEdge, fresh, x, y);
+        var tip = new CanvasInspector(p, font, theme, layout.frame().inspector(), editor, controls.nodes)
+                .draw(x, y, blockedNode, blockedEdge);
         var footer = layout.frame().footer();
-        var phase = phase();
-        var blocker = "paused".equals(phase) ? blockingMessage() : null;
-        var feedback = RegistrarClient.feedback();
-        var label = feedback != null ? feedback : blocker != null ? blocker : status(phase);
-        p.textLine(label, footer.x(), footer.y(), footer.width(), c(blocker != null ? ALERT : statusColor(phase)), false);
+        var phase = phase(live);
+        var blocker = "paused".equals(phase) ? blockingMessage(live, blockedNode, blockedEdge) : null;
+        var feedback = DagRefresh.edgeToggleNotice(phase) ? status(phase) : RegistrarClient.feedback();
+        var footerTip = feedback != null ? feedback : blocker;
+        boolean restart = DagRefresh.restartNotice(phase);
+        p.textLine(footerTip != null ? footerTip : status(phase), footer.x(), footer.y(), footer.width(),
+                c(blocker != null ? ALERT : statusColor(phase)), restart);
         canvas.draw(p);
         super.render(g, x, y, delta);
         if (tip == null && x >= lineX && x < titleLimit && y >= 8 && y < 22 && p.width(lineName, true) > titleLimit - lineX) tip = lineName;
-        if (tip == null && footer.contains(x, y)) tip = feedback == null ? blocker : feedback;
+        if (tip == null && footer.contains(x, y)) tip = footerTip;
         if (tip != null) {
             g.renderTooltip(font, font.split(tip, Math.min(width - 20, 220)), x, y);
         } else if ((tip = graph.tooltip(hit, fresh)) != null) {
@@ -690,55 +475,34 @@ public final class DagScreen extends Screen {
     }
 
     private boolean freshSnapshot() {
-        return !awaitingSnapshot && jump == null && currentLine() && ticks - lastSnapshotTick <= 2 * READ_INTERVAL + 8;
+        return refresh.fresh() && jump == null && currentLine();
     }
 
-    private String phase() {
+    private String phase(Snapshot live) {
         if (!AutoUiClient.hasDag()) return "unavailable";
         if (jump != null) return "applying";
         if (!currentLine()) return "stale";
         if (history.pending() != null) return "applying";
-        if ((editor.mode() == Mode.SELECT || "timeout".equals(notice))
-                && notice != null && !"ok".equals(notice) && ticks < noticeUntil) return notice;
-        if (!"ok".equals(editor.diagnostic())) return editor.diagnostic();
-        var snapshot = editor.snapshot();
-        if (awaitingSnapshot || snapshot == null) return "connecting";
-        var live = liveState();
-        return switch (editor.mode()) {
-            case EDGE_POLICY -> "edge_policy";
-            case RELAY_TARGET -> "relay_target";
-            case SELECT -> live != null && live.resumePending() ? "resume_pending" : snapshot.running() ? "running" : "paused";
-        };
+        return refresh.phase(live);
     }
 
-    private int blockedNode() {
+    private int blockedNode(Snapshot live) {
         var graph = editor.snapshot();
-        var live = liveState();
         return graph != null && graph.blockedNode() >= 0 ? graph.blockedNode() : live == null ? -1 : live.blockedNode();
     }
 
-    private int blockedEdge() {
+    private int blockedEdge(Snapshot live) {
         var graph = editor.snapshot();
-        var live = liveState();
         return graph != null && graph.blockedEdge() >= 0 ? graph.blockedEdge() : live == null ? -1 : live.blockedEdge();
     }
 
-    private Component blockingMessage() {
-        var live = liveState();
+    private static Component blockingMessage(Snapshot live, int node, int edge) {
         if (live == null || live.runnable() || live.blockingReason() == BlockingReason.NONE) return null;
         var message = AutoUiClient.blockingText(live.blockingReason()).copy();
-        if (blockedNode() >= 0) message.append(" ").append(Component.translatable("autoui.live.blocked_node", blockedNode()));
-        if (blockedEdge() >= 0) message.append(" ").append(Component.translatable("autoui.live.blocked_edge", blockedEdge()));
+        if (node >= 0) message.append(" ").append(Component.translatable("autoui.live.blocked_node", node));
+        if (edge >= 0) message.append(" ").append(Component.translatable("autoui.live.blocked_edge", edge));
         return message;
     }
 
     int c(UiTheme.Color role) { return theme.get(role); }
-
-    final class Control extends DagButton {
-        Control(Rect box, Component label, Runnable press) { super(box, label, press, DagScreen.this.font); }
-        @Override int c(UiTheme.Color role) { return DagScreen.this.c(role); }
-        @Override boolean chosen() {
-            return selected || layerTab == editor.layer() || this == bindRelay && editor.mode() == Mode.RELAY_TARGET;
-        }
-    }
 }
