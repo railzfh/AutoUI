@@ -146,6 +146,12 @@ public final class FluidTransfer {
 
     static <F> Result step(Handler<F> from, StackOps<F> stacks, int budget, Predicate<F> filter, int sourceStart,
                            Supplier<Handler<F>> destination, ThresholdRule rule, TargetCursor<F> cursor) {
+        return step(from, stacks, budget, filter, sourceStart, destination, rule, cursor, MediaCommitAccess.UNGUARDED);
+    }
+
+    static <F> Result step(Handler<F> from, StackOps<F> stacks, int budget, Predicate<F> filter, int sourceStart,
+                           Supplier<Handler<F>> destination, ThresholdRule rule, TargetCursor<F> cursor,
+                           MediaCommitAccess access) {
         cursor.searching = false;
         if (from == null) return cursor.stop(UNAVAILABLE, sourceStart);
         if (budget <= 0) return new Result(EMPTY, 0, 0, 0, sourceStart);
@@ -208,7 +214,7 @@ public final class FluidTransfer {
                 int fit = fill(to, indexedTarget, target, stacks.withAmount(identity, offered), true);
                 if (fit < 0 || fit > offered) throw new IllegalStateException("Invalid simulated fluid insertion");
                 if (fit > 0) {
-                    var result = commit(from, indexedSource, source, to, indexedTarget, target, stacks, identity, fit, next);
+                    var result = commit(from, indexedSource, source, to, indexedTarget, target, stacks, identity, fit, next, access);
                     if (result.status() == EMPTY) {
                         cursor.completeSource(next, EMPTY);
                         return cursor.observed(EMPTY);
@@ -257,25 +263,28 @@ public final class FluidTransfer {
 
     private static <F> Result commit(Handler<F> from, boolean indexedSource, int source,
                                     Handler<F> to, boolean indexedTarget, int target, StackOps<F> stacks, F identity,
-                                    int fit, int next) {
+                                    int fit, int next, MediaCommitAccess access) {
+        F request = stacks.withAmount(identity, fit);
+        if (!access.beforeExtract()) return new Result(UNAVAILABLE, 0, 0, 0, next);
         F actual;
         int extracted;
         try {
-            actual = drain(from, indexedSource, source, stacks.withAmount(identity, fit), false);
+            actual = drain(from, indexedSource, source, request, false);
             extracted = amount(stacks, actual);
         } catch (RuntimeException uncertainDrain) {
             return new Result(UNAVAILABLE, 0, 0, fit, next);
         }
         if (extracted == 0) return new Result(EMPTY, 0, 0, 0, next);
-        boolean matches;
+        F delivery = null;
         try {
-            matches = extracted <= fit && stacks.sameFluid(identity, actual);
+            if (extracted <= fit && stacks.sameFluid(identity, actual)) delivery = stacks.withAmount(actual, extracted);
         } catch (RuntimeException unreadableVariant) {
-            matches = false; // The amount is known, so only the original tank may receive a refund.
+            // The amount is known, so only the original tank may receive a refund.
         }
+        boolean targetCurrent = delivery != null && access.beforeWrite(false);
         int moved = 0;
         try {
-            if (matches) moved = fill(to, indexedTarget, target, stacks.withAmount(actual, extracted), false);
+            if (targetCurrent) moved = fill(to, indexedTarget, target, delivery, false);
         } catch (RuntimeException uncertainFill) {
             // Retrying or refunding an unaccounted write could duplicate fluid.
             return new Result(UNAVAILABLE, 0, 0, extracted, next);
@@ -284,12 +293,16 @@ public final class FluidTransfer {
         int leftover = extracted - moved;
         int returned = 0;
         try {
-            if (leftover > 0) returned = fill(from, indexedSource, source, stacks.withAmount(actual, leftover), false);
+            if (leftover > 0) {
+                F refund = stacks.withAmount(actual, leftover);
+                if (!access.beforeWrite(true)) return new Result(UNAVAILABLE, moved, 0, leftover, next);
+                returned = fill(from, indexedSource, source, refund, false);
+            }
         } catch (RuntimeException uncertainRefund) {
             return new Result(UNAVAILABLE, moved, 0, leftover, next);
         }
         if (returned < 0 || returned > leftover) return new Result(UNAVAILABLE, moved, 0, leftover, next);
-        var status = matches ? (moved > 0 ? MOVED : BLOCKED) : UNAVAILABLE;
+        var status = !targetCurrent ? UNAVAILABLE : moved > 0 ? MOVED : BLOCKED;
         return new Result(status, moved, returned, leftover - returned, next);
     }
 

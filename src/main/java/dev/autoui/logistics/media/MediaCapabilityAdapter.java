@@ -97,6 +97,11 @@ public final class MediaCapabilityAdapter {
 
     public static EnergyTransfer.Result transferEnergy(IEnergyStorage from, IEnergyStorage to, int budget, ThresholdRule rule,
                                                         Consumer<Boolean> accessingSource) {
+        return transferEnergy(from, to, budget, rule, accessingSource, MediaCommitAccess.UNGUARDED);
+    }
+
+    public static EnergyTransfer.Result transferEnergy(IEnergyStorage from, IEnergyStorage to, int budget, ThresholdRule rule,
+                                                        Consumer<Boolean> accessingSource, MediaCommitAccess commits) {
         if (from == null || to == null || from == to) {
             return new EnergyTransfer.Result(MediaTransferStatus.UNAVAILABLE, 0, 0, 0);
         }
@@ -110,12 +115,11 @@ public final class MediaCapabilityAdapter {
                         : MediaTransferStatus.UNAVAILABLE, 0, 0, 0);
             }
         }
-        boolean extract = budget > 0 && accessing(from, accessingSource, true).canExtract();
-        boolean receive = extract && accessing(to, accessingSource, false).canReceive();
-        return EnergyTransfer.step(budget, extract, receive,
-                (amount, simulate) -> accessing(from, accessingSource, true).extractEnergy(amount, simulate),
-                (amount, simulate) -> accessing(to, accessingSource, false).receiveEnergy(amount, simulate),
-                (amount, simulate) -> accessing(from, accessingSource, true).canReceive() ? from.receiveEnergy(amount, simulate) : 0);
+        var source = new EnergyPort(from, accessingSource, true);
+        var target = new EnergyPort(to, accessingSource, false);
+        boolean extract = budget > 0 && source.access().canExtract();
+        boolean receive = extract && target.canReceive();
+        return EnergyTransfer.step(budget, extract, receive, source, target, source, commits);
     }
 
     public static FluidTransfer.Result transferFluid(IFluidHandler from, int budgetMb, Predicate<FluidStack> filter,
@@ -138,17 +142,33 @@ public final class MediaCapabilityAdapter {
     public static FluidTransfer.Result transferFluid(IFluidHandler from, int budgetMb, Predicate<FluidStack> filter,
                                                      int sourceStart, Supplier<IFluidHandler> destination, ThresholdRule rule,
                                                      Consumer<Boolean> accessingSource, FluidTransfer.TargetCursor<FluidStack> cursor) {
+        return transferFluid(from, budgetMb, filter, sourceStart, destination, rule, accessingSource, cursor,
+                MediaCommitAccess.UNGUARDED);
+    }
+
+    public static FluidTransfer.Result transferFluid(IFluidHandler from, int budgetMb, Predicate<FluidStack> filter,
+                                                     int sourceStart, Supplier<IFluidHandler> destination, ThresholdRule rule,
+                                                     Consumer<Boolean> accessingSource, FluidTransfer.TargetCursor<FluidStack> cursor,
+                                                     MediaCommitAccess commits) {
         var source = from == null ? null : new FluidPort(from, accessingSource, true);
         return FluidTransfer.step(source, FLUID_STACKS, budgetMb, filter, sourceStart, () -> {
             if (accessingSource != null) accessingSource.accept(false);
             var to = destination.get();
             return to == null || to == from ? null : new FluidPort(to, accessingSource, false);
-        }, rule, cursor);
+        }, rule, cursor, commits);
     }
 
     private static <T> T accessing(T handler, Consumer<Boolean> accessingSource, boolean source) {
         if (accessingSource != null) accessingSource.accept(source);
         return handler;
+    }
+
+    private record EnergyPort(IEnergyStorage handler, Consumer<Boolean> accessingSource, boolean source)
+            implements EnergyTransfer.Extract, EnergyTransfer.Receive {
+        private IEnergyStorage access() { return accessing(handler, accessingSource, source); }
+        @Override public int extract(int amount, boolean simulate) { return access().extractEnergy(amount, simulate); }
+        @Override public int receive(int amount, boolean simulate) { return access().receiveEnergy(amount, simulate); }
+        @Override public boolean canReceive() { return access().canReceive(); }
     }
 
     private record FluidPort(IFluidHandler handler, Consumer<Boolean> accessingSource, boolean source)

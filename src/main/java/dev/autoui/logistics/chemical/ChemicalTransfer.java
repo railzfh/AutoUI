@@ -2,6 +2,7 @@ package dev.autoui.logistics.chemical;
 
 import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.dag.ThresholdRule.Mode;
+import dev.autoui.logistics.media.MediaCommitAccess;
 import dev.autoui.logistics.media.MediaTransferStatus;
 import net.minecraft.resources.ResourceLocation;
 
@@ -72,6 +73,12 @@ public final class ChemicalTransfer {
     public static Result step(ChemicalPort from, Supplier<ChemicalPort> destination, long budget,
                               Predicate<ChemicalStack> route, Cursor cursor, ThresholdRule rule,
                               Consumer<Boolean> accessingSource) {
+        return step(from, destination, budget, route, cursor, rule, accessingSource, MediaCommitAccess.UNGUARDED);
+    }
+
+    public static Result step(ChemicalPort from, Supplier<ChemicalPort> destination, long budget,
+                              Predicate<ChemicalStack> route, Cursor cursor, ThresholdRule rule,
+                              Consumer<Boolean> accessingSource, MediaCommitAccess access) {
         if (from == null) {
             cursor.restartSource();
             return idle(UNAVAILABLE, false);
@@ -106,7 +113,7 @@ public final class ChemicalTransfer {
                 cursor.completeSource(EMPTY);
                 continue;
             }
-            var result = offerToDestination(from, tank, destination.get(), offered, cursor, rule, accessingSource);
+            var result = offerToDestination(from, tank, destination.get(), offered, cursor, rule, accessingSource, access);
             if (result.unobserved()) return result;
             cursor.completeSource(result.status());
             if (result.moved() != 0 || result.returned() != 0 || result.lost() != 0
@@ -120,7 +127,8 @@ public final class ChemicalTransfer {
     }
 
     private static Result offerToDestination(ChemicalPort from, int sourceTank, ChemicalPort to, ChemicalStack offered,
-                                             Cursor cursor, ThresholdRule rule, Consumer<Boolean> accessingSource) {
+                                             Cursor cursor, ThresholdRule rule, Consumer<Boolean> accessingSource,
+                                             MediaCommitAccess access) {
         if (to == null || from.backingIdentity() == to.backingIdentity()) return idle(UNAVAILABLE, false);
         accessingSource.accept(false);
         int tanks = ChemicalStorage.tanks(to);
@@ -132,12 +140,12 @@ public final class ChemicalTransfer {
             if (allowed <= 0) return idle(allowed == 0 ? THRESHOLD_MET : UNAVAILABLE, false);
             if (allowed < offered.amount()) offered = offered.withAmount(allowed);
         }
-        return offer(from, sourceTank, to, tanks, snapshot, offered, cursor, accessingSource);
+        return offer(from, sourceTank, to, tanks, snapshot, offered, cursor, accessingSource, access);
     }
 
     private static Result offer(ChemicalPort from, int sourceTank, ChemicalPort to, int tanks,
                                 ChemicalStorage.Snapshot snapshot, ChemicalStack offer, Cursor cursor,
-                                Consumer<Boolean> accessingSource) {
+                                Consumer<Boolean> accessingSource, MediaCommitAccess access) {
         accessingSource.accept(true);
         var sourceIdentity = from.tankIdentity(sourceTank);
         if (sourceIdentity == null) return idle(UNAVAILABLE, false);
@@ -163,16 +171,17 @@ public final class ChemicalTransfer {
                 continue;
             }
             cursor.remaining = 0;
-            return commit(from, sourceTank, to, tank, request, fit, accessingSource);
+            return commit(from, sourceTank, to, tank, request, fit, accessingSource, access);
         }
         // The source tank only advances after its receiver sweep completes.
         return idle(cursor.rejected ? REJECTED : BLOCKED, cursor.remaining > 0);
     }
 
     private static Result commit(ChemicalPort from, int sourceTank, ChemicalPort to, int targetTank, ChemicalStack request,
-                                 long fit, Consumer<Boolean> accessingSource) {
+                                 long fit, Consumer<Boolean> accessingSource, MediaCommitAccess access) {
         ChemicalStack actual;
         accessingSource.accept(true);
+        if (!access.beforeExtract()) return idle(UNAVAILABLE, false);
         try {
             actual = from.extract(sourceTank, fit, false);
         } catch (RuntimeException uncertainExtract) {
@@ -182,14 +191,18 @@ public final class ChemicalTransfer {
         if (actual == null || actual.amount() > fit) return new Result(UNAVAILABLE, 0, 0, fit, false);
         if (actual.isEmpty()) return idle(EMPTY, false);
         boolean expected = request.id().equals(actual.id());
+        boolean targetCurrent = false;
         long moved = 0;
         if (expected) {
             accessingSource.accept(false);
-            try {
-                moved = accepted(actual, to.insert(targetTank, actual, false));
-            } catch (RuntimeException uncertainInsert) {
-                // No refund when the target may already have consumed the material.
-                return new Result(UNAVAILABLE, 0, 0, actual.amount(), false);
+            targetCurrent = access.beforeWrite(false);
+            if (targetCurrent) {
+                try {
+                    moved = accepted(actual, to.insert(targetTank, actual, false));
+                } catch (RuntimeException uncertainInsert) {
+                    // No refund when the target may already have consumed the material.
+                    return new Result(UNAVAILABLE, 0, 0, actual.amount(), false);
+                }
             }
         }
         long remainder = actual.amount() - moved;
@@ -197,13 +210,15 @@ public final class ChemicalTransfer {
         if (remainder > 0) {
             accessingSource.accept(true);
             var refund = actual.withAmount(remainder);
+            if (!access.beforeWrite(true)) return new Result(UNAVAILABLE, moved, 0, remainder, false);
             try {
                 returned = accepted(refund, from.insert(sourceTank, refund, false));
             } catch (RuntimeException uncertainRefund) {
                 return new Result(UNAVAILABLE, moved, 0, remainder, false);
             }
         }
-        return new Result(expected ? moved > 0 ? MOVED : BLOCKED : UNAVAILABLE, moved, returned, remainder - returned, false);
+        var status = !targetCurrent ? UNAVAILABLE : moved > 0 ? MOVED : BLOCKED;
+        return new Result(status, moved, returned, remainder - returned, false);
     }
 
     private static long accepted(ChemicalStack offer, ChemicalStack remainder) {

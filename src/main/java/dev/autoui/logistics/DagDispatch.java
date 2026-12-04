@@ -15,6 +15,7 @@ import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.media.MediaCapabilityAdapter;
+import dev.autoui.logistics.media.MediaCommitAccess;
 import dev.autoui.logistics.media.MediaTransferStatus;
 import dev.autoui.logistics.model.Availability;
 import net.minecraft.world.item.ItemStack;
@@ -284,6 +285,15 @@ final class DagDispatch {
         private final Supplier<IFluidHandler> fluidTarget = this::fluidTarget;
         private final Supplier<ChemicalPort> chemicalTarget = this::chemicalTarget;
         private final Consumer<Boolean> mediaAccess = this::accessing;
+        private final MediaCommitAccess mediaCommits = new MediaCommitAccess() {
+            @Override public boolean portCurrent(boolean sourcePort) {
+                accessing(sourcePort);
+                if (WorldStep.this.portCurrent(sourcePort)) return true;
+                pointToAccessedMember();
+                return false;
+            }
+            @Override public void attemptedWrite(boolean sourcePort) { WorldStep.this.attemptedWrite(sourcePort); }
+        };
         private final ParallelDispatch.Attempt pair = this::tryPair;
         private ProbeScope scope;
         private LiveLineData data;
@@ -384,7 +394,7 @@ final class DagDispatch {
                         var cursor = observation.target(to).pair(from).fluid();
                         var handler = reuse == null ? (IFluidHandler) source.handler() : reuse.fluid();
                         var result = MediaCapabilityAdapter.transferFluid(handler, budget,
-                                fluidRoute, cursor.nextSourceTank(), fluidTarget, edge.threshold(), mediaAccess, cursor);
+                                fluidRoute, cursor.nextSourceTank(), fluidTarget, edge.threshold(), mediaAccess, cursor, mediaCommits);
                         if (cursor.searching() || fluidHashPending && result.status() == MediaTransferStatus.EMPTY) {
                             observation.partialScan = true;
                             yield 0;
@@ -398,7 +408,7 @@ final class DagDispatch {
                         if (receiver == null) yield 0;
                         var handler = reuse == null ? (IEnergyStorage) source.handler() : reuse.energy();
                         var result = MediaCapabilityAdapter.transferEnergy(handler,
-                                (IEnergyStorage) receiver, budget, edge.threshold(), mediaAccess);
+                                (IEnergyStorage) receiver, budget, edge.threshold(), mediaAccess, mediaCommits);
                         if (result.lost() > 0) failed();
                         returned = result.returned();
                         yield observeMedia(result.status(), result.moved(), returned, result.lost());
@@ -406,7 +416,7 @@ final class DagDispatch {
                     case CHEMICAL -> {
                         var handler = reuse == null ? (ChemicalPort) source.handler() : reuse.chemical();
                         var result = ChemicalTransfer.step(handler, chemicalTarget, budget,
-                                chemicalRoute, observation.chemicalPair(from, to, array), edge.threshold(), mediaAccess);
+                                chemicalRoute, observation.chemicalPair(from, to, array), edge.threshold(), mediaAccess, mediaCommits);
                         if (result.unobserved()) {
                             observation.partialScan = true;
                             yield 0;
