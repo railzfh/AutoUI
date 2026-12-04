@@ -5,6 +5,7 @@ import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.model.Availability;
+import dev.autoui.logistics.registry.RegistrarPorts;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.RegistryAccess;
@@ -35,6 +36,14 @@ class RegistrarGraphTest {
     @BeforeAll
     static void bootstrap() {
         LiveLineDataTest.bootstrap();
+    }
+
+    @Test
+    void registeredEndpointsCannotUseImplicitItemFaces() {
+        var bindings = line().dag.devices;
+        var implicit = new DagGraph(List.of(0, 1), List.of(
+                new DagGraph.Edge(0, 0, 1, List.of(), true, DagGraph.NO_RELAY)));
+        assertThrows(IllegalArgumentException.class, () -> new DagLineState(implicit, bindings));
     }
 
     @Test
@@ -97,7 +106,7 @@ class RegistrarGraphTest {
                 RegistrarGraph.sync(line, 1, 1, SOURCE, TO.east(), BARREL, EAST, false, false));
         assertThrows(IllegalArgumentException.class, () ->
                 RegistrarGraph.sync(line, 1, 0, MEMBER, TO, BARREL, EAST, false, false));
-        assertThrows(IllegalArgumentException.class, () -> RegistrarGraph.port(line, 1, ITEM, 6));
+        assertThrows(IllegalArgumentException.class, () -> RegistrarGraph.ports(line, 1, RegistrarPorts.EMPTY.with(2, 2)));
         assertThrows(IllegalArgumentException.class, () -> RegistrarGraph.remove(line, 1, 0));
         assertSame(before, line.dag);
         assertEquals(revision, line.graphRevision);
@@ -118,6 +127,7 @@ class RegistrarGraphTest {
             assertEquals(TARGET, target.deviceId());
             assertTrue(target.lost());
             assertEquals(NORTH, target.frontFace());
+            assertEquals(List.of(new DagGraph.Port(1, ITEM, 2, 1)), target.ports());
             var member = target.members().getLast();
             assertEquals(MEMBER, member.deviceId());
             assertTrue(member.shared());
@@ -132,8 +142,8 @@ class RegistrarGraphTest {
         var line = new LiveLineData.Line(1, "Registered");
         RegistrarGraph.sync(line, 0, 0, SOURCE, FROM, BARREL, NORTH, false, false);
         RegistrarGraph.sync(line, 1, 0, TARGET, TO, BARREL, NORTH, false, false);
-        RegistrarGraph.port(line, 0, ITEM, 0);
-        RegistrarGraph.port(line, 1, ITEM, 2);
+        RegistrarGraph.ports(line, 0, RegistrarPorts.EMPTY.with(0, 2));
+        RegistrarGraph.ports(line, 1, RegistrarPorts.EMPTY.with(2, 1));
         var graph = line.dag.graph;
         line.installGraph(new DagLineState(new DagGraph(graph.nodes(), List.of(EDGE), graph.ports(), graph.policies(),
                 Map.of(1, new CanvasPosition(30, 40)), line.profile), line.dag.devices));

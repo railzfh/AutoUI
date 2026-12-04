@@ -34,7 +34,7 @@ import java.util.stream.Collectors;
 public final class LiveLineData extends SavedData {
     static final String FILE_ID = "autoui_item_lines";
     static final int MAX_LINES = 8;
-    private static final int VERSION = 8;
+    private static final int VERSION = 9;
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Factory<LiveLineData> FACTORY = new Factory<>(LiveLineData::new, LiveLineData::load);
     // The diagnostics path must never load (and therefore migrate) a dormant dimension's table.
@@ -146,6 +146,7 @@ public final class LiveLineData extends SavedData {
         void deleteActive() {
             var removed = lines.remove(activeIndex);
             registrar.removeLine(removed.id);
+            RegistrarGraphEdits.dropUnreferencedLosses(this);
             handoffs.remove(removed, removed.dag);
             removed.indexNative(removed.dag, false);
             removed.releaseTiming();
@@ -229,6 +230,13 @@ public final class LiveLineData extends SavedData {
             }
             dag = next;
             indexNative(dag, true);
+            graphRevision = UUID.randomUUID();
+        }
+
+        void markLost(int node, int member) {
+            if (handoffs != null) handoffs.remove(this, dag);
+            dag.markLost(node, member);
+            if (handoffs != null) handoffs.add(this, dag);
             graphRevision = UUID.randomUUID();
         }
 

@@ -71,13 +71,7 @@ final class CanvasGraphEdits {
             var before = previous[after.id()];
             if (filterChanged(before, after)) DagGraphEditing.requireFilterAccess(scope, next, after);
             if (!sameRoute(current, before, next, after) || after.role() == EdgeRole.FEEDBACK && !after.equals(before)) {
-                var from = next.devices.get(after.from());
-                var to = next.devices.get(after.to());
-                if (!ControllerAccess.inRange(from.pos(), to.pos(), scope.linkRadius())) throw new Refused("invalid");
-                DagGraphEditing.requireReady(scope, next.devices, after);
-                DagNodeEditing.requireEdgeMembers(scope, next, profile, after);
-                DagGraphEditing.requireHandoffFace(scope, next, after, true);
-                DagGraphEditing.requireHandoffFace(scope, next, after, false);
+                DagGraphEditing.requireRoute(scope, next, profile, after);
             }
         }
         retainFaults(current, next, previous);

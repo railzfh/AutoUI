@@ -2,6 +2,7 @@ package dev.autoui.logistics;
 
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.registry.RegistrarPorts;
 import dev.autoui.logistics.registry.RegistrarRegistry.Device;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
@@ -33,6 +34,22 @@ class RegistrarGraphEditsTest {
         LoadingModList.of(List.of(), List.of(), List.of(), List.of(), Map.of());
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+    }
+
+    @Test
+    void controlRelayWithAnOldTransportDraftCanStillBeAddedAsAGate() {
+        var owner = new LiveLineData().editLines(OWNER);
+        var line = owner.active();
+        var relay = new Device(ID, line.id, START, Direction.NORTH,
+                dev.autoui.canvas.blueprint.WorkflowBlueprint.RELAY_BLOCK, false, Map.of())
+                .withPorts(line.id, RegistrarPorts.EMPTY.with(0, DagGraph.Port.BOTH));
+        owner.registrar.put(relay);
+        var edit = new RegistrarGraphEdits.Batch(owner);
+        edit.attach(line, -1, relay, false);
+        assertTrue(edit.commit());
+        assertTrue(line.dag.devices.get(0).relay());
+        assertTrue(line.dag.graph.ports().isEmpty());
+        assertEquals(RegistrarPorts.EMPTY, owner.registrar.device(ID).ports(line.id));
     }
 
     @Test
@@ -135,7 +152,7 @@ class RegistrarGraphEditsTest {
     void canvasEditsCannotClaimSomeoneElsesReservedWorldPosition() {
         var data = new LiveLineData();
         var owner = data.editLines(OWNER);
-        owner.registrar.put(new Device(ID, GLOBAL, START, Direction.NORTH, BARREL, true, Map.of()));
+        owner.registrar.put(new Device(ID, GLOBAL, START, Direction.NORTH, BARREL, false, Map.of()));
         var outsider = data.editLines(new UUID(0, 3)).active();
         var foreign = new DagLineState(new DagGraph(List.of(0), List.of()),
                 Map.of(0, new DagLineState.Device(START, BARREL, Direction.NORTH, Direction.NORTH)));
@@ -164,6 +181,42 @@ class RegistrarGraphEditsTest {
         assertEquals(3, owner.active().pendingCount());
     }
 
+    @Test
+    void sharedOwnershipChangeKeepsIndependentLossesEvenWhenTheLiveDeviceReturnsToTheSameCanvas() {
+        var fixture = new Fixture();
+        var owner = fixture.owner;
+        var before = owner.registrar.device(ID);
+        assertTrue(owner.create());
+        var third = owner.active();
+        var rehome = new RegistrarGraphEdits.Batch(owner);
+        rehome.update(before, new Device(ID, third.id, START, Direction.NORTH, BARREL, false, Map.of()));
+        rehome.commit();
+
+        var firstLoss = fixture.first.dag.device(0, 0);
+        var secondLoss = fixture.second.dag.device(0, 0);
+        assertTrue(firstLoss.lost() && secondLoss.lost());
+        assertNotEquals(firstLoss.deviceId(), secondLoss.deviceId());
+        assertEquals(fixture.first.id, owner.registrar.device(firstLoss.deviceId()).scope());
+        assertEquals(3, owner.registrar.device(secondLoss.deviceId()).ports(fixture.second.id).bytes()[0]);
+        assertEquals(ID, fixture.data.registrar.at(START).device().id());
+
+        var shareAgain = new RegistrarGraphEdits.Batch(owner);
+        var reopened = new Device(ID, GLOBAL, START, Direction.NORTH, BARREL, false, Map.of());
+        shareAgain.update(owner.registrar.device(ID), reopened);
+        shareAgain.attach(fixture.second, -1, reopened, false);
+        shareAgain.commit();
+        assertEquals(secondLoss, fixture.second.dag.device(0, 0));
+        assertEquals(ID, fixture.second.dag.device(2, 0).deviceId());
+
+        var loaded = LiveLineData.load(fixture.data.save(new CompoundTag(), RegistryAccess.EMPTY), RegistryAccess.EMPTY);
+        var restored = loaded.find(OWNER, fixture.second.id);
+        assertTrue(restored.dag.valid());
+        assertEquals(secondLoss, restored.dag.device(0, 0));
+        assertEquals(ID, restored.dag.device(2, 0).deviceId());
+        assertEquals(3, restored.pendingCount());
+        assertEquals(ID, loaded.registrar.at(START).device().id());
+    }
+
     private static class Fixture {
         final LiveLineData data = new LiveLineData();
         final LiveLineData.PlayerLines owner = data.editLines(OWNER);
@@ -177,6 +230,7 @@ class RegistrarGraphEditsTest {
             first.installGraph(new DagLineState(new DagGraph(List.of(0), List.of()), Map.of(0, binding)));
             owner.create();
             second = owner.active();
+            owner.registrar.put(device.withPorts(second.id, RegistrarPorts.EMPTY.with(0, 3)));
             var edge = new DagGraph.Edge(7, 0, 1, List.of("minecraft:iron_ingot"), true, DagGraph.NO_RELAY,
                     MediaType.ITEM, 0, 1);
             var logical = new DagGraph(List.of(0, 1), List.of(edge),

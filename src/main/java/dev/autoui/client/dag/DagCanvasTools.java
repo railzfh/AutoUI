@@ -51,7 +51,7 @@ final class DagCanvasTools {
         });
 
         var row = frame.layers();
-        result = screen.control(frame.recordType(), Component.empty(), this::focusMatch, "canvas.search");
+        result = screen.control(frame.layerAction(), Component.empty(), this::focusMatch, "canvas.search");
         locate = icon(new Rect(row.right() - ICON, row.y(), ICON, ICON), Symbol.LOCATE, "search_locate", this::locate);
         next = icon(new Rect(locate.getX() - GAP - ICON, row.y(), ICON, ICON), Symbol.RIGHT, "search_next", () -> step(1));
         count = new Rect(next.getX() - GAP - 29, row.y(), 29, row.height());
@@ -70,6 +70,7 @@ final class DagCanvasTools {
 
     static int titleLimit(Frame frame) { return frame.toolbar().right() - TOOLS * (ICON + GAP) - 2; }
     boolean searching() { return searching; }
+    boolean dragging() { return drag != null; }
 
     private Control icon(Rect box, Symbol symbol, String key, Runnable action) {
         var button = screen.control(box, t("canvas." + key), action, "canvas." + key);

@@ -32,7 +32,7 @@ class DagLanguageTest {
         for (var locale : List.of("en_us", "zh_cn")) {
             var catalog = catalog(locale);
             for (var key : List.of("layer.all", "layer.item", "layer.fluid", "layer.energy", "layer.chemical",
-                    "record_type", "source_face", "target_face", "confirm_edge",
+                    "wire_role", "wire_role_tip",
                     "set_held_tooltip.item", "set_held_tooltip.fluid", "unit.item", "unit.fluid", "unit.energy",
                     "unit.chemical", "advanced_filter.held_chemical", "advanced_filter.held_chemical_tip",
                     "advanced_filter.cancel_sample", "status.hold_chemical", "xray.backoff")) {
@@ -90,8 +90,8 @@ class DagLanguageTest {
                 assertFits(catalog, locale, latin, metrics, panel.dispatch().getLast().width(), "array.priority");
                 assertFits(catalog, locale, latin, metrics, panel.action().width(),
                         "handoff.enable", "handoff.disable");
-                assertTextFits(locale, latin, metrics, panel.action().width() - 6,
-                        catalog.get("autoui.registrar.tab.bindings").getAsString());
+                assertFits(catalog, locale, latin, metrics, panel.action().split(1, 1).getFirst().width(),
+                        "array.add");
             }
         }
     }
@@ -114,20 +114,18 @@ class DagLanguageTest {
                         "policy.mode.none", "policy.mode.target_below", "policy.mode.source_above");
                 assertFits(catalog, locale, latin, metrics, policy.mode().getLast().width(),
                         "policy.percent", "unit.item", "unit.fluid", "unit.energy");
-                assertFits(catalog, locale, latin, metrics, policy.apply().width(), "confirm_edge", "policy.apply");
+                assertFits(catalog, locale, latin, metrics, policy.apply().width(), "policy.apply");
                 assertFits(catalog, locale, latin, metrics, frame.inspector().width() - 58,
-                        "policy.open", "policy.details", "policy.new_link");
+                        "policy.open", "policy.details");
                 for (var face : List.of("front", "back", "left", "right", "up", "down")) {
-                    var name = label(catalog, "face." + face);
-                    assertTextFits(locale, latin, metrics, policy.faces().getFirst().width() - 6, name);
-                    assertTextFits(locale, latin, metrics, policy.faces().getLast().width() - 6, name);
+                    assertTextFits(locale, latin, metrics, 32, label(catalog, "face." + face));
                 }
                 for (var amount : List.of("75%", "1000", "4096")) {
                     assertTextFits(locale, latin, metrics, policy.presets().getFirst().width() - 4, amount);
                 }
             }
-            int previous = frame.inspector().y() + 19;
-            for (var row : List.of(policy.faces(), policy.role(), policy.mode(), policy.amount(),
+            int previous = frame.inspector().y() + 48;
+            for (var row : List.of(policy.role(), policy.mode(), policy.amount(),
                     policy.presets(), List.of(policy.apply()))) {
                 var left = row.getFirst();
                 var right = row.getLast();
@@ -153,13 +151,10 @@ class DagLanguageTest {
                 var frame = DagLayout.frame(width, 240);
                 var toolbar = frame.toolbarControls();
                 assertFits(catalog, locale, latin, metrics, toolbar.get(0).width(), "devices");
-                assertTextFits(locale, latin, metrics, toolbar.get(1).width() - 2 * DagScreen.PORT_PADDING, label(catalog, "ports"));
-                assertFits(catalog, locale, latin, metrics, toolbar.get(2).width(), "connect");
-                assertFits(catalog, locale, latin, metrics, toolbar.get(3).width(), "quick_connect");
-                assertFits(catalog, locale, latin, metrics, toolbar.get(4).width(), "start", "stop");
-                assertFits(catalog, locale, latin, metrics, toolbar.get(5).width(), "theme.industrial",
+                assertFits(catalog, locale, latin, metrics, toolbar.get(1).width(), "start", "stop");
+                assertFits(catalog, locale, latin, metrics, toolbar.get(2).width(), "theme.industrial",
                         "theme.contrast", "theme.laboratory", "theme.terminal");
-                assertFits(catalog, locale, latin, metrics, toolbar.get(6).width(), "back");
+                assertFits(catalog, locale, latin, metrics, toolbar.get(3).width(), "back");
                 var tabs = frame.layerControls();
                 assertFits(catalog, locale, latin, metrics, tabs.get(0).width(), "layer.all");
                 assertFits(catalog, locale, latin, metrics, tabs.get(1).width(), "layer.item");
@@ -167,9 +162,11 @@ class DagLanguageTest {
                 assertFits(catalog, locale, latin, metrics, tabs.get(3).width(), "layer.energy");
                 assertTrue(tabs.size() == 5, "all media need their own layer tab");
                 assertFits(catalog, locale, latin, metrics, tabs.get(4).width(), "layer.chemical.short");
-                assertTextFits(locale, latin, metrics, frame.recordType().width() - 6,
-                        label(catalog, "record_type").formatted(label(catalog, "layer.chemical")));
-                assertFits(catalog, locale, latin, metrics, frame.inspector().width() - 12, "confirm_edge", "remove_node");
+                for (var role : List.of("normal", "feedback", "overflow")) {
+                    assertTextFits(locale, latin, metrics, frame.layerAction().width() - 6,
+                            label(catalog, "wire_role").formatted(label(catalog, "policy.role." + role)));
+                }
+                assertFits(catalog, locale, latin, metrics, frame.inspector().width() - 12, "relay_add", "remove_node");
                 int cell = frame.inspectorRow(91).getFirst().width();
                 assertFits(catalog, locale, latin, metrics, cell, "set_held", "clear_filter", "bind_relay",
                         "clear_relay", "pause_edge", "enable_edge", "remove");

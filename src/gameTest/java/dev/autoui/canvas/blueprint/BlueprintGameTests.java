@@ -11,9 +11,9 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 public final class BlueprintGameTests {
     @GameTest(template = "line_test")
     public static void clipboardJsonStaysStrictWithGsonOnTheGameClasspath(GameTestHelper helper) {
-        var lenient = WorkflowBlueprint.decode("{schemaVersion:8,nodes:[],edges:[]}");
+        var lenient = WorkflowBlueprint.decode("{schemaVersion:9,nodes:[],edges:[]}");
         helper.assertFalse(lenient.isSuccess(), "reject unquoted property names in clipboard JSON");
-        var nested = "{\"schemaVersion\":8,\"nodes\":[],\"edges\":[],\"extra\":"
+        var nested = "{\"schemaVersion\":9,\"nodes\":[],\"edges\":[],\"extra\":"
                 + "[".repeat(40) + "null" + "]".repeat(40) + "}";
         var tooDeep = WorkflowBlueprint.decode(nested);
         helper.assertFalse(tooDeep.isSuccess(), "clipboard JSON has a bounded nesting depth");

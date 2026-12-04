@@ -4,8 +4,9 @@ import dev.autoui.compat.mekanism.ChemicalCapabilities;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.DagLineState.Device;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
-import dev.autoui.logistics.adapter.UniversalDeviceAdapter.MachineHandle;
+import dev.autoui.logistics.adapter.UniversalDeviceAdapter.VanillaCookingFace;
 import dev.autoui.logistics.chemical.ChemicalPort;
+import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.media.MediaCapabilityAdapter;
@@ -17,7 +18,6 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
@@ -30,13 +30,13 @@ import java.util.Map;
 import java.util.function.Predicate;
 
 final class DagDeviceAccess {
-    record Port(Availability status, Object handler, MachineHandle furnace, BlockPos pos, Object singleChemicalTank) {
-        Port(Availability status, Object handler, MachineHandle furnace, BlockPos pos) {
-            this(status, handler, furnace, pos, null);
+    record Port(Availability status, Object handler, VanillaCookingFace cooking, BlockPos pos, Object singleChemicalTank) {
+        Port(Availability status, Object handler, VanillaCookingFace cooking, BlockPos pos) {
+            this(status, handler, cooking, pos, null);
         }
 
         boolean accepts(ProbeScope scope, ItemStack stack) {
-            return furnace == null || furnace.acceptsInput(scope.level(), stack);
+            return cooking == null || cooking.acceptsInput(scope.level(), stack);
         }
     }
 
@@ -72,7 +72,11 @@ final class DagDeviceAccess {
     }
 
     static Availability access(ProbeScope scope, BlockPos pos, Map<Integer, Device> devices) {
-        return access(scope, pos, partner -> devices.values().stream().anyMatch(device -> partner.equals(device.pos())));
+        return access(scope, pos, partner -> activelyBound(devices, partner));
+    }
+
+    private static boolean activelyBound(Map<Integer, Device> devices, BlockPos pos) {
+        return devices.values().stream().anyMatch(device -> !device.lost() && pos.equals(device.pos()));
     }
 
     static Availability access(ProbeScope scope, BlockPos pos, DagLineState dag) {
@@ -105,8 +109,8 @@ final class DagDeviceAccess {
         if (at != null && (!at.library().owner().equals(scope.owner()) || !RegistrarGraphEdits.matches(at.device(), device))) {
             return false;
         }
-        // Unpublished blueprint bindings have no reservation yet; a moved UUID is not one of them.
-        if (at == null && data != null && data.registrar.hasDevice(id)) return false;
+        // Only the blueprint preflight can inspect an unpublished UUID.
+        if (at == null && (scope.replacedLine == null || data == null || data.registrar.hasDevice(id))) return false;
         if (device.block().equals(RegistrarService.block(level, device.pos()))) return true;
         if (at != null) RegistrarWorldEvents.recordLoss(level, data, at);
         return false;
@@ -132,7 +136,8 @@ final class DagDeviceAccess {
     static Port port(ProbeScope scope, DagLineState dag, Edge edge, boolean output, int member) {
         int node = output ? edge.from() : edge.to();
         var device = dag.device(node, member);
-        return port(scope, device, edge.type(), side(device, edge, output), output, dag);
+        return port(scope, device, edge.type(), side(device, edge, output), output,
+                edge.fromFace() == DagGraph.DEFAULT_FACE, access(scope, device, dag));
     }
 
     static Port probeMember(ProbeScope scope, DagLineState dag, Edge edge, boolean output, int member) {
@@ -150,7 +155,8 @@ final class DagDeviceAccess {
 
     static Port port(ProbeScope scope, Map<Integer, Device> devices, Edge edge, boolean output) {
         var device = devices.get(output ? edge.from() : edge.to());
-        return port(scope, device, edge.type(), side(device, edge, output), output, devices);
+        return port(scope, device, edge.type(), side(device, edge, output), output,
+                edge.fromFace() == DagGraph.DEFAULT_FACE, access(scope, device, partner -> activelyBound(devices, partner)));
     }
 
     static Direction side(Device device, Edge edge, boolean output) {
@@ -159,19 +165,24 @@ final class DagDeviceAccess {
     }
 
     static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output, Map<Integer, Device> devices) {
-        return port(scope, device, type, face, output,
-                access(scope, device, partner -> devices.values().stream().anyMatch(binding -> partner.equals(binding.pos()))));
+        return port(scope, device, type, face, output, false,
+                access(scope, device, partner -> activelyBound(devices, partner)));
     }
 
     static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output, DagLineState dag) {
-        return port(scope, device, type, face, output, access(scope, device, dag));
+        return port(scope, device, type, face, output, false, access(scope, device, dag));
     }
 
-    private static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output, Availability status) {
+    static Port inspectPlacement(ProbeScope scope, DagLineState dag, Device device, Edge edge, boolean output) {
+        return port(scope, device, edge.type(), side(device, edge, output), output, false, access(scope, device.pos(), dag));
+    }
+
+    private static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output,
+                             boolean legacy, Availability status) {
         if (status != Availability.AVAILABLE) return new Port(status, null, null, null);
         var level = scope.level();
         var pos = device.pos();
-        if (device.relay()) return new Port(Availability.MISSING, null, null, null);
+        if (face == null || device.relay()) return new Port(Availability.MISSING, null, null, null);
         if (type == MediaType.FLUID) {
             var probe = MediaCapabilityAdapter.probeFluid(scope, pos, face);
             return new Port(probe.status(), probe.value(), null, pos);
@@ -186,16 +197,14 @@ final class DagDeviceAccess {
             return tanks <= 0 ? new Port(Availability.MISSING, null, null, null)
                     : new Port(Availability.AVAILABLE, handler, null, pos, tanks == 1 ? handler.tankIdentity(0) : null);
         }
-        if (level.getBlockEntity(pos) instanceof AbstractFurnaceBlockEntity) {
-            // The opposite side is not part of this edge; use the adapter's canonical face there.
-            var handle = UniversalDeviceAdapter.probeMachine(scope, pos, output ? null : face, output ? face : null);
-            if (!handle.isAvailable()) return new Port(handle.status(), null, null, null);
-            return new Port(Availability.AVAILABLE, output ? handle.value().output() : handle.value().input(), handle.value(), pos);
-        }
-        // Never substitute null or another side for an explicitly chosen capability face.
         IItemHandler handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, face);
-        return handler == null || handler.getSlots() <= 0 ? new Port(Availability.MISSING, null, null, null)
-                : new Port(Availability.AVAILABLE, handler, null, pos);
+        if (handler == null || handler.getSlots() <= 0) return new Port(Availability.MISSING, null, null, null);
+        var cooking = UniversalDeviceAdapter.vanillaCookingFace(level.getBlockEntity(pos), handler, face);
+        if (legacy && cooking != null) {
+            handler = cooking.legacyPort(handler, output);
+            if (handler == null) return new Port(Availability.INACCESSIBLE, null, null, null);
+        }
+        return new Port(Availability.AVAILABLE, handler, cooking, pos);
     }
 
     static Availability relayAvailability(ProbeScope scope, Device device) {

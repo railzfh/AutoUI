@@ -282,10 +282,12 @@ public final class RegistrarRuntimeGameTests {
     }
 
     private static void wire(Fixture f, Line line, UUID source, UUID target, ThresholdRule threshold) {
+        apply(f, "REFERENCE", line.id, source.toString(), -1);
+        apply(f, "REFERENCE", line.id, target.toString(), -1);
         var from = RegistrarGraphEdits.find(line.dag, source);
         var to = RegistrarGraphEdits.find(line.dag, target);
-        apply(f, "PORT", line.id, "ITEM:FRONT:" + source, from.node());
-        apply(f, "PORT", line.id, "ITEM:FRONT:" + target, to.node());
+        apply(f, "PORT", line.id, source.toString(), 2);
+        apply(f, "PORT", line.id, target.toString(), 1);
         var edge = new DagNetwork.Request(line.id, DagNetwork.Op.ADD_EDGE, from.node(), to.node(), ITEM, 0, 0,
                 EdgeRole.NORMAL, 0, threshold);
         f.helper.assertValueEqual(LiveLineService.applyGraph(f.owner, edge).diagnostic(), "ok", "item edge created");

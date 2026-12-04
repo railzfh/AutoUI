@@ -6,29 +6,31 @@ import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.DagNetwork.Request;
+import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Port;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
-import dev.autoui.logistics.registry.RelativeFace;
 import net.minecraft.resources.ResourceLocation;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 final class DagEditor {
     static final ResourceLocation STOCK_RELAY = ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "stock_relay");
-    enum Mode { SELECT, EDGE_TARGET, EDGE_CONFIRM, EDGE_POLICY, RELAY_TARGET }
+    enum Mode { SELECT, EDGE_POLICY, RELAY_TARGET }
 
     private String expectedLine;
     private Reply snapshot;
     private String diagnostic = "connecting";
-    private int selectedNode = -1, selectedEdge = -1, targetNode = -1, sourceFace = -1, targetFace = -1;
+    private int selectedNode = -1, selectedEdge = -1;
     private Mode mode = Mode.SELECT;
     private DagLayer layer = DagLayer.ALL;
-    private MediaType recordType = MediaType.ITEM;
     private DagPolicyDraft policy;
 
     DagEditor(String expectedLine) { this.expectedLine = expectedLine; }
@@ -55,16 +57,8 @@ final class DagEditor {
             invalidate("stale");
             return;
         }
-        var previousMedia = activeMedia();
         snapshot = reply;
         diagnostic = reply.diagnostic();
-        if (!allows(recordType)) {
-            recordType = allowedMedia().stream().findFirst().orElse(MediaType.ITEM);
-        }
-        if (previousMedia != activeMedia()) {
-            sourceFace = -1;
-            cancel();
-        }
         validateSelection();
     }
 
@@ -99,25 +93,14 @@ final class DagEditor {
     String diagnostic() { return diagnostic; }
     Mode mode() { return mode; }
     DagLayer layer() { return layer; }
-    MediaType activeMedia() { return layer == DagLayer.ALL ? recordType : layer.type(); }
-    int sourceFace() { return sourceFace; }
-    int targetFace() { return targetFace; }
-    NodeView target() { return node(targetNode); }
+    MediaType activeMedia() { return layer == DagLayer.ALL ? allowedMedia().getFirst() : layer.type(); }
     DagPolicyDraft policy() { return policy; }
 
     void layer(DagLayer next) {
         if (layer == next) return;
         layer = next;
-        sourceFace = -1;
         cancel();
         validateSelection();
-    }
-
-    void cycleRecordType() {
-        if (layer != DagLayer.ALL) return;
-        var choices = allowedMedia();
-        if (choices.isEmpty()) return;
-        changeRecordType(choices.get((choices.indexOf(recordType) + 1) % choices.size()));
     }
 
     List<MediaType> allowedMedia() {
@@ -126,36 +109,22 @@ final class DagEditor {
 
     private boolean allows(MediaType type) { return snapshot == null || snapshot.profile().allowedMedia().contains(type); }
 
-    private void changeRecordType(MediaType type) {
-        if (layer != DagLayer.ALL || recordType == type || !allows(type)) return;
-        recordType = type;
-        sourceFace = preferredFace(node(), recordType, true);
-        cancel();
-    }
-
     private void validateSelection() {
         if (node() == null) selectedNode = -1;
         if (edge() == null) selectedEdge = -1;
-        if (!faces(node(), activeMedia(), true).contains(sourceFace)) {
-            if (mode == Mode.EDGE_TARGET || mode == Mode.EDGE_CONFIRM) cancel();
-            sourceFace = preferredFace(node(), activeMedia(), true);
-        }
-        if ((mode == Mode.EDGE_TARGET || mode == Mode.EDGE_CONFIRM) && !canBegin(Mode.EDGE_TARGET)
-                || mode == Mode.EDGE_CONFIRM && (!canTarget(target()) || !faces(target(), activeMedia(), false).contains(targetFace))
-                || mode == Mode.RELAY_TARGET && !canBegin(Mode.RELAY_TARGET)
+        if (mode == Mode.RELAY_TARGET && !canBegin(Mode.RELAY_TARGET)
                 || mode == Mode.EDGE_POLICY && edge() == null) cancel();
     }
 
     boolean cancel() {
         boolean wasPicking = mode != Mode.SELECT;
         mode = Mode.SELECT;
-        targetNode = targetFace = -1;
         policy = null;
         return wasPicking;
     }
 
     void deselect() {
-        selectedNode = selectedEdge = sourceFace = -1;
+        selectedNode = selectedEdge = -1;
         cancel();
     }
 
@@ -192,7 +161,7 @@ final class DagEditor {
     void selectEdge(int id) {
         if (edge(id) == null || mode == Mode.EDGE_POLICY && id == selectedEdge) return;
         selectedEdge = id;
-        selectedNode = sourceFace = -1;
+        selectedNode = -1;
         cancel();
     }
 
@@ -211,11 +180,7 @@ final class DagEditor {
     boolean canBegin(Mode pick) {
         if (!editable()) return false;
         return switch (pick) {
-            case SELECT, EDGE_CONFIRM -> false;
-            case EDGE_TARGET -> sourceFace >= 0 && !DagBadge.primaryLost(node()) && allows(activeMedia())
-                    && !policyRoles().isEmpty()
-                    && snapshot.edges().size() < snapshot.profile().maxEdges()
-                    && snapshot.nodes().stream().anyMatch(this::canTarget);
+            case SELECT -> false;
             case EDGE_POLICY -> edge() != null;
             case RELAY_TARGET -> selectedEdge >= 0 && snapshot.nodes().stream().anyMatch(DagEditor::isRelay);
         };
@@ -228,43 +193,69 @@ final class DagEditor {
         return true;
     }
 
-    private List<EdgeRole> policyRoles() {
+    List<EdgeRole> wireRoles() {
+        if (snapshot == null) return List.of();
         var profile = snapshot.profile();
         if (profile.maxDepth() < 2) return profile.allowFeedbackEdges() ? List.of(EdgeRole.FEEDBACK) : List.of();
         return profile.allowFeedbackEdges() ? List.of(EdgeRole.NORMAL, EdgeRole.FEEDBACK, EdgeRole.OVERFLOW)
                 : List.of(EdgeRole.NORMAL, EdgeRole.OVERFLOW);
     }
 
-    boolean hasRoleChoice() { return policy != null && policyRoles().size() > 1; }
+    boolean hasRoleChoice() { return policy != null && wireRoles().size() > 1; }
 
     void cyclePolicyRole() {
-        if (policy != null) policy.cycleRole(policyRoles());
+        if (policy != null) policy.cycleRole(wireRoles());
     }
 
-    boolean canTarget(NodeView node) {
-        return layer.includes(node) && node.id() != selectedNode && !DagBadge.primaryLost(node)
-                && !faces(node, activeMedia(), false).isEmpty();
+    boolean canWire(int node, MediaType media, EdgeRole role) {
+        return editable() && mode == Mode.SELECT && allows(media) && layer.includes(media) && wireRoles().contains(role)
+                && snapshot.edges().size() < snapshot.profile().maxEdges() && socketNode(node);
     }
 
-    Request pickPort(DagLayout.PortGroup port) {
-        if (!layer.includes(port.type())) return null;
-        if (mode == Mode.SELECT || mode == Mode.EDGE_POLICY) changeRecordType(port.type());
-        else if ((mode != Mode.EDGE_TARGET && mode != Mode.EDGE_CONFIRM) || port.output() || port.type() != activeMedia()) return null;
-        return pickNode(port.node());
+    boolean socketNode(int id) {
+        var node = visibleNode(id);
+        return node != null && node.pos() != null && !DagBadge.primaryLost(node);
+    }
+
+    Map<Integer, List<Integer>> wireTargets(int from, MediaType media, int sourceFace, EdgeRole role) {
+        if (!canWire(from, media, role) || !faces(node(from), media, true).contains(sourceFace)) return Map.of();
+        var graph = snapshot.graph();
+        var edges = new ArrayList<>(graph.edges());
+        long used = 0;
+        for (var edge : edges) used |= 1L << edge.id();
+        int edgeId = Long.numberOfTrailingZeros(~used);
+        var targets = new HashMap<Integer, List<Integer>>();
+        for (var target : snapshot.nodes()) {
+            int to = target.id();
+            if (to == from || !socketNode(to)) continue;
+            int occupied = 0;
+            for (var edge : graph.edges()) {
+                if (edge.from() == from && edge.to() == to && edge.type() == media && edge.fromFace() == sourceFace) {
+                    occupied |= 1 << edge.toFace();
+                }
+            }
+            int reserved = occupied;
+            var inputs = faces(target, media, false).stream().filter(face -> (reserved & (1 << face)) == 0).toList();
+            if (inputs.isEmpty()) continue;
+            // Exact declarations and duplicates are checked above. All remaining faces share this topology check.
+            edges.add(new DagGraph.Edge(edgeId, from, to, List.of(), true, DagGraph.NO_RELAY, media,
+                    sourceFace, inputs.getFirst(), role, 0, ThresholdRule.NONE));
+            try {
+                DagGraph.validateTopology(graph.nodes(), edges, graph.ports(), snapshot.profile());
+                targets.put(to, inputs);
+            } catch (IllegalArgumentException incompatible) {
+                // The server still checks live capabilities and ownership on release.
+            } finally {
+                edges.removeLast();
+            }
+        }
+        return Map.copyOf(targets);
     }
 
     Request pickNode(int id) {
         var picked = visibleNode(id);
         if (picked == null) return null;
         return switch (mode) {
-            case EDGE_TARGET, EDGE_CONFIRM -> {
-                if (!canTarget(picked) || !canBegin(Mode.EDGE_TARGET)) yield null;
-                targetNode = id;
-                targetFace = preferredFace(picked, activeMedia(), false);
-                if (policy == null) policy = new DagPolicyDraft(policyRoles().getFirst());
-                mode = Mode.EDGE_CONFIRM;
-                yield null;
-            }
             case RELAY_TARGET -> {
                 if (!isRelay(picked) || !canBegin(mode)) yield null;
                 cancel();
@@ -272,7 +263,6 @@ final class DagEditor {
             }
             case SELECT, EDGE_POLICY -> {
                 if (mode == Mode.EDGE_POLICY) cancel();
-                if (selectedNode != id) sourceFace = preferredFace(picked, activeMedia(), true);
                 selectedNode = id;
                 selectedEdge = -1;
                 yield null;
@@ -280,24 +270,8 @@ final class DagEditor {
         };
     }
 
-    void cycleFace(boolean output, int step) {
-        var choices = faces(output ? node() : target(), activeMedia(), output);
-        if (choices.isEmpty()) return;
-        int selected = output ? sourceFace : targetFace;
-        int next = choices.get(Math.floorMod(choices.indexOf(selected) + step, choices.size()));
-        if (output) sourceFace = next;
-        else targetFace = next;
-    }
-
-    Request confirmEdge() {
-        if (mode != Mode.EDGE_CONFIRM || !canBegin(Mode.EDGE_TARGET) || !canTarget(target()) || targetFace < 0) return null;
-        var rule = draftRule();
-        return rule == null ? null : new Request(expectedLine, Op.ADD_EDGE, selectedNode, targetNode,
-                activeMedia(), sourceFace, targetFace, policy.role(), policy.priority(), rule);
-    }
-
     private ThresholdRule draftRule() {
-        return policy == null || !policyRoles().contains(policy.role()) ? null : policy.threshold();
+        return policy == null || !wireRoles().contains(policy.role()) ? null : policy.threshold();
     }
 
     private Request updatePolicy() {
@@ -314,34 +288,16 @@ final class DagEditor {
                 : node.ports().stream().filter(port -> port.type() == type).map(Port::face).sorted().toList();
     }
 
-    private static int preferredFace(NodeView node, MediaType type, boolean output) {
-        var faces = faces(node, type, output);
-        return faces.isEmpty() ? -1 : faces.getFirst();
-    }
-
     static List<Integer> faces(NodeView node, MediaType type, boolean output) {
-        var available = faces(node, type);
-        if (available.isEmpty() || type != MediaType.ITEM || node.block() == null
-                || !"minecraft".equals(node.block().getNamespace())) return available;
-        return switch (node.block().getPath()) {
-            // These vanilla devices only admit ingredients from the top and expose results below.
-            case "furnace", "blast_furnace", "smoker" -> {
-                int face = (output ? RelativeFace.DOWN : RelativeFace.UP).code();
-                yield available.contains(face) ? List.of(face) : List.of();
-            }
-            default -> available;
-        };
+        if (node == null || isRelay(node)) return List.of();
+        return node.ports().stream().filter(port -> port.type() == type && port.allows(output))
+                .map(Port::face).sorted().toList();
     }
 
     Request request(Op op) {
         if (op == Op.READ) return send(op, -1, -1);
         if (!editable()) return null;
         return switch (op) {
-            case QUICK_CONNECT -> activeMedia() == MediaType.ITEM && allows(MediaType.ITEM)
-                    && snapshot.profile().maxEdges() >= 2 && snapshot.profile().maxDepth() >= 3
-                    && snapshot.nodes().size() == 3 && snapshot.edges().isEmpty()
-                    && snapshot.nodes().stream().allMatch(node -> !DagBadge.primaryLost(node) && !faces(node, MediaType.ITEM).isEmpty())
-                    ? send(op, -1, -1) : null;
             case REMOVE_NODE -> node() != null && !registered(node()) && layer == DagLayer.ALL ? send(op, selectedNode, -1) : null;
             case TOGGLE_HANDOFF -> nodeRequest(op, -1);
             case TOGGLE_LINE -> snapshot.running() || snapshot.edges().stream().anyMatch(EdgeView::enabled)
@@ -357,8 +313,8 @@ final class DagEditor {
     }
 
     Request addRelay() {
-        return editable() && allows(activeMedia()) && snapshot.nodes().size() < snapshot.profile().maxNodes()
-                ? new Request(expectedLine, Op.ADD_NODE, -1, -1, activeMedia(), -1, -1) : null;
+        return editable() && snapshot.nodes().size() < snapshot.profile().maxNodes()
+                ? new Request(expectedLine, Op.ADD_NODE, -1, -1, allowedMedia().getFirst(), -1, -1) : null;
     }
 
     Request nodeRequest(Op op, int argument) {

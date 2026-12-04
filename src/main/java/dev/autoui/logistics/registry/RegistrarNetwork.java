@@ -49,6 +49,12 @@ public final class RegistrarNetwork {
                     || value == null || value.length() > MAX_VALUE || view == null) {
                 throw new IllegalArgumentException("Invalid registrar request");
             }
+            if (op == Op.PORT) {
+                if (!LiveLineNetwork.validLineId(scope) || number < 0 || number >= RegistrarPorts.COUNT * RegistrarPorts.MODE_COUNT) {
+                    throw new IllegalArgumentException("Invalid registrar port request");
+                }
+                RegistrarSnapshot.uuid(value);
+            }
         }
 
         @Override public Type<Request> type() { return ID; }

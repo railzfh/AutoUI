@@ -15,10 +15,10 @@ import java.util.HashMap;
 
 /**
  * Versioned binary form for logical graphs; world bindings and transit are stored separately.
- * Version 8 stores explicit relative faces, not absolute Minecraft directions.
+ * Version 9 stores the direction mask for every declared relative port.
  */
 public final class DagGraphCodec {
-    private static final int VERSION = 8;
+    private static final int VERSION = 9;
     private static final MediaType[] MEDIA = MediaType.values();
     private static final EdgeRole[] ROLES = EdgeRole.values();
     private static final ThresholdRule.Mode[] MODES = ThresholdRule.Mode.values();
@@ -29,7 +29,7 @@ public final class DagGraphCodec {
     private static final int EDGE_POLICY_BYTES = 4 + Integer.BYTES;
     private static final int MAX_FILTER_BYTES = 1 + Math.max(DagGraph.MAX_ALLOW * (Short.BYTES + DagGraph.MAX_FLUID_RULE_LENGTH),
             EdgeFilterCodec.MAX_SELECTION_BYTES + Short.BYTES + EdgeFilter.MAX_PATCH_BYTES);
-    private static final int MAX_PAYLOAD_BYTES = 7 + DagGraph.MAX_NODES * (10 + MAX_EXTRA_MEMBERS) + 3 * MAX_PORTS
+    private static final int MAX_PAYLOAD_BYTES = 7 + DagGraph.MAX_NODES * (10 + MAX_EXTRA_MEMBERS) + 4 * MAX_PORTS
             + DagGraph.MAX_EDGES * (8 + EDGE_POLICY_BYTES + MAX_FILTER_BYTES);
 
     private DagGraphCodec() {}
@@ -45,6 +45,7 @@ public final class DagGraphCodec {
                 output.writeByte(port.node());
                 output.writeByte(port.type().ordinal());
                 output.writeByte(port.face());
+                output.writeByte(port.mode());
             }
             output.writeByte(graph.edges().size());
             for (var edge : graph.edges()) {
@@ -120,7 +121,7 @@ public final class DagGraphCodec {
             }
             var ports = new ArrayList<DagGraph.Port>(portCount);
             for (int i = 0; i < portCount; i++) {
-                ports.add(new DagGraph.Port(input.readUnsignedByte(), readMedia(input), readFace(input)));
+                ports.add(new DagGraph.Port(input.readUnsignedByte(), readMedia(input), readFace(input), input.readUnsignedByte()));
             }
             int edgeCount = readCount(input, DagGraph.MAX_EDGES, "Edge");
             var edges = new ArrayList<DagGraph.Edge>(edgeCount);

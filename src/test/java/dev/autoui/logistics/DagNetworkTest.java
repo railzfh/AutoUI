@@ -54,13 +54,13 @@ class DagNetworkTest {
     }
 
     @Test
-    void allDagOperationsRoundTripOnDistinctV23Channels() {
-        assertEquals("autoui:dag_request_v24", Request.ID.id().toString());
-        assertEquals("autoui:dag_reply_v24", Reply.ID.id().toString());
+    void allDagOperationsRoundTripOnDistinctV25Channels() {
+        assertEquals("autoui:dag_request_v25", Request.ID.id().toString());
+        assertEquals("autoui:dag_reply_v25", Reply.ID.id().toString());
         for (var op : Op.values()) {
             var request = switch (op) {
                 case ADD_NODE -> new Request("line-42", op, -1, -1, CHEMICAL, -1, -1);
-                case READ, TOGGLE_LINE, QUICK_CONNECT -> new Request("line-42", op, -1, -1);
+                case READ, TOGGLE_LINE -> new Request("line-42", op, -1, -1);
                 case REMOVE_NODE, TOGGLE_HANDOFF, ADD_MEMBER -> new Request("line-42", op, 31, -1);
                 case REMOVE_MEMBER -> new Request("line-42", op, 31, 15);
                 case SET_DISPATCH -> new Request("line-42", op, 31, ParallelDispatchMode.PRIORITY_FILL.ordinal());
@@ -81,7 +81,7 @@ class DagNetworkTest {
 
     @Test
     void jumpHasABoundedDedicatedPacketWithTwoDistinctLinesAndNodeIds() {
-        assertEquals("autoui:dag_jump_v24", JumpRequest.ID.id().toString());
+        assertEquals("autoui:dag_jump_v25", JumpRequest.ID.id().toString());
         var jump = new JumpRequest("line-9223372036854775807", 31, "line-9223372036854775806", 30);
         withBuffer(buf -> {
             JumpRequest.CODEC.encode(buf, jump);
@@ -162,7 +162,6 @@ class DagNetworkTest {
         for (var bad : List.of(new Request("foreign", Op.READ, -1, -1),
                 new Request("line-1", Op.ADD_EDGE, 32, 0, ITEM, 0, 0), new Request("line-1", Op.REMOVE_EDGE, 48, -1),
                 new Request("line-1", Op.BIND_RELAY, 23, -1), new Request("line-1", Op.READ, Integer.MAX_VALUE, 0),
-                new Request("line-1", Op.QUICK_CONNECT, 1, -1),
                 new Request("line-1", Op.ADD_NODE, -1, -1, FLUID, 1, -1),
                 new Request("line-1", Op.ADD_EDGE, 1, 2, FLUID, 0, -1),
                 new Request("line-1", Op.ADD_EDGE, 1, 2, FLUID, 0, 6),
@@ -206,6 +205,12 @@ class DagNetworkTest {
         withBuffer(buf -> {
             Request.CODEC.encode(buf, new Request("line-1", Op.READ, -1, -1));
             buf.writeByte(0);
+            assertThrows(DecoderException.class, () -> Request.CODEC.decode(buf));
+        });
+        withBuffer(buf -> {
+            // The v24 three-device request had no endpoint IDs and cannot be reinterpreted as a v25 edit.
+            buf.writeUtf("line-1").writeVarInt(11).writeVarInt(-1).writeVarInt(-1)
+                    .writeEnum(ITEM).writeVarInt(-1).writeVarInt(-1).writeZero(8);
             assertThrows(DecoderException.class, () -> Request.CODEC.decode(buf));
         });
     }
@@ -528,7 +533,7 @@ class DagNetworkTest {
     }
 
     private static void writePolicyEdit(FriendlyByteBuf buf, int b, int role, int priority, int mode, int unit, int value) {
-        buf.writeUtf("line-1").writeVarInt(12).writeVarInt(17).writeVarInt(b)
+        buf.writeUtf("line-1").writeVarInt(11).writeVarInt(17).writeVarInt(b)
                 .writeEnum(FLUID).writeVarInt(-1).writeVarInt(-1);
         buf.writeByte(role).writeByte(priority).writeByte(mode).writeByte(unit).writeInt(value);
     }

@@ -2,13 +2,11 @@ package dev.autoui.client.registrar;
 
 import dev.autoui.client.UiPainter;
 import dev.autoui.client.UiTheme;
-import dev.autoui.client.dag.DagScreen;
 import dev.autoui.client.dag.DagText;
 import dev.autoui.client.registrar.RegistrarLayout.Rect;
 import dev.autoui.client.registrar.RegistrarView.Device;
 import dev.autoui.client.registrar.RegistrarView.Reference;
 import dev.autoui.client.registrar.RegistrarView.Scope;
-import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.registry.RelativeFace;
 import dev.autoui.logistics.registry.RegistrarPorts;
@@ -24,6 +22,7 @@ import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -35,9 +34,9 @@ import static dev.autoui.client.registrar.RegistrarView.GLOBAL;
 
 /** The wand configuration and the canvas-specific library use the same compact paged list. */
 public final class DeviceRegistrarScreen extends Screen {
-    public enum Tab { SCOPE, TAGS, ARRAYS, REBIND, HIGHLIGHT, DELETE, LIBRARY, BINDINGS, PORTS, COLOR }
+    private enum Tab { SCOPE, TAGS, ARRAYS, REBIND, HIGHLIGHT, DELETE, LIBRARY, LOST, SETTINGS }
     private static final List<Tab> WAND_TABS = List.of(Tab.SCOPE, Tab.TAGS, Tab.ARRAYS, Tab.REBIND, Tab.HIGHLIGHT, Tab.DELETE);
-    private static final List<Tab> CANVAS_TABS = List.of(Tab.ARRAYS, Tab.LIBRARY, Tab.BINDINGS, Tab.PORTS, Tab.COLOR);
+    private static final List<Tab> CANVAS_TABS = List.of(Tab.LIBRARY, Tab.ARRAYS, Tab.LOST, Tab.SETTINGS);
     private static final List<Integer> PALETTE = List.of(0x39DBE5, 0x438FFF, 0xFF962B, 0xF3D663,
             0x75E49B, 0xD878D3, 0xFF6464, 0xFFFFFF);
     private static final int ACTION_W = 77;
@@ -49,12 +48,11 @@ public final class DeviceRegistrarScreen extends Screen {
 
     private final Screen parent;
     private final String line;
-    private final NodeView node;
     private final List<MediaType> mediaOptions;
     private final List<Tab> tabs;
-    private final String expectedDevice;
     private final List<PaintButton> tabButtons = new ArrayList<>(), mainRows = new ArrayList<>(), rowActions = new ArrayList<>();
     private final List<PaintButton> tools = new ArrayList<>();
+    private final EnumMap<RelativeFace, DevicePortButton> faces = new EnumMap<>(RelativeFace.class);
     private ClientLevel level;
     private RegistrarLayout layout;
     private UiTheme theme;
@@ -66,21 +64,24 @@ public final class DeviceRegistrarScreen extends Screen {
     private List<Row> rows = List.of();
     private Tab tab;
     private MediaType media;
+    private RelativeFace choosingFace;
     private boolean ready;
-    private int page, targetArray = -1;
+    private String selectedId;
+    private int page, targetArray;
 
-    DeviceRegistrarScreen() { this(null, null, null, List.of(), null, Tab.SCOPE); }
+    DeviceRegistrarScreen() { this(null, null, List.of(), null, null, -1); }
 
-    public DeviceRegistrarScreen(Screen parent, String line, NodeView node, List<MediaType> mediaOptions, MediaType media, Tab tab) {
+    public DeviceRegistrarScreen(Screen parent, String line, List<MediaType> mediaOptions, MediaType media,
+                                 String selectedId, int targetArray) {
         super(t(line == null ? "title" : "canvas_title"));
         this.parent = parent;
         this.line = line;
-        this.node = node;
         this.mediaOptions = List.copyOf(mediaOptions);
         this.media = media != null && mediaOptions.contains(media) ? media : mediaOptions.stream().findFirst().orElse(null);
-        this.tab = tab;
+        this.selectedId = selectedId;
+        this.targetArray = targetArray;
+        tab = line == null ? Tab.SCOPE : Tab.LIBRARY;
         tabs = line == null ? WAND_TABS : CANVAS_TABS;
-        expectedDevice = node == null || node.deviceId() == null ? null : node.deviceId().toString();
     }
 
     @Override protected void init() {
@@ -93,8 +94,15 @@ public final class DeviceRegistrarScreen extends Screen {
         mainRows.clear();
         rowActions.clear();
         tools.clear();
+        faces.clear();
         for (var box : layout.tabs(tabs.size())) tabButtons.add(addRenderableWidget(new PaintButton(box)));
-        for (var box : layout.tools(3)) tools.add(addRenderableWidget(new PaintButton(box)));
+        for (var box : layout.tools(4)) tools.add(addRenderableWidget(new PaintButton(box)));
+        if (line != null) {
+            var net = layout.faces();
+            for (var face : RelativeFace.values()) {
+                faces.put(face, addRenderableWidget(new DevicePortButton(net.get(face), face, font, theme)));
+            }
+        }
         for (int i = 0; i < layout.rows(); i++) {
             var row = layout.row(i);
             mainRows.add(addRenderableWidget(new PaintButton(row)));
@@ -135,35 +143,42 @@ public final class DeviceRegistrarScreen extends Screen {
 
     private Scope activeScope() { return !ready ? null : view.scope(line == null ? view.scope() : line); }
 
+    private Device selected() {
+        var device = ready && tab == Tab.LIBRARY && selectedId != null ? view.device(selectedId) : null;
+        return device != null && device.inLibrary(line) ? device : null;
+    }
+
     private void refresh() {
         view = RegistrarClient.view();
         ready = isReady();
         scope = activeScope();
-        for (int i = 0; i < tabs.size(); i++) {
-            var option = tabs.get(i);
-            var label = t("tab." + option.name().toLowerCase(Locale.ROOT));
-            tabButtons.get(i).show(label, label, () -> select(option), tab == option, -1, false);
-        }
         tools.forEach(PaintButton::hide);
+        faces.values().forEach(DevicePortButton::hide);
         submit.hide();
         field.setVisible(false);
         validDraft = null;
-        rows = ready ? switch (tab) {
+        var device = selected();
+        if (device != null) detail(device);
+        else showTabs();
+        rows = !ready || device != null ? List.of() : switch (tab) {
             case SCOPE -> scopes();
             case TAGS -> tags();
             case ARRAYS -> arrays();
-            case REBIND -> lost();
+            case REBIND, LOST -> lost();
             case HIGHLIGHT -> filters();
             case DELETE -> deletion();
             case LIBRARY -> library();
-            case BINDINGS -> bindings();
-            case PORTS -> ports();
-            case COLOR -> colors();
-        } : List.of();
-        page = Math.clamp(page, 0, layout.pageCount(rows.size()) - 1);
-        previous.show(Component.literal("<"), DagText.t("page.previous"), page > 0 ? () -> turn(-1) : null, false, -1, false);
-        next.show(Component.literal(">"), DagText.t("page.next"), page + 1 < layout.pageCount(rows.size())
-                ? () -> turn(1) : null, false, -1, false);
+            case SETTINGS -> colors();
+        };
+        if (device != null) {
+            previous.hide();
+            next.hide();
+        } else {
+            page = Math.clamp(page, 0, layout.pageCount(rows.size()) - 1);
+            previous.show(Component.literal("<"), DagText.t("page.previous"), page > 0 ? () -> turn(-1) : null, false, -1, false);
+            next.show(Component.literal(">"), DagText.t("page.next"), page + 1 < layout.pageCount(rows.size())
+                    ? () -> turn(1) : null, false, -1, false);
+        }
         var visible = layout.slice(rows, page);
         for (int i = 0; i < mainRows.size(); i++) {
             var main = mainRows.get(i);
@@ -185,9 +200,21 @@ public final class DeviceRegistrarScreen extends Screen {
         }
     }
 
+    private void showTabs() {
+        for (int i = 0; i < tabs.size(); i++) {
+            var option = tabs.get(i);
+            var label = t("tab." + option.name().toLowerCase(Locale.ROOT));
+            tabButtons.get(i).show(label, label, () -> {
+                selectedId = null;
+                select(option);
+            }, tab == option, -1, false);
+        }
+    }
+
     private void select(Tab selected) {
         if (tab == selected) return;
         tab = selected;
+        choosingFace = null;
         page = 0;
         setFocused(null);
         field.setValue("");
@@ -245,9 +272,13 @@ public final class DeviceRegistrarScreen extends Screen {
 
     private List<Row> lost() {
         if (scope == null) return List.of();
-        tool(0, 1, t("clear"), view.rebind().isEmpty() ? null : () -> inScope("REBIND_SELECT", "", 0), null, false, false);
-        return view.rebindChoices(scope.id()).stream().map(device -> deviceRow(device,
-                () -> inScope("REBIND_SELECT", device.id(), 0), device.id().equals(view.rebind()), null)).toList();
+        if (line == null) {
+            tool(0, 1, t("clear"), view.rebind().isEmpty() ? null : () -> inScope("REBIND_SELECT", "", 0), null, false, false);
+        }
+        var choices = line == null ? view.rebindChoices(scope.id()) : view.library(line).stream().filter(Device::lost).toList();
+        return choices.stream().map(device -> lostRow(device, deviceRow(device,
+                line == null ? () -> inScope("REBIND_SELECT", device.id(), 0) : () -> choose(device),
+                device.id().equals(view.rebind()), null), line == null ? null : referenceLabel(device.reference(line)))).toList();
     }
 
     private List<Row> filters() {
@@ -278,31 +309,117 @@ public final class DeviceRegistrarScreen extends Screen {
     }
 
     private List<Row> library() {
-        var target = scope.arrays().stream().filter(option -> option.id() == targetArray).findFirst().orElse(null);
-        if (target == null) targetArray = -1;
-        tool(0, 1, t("library_target", target == null ? t("array_new_node") : Component.literal(target.name())),
-                () -> select(Tab.ARRAYS), null, true, false);
-        return view.devices().stream().filter(Device::global).map(device -> {
-            boolean bound = device.referencedBy(line);
-            var tip = bound ? t("library_bound") : t("library_reference");
-            Runnable reference = device.active() && !bound
-                    ? () -> send(RegistrarCommand.reference(line, device.id(), targetArray)) : null;
-            return deviceRow(device, reference, bound, new Extra(t("library_reference"), tip, reference));
+        var destination = destination();
+        tool(0, 1, destination, () -> select(Tab.ARRAYS), null, true, false);
+        return view.library(line).stream().map(device -> {
+            var ref = device.reference(line);
+            var status = t(ref == null ? "library_unbound" : "library_bound");
+            var row = deviceRow(device, () -> choose(device), false, new Extra(status, referenceLabel(ref), null));
+            return device.lost() ? lostRow(device, row, status) : row;
         }).toList();
     }
 
-    private List<Row> bindings() {
-        var list = new ArrayList<Row>();
-        for (var device : view.devices()) {
-            for (var ref : device.refs()) {
-                if (!line.equals(ref.line()) || node != null && node.id() != ref.node()) continue;
-                var tip = t("detach_tip");
-                var row = deviceRow(device, null, false, new Extra(t("detach"), tip, () -> confirmDetach(device, ref, tip)));
-                var id = ref.node() + (ref.member() == 0 ? "" : ":" + ref.member());
-                list.add(new Row(t("binding", id, row.label()), row.tip(), null, false, row.rgb(), row.fault(), row.extra()));
-            }
+    private Row lostRow(Device device, Row row, Component status) {
+        var locate = Component.translatable("autoui.live.locate");
+        var title = status == null ? row.label() : t("bound_scope", status, row.label());
+        return new Row(title, title, row.action(), row.selected(), row.rgb(), true,
+                new Extra(locate, locate, () -> locateLost(device, row.label())));
+    }
+
+    private void choose(Device device) {
+        selectedId = device.id();
+        tab = Tab.LIBRARY;
+        choosingFace = null;
+        setFocused(null);
+        refresh();
+    }
+
+    private void clearSelection() {
+        selectedId = null;
+        choosingFace = null;
+        setFocused(null);
+        refresh();
+    }
+
+    private Component destination() {
+        var array = view.array(line, targetArray);
+        if (array == null) targetArray = -1;
+        return t("library_target", array == null ? t("array_new_node") : Component.literal(array.name()));
+    }
+
+    private Component referenceLabel(Reference ref) {
+        if (ref == null) return t("library_unbound");
+        var array = view.array(line, ref.array());
+        if (array == null) return t("library_node", ref.node());
+        return ref.member() == 0 ? t("library_primary", array.name()) : t("library_member", ref.member(), array.name());
+    }
+
+    private void detail(Device device) {
+        var ref = device.reference(line);
+        var back = DagText.t("back");
+        var status = referenceLabel(ref);
+        var target = ref == null ? destination() : t("library_bound");
+        var tip = t("detach_tip");
+        tabButtons.get(0).show(back, null, this::clearSelection, false, -1, false);
+        var statusTip = ref != null && ref.array() >= 0 ? status.copy().append("\n").append(t("shared_ports")) : status;
+        tabButtons.get(1).show(status, statusTip, null, false, -1, device.lost());
+        tabButtons.get(2).show(target, target, ref == null && device.active() ? () -> select(Tab.ARRAYS) : null, false, -1, false);
+        if (ref != null) {
+            tabButtons.get(3).show(t("detach"), tip, () -> confirmDetach(device, ref, tip), false, -1, false);
+        } else if (device.active()) {
+            tabButtons.get(3).show(t("library_reference"), target,
+                    () -> send(RegistrarCommand.reference(line, device.id(), targetArray)), false, -1, false);
+        } else {
+            var locate = Component.translatable("autoui.live.locate");
+            tabButtons.get(3).show(locate, null, () -> locateLost(device, deviceRow(device, null, false, null).label()), false, -1, true);
         }
-        return list;
+        if (dev.autoui.canvas.blueprint.WorkflowBlueprint.RELAY_BLOCK.equals(device.block())) {
+            var hint = t("feedback.relay_control");
+            tool(0, 1, hint, null, hint, false, false);
+            return;
+        }
+        showPortTools(device);
+        if (media == null) return;
+        for (var face : RelativeFace.values()) {
+            var mode = device.mode(media, face);
+            faces.get(face).show(mode, face == choosingFace,
+                    device.active() ? () -> setPort(device, face, mode.next()) : null,
+                    device.active() ? () -> {
+                        choosingFace = face == choosingFace ? null : face;
+                        refresh();
+                    } : null);
+        }
+    }
+
+    private void showPortTools(Device device) {
+        if (choosingFace != null && device.active()) {
+            var face = choosingFace;
+            var current = device.mode(media, face);
+            for (var option : PortMode.values()) {
+                tool(option.ordinal(), RegistrarPorts.MODE_COUNT, option.label(),
+                        current == option ? null : () -> setPort(device, face, option), null, current == option, false);
+            }
+            return;
+        }
+        for (int i = 0; i < mediaOptions.size(); i++) {
+            var option = mediaOptions.get(i);
+            tool(i, mediaOptions.size(), DagText.media(option), () -> {
+                media = option;
+                refresh();
+            }, null, media == option, false);
+        }
+    }
+
+    private void setPort(Device device, RelativeFace face, PortMode mode) {
+        send(RegistrarCommand.port(line, device.id(), media, face, mode));
+        if (choosingFace != null) {
+            choosingFace = null;
+            refresh();
+        }
+    }
+
+    private void locateLost(Device device, Component label) {
+        if (view == RegistrarClient.view() && isReady()) RegistrarClient.locateLost(device.id(), label);
     }
 
     private void confirmDetach(Device device, Reference ref, Component tip) {
@@ -313,28 +430,6 @@ public final class DeviceRegistrarScreen extends Screen {
             }
             minecraft.setScreen(level == minecraft.level ? this : null);
         }, t("detach"), tip));
-    }
-
-    private List<Row> ports() {
-        if (node == null || media == null) return List.of();
-        var binding = view.binding(line, node.id(), 0);
-        boolean current = expectedDevice != null && binding != null && expectedDevice.equals(binding.id()) && binding.active();
-        tool(0, 1, DagText.t("record_type", DagText.media(media)), mediaOptions.size() < 2 ? null : () -> {
-            media = mediaOptions.get((mediaOptions.indexOf(media) + 1) % mediaOptions.size());
-            refresh();
-        }, null, false, false);
-        return java.util.Arrays.stream(RelativeFace.values()).filter(face ->
-                RegistrarPorts.canDeclare(node.block(), media, face)).map(face -> {
-            var label = DagText.side(face.code());
-            boolean exists = node.ports().stream().anyMatch(port -> port.type() == media && port.face() == face.code());
-            Runnable add = exists || !current ? null : () -> {
-                send(RegistrarCommand.port(line, node.id(), expectedDevice, media, face));
-                if (parent instanceof DagScreen canvas) canvas.selectPortMedium(media);
-                onClose();
-            };
-            return new Row(label, label, add, exists, -1, false,
-                    new Extra(t(exists ? "port_exists" : "port_add"), label, add));
-        }).toList();
     }
 
     private List<Row> colors() {
@@ -353,8 +448,8 @@ public final class DeviceRegistrarScreen extends Screen {
         var pos = device.pos();
         var location = t("device_location", label, pos.getX(), pos.getY(), pos.getZ());
         var owner = view.scope(device.scope());
-        var tip = t("bound_scope", location, scopeName(owner));
-        return new Row(location, tip, action, selected, owner == null ? -1 : owner.color(), device.lost(), extra);
+        var title = t("bound_scope", scopeName(owner), location);
+        return new Row(title, title, action, selected, owner == null ? -1 : owner.color(), device.lost(), extra);
     }
 
     private void tool(int index, int count, Component label, Runnable action, Component tip, boolean selected, boolean fault) {
@@ -395,6 +490,14 @@ public final class DeviceRegistrarScreen extends Screen {
     }
 
     @Override public boolean keyPressed(int key, int scanCode, int modifiers) {
+        if (key == GLFW.GLFW_KEY_ESCAPE && selected() != null) {
+            if (choosingFace == null) clearSelection();
+            else {
+                choosingFace = null;
+                refresh();
+            }
+            return true;
+        }
         if (field.isFocused() && submit.visible && submit.active && (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER)) {
             submit.onPress();
             return true;
@@ -416,13 +519,18 @@ public final class DeviceRegistrarScreen extends Screen {
         int left = layout.left(), available = layout.width();
         painter.rect(0, 0, width, height, c(BACKGROUND));
         painter.textLine(getTitle(), left, 9, available, c(ACCENT), true);
-        if (scope != null) painter.rect(left, 24, 9, 9, opaque(scope.color()));
-        painter.textLine(t("scope.current", scopeName(scope)), left + 15, 24, available - 15, c(TEXT), false);
-        if (!ready || rows.isEmpty() && tab != Tab.DELETE) {
+        var device = selected();
+        var owner = device == null ? scope : view.scope(device.scope());
+        if (owner != null) painter.rect(left, 24, 9, 9, opaque(owner.color()));
+        var header = device == null ? t("scope.current", scopeName(owner)) : deviceRow(device, null, false, null).label();
+        painter.textLine(header, left + 15, 24, available - 15, c(device != null && device.lost() ? ALERT : TEXT), false);
+        if (!ready || device == null && rows.isEmpty() && tab != Tab.DELETE) {
             painter.textLine(t(ready ? "empty" : "syncing"), left + 4, RegistrarLayout.ROW_Y + 5, available - 8, c(MUTED), false);
         }
-        var count = Component.literal((page + 1) + "/" + layout.pageCount(rows.size()));
-        painter.textLine(count, left + 42 - painter.width(count, false) / 2, layout.footerY() + 5, 40, c(MUTED), false);
+        if (device == null) {
+            var count = Component.literal((page + 1) + "/" + layout.pageCount(rows.size()));
+            painter.textLine(count, left + 42 - painter.width(count, false) / 2, layout.footerY() + 5, 40, c(MUTED), false);
+        }
         var feedback = RegistrarClient.feedback();
         if (feedback != null) painter.textLine(feedback, left + 91, layout.footerY() + 5, available - 159, c(TEXT), false);
         super.render(graphics, x, y, delta);

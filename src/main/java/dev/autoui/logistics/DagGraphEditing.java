@@ -14,16 +14,14 @@ import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.media.FluidIdentity;
+import dev.autoui.logistics.media.InventoryFilterSample;
 import dev.autoui.logistics.media.MediaCapabilityAdapter;
 import dev.autoui.logistics.model.Availability;
 import dev.autoui.logistics.registry.RelativeFace;
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponentPatch;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -70,25 +68,9 @@ final class DagGraphEditing {
                 requireRole(profile, request.role());
                 if (a == b && devices.containsKey(a)) throw new Refused("cycle");
                 int id = freeId(DagGraph.MAX_EDGES, next -> edges.stream().anyMatch(edge -> edge.id() == next));
-                edges.add(checkedEdge(scope, devices, ports, profile, new Edge(id, a, b, List.of(), true, DagGraph.NO_RELAY,
+                edges.add(checkedEdge(ports, new Edge(id, a, b, List.of(), true, DagGraph.NO_RELAY,
                         request.mediaType(), request.fromFace(), request.toFace(), request.role(), request.priority(),
-                        request.threshold()), false));
-            }
-            case QUICK_CONNECT -> {
-                requireMedia(profile, MediaType.ITEM);
-                if (nodes.size() != 3 || !edges.isEmpty()) throw new Refused("invalid");
-                var ids = nodes.stream().sorted().toList();
-                for (int id = 0; id < 2; id++) {
-                    int from = ids.get(id), to = ids.get(id + 1);
-                    if (!current.graph.ports().isEmpty() && (current.ports.getOrDefault(from, List.of()).stream()
-                            .noneMatch(port -> port.type() == MediaType.ITEM) || current.ports.getOrDefault(to, List.of()).stream()
-                            .noneMatch(port -> port.type() == MediaType.ITEM))) throw new Refused("invalid");
-                    var source = devices.get(from);
-                    var target = devices.get(to);
-                    var edge = new Edge(id, from, to, List.of(), true, DagGraph.NO_RELAY, MediaType.ITEM,
-                            quickFace(current, from, source.output()), quickFace(current, to, target.input()));
-                    edges.add(checkedEdge(scope, devices, ports, profile, edge, true));
-                }
+                        request.threshold())));
             }
             default -> {
                 var edge = edges.stream().filter(value -> value.id() == a).findFirst().orElseThrow(() -> new Refused("invalid"));
@@ -107,20 +89,18 @@ final class DagGraphEditing {
             }
         }
         var next = new DagLineState(new DagGraph(nodes, edges, ports, policies, layout, profile), devices, members);
-        if (request.op() == Op.ADD_EDGE || request.op() == Op.QUICK_CONNECT) {
-            for (var edge : edges) {
-                if (current.graph.edges().contains(edge)) continue;
-                DagNodeEditing.requireEdgeMembers(scope, next, profile, edge);
-                requireHandoffFace(scope, next, edge, true);
-                requireHandoffFace(scope, next, edge, false);
-            }
-        }
+        if (request.op() == Op.ADD_EDGE) requireRoute(scope, next, profile, edges.getLast());
         retainFaults(current, next, acknowledge);
         return next;
     }
 
     static DagLineState editFilter(ProbeScope scope, DagLineState current, Edge edge, EdgeFilter.Selection selection,
                                    boolean captureHeld, ExecutionProfile profile) {
+        return editFilter(scope, current, edge, selection, captureHeld, null, profile);
+    }
+
+    static DagLineState editFilter(ProbeScope scope, DagLineState current, Edge edge, EdgeFilter.Selection selection,
+                                   boolean captureHeld, InventoryFilterSample.Source sample, ExecutionProfile profile) {
         requireFilterAccess(scope, current, edge);
 
         EdgeFilter filter;
@@ -130,6 +110,11 @@ final class DagGraphEditing {
                 var id = heldChemical(scope.player().getMainHandItem());
                 filter = EdgeFilter.create(MediaType.CHEMICAL, new EdgeFilter.Selection(EdgeFilter.Mode.ALLOWLIST,
                         EdgeFilter.ComponentMode.IGNORE_COMPONENTS, List.of(id)), DataComponentPatch.EMPTY, null);
+            } else if (sample != null) {
+                var registries = scope.level().registryAccess();
+                var patch = sample.resolve(edge.type(), scope.player().getInventory()::getItem, registries)
+                        .orElseThrow(() -> new Refused("filter_sample_changed"));
+                filter = EdgeFilter.create(edge.type(), selection, patch, registries);
             } else {
                 filter = captureHeld ? EdgeFilter.create(edge.type(), selection, heldPatch(scope, edge.type()),
                         scope.level().registryAccess()) : edge.filter().reselect(edge.type(), selection);
@@ -149,14 +134,10 @@ final class DagGraphEditing {
     }
 
     static void requireFilterAccess(ProbeScope scope, DagLineState dag, Edge edge) {
-        for (int member : dag.memberIds(edge.from())) requireAccess(scope, dag, dag.device(edge.from(), member).pos());
-        for (int member : dag.memberIds(edge.to())) requireAccess(scope, dag, dag.device(edge.to(), member).pos());
+        for (int member : dag.memberIds(edge.from())) requireAvailable(DagDeviceAccess.access(scope, dag.device(edge.from(), member), dag));
+        for (int member : dag.memberIds(edge.to())) requireAvailable(DagDeviceAccess.access(scope, dag.device(edge.to(), member), dag));
         var relay = dag.devices.get(edge.relay());
         if (relay != null) requireAvailable(DagDeviceAccess.relayAvailability(scope, relay));
-    }
-
-    private static void requireAccess(ProbeScope scope, DagLineState current, BlockPos pos) {
-        requireAvailable(DagDeviceAccess.access(scope, pos, current));
     }
 
     private static DataComponentPatch heldPatch(ProbeScope scope, MediaType media) {
@@ -185,39 +166,42 @@ final class DagGraphEditing {
         }
     }
 
-    static void requireHandoffFace(ProbeScope scope, DagLineState dag, Edge edge, boolean output) {
+    private static void requireHandoffFace(ProbeScope scope, DagLineState dag, Edge edge, boolean output) {
         int node = output ? edge.from() : edge.to();
         if (!dag.graph.policy(node).handoff()) return;
         var reason = DagHandoffBuffer.edgeFace(scope, dag, dag.devices.get(node), edge, output);
         if (reason != BlockingReason.NONE) throw new Refused(reason == BlockingReason.INACCESSIBLE ? "denied" : "unavailable");
     }
 
-    private static Edge checkedEdge(ProbeScope scope, Map<Integer, Device> devices, List<Port> ports,
-                                    ExecutionProfile profile, Edge edge, boolean addDefaultPorts) {
-        var from = devices.get(edge.from());
-        var to = devices.get(edge.to());
+    static void requireRoute(ProbeScope scope, DagLineState dag, ExecutionProfile profile, Edge edge) {
+        var from = dag.devices.get(edge.from());
+        var to = dag.devices.get(edge.to());
         int radius = scope.anchored() ? 2 * profile.controllerRadius() : profile.directRadius();
-        if (from == null || to == null || from.relay() || to.relay() || edge.fromFace() < 0 || edge.toFace() < 0
-                || !ControllerAccess.inRange(from.pos(), to.pos(), radius)) {
-            throw new Refused("invalid");
-        }
-        var source = new Port(edge.from(), edge.type(), edge.fromFace());
-        var target = new Port(edge.to(), edge.type(), edge.toFace());
-        if (!addDefaultPorts && (!ports.contains(source) || !ports.contains(target))) throw new Refused("invalid");
-        requireReady(scope, devices, edge);
-        if (!ports.contains(source)) ports.add(source);
-        if (!ports.contains(target)) ports.add(target);
+        if (!ControllerAccess.inRange(from.pos(), to.pos(), radius)) throw new Refused("invalid");
+        requireAvailable(DagDeviceAccess.access(scope, from, dag));
+        requireAvailable(DagDeviceAccess.access(scope, to, dag));
+        var relay = dag.devices.get(edge.relay());
+        if (relay != null) requireAvailable(DagDeviceAccess.relayAvailability(scope, relay));
+        // Ordinary explicit edges store intent; special buffer routes still have to prove their safety.
+        if (requiresReadyPorts(edge)) requireReady(scope, dag.devices, edge);
+        DagNodeEditing.requireEdgeMembers(scope, dag, profile, edge);
+        requireHandoffFace(scope, dag, edge, true);
+        requireHandoffFace(scope, dag, edge, false);
+    }
+
+    static boolean requiresReadyPorts(Edge edge) {
+        return edge.role() == EdgeRole.FEEDBACK || edge.fromFace() == DagGraph.DEFAULT_FACE;
+    }
+
+    private static Edge checkedEdge(List<Port> ports, Edge edge) {
+        if (!allows(ports, edge, true) || !allows(ports, edge, false)) throw new Refused("invalid");
         return edge;
     }
 
-    private static int quickFace(DagLineState dag, int node, Direction preferred) {
-        var device = dag.devices.get(node);
-        int face = RelativeFace.fromPhysical(device.frontFace(), preferred).code();
-        if (device.deviceId() == null) return face;
-        var choices = dag.ports.getOrDefault(node, List.of());
-        if (choices.contains(new Port(node, MediaType.ITEM, face))) return face;
-        return choices.stream().filter(port -> port.type() == MediaType.ITEM).mapToInt(Port::face).findFirst()
-                .orElseThrow(() -> new Refused("invalid"));
+    private static boolean allows(List<Port> ports, Edge edge, boolean output) {
+        int node = output ? edge.from() : edge.to(), face = output ? edge.fromFace() : edge.toFace();
+        return ports.stream().anyMatch(port -> port.node() == node && port.type() == edge.type()
+                && port.face() == face && port.allows(output));
     }
 
     private static int addDevice(ProbeScope scope, ServerPlayer player, List<Integer> nodes, List<Port> ports,
@@ -236,18 +220,15 @@ final class DagGraphEditing {
         if (previous != null && !previous.block().equals(block)) throw new Refused("unavailable");
 
         boolean item = type == MediaType.ITEM;
-        boolean furnace = item && scope.level().getBlockEntity(pos) instanceof AbstractFurnaceBlockEntity;
-        if (furnace && face != Direction.UP && face != Direction.DOWN) throw new Refused("unavailable");
         boolean hadItem = previous != null && ports.stream().anyMatch(port -> port.node() == id && port.type() == MediaType.ITEM);
-        Device device = furnace ? new Device(pos, block, Direction.UP, Direction.DOWN)
-                : item ? new Device(pos, block, hadItem ? previous.input() : face, face)
+        Device device = item ? new Device(pos, block, hadItem ? previous.input() : face, face)
                 : previous == null ? new Device(pos, block, face, face)
                 : previous;
         if (device.relay()) {
             requireAvailable(DagDeviceAccess.relayAvailability(scope, device));
             if (previous != null) return -1;
         } else {
-            requireAvailable(DagDeviceAccess.port(scope, device, type, face, !furnace || face == Direction.DOWN, devices).status());
+            requireAvailable(DagDeviceAccess.port(scope, device, type, face, false, devices).status());
             var port = new Port(id, type, RelativeFace.fromPhysical(device.frontFace(), face).code());
             if (ports.contains(port)) return -1;
             ports.add(port);

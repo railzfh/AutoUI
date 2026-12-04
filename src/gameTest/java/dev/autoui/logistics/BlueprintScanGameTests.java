@@ -26,6 +26,7 @@ import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.media.FluidIdentity;
 import dev.autoui.logistics.productivity.CanvasEditNetwork;
 import dev.autoui.logistics.registry.RegistrarRegistry;
+import dev.autoui.logistics.registry.RegistrarPorts;
 import dev.autoui.logistics.registry.RelativeFace;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
@@ -168,6 +169,22 @@ public final class BlueprintScanGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void blueprintSkipsRegisteredDraftThatDoesNotFitTheSlot(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var near = f.put(f.anchor.east(), Blocks.BARREL);
+            var far = f.put(f.anchor.east(3), Blocks.BARREL);
+            var device = new dev.autoui.logistics.registry.RegistrarRegistry.Device(UUID.randomUUID(),
+                    f.line.id, near, NORTH, id(Blocks.BARREL), false, Map.of());
+            f.owned.registrar.put(device);
+            var preview = f.scan(itemBlueprint(node(0, Blocks.BARREL, new DagGraph.Port(0, ITEM, 0, DagGraph.Port.OUTPUT))));
+            helper.assertValueEqual(preview.status(), Status.READY, "a farther device fits without changing the nearer draft");
+            helper.assertValueEqual(preview.slots().getFirst().placement().pos(), far, "skipped incompatible registered device");
+            helper.assertValueEqual(f.confirm(preview), Status.APPLIED, "proposed binding is committable");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void blueprintTreatsJoinedChestsAsOneDeviceAndChecksBothHalves(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var first = fixture.put(fixture.anchor.west(), Blocks.CHEST);
@@ -178,6 +195,10 @@ public final class BlueprintScanGameTests {
                     .setValue(ChestBlock.FACING, Direction.SOUTH).setValue(ChestBlock.TYPE, ChestType.RIGHT));
             helper.assertValueEqual(dev.autoui.logistics.adapter.UniversalDeviceAdapter.connectedChestPartner(fixture.level, first),
                     second, "fixture chest halves are joined");
+            var scope = ControllerAccess.graph(fixture.owner, fixture.anchor);
+            var lost = new DagLineState.Device(second, id(Blocks.CHEST), UUID.randomUUID(), NORTH, true, false);
+            helper.assertValueEqual(DagDeviceAccess.access(scope, first, Map.of(1, lost)),
+                    dev.autoui.logistics.model.Availability.AVAILABLE, "a lost reference does not reserve the adjacent live half");
             var preview = fixture.scan(itemBlueprint(node(0, Blocks.CHEST), node(1, Blocks.CHEST)));
             helper.assertValueEqual(preview.status(), Status.INCOMPLETE, "a joined inventory cannot fill two logical device IDs");
             helper.assertTrue(preview.slots().getFirst().placement() != null && preview.slots().getLast().placement() == null,
@@ -219,10 +240,13 @@ public final class BlueprintScanGameTests {
             var v7 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
                     {"schemaVersion":7,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
                     """);
-            var forged = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+            var v8 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
                     {"schemaVersion":8,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
                     """);
-            for (var legacy : List.of(v1, v2, v3, v4, v5, v6, v7)) {
+            var forged = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+                    {"schemaVersion":9,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
+                    """);
+            for (var legacy : List.of(v1, v2, v3, v4, v5, v6, v7, v8)) {
                 var connection = fixture.otherConnection();
                 var result = BlueprintScanService.scan(connection, legacy);
                 helper.assertValueEqual(result.status(), Status.LEGACY_VERSION, "legacy format has a distinct rejection");
@@ -551,8 +575,9 @@ public final class BlueprintScanGameTests {
             ITEMS.put(primary, new ItemPort(NORTH, gold));
             ITEMS.put(member, new ItemPort(NORTH, iron));
             var sharedId = UUID.randomUUID();
-            fixture.owned.registrar.put(new RegistrarRegistry.Device(sharedId, RegistrarRegistry.GLOBAL, shared, NORTH,
-                    id(Blocks.BARREL), false, Map.of()));
+            var global = new RegistrarRegistry.Device(sharedId, RegistrarRegistry.GLOBAL, shared, NORTH,
+                    id(Blocks.BARREL), false, Map.of()).withPorts(fixture.line.id, RegistrarPorts.EMPTY.with(0, 3));
+            fixture.owned.registrar.put(global);
 
             var producer = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Producer", List.of(arrayNode(0, new BlockPos(0, 0, 2)),
                     handoffNode(1, Blocks.BARREL), node(2, Blocks.DISPENSER)), List.of(
@@ -571,6 +596,7 @@ public final class BlueprintScanGameTests {
 
             helper.assertTrue(fixture.owned.create(), "create a separate consumer canvas");
             var receiverLine = fixture.owned.active();
+            fixture.owned.registrar.put(global.withPorts(receiverLine.id, RegistrarPorts.EMPTY.with(0, 3)));
             receiverLine.autoResume = true;
             var consumer = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Consumer", List.of(handoffNode(0, Blocks.BARREL),
                     node(1, Blocks.TRAPPED_CHEST)), List.of(edge(2, 0, 1, ITEM, NORTH, NORTH)));
@@ -886,24 +912,26 @@ public final class BlueprintScanGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void importedFurnaceDoesNotSubstituteACompatibleFaceForAnExplicitFace(GameTestHelper helper) {
+    public static void importedFurnaceMatchesItsActualHorizontalFuelInterface(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
-            fixture.put(fixture.anchor.north(2), Blocks.FURNACE);
+            var source = fixture.put(fixture.anchor.north(2), Blocks.FURNACE);
             fixture.put(fixture.anchor.south(2), Blocks.BLAST_FURNACE);
-            var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Wrong furnace side",
+            var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Side fuel outlet",
                     List.of(node(0, Blocks.FURNACE, port(0, ITEM, WEST)),
                             node(1, Blocks.BLAST_FURNACE, port(1, ITEM, UP))),
                     List.of(edge(0, 0, 1, ITEM, WEST, UP)));
             var preview = fixture.scan(blueprint);
-            helper.assertValueEqual(preview.status(), Status.INCOMPLETE, "a fuel slot cannot substitute for a result slot");
-            helper.assertValueEqual(preview.slots().getFirst().missing(), MissingReason.NO_COMPATIBLE_DEVICE,
-                    "the declared west result face is not available");
+            helper.assertValueEqual(preview.status(), Status.READY, "the empty vanilla fuel interface is a real item capability");
+            helper.assertValueEqual(preview.slots().getFirst().placement().ports(), List.of(new Need(ITEM, WEST, false, true)),
+                    "the preview reports the actual fuel face, not the bottom result");
+            helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "the physical fuel face can be confirmed");
+            helper.assertValueEqual(fixture.line.dag.device(0, 0).pos(), source, "the requested furnace kind matched");
             helper.succeed();
         }
     }
 
     @GameTest(template = "line_test")
-    public static void blueprintDefaultsUnusedFurnaceSidesWithoutMatchingThem(GameTestHelper helper) {
+    public static void blueprintKeepsTheExplicitCookingFacesWithoutInventingPorts(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var source = fixture.put(fixture.anchor.north(2), Blocks.FURNACE);
             var target = fixture.put(fixture.anchor.south(2), Blocks.BLAST_FURNACE);
@@ -913,19 +941,24 @@ public final class BlueprintScanGameTests {
                     List.of(edge(0, 0, 1, ITEM, DOWN, UP)));
 
             var preview = fixture.scan(blueprint);
-            helper.assertValueEqual(preview.status(), Status.READY, "both used furnace ports can be found by default");
+            helper.assertValueEqual(preview.status(), Status.READY, "both configured furnace ports are available");
             helper.assertValueEqual(preview.slots().getFirst().placement().ports(), List.of(new Need(ITEM, DOWN, false, true)),
-                    "the source matches only its isolated result slot");
+                    "the source matches its declared output face");
             helper.assertValueEqual(preview.slots().getLast().placement().ports(), List.of(new Need(ITEM, UP, true, false)),
-                    "the target matches only its isolated recipe input slot");
+                    "the target matches its declared input face");
             helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "confirm rechecks the used furnace faces");
             for (var entry : Map.of(0, source, 1, target).entrySet()) {
                 var binding = fixture.line.dag.device(entry.getKey(), 0);
                 helper.assertValueEqual(binding.pos(), entry.getValue(), "the corresponding furnace was bound");
                 helper.assertValueEqual(binding.block(), BuiltInRegistries.BLOCK.getKey(fixture.level.getBlockState(entry.getValue()).getBlock()),
                         "the binding preserves the actual furnace type");
-                helper.assertValueEqual(binding.input(), UP, "unused furnace input keeps its canonical face");
-                helper.assertValueEqual(binding.output(), DOWN, "unused furnace output keeps its canonical face");
+                var output = entry.getKey() == 0;
+                helper.assertValueEqual(output ? binding.output() : binding.input(), output ? DOWN : UP,
+                        "the bound face matches the declaration");
+                helper.assertValueEqual(output ? binding.input() : binding.output(), binding.frontFace(),
+                        "a legacy field for an unused role does not assume a stock furnace face");
+                helper.assertValueEqual(fixture.line.dag.ports.get(entry.getKey()).size(), 1,
+                        "the import did not add an undeclared port");
                 helper.assertTrue(binding.deviceId() != null, "confirmation registers the local furnace");
             }
             var state = LiveLineService.snapshot(fixture.owner, fixture.owned);
@@ -1010,7 +1043,7 @@ public final class BlueprintScanGameTests {
             helper.assertFalse(json.contains(fixture.owner.getUUID().toString()) || json.contains("\"pos\""),
                     "export omits the owner and coordinates");
             var decoded = WorkflowBlueprint.decode(json);
-            helper.assertTrue(decoded.isSuccess(), "the actual line exports portable v8 JSON");
+            helper.assertTrue(decoded.isSuccess(), "the actual line exports portable v9 JSON");
             helper.assertValueEqual(decoded.blueprint().graph(), graph, "re-export keeps the paused routes and ports");
 
             var registries = fixture.level.registryAccess();

@@ -1,7 +1,12 @@
 package dev.autoui.client.registrar;
 
+import dev.autoui.logistics.registry.RelativeFace;
+
 import java.util.List;
+import java.util.Map;
 import java.util.stream.IntStream;
+
+import static dev.autoui.logistics.registry.RelativeFace.*;
 
 record RegistrarLayout(int left, int width, int footerY, int rows) {
     static final int TAB_Y = 39;
@@ -22,6 +27,14 @@ record RegistrarLayout(int left, int width, int footerY, int rows) {
 
     List<Rect> tabs(int count) { return split(TAB_Y, 18, count); }
     List<Rect> tools(int count) { return split(TOOL_Y, 18, count); }
+
+    Map<RelativeFace, Rect> faces() {
+        var middle = split(ROW_Y + STEP, 19, 4);
+        var front = middle.get(1);
+        return Map.of(UP, new Rect(front.x(), ROW_Y, front.width(), front.height()),
+                LEFT, middle.getFirst(), FRONT, front, RIGHT, middle.get(2), BACK, middle.getLast(),
+                DOWN, new Rect(front.x(), ROW_Y + 2 * STEP, front.width(), front.height()));
+    }
 
     private List<Rect> split(int y, int height, int count) {
         int free = width - GAP * (count - 1);

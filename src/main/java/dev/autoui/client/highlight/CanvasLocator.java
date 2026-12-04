@@ -42,6 +42,10 @@ public final class CanvasLocator {
         finish(client, List.of(new NamedPosition(pos, label, null, kind)));
     }
 
+    public static void locateDevice(Minecraft client, WorldDeviceMark mark, Component label) {
+        finish(client, List.of(new NamedPosition(mark.pos(), label, mark, null)));
+    }
+
     /** A fresh peer diagnostic carries a server-authorized coordinate, but no UUID on v24. */
     public static void locatePeer(Minecraft client, String peerLine, int node, int member, BlockPos pos, Component label) {
         var marks = RegistrarClient.locateMarks(peerLine, node, member);

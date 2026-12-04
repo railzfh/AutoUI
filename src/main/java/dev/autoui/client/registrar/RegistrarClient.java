@@ -1,6 +1,7 @@
 package dev.autoui.client.registrar;
 
 import dev.autoui.client.dag.DagScreen;
+import dev.autoui.client.highlight.CanvasLocator;
 import dev.autoui.client.highlight.WorldDeviceMark;
 import dev.autoui.client.highlight.WorldHighlighter;
 import dev.autoui.item.DeviceRegistrar;
@@ -19,6 +20,8 @@ import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.level.Level;
+import net.neoforged.fml.ModList;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
 import java.util.List;
@@ -26,6 +29,7 @@ import java.util.Map;
 import java.util.Objects;
 
 public final class RegistrarClient {
+    private static final boolean JADE = ModList.get().isLoaded("jade");
     private static ClientLevel level;
     private static ClientPacketListener connection;
     private static LocalPlayer player;
@@ -89,7 +93,7 @@ public final class RegistrarClient {
         }
         if (RegistrarNetwork.takeOpen() && view != null) client.setScreen(new DeviceRegistrarScreen());
 
-        var aim = aim(client);
+        var aim = JADE ? aim(client) : null;
         boolean hud = aim != null && view != null && view.activeAt(dimension, aim.pos(), aim.block()) != null;
         var registrar = DeviceRegistrar.ITEM.get();
         boolean ongoing = hud || view != null && view.highlight()
@@ -143,17 +147,28 @@ public final class RegistrarClient {
         return view() == null ? null : arrayNames.get(node);
     }
 
+    public static int canvasArray(String line, int node) {
+        var snapshot = view();
+        var device = snapshot == null ? null : snapshot.binding(line, node, 0);
+        return device == null ? -1 : device.reference(line).array();
+    }
+
+    static void locateLost(String id, Component label) {
+        var snapshot = view();
+        var mark = snapshot == null ? null : snapshot.locateLost(id);
+        if (mark != null) CanvasLocator.locateDevice(Minecraft.getInstance(), mark, label);
+    }
+
     /** Member zero is the primary. Minus one locates the whole node, including the primary. */
     public static List<WorldDeviceMark> locateMarks(String line, int node, int member) {
         var snapshot = view();
         return snapshot == null ? List.of() : snapshot.locateMarks(line, node, member);
     }
 
-    public static HudDevice hudDevice(Minecraft client) {
+    public static HudDevice hudDevice(Level tooltipLevel, BlockPos pos, ResourceLocation block) {
         var snapshot = view();
-        var aim = snapshot == null ? null : aim(client);
-        if (aim == null) return null;
-        return snapshot.hudDevice(snapshot.dimension(), aim.pos(), aim.block(), displayLine(snapshot));
+        if (snapshot == null || tooltipLevel != level) return null;
+        return snapshot.hudDevice(snapshot.dimension(), pos, block, displayLine(snapshot));
     }
 
     private static Aim aim(Minecraft client) {

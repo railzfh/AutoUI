@@ -269,7 +269,7 @@ public final class ChemicalTransportGameTests {
                 var need = new Need(CHEMICAL, NORTH, true, false, true);
                 var requirement = new RelativeNeed(CHEMICAL, RelativeFace.FRONT, true, false, true);
                 var scan = BlueprintDeviceScan.collect(f.owner, f.anchor, 10, f.owned.active().id,
-                        List.of(new Requirement(0, block, List.of(requirement))));
+                        List.of(new Requirement(0, block, List.of(requirement))), Map.of());
                 helper.assertTrue(scan.candidates().stream().anyMatch(candidate -> candidate.pos().equals(f.target)
                                 && candidate.ports().stream().anyMatch(port -> port.supports(need))),
                         "loaded sided tank proves the blueprint's buffer need");

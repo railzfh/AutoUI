@@ -47,7 +47,7 @@ class RegistrarRegistryTest {
     }
 
     @Test
-    void reservesPositionsAcrossOwnersEvenAfterLossAndReleasesOnExplicitMove() {
+    void onlyLiveIdentitiesReservePositionsAndRemovingALostEntryCannotReleaseAnotherOwner() {
         var registry = new RegistrarRegistry();
         var owner = registry.library(OWNER);
         var stranger = registry.library(OTHER);
@@ -56,17 +56,21 @@ class RegistrarRegistryTest {
         assertEquals(original, registry.at(BlockPos.ZERO).device());
         assertNull(stranger.device(ID));
 
+        assertThrows(IllegalArgumentException.class, () -> stranger.put(device(OTHER, GLOBAL, BlockPos.ZERO)));
         owner.put(original.withBinding(BlockPos.ZERO, Direction.NORTH, true));
-        assertTrue(registry.at(BlockPos.ZERO).device().lost());
+        assertTrue(owner.device(ID).lost());
+        assertNull(registry.at(BlockPos.ZERO));
         assertEquals(0, registry.activeCount());
         assertThrows(IllegalArgumentException.class, () -> stranger.put(device(ID, GLOBAL, BlockPos.ZERO)));
-        assertTrue(stranger.devices().isEmpty());
-
+        stranger.put(device(OTHER, GLOBAL, BlockPos.ZERO));
         owner.put(original.withBinding(BlockPos.ZERO.east(), Direction.WEST, false));
-        assertEquals(1, registry.activeCount());
-        assertNull(registry.at(BlockPos.ZERO));
-        assertEquals(BlockPos.ZERO.east(), registry.nextActive().device().pos());
+        assertEquals(2, registry.activeCount());
+        assertEquals(OTHER, registry.at(BlockPos.ZERO).device().id());
         assertEquals(Direction.WEST, owner.device(ID).front());
+
+        owner.put(owner.device(ID).withBinding(BlockPos.ZERO, Direction.NORTH, true));
+        owner.remove(ID);
+        assertEquals(OTHER, registry.nextActive().device().id());
     }
 
     @Test

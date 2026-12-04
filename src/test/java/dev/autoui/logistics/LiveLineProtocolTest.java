@@ -34,11 +34,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LiveLineProtocolTest {
     @Test
-    void v24ReplacesEveryLiveLineChannelSoOldPeersCannotPartlyNegotiateIt() {
+    void v25ReplacesEveryLiveLineChannelSoOldPeersCannotPartlyNegotiateIt() {
         var channels = List.of(LiveLineNetwork.Request.ID, LiveLineNetwork.Snapshot.ID, LiveLineNetwork.OpenConsolePayload.ID,
                 LiveLineNetwork.RenameLineRequest.ID, LiveLineNetwork.SelectLineRequest.ID);
-        assertEquals(List.of("autoui:line_request_v24", "autoui:line_snapshot_v24", "autoui:open_console_v24",
-                        "autoui:rename_line_v24", "autoui:select_line_v24"),
+        assertEquals(List.of("autoui:line_request_v25", "autoui:line_snapshot_v25", "autoui:open_console_v25",
+                        "autoui:rename_line_v25", "autoui:select_line_v25"),
                 channels.stream().map(CustomPacketPayload.Type::id).map(Object::toString).toList());
     }
 

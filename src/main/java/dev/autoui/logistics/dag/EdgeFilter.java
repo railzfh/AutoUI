@@ -90,6 +90,9 @@ public final class EdgeFilter {
     public boolean isEmpty() { return selection.isEmpty(); }
     public boolean supports(MediaType type) { return isEmpty() || media == type; }
 
+    /** Detached patch already validated when this rule was compiled. */
+    public DataComponentPatch componentPatch() { return exact == null ? DataComponentPatch.EMPTY : exact.patch; }
+
     public static EdgeFilter create(MediaType media, Selection selection, DataComponentPatch sample,
                                     HolderLookup.Provider registries) {
         if (!selection.isExact()) {

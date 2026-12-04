@@ -5,7 +5,6 @@ import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
-import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.model.Availability;
 import dev.autoui.logistics.registry.RegistrarClick;
 import dev.autoui.logistics.registry.RegistrarConfig;
@@ -19,7 +18,6 @@ import dev.autoui.logistics.registry.RegistrarRegistry.Library;
 import dev.autoui.logistics.registry.RegistrarRegistry.Ref;
 import dev.autoui.logistics.registry.RegistrarScope;
 import dev.autoui.logistics.registry.RegistrarSnapshot;
-import dev.autoui.logistics.registry.RelativeFace;
 import dev.autoui.logistics.registry.RegistrarPorts;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
@@ -127,35 +125,41 @@ public final class RegistrarService {
             require(found == null || found.id().equals(lost.id()), "occupied");
             requireFree(ctx, pos);
             var replacement = lost.withBinding(pos, face, false);
-            checkPut(ctx, replacement);
             batch.update(lost, replacement);
+            batch.validatePlacement(ctx.access(), lost.id());
             batch.commit();
-            ctx.library().put(replacement);
             ctx.config().rebind(null);
             ctx.dirty();
             return "rebound";
         }
         if (found != null) {
             require(!found.lost() && found.block().equals(block), "unavailable");
-            require(found.scope().equals(target) || found.shared() && (sneak && line != null && config.array() != -1
-                    || visible(ctx, target, found)), "denied");
-        } else {
-            requireFree(ctx, pos);
         }
+        requireFree(ctx, pos);
 
         int array = sneak ? config.array() : -1;
         var destination = array == -1 ? null : scope.array(array);
         require(array == -1 || destination != null && line != null, "stale");
         validateClick(kind, face, block, destination == null ? null : destination.block());
-        Device next = found == null ? new Device(UUID.randomUUID(), target, pos, face, block, false, Map.of())
-                : sneak ? found.withBinding(pos, face, false) : found;
+        Device next;
+        if (found == null) {
+            next = new Device(UUID.randomUUID(), target, pos, face, block, false, Map.of());
+        } else if (destination != null || found.scope().equals(target)) {
+            require(destination == null || RegistrarGraphEdits.usableIn(found, line), "denied");
+            next = sneak ? found.withBinding(pos, face, false) : found;
+        } else {
+            // GLOBAL keeps a draft per canvas. A local-to-local move carries the device's draft.
+            next = GLOBAL.equals(target)
+                    ? new Device(found.id(), target, pos, sneak ? face : found.front(), block, false, found.tags(), found.drafts())
+                    : new Device(found.id(), target, pos, sneak ? face : found.front(), block, false, Map.of())
+                            .withPorts(target, found.ports(found.shared() ? target : found.scope()));
+        }
         next = next.withTags(target, tags);
-        checkPut(ctx, next);
-        if (found != null) batch.update(found, next);
-        if (line != null && (found == null || destination != null)) batch.attach(line, array, next, true);
-        boolean changed = batch.commit();
-        ctx.library().put(next);
-        if (changed || !next.equals(found)) ctx.dirty();
+        if (found == null) batch.put(next);
+        else batch.update(found, next);
+        if (destination != null) batch.attach(line, array, next, true);
+        if (destination != null || found != null && found.front() != next.front()) batch.validatePlacement(ctx.access(), next.id());
+        if (batch.commit()) ctx.dirty();
         if (destination != null) return "array_joined";
         if (found == null) return "registered";
         return sneak ? "front_updated" : "tags_updated";
@@ -281,36 +285,49 @@ public final class RegistrarService {
     private static void graphEdit(Context ctx, Request request) {
         var line = ctx.owner().active();
         var batch = new RegistrarGraphEdits.Batch(ctx.owner());
+        Device removed = null;
         switch (request.op()) {
             case REFERENCE -> {
                 var device = device(ctx, request.value());
                 require(RegistrarGraphEdits.usableIn(device, line), "denied");
                 requireActive(ctx.access(), device);
+                requireFree(ctx, device.pos());
                 batch.attach(line, request.number(), device, false);
+                if (request.number() != -1) batch.validatePlacement(ctx.access(), device.id());
             }
             case REMOVE -> {
-                var device = device(ctx, request.value());
-                require(RegistrarGraphEdits.usableIn(device, line), "denied");
-                requireAvailable(ctx.access(), device.pos());
-                batch.detach(line, device);
+                removed = device(ctx, request.value());
+                require(RegistrarGraphEdits.usableIn(removed, line), "denied");
+                if (!removed.lost()) requireAvailable(ctx.access(), removed.pos());
+                batch.detach(line, removed);
             }
             case PORT -> {
-                var parts = request.value().split(":", -1);
-                require(parts.length == 3, "invalid");
-                int node = request.number();
-                var binding = line.dag.devices.get(node);
-                require(binding != null && binding.deviceId() != null && binding.deviceId().toString().equals(parts[2]), "stale");
-                var device = ctx.library().device(binding.deviceId());
-                require(RegistrarGraphEdits.matches(device, binding) && RegistrarGraphEdits.usableIn(device, line), "stale");
+                var device = device(ctx, request.value());
+                require(RegistrarGraphEdits.usableIn(device, line), "denied");
                 requireActive(ctx.access(), device);
-                var media = MediaType.valueOf(parts[0]);
-                var face = RelativeFace.valueOf(parts[1]);
-                require(RegistrarPorts.canDeclare(device.block(), media, face), "unavailable");
-                batch.port(line, node, media, face.code());
+                requireFree(ctx, device.pos());
+                int index = request.number() / RegistrarPorts.MODE_COUNT, mode = request.number() % RegistrarPorts.MODE_COUNT;
+                var media = RegistrarPorts.media(index);
+                require(line.profile.allowedMedia().contains(media), "limit");
+                var slot = RegistrarGraphEdits.find(line.dag, device.id());
+                if (slot != null) {
+                    for (int member : line.dag.memberIds(slot.node())) {
+                        var binding = line.dag.device(slot.node(), member);
+                        if (binding.lost() || device.id().equals(binding.deviceId())) continue;
+                        var other = ctx.library().device(binding.deviceId());
+                        require(RegistrarGraphEdits.matches(other, binding) && RegistrarGraphEdits.usableIn(other, line), "stale");
+                        requireActive(ctx.access(), other);
+                        requireFree(ctx, other.pos());
+                    }
+                }
+                batch.port(line, device, index, mode);
             }
             default -> throw new RegistrarGraphEdits.Rejected("invalid");
         }
-        if (batch.commit()) ctx.dirty();
+        if (batch.commit()) {
+            if (removed != null && removed.lost()) RegistrarGraphEdits.dropUnreferencedLosses(ctx.owner());
+            ctx.dirty();
+        }
     }
 
     static CompoundTag snapshot(ServerPlayer player) { return snapshot(context(player, false)); }
@@ -389,11 +406,6 @@ public final class RegistrarService {
         require(reason == null, reason);
     }
 
-    private static void checkPut(Context ctx, Device next) {
-        var rejection = ctx.library().rejection(next);
-        require(rejection == null, rejection);
-    }
-
     private static String name(String value) {
         var validity = LiveLineNetwork.LineSelection.validateDraft(value);
         require(validity == LiveLineNetwork.LineSelection.NameValidity.VALID, "invalid");
@@ -431,7 +443,7 @@ public final class RegistrarService {
         RegistrarBlueprint.validateEdit(LiveLineData.get(scope.level()), current, next);
     }
 
-    record BlueprintBinding(UUID id, Direction front, boolean shared) {}
+    record BlueprintBinding(UUID id, Direction front, boolean shared, RegistrarPorts draft) {}
 
     static BlueprintBinding blueprintCandidate(ProbeScope scope, String line, BlockPos pos, ResourceLocation block) {
         return RegistrarBlueprint.candidate(scope, line, pos, block);

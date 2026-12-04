@@ -107,11 +107,14 @@ final class RegistrarWorldEvents {
         // A later explicit rebind, even to the same coordinates, starts a new physical binding.
         var pending = BREAKS.get(level);
         if (pending != null) pending.remove(before.pos());
-        at.library().put(before.withBinding(before.pos(), before.front(), true));
-        data.setDirty();
         var id = at.library().owner();
         var owner = data.findLines(id);
-        if (owner != null) RegistrarGraphEdits.projectLoss(owner, before);
+        if (owner != null && RegistrarGraphEdits.projectLoss(owner, before)) {
+            at.library().put(before.withBinding(before.pos(), before.front(), true));
+        } else {
+            at.library().remove(before.id());
+        }
+        data.setDirty();
         // Refresh can probe other edges; do not call it from inside the current attempt.
         CHANGED.computeIfAbsent(level, ignored -> new HashSet<>()).add(id);
     }

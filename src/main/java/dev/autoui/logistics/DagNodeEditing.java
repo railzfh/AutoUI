@@ -17,7 +17,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.neoforged.neoforge.energy.IEnergyStorage;
 
 import java.util.ArrayList;
@@ -127,8 +126,36 @@ final class DagNodeEditing {
             int node = output ? edge.from() : edge.to();
             for (var member : dag.members.getOrDefault(node, Map.of()).values()) {
                 requireEdgeDistance(scope, profile, dag.devices, member, edge, output);
-                var face = DagDeviceAccess.side(member, edge, output);
-                requirePort(scope, member, edge.type(), face, output, true, dag.devices);
+                DagGraphEditing.requireAvailable(DagDeviceAccess.access(scope, member, dag));
+                if (DagGraphEditing.requiresReadyPorts(edge)) {
+                    requirePort(scope, member, edge.type(), DagDeviceAccess.side(member, edge, output), output, true, dag.devices);
+                }
+            }
+        }
+    }
+
+    static void requireRegisteredPlacement(ProbeScope scope, DagLineState dag, ExecutionProfile profile,
+                                           RegistrarGraphEdits.Slot slot) {
+        int node = slot.node();
+        var binding = dag.device(node, slot.member());
+        if (binding.lost()) return;
+        // The registrar has staged the binding but has not published its identity yet.
+        DagGraphEditing.requireAvailable(DagDeviceAccess.access(scope, binding.pos(), dag));
+        if (!binding.block().equals(RegistrarService.block(scope.level(), binding.pos()))) throw new Refused("unavailable");
+        var primary = dag.devices.get(node);
+        for (int member : dag.memberIds(node)) {
+            if (slot.member() == 0 || member == slot.member()) requireDistance(scope, profile, primary.pos(), dag.device(node, member).pos());
+        }
+        for (var edge : dag.graph.edges()) {
+            if (edge.from() != node && edge.to() != node) continue;
+            boolean output = edge.from() == node;
+            requireEdgeDistance(scope, profile, dag.devices, binding, edge, output);
+            if (!DagGraphEditing.requiresReadyPorts(edge) && !dag.graph.policy(node).handoff()) continue;
+            var port = DagDeviceAccess.inspectPlacement(scope, dag, binding, edge, output);
+            DagGraphEditing.requireAvailable(port.status());
+            if (dag.graph.policy(node).handoff() && port.cooking() != null) throw new Refused("unavailable");
+            if (port.handler() instanceof IEnergyStorage energy && !(output ? energy.canExtract() : energy.canReceive())) {
+                throw new Refused("unavailable");
             }
         }
     }
@@ -142,9 +169,9 @@ final class DagNodeEditing {
         var ports = dag.ports.getOrDefault(node, List.of());
         for (int member : dag.memberIds(node)) {
             var device = dag.device(node, member);
-            DagGraphEditing.requireAvailable(DagDeviceAccess.access(scope, device.pos(), dag));
+            DagGraphEditing.requireAvailable(DagDeviceAccess.access(scope, device, dag));
             if (member != 0) requireDistance(scope, profile, primary.pos(), device.pos());
-            requireFaces(scope, node, device, dag.devices, ports, dag.graph.edges());
+            if (device.deviceId() == null) requireFaces(scope, node, device, dag.devices, ports, dag.graph.edges());
         }
     }
 
@@ -155,7 +182,6 @@ final class DagNodeEditing {
         if (!device.block().equals(BuiltInRegistries.BLOCK.getKey(level.getBlockState(device.pos()).getBlock()))) {
             throw new Refused("unavailable");
         }
-        boolean furnace = level.getBlockEntity(device.pos()) instanceof AbstractFurnaceBlockEntity;
         var used = new HashSet<Port>();
         for (var edge : edges) {
             if (edge.from() != node && edge.to() != node) continue;
@@ -165,9 +191,10 @@ final class DagNodeEditing {
             used.add(new Port(node, edge.type(), RelativeFace.fromPhysical(device.frontFace(), face).code()));
         }
         for (var port : ports) {
-            if (used.contains(port)) continue;
+            if (used.contains(new Port(node, port.type(), port.face()))) continue;
             var face = DagDeviceAccess.face(device, port.face());
-            requirePort(scope, device, port.type(), face, furnace && face == Direction.DOWN, false, devices);
+            boolean directed = port.mode() != Port.BOTH;
+            requirePort(scope, device, port.type(), face, port.mode() == Port.OUTPUT, directed, devices);
         }
         if (ports.isEmpty() && used.isEmpty()) throw new Refused("unavailable");
     }

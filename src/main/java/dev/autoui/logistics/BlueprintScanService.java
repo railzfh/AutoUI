@@ -16,12 +16,12 @@ import dev.autoui.logistics.LiveLineData.PlayerLines;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeRole;
+import dev.autoui.logistics.registry.RegistrarPorts;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
@@ -90,7 +90,10 @@ public final class BlueprintScanService {
         } catch (IllegalArgumentException incompatible) {
             return status(id, Status.INVALID_REQUIREMENTS);
         }
-        var candidates = BlueprintDeviceScan.collect(player, anchor, line.profile.controllerRadius(), line.id, requirements);
+        // Match the exact draft used by confirm(), including unused ports. Physical capability alone is insufficient.
+        var nodesByDraft = new HashMap<RegistrarPorts, Integer>();
+        for (var node : blueprint.nodes()) nodesByDraft.merge(RegistrarPorts.fromGraph(node.ports()), 1 << node.id(), (a, b) -> a | b);
+        var candidates = BlueprintDeviceScan.collect(player, anchor, line.profile.controllerRadius(), line.id, requirements, nodesByDraft);
         var plan = BlueprintWorldMatcher.match(requirements, candidates.candidates());
         boolean truncated = candidates.truncated() || plan.truncated();
         if (!plan.isComplete()) return new Reply(id, Status.INCOMPLETE, null, truncated, plan.slots());
@@ -205,10 +208,9 @@ public final class BlueprintScanService {
         if (previous != null && identity.deviceId().equals(previous.deviceId()) && previous.pos().equals(placement.pos())
                 && previous.block().equals(placement.block()) && previous.frontFace() == placement.frontFace()
                 && !previous.lost() && previous.shared() == identity.shared()) return previous;
-        boolean furnace = entity instanceof AbstractFurnaceBlockEntity;
         var roles = placement.faces();
-        var in = roles.getOrDefault(Port.ITEM_INPUT, furnace ? Direction.UP : placement.frontFace());
-        var out = roles.getOrDefault(Port.ITEM_OUTPUT, furnace ? Direction.DOWN : placement.frontFace());
+        var in = roles.getOrDefault(Port.ITEM_INPUT, placement.frontFace());
+        var out = roles.getOrDefault(Port.ITEM_OUTPUT, placement.frontFace());
         return new DagLineState.Device(placement.pos(), placement.block(), in, out,
                 identity.deviceId(), placement.frontFace(), false, identity.shared());
     }

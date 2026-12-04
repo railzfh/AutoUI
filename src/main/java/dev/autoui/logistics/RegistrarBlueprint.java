@@ -27,6 +27,7 @@ final class RegistrarBlueprint {
         RegistrarGraphEdits.forEach(next, (slot, binding) -> {
             if (binding.deviceId() != null
                     ? !binding.equals(current.device(slot.node(), slot.member()))
+                        || !RegistrarGraphEdits.modes(current, slot.node()).equals(RegistrarGraphEdits.modes(next, slot.node()))
                     : data.registrar.at(binding.pos()) != null) {
                 throw new DagGraphEditing.Refused("denied");
             }
@@ -43,11 +44,11 @@ final class RegistrarBlueprint {
         var partner = UniversalDeviceAdapter.connectedChestPartner(scope.level(), pos);
         if (partner != null && (data.registrar.at(partner) != null || data.nativeBound(partner, line))) return null;
         var at = data.registrar.at(pos);
-        if (at == null) return data.nativeBound(pos, line) ? null : new BlueprintBinding(null, null, false);
+        if (at == null) return data.nativeBound(pos, line) ? null : new BlueprintBinding(null, null, false, null);
         var device = at.device();
         return at.library() == owner.registrar && !device.lost() && device.block().equals(block)
                 && RegistrarGraphEdits.usableIn(device, line)
-                ? new BlueprintBinding(device.id(), device.front(), device.shared()) : null;
+                ? new BlueprintBinding(device.id(), device.front(), device.shared(), device.ports(expectedLine)) : null;
     }
 
     static Requirement pin(Requirement requirement, DagLineState current) {
@@ -77,13 +78,16 @@ final class RegistrarBlueprint {
             require(resolved != null && binding.deviceId() != null && !binding.lost() && ids.add(binding.deviceId()), "stale");
             var partner = UniversalDeviceAdapter.connectedChestPartner(ctx.access().level(), binding.pos());
             require(partner == null || !graph.bound(partner), "occupied");
+            var modes = RegistrarGraphEdits.modes(graph, slot.node());
             if (resolved.id() != null) {
                 require(resolved.id().equals(binding.deviceId()) && resolved.front() == binding.frontFace()
                         && resolved.shared() == binding.shared(), "stale");
+                require(ctx.library().device(resolved.id()).ports(line.id).equals(modes), "invalid");
                 return;
             }
             require(!binding.shared() && ctx.library().device(binding.deviceId()) == null, "occupied");
-            var device = new Device(binding.deviceId(), line.id, binding.pos(), binding.frontFace(), binding.block(), false, Map.of());
+            var device = new Device(binding.deviceId(), line.id, binding.pos(), binding.frontFace(), binding.block(), false, Map.of())
+                    .withPorts(line.id, modes);
             var rejection = ctx.library().rejection(device);
             require(rejection == null, rejection);
             additions.add(device);

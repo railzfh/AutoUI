@@ -21,15 +21,13 @@ import static dev.autoui.logistics.dag.DagGraph.MAX_PRIORITY;
 final class DagPolicyWidgets {
     private final DagScreen screen;
     private final DagEditor editor;
-    private final Control output, input, role, priority, mode, unit, minus, plus, apply;
+    private final Control role, priority, mode, unit, minus, plus, apply;
     private final EditBox amount;
     private final List<Control> presets = new ArrayList<>(3);
 
     DagPolicyWidgets(DagScreen screen, DagEditor editor, DagLayout.PolicyControls rows) {
         this.screen = screen;
         this.editor = editor;
-        output = screen.control(rows.faces().getFirst(), Component.empty(), () -> screen.cycleFace(true), null);
-        input = screen.control(rows.faces().getLast(), Component.empty(), () -> screen.cycleFace(false), null);
         role = screen.control(rows.role().getFirst(), Component.empty(), () -> change(editor::cyclePolicyRole), "policy.role_tip");
         priority = screen.control(rows.role().getLast(), Component.empty(), () -> change(editor.policy()::cyclePriority), null);
         mode = screen.control(rows.mode().getFirst(), Component.empty(), () -> change(editor.policy()::cycleMode), null);
@@ -54,10 +52,8 @@ final class DagPolicyWidgets {
 
     void update(boolean ready, boolean canChange) {
         var draft = editor.policy();
-        boolean visible = draft != null, creating = editor.mode() == Mode.EDGE_CONFIRM;
+        boolean visible = draft != null;
         boolean enabled = visible && draft.enabled();
-        show(output, creating, creating && canChange && DagEditor.faces(editor.node(), medium(), true).size() > 1);
-        show(input, creating, creating && canChange && DagEditor.faces(editor.target(), medium(), false).size() > 1);
         show(role, visible, canChange && editor.hasRoleChoice());
         show(priority, visible, canChange);
         show(mode, visible, canChange);
@@ -69,10 +65,6 @@ final class DagPolicyWidgets {
         amount.setEditable(amount.active);
         if (!amount.active && screen.getFocused() == amount) screen.setFocused(null);
         if (!visible) return;
-        if (creating) {
-            face(output, true, editor.sourceFace());
-            face(input, false, editor.targetFace());
-        }
         role.setMessage(policyRole(draft.role()));
         priority.setMessage(t("policy.priority", draft.priority()));
         priority.setTooltip(Tooltip.create(t("policy.priority_tip", draft.priority(), MAX_PRIORITY)));
@@ -86,20 +78,13 @@ final class DagPolicyWidgets {
         for (int i = 0; i < presets.size(); i++) {
             presets.get(i).setMessage(Component.literal(choices.get(i) + (draft.unit() == Unit.PERCENT ? "%" : "")));
         }
-        apply.setMessage(t(creating ? "confirm_edge" : "policy.apply"));
-    }
-
-    private void face(Control button, boolean output, int face) {
-        button.setMessage(side(face));
-        var label = t(output ? "source_face" : "target_face", side(face));
-        if (button.active) label.append("\n").append(t("face_cycle"));
-        button.setTooltip(Tooltip.create(label));
+        apply.setMessage(t("policy.apply"));
     }
 
     private MediaType medium() { return editor.edge() == null ? editor.activeMedia() : editor.edge().type(); }
 
     private Request policyRequest() {
-        return editor.mode() == Mode.EDGE_CONFIRM ? editor.confirmEdge() : editor.request(Op.SET_POLICY);
+        return editor.request(Op.SET_POLICY);
     }
 
     boolean submitAmount() {

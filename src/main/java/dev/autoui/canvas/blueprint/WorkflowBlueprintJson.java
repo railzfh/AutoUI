@@ -33,7 +33,7 @@ final class WorkflowBlueprintJson {
             "role", "priority", "threshold", "filter");
     private static final Set<String> FILTER = Set.of("mode", "components", "selectors", "patch");
     private static final Set<String> THRESHOLD = Set.of("mode", "unit", "value");
-    private static final Set<String> PORT = Set.of("type", "face");
+    private static final Set<String> PORT = Set.of("type", "face", "mode");
     private static final Set<String> SENSITIVE = Set.of(
             "pos", "position", "blockpos", "worldpos", "worldx", "worldy", "worldz", "x", "y", "z",
             "dimension", "dim", "world", "chunk", "chunkpos", "uuid", "deviceid", "front", "frontface", "lost",
@@ -193,8 +193,12 @@ final class WorkflowBlueprintJson {
         var code = ErrorCode.INVALID_NODE;
         var fields = object(value, path, code);
         fields(fields, PORT, path);
+        int mode = integer(fields.get("mode"), path + ".mode", code);
+        if (mode < DagGraph.Port.INPUT || mode > DagGraph.Port.BOTH) {
+            throw new InvalidBlueprint(code, path + ".mode", "Expected an input, output or bidirectional port");
+        }
         return new DagGraph.Port(node, type(fields.get("type"), path + ".type", code),
-                face(fields.get("face"), path + ".face", code));
+                face(fields.get("face"), path + ".face", code), mode);
     }
 
     private static ResourceLocation block(Object value, String path, ErrorCode code) {
@@ -275,6 +279,7 @@ final class WorkflowBlueprintJson {
                 var encoded = new LinkedHashMap<String, Object>();
                 encoded.put("type", port.type().name().toLowerCase(Locale.ROOT));
                 encoded.put("face", port.face());
+                encoded.put("mode", port.mode());
                 return encoded;
             }).toList());
             if (node.handoff()) fields.put("handoff", true);

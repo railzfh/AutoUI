@@ -4,9 +4,9 @@ import dev.autoui.logistics.DagLineState.Device;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
-import dev.autoui.logistics.dag.DagGraph.Port;
-import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.NodePolicy;
+import dev.autoui.logistics.registry.RegistrarPorts;
+import dev.autoui.logistics.registry.RegistrarRegistry;
 import dev.autoui.logistics.registry.RelativeFace;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -40,6 +40,22 @@ final class RegistrarGraph {
         var binding = previous == null ? new Device(pos, block, id, front, false, shared)
                 : new Device(pos, block, rotated(previous, previous.input(), front), rotated(previous, previous.output(), front),
                         id, front, lost, shared);
+        bind(line, node, member, current, previous, binding);
+    }
+
+    static void reassign(Line line, int node, int member, RegistrarRegistry.Device next) {
+        var current = editable(line);
+        var previous = requireRegistered(current, node, member);
+        if (previous.lost() || !previous.pos().equals(next.pos()) || !previous.block().equals(next.block())
+                || (next.lost() ? previous.frontFace() != next.front() : !previous.deviceId().equals(next.id()))) {
+            throw new IllegalArgumentException("Invalid scope transition");
+        }
+        var binding = new Device(next.pos(), next.block(), rotated(previous, previous.input(), next.front()),
+                rotated(previous, previous.output(), next.front()), next.id(), next.front(), next.lost(), next.shared());
+        bind(line, node, member, current, previous, binding);
+    }
+
+    private static void bind(Line line, int node, int member, DagLineState current, Device previous, Device binding) {
         if (binding.equals(previous)) return;
 
         var graph = current.graph;
@@ -99,18 +115,21 @@ final class RegistrarGraph {
         install(line, new DagLineState(new DagGraph(nodes, edges, ports, policies, layout, line.profile), devices, members));
     }
 
-    static void port(Line line, int node, MediaType media, int face) {
+    static void ports(Line line, int node, RegistrarPorts draft) {
         var current = editable(line);
         var device = requireRegistered(current, node, 0);
-        if (device.relay() || media == null || !line.profile.allowedMedia().contains(media)) {
-            throw new IllegalArgumentException("Device cannot declare this media");
-        }
-        RelativeFace.fromCode(face);
-        var port = new Port(node, media, face);
+        if (draft.equals(RegistrarPorts.fromGraph(current.ports.getOrDefault(node, List.of())))) return;
+        if (device.relay()) throw new IllegalArgumentException("Relay cannot declare media");
         var graph = current.graph;
+        for (var edge : graph.edges()) {
+            if ((edge.from() == node && !draft.allows(edge.type(), edge.fromFace(), true))
+                    || (edge.to() == node && !draft.allows(edge.type(), edge.toFace(), false))) {
+                throw new RegistrarGraphEdits.Rejected("port_in_use");
+            }
+        }
         var ports = new ArrayList<>(graph.ports());
-        if (ports.contains(port)) return;
-        ports.add(port);
+        ports.removeIf(port -> port.node() == node);
+        ports.addAll(draft.project(node));
         install(line, new DagLineState(new DagGraph(graph.nodes(), graph.edges(), ports, graph.policies(), graph.layout(), line.profile),
                 current.devices, current.members));
     }
@@ -144,7 +163,7 @@ final class RegistrarGraph {
             int id = entry.getKey();
             var before = entry.getValue();
             if (!retained[id]) {
-                if (!before.pending.isEmpty()) throw new IllegalArgumentException("Unlinking would discard in-flight items");
+                if (!before.pending.isEmpty()) throw new RegistrarGraphEdits.Rejected("held");
                 continue;
             }
             if (before.pending.isEmpty() && before.fault == null) continue;

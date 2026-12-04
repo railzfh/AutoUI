@@ -2,6 +2,7 @@ package dev.autoui.client.registrar;
 
 import dev.autoui.client.highlight.WorldDeviceMark;
 import dev.autoui.logistics.registry.RegistrarSnapshot;
+import dev.autoui.logistics.registry.RelativeFace;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Set;
 
+import static dev.autoui.logistics.dag.MediaType.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RegistrarViewTest {
@@ -121,6 +123,56 @@ class RegistrarViewTest {
     }
 
     @Test
+    void aLostBindingAtTheSamePositionCannotShadowTheLiveDevice() {
+        var data = snapshot("ALL", "", LINE);
+        var old = data.getList("devices", Tag.TAG_COMPOUND).getCompound(7);
+        old.putLong("pos", at(2).asLong());
+        var view = RegistrarView.read(data);
+
+        var hud = view.hudDevice(WORLD, at(2), ResourceLocation.withDefaultNamespace("chest"), LINE);
+        assertNotNull(hud);
+        assertTrue(hud.global(), "Jade sees the current machine, not the old canvas binding");
+        var mark = view.locateMarks(LINE, 2, 0).getFirst();
+        assertEquals("8", mark.id());
+        assertEquals(at(2), mark.pos());
+        assertTrue(mark.lost(), "the old binding remains independently locatable");
+        assertEquals(mark, view.locateLost("8"));
+        assertNull(view.locateLost("2"));
+    }
+
+    @Test
+    void canvasLibraryIncludesUnreferencedLocalAndGlobalDevicesButNotAnotherPrivateLibrary() {
+        var data = snapshot("ALL", "", LINE);
+        var devices = data.getList("devices", Tag.TAG_COMPOUND);
+        devices.add(device(9, LINE, WORLD, "ACTIVE", "", 0, 0, -1, LINE));
+        var view = RegistrarView.read(data);
+
+        assertEquals(List.of("1", "8", "9", "2", "3", "4", "5", "6"), view.library(LINE).stream()
+                .map(RegistrarView.Device::id).toList());
+        assertTrue(view.device("2").referencedBy(LINE));
+        assertFalse(view.device("3").referencedBy(LINE));
+        assertFalse(view.device("9").referencedBy(LINE));
+    }
+
+    @Test
+    void eachMediaAndRelativeFaceReadsItsOwnAuthorityFromTheDeviceRow() {
+        var data = snapshot("ALL", "", LINE);
+        var ports = new byte[24];
+        ports[0] = 1; // Items, front.
+        ports[8] = 2; // Fluid, left.
+        ports[23] = 3; // Chemical, down.
+        data.getList("devices", Tag.TAG_COMPOUND).getCompound(0).putByteArray("ports", ports);
+        var view = RegistrarView.read(data);
+        var device = view.device("1");
+
+        assertEquals(PortMode.INPUT, device.mode(ITEM, RelativeFace.FRONT));
+        assertEquals(PortMode.OUTPUT, device.mode(FLUID, RelativeFace.LEFT));
+        assertEquals(PortMode.BOTH, device.mode(CHEMICAL, RelativeFace.DOWN));
+        assertEquals(PortMode.OFF, device.mode(ENERGY, RelativeFace.LEFT));
+        assertEquals(PortMode.OFF, view.device("2").mode(ITEM, RelativeFace.FRONT));
+    }
+
+    @Test
     void hudIncludesGlobalAndReferencedCanvasTagsWithoutRepeatingOrLeakingThemAcrossCanvases() {
         var data = snapshot("ALL", "", LINE);
         var shared = data.getList("devices", Tag.TAG_COMPOUND).getCompound(1);
@@ -216,6 +268,7 @@ class RegistrarViewTest {
         device.putString("front", "north");
         device.putString("block", "minecraft:chest");
         device.putString("status", status);
+        device.putByteArray("ports", new byte[24]);
         var byScope = new CompoundTag();
         byScope.put(tagScope, tags("Input"));
         device.put("tags", byScope);

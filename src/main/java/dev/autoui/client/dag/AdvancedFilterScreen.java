@@ -9,21 +9,23 @@ import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeFilter;
-import dev.autoui.logistics.dag.EdgeFilter.ComponentMode;
 import dev.autoui.logistics.dag.EdgeFilter.Mode;
-import dev.autoui.logistics.dag.EdgeFilter.Selection;
 import dev.autoui.logistics.dag.MediaType;
-import dev.autoui.logistics.media.MediaCapabilityAdapter;
+import dev.autoui.logistics.media.InventoryFilterSample;
+import dev.autoui.logistics.media.InventoryFilterSample.Sample;
+import dev.autoui.logistics.productivity.CanvasEditNetwork;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
-import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.gui.screens.ConfirmScreen;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
-import dev.autoui.logistics.productivity.CanvasEditNetwork;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.fml.ModList;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
@@ -33,22 +35,26 @@ import java.util.UUID;
 import static dev.autoui.client.UiTheme.Color.*;
 import static dev.autoui.client.dag.DagText.*;
 
-final class AdvancedFilterScreen extends Screen {
-    private static final int ROWS = 3, PAGE_TIMEOUT = 60;
+/** The optional JEI plugin can see this screen and its ghost target, not its widgets or inventory. */
+public final class AdvancedFilterScreen extends Screen {
+    private static final int PAGE_TIMEOUT = 60;
+
     private final DagScreen parent;
     private final UiTheme theme;
     private final Reply snapshot;
     private final EdgeView edge;
-    private final List<String> selectors = new ArrayList<>();
-    private final Button[] rows = new Button[ROWS], remove = new Button[ROWS];
-    private List<String> heldTags = List.of();
-    private Mode mode;
-    private ComponentMode components;
-    private boolean capture, choosingTag, conflicted;
+    private final FilterDraft draft;
+    private FilterLayout layout;
     private ClientLevel level;
-    private int left, top, panelWidth, offset, timeout;
+    private boolean drawerOpen, conflicted, tagsAfterTank;
+    private int offset, timeout, pickSlot, dragSlot = -1;
+    private ItemStack dragStack = ItemStack.EMPTY;
+    private List<Sample> tanks = List.of();
+    private List<String> tags = List.of();
+    private List<FilterMaterial.Preview> tiles = List.of();
+    private FilterMaterial.Preview exactPreview;
     private EditBox manual;
-    private Button modeButton, componentButton, previous, next, add, heldId, tags, sample, apply, cancel;
+    private Button drawer, mode, components, add, tag, previous, next, apply, cancel;
     private UUID waiting;
     private String notice;
 
@@ -58,118 +64,114 @@ final class AdvancedFilterScreen extends Screen {
         this.theme = theme;
         this.snapshot = snapshot;
         this.edge = edge;
-        var selection = edge.filter().selection();
-        selectors.addAll(selection.selectors());
-        mode = selection.mode();
-        components = selection.components();
-        for (var rule : edge.allow()) {
-            int hash = rule.indexOf('#');
-            if (edge.type() == MediaType.FLUID && hash > 0) {
-                components = ComponentMode.EXACT_COMPONENTS;
-                capture = true;
-                rule = rule.substring(0, hash);
-            }
-            if (!selectors.contains(rule)) selectors.add(rule);
-        }
+        this.draft = new FilterDraft(edge.type(), edge.filter(), edge.allow());
     }
 
     @Override
     protected void init() {
         if (level == null) level = minecraft.level;
-        panelWidth = Math.min(width - 16, 344);
-        left = (width - panelWidth) / 2;
-        top = Math.max(0, (height - 205) / 2);
-        int body = panelWidth - 24, mid = body / 2;
+        var mods = ModList.get();
+        layout = FilterLayout.calculate(width, height, drawerOpen, mods != null && mods.isLoaded("jei"));
+        int right = layout.panel().width() - FilterLayout.PAD;
+        int body = right - FilterLayout.PAD, mid = body / 2;
         String input = manual == null ? "" : manual.getValue();
-        modeButton = button(12, 24, chemical() ? body : mid - 3, 19, Component.empty(), () -> {
-            mode = mode == Mode.ALLOWLIST ? Mode.DENYLIST : Mode.ALLOWLIST;
-            refresh();
+        drawer = icon(right - 18, 4, 18, 16, drawerOpen ? "^" : "v", "drawer_tip", this::toggleDrawer);
+        boolean chemical = edge.type() == MediaType.CHEMICAL;
+        mode = button(FilterLayout.PAD, 21, chemical ? body : mid - 2, 17, Component.empty(), () -> {
+            draft.flipMode();
+            changed();
         });
-        componentButton = button(12 + mid + 3, 24, body - mid - 3, 19, Component.empty(), () -> {
-            components = components == ComponentMode.IGNORE_COMPONENTS ? ComponentMode.EXACT_COMPONENTS : ComponentMode.IGNORE_COMPONENTS;
-            capture = components == ComponentMode.EXACT_COMPONENTS && !edge.filter().selection().isExact();
-            refresh();
+        components = button(FilterLayout.PAD + mid + 2, 21, body - mid - 2, 17, Component.empty(), () -> {
+            draft.flipComponents();
+            changed();
         });
-        previous = icon(body - 27, 48, 16, 16, "<", "previous", () -> page(-ROWS));
-        next = icon(body - 6, 48, 16, 16, ">", "next", () -> page(ROWS));
-        for (int i = 0; i < ROWS; i++) {
-            int row = i;
-            rows[i] = button(12, 66 + i * 18, body - 22, 16, Component.empty(), () -> pick(row));
-            remove[i] = icon(body - 4, 66 + i * 18, 16, 16, "-", "remove", () -> remove(row));
-        }
-        manual = addRenderableWidget(new EditBox(font, left + 12, top + 124,
-                body - (chemical() ? 22 : 146), 19, label("selector")));
+        components.visible = !chemical;
+        components.setTooltip(Tooltip.create(label("components_tip")));
+
+        manual = addRenderableWidget(new EditBox(font, layout.panel().left() + FilterLayout.PAD,
+                layout.panel().top() + 42, body - 44, 18, label("selector")));
         manual.setMaxLength(EdgeFilter.MAX_SELECTOR_LENGTH);
         manual.setHint(Component.literal("namespace:id / #namespace:tag"));
         manual.setValue(input);
-        manual.setResponder(value -> refresh());
-        add = icon(body - (chemical() ? 6 : 132), 124, 18, 19, "+", "add", this::addManual);
-        heldId = button(body - 111, 124, 54, 19, label("held_id"), this::addHeld);
-        tags = button(body - 54, 124, 66, 19, label("held_tags"), this::toggleTags);
-        sample = button(12, 149, body, 19, Component.empty(), () -> {
-            capture = !capture;
-            notice = null;
-            refresh();
-        });
-        if (chemical()) sample.setTooltip(Tooltip.create(label("held_chemical_tip")));
-        apply = button(body - 45, 177, 57, 19, label("apply"), this::submit);
-        cancel = button(body - 105, 177, 56, 19, label("cancel"), this::onClose);
-        refresh();
+        manual.setResponder(value -> refreshControls());
+        add = icon(right - 40, 42, 18, 18, "+", "add", this::addManual);
+        tag = icon(right - 18, 42, 18, 18, "#", "held_tags", this::toggleTags);
+
+        previous = icon(right - 40, 61, 18, 14, "<", "previous", () -> page(-1));
+        next = icon(right - 18, 61, 18, 14, ">", "next", () -> page(1));
+        apply = button(right - 48, 118, 48, 17, label("apply"), this::submit);
+        cancel = button(right - 100, 118, 48, 17, label("cancel"), this::onClose);
+        refreshTiles();
+        refreshControls();
     }
 
-    private Button button(int x, int y, int width, int height, Component text, Runnable action) {
-        return addRenderableWidget(new FilterButton(left + x, top + y, width, height, text, action));
+    private Button button(int x, int y, int w, int h, Component text, Runnable action) {
+        return addRenderableWidget(new FilterButton(x, y, w, h, text, action));
     }
 
-    private Button icon(int x, int y, int width, int height, String mark, String name, Runnable action) {
-        var label = label(name);
-        var button = addRenderableWidget(new FilterButton(left + x, top + y, width, height, Component.literal(mark),
-                action, ignored -> label.copy()));
-        button.setTooltip(Tooltip.create(label));
-        return button;
+    private Button icon(int x, int y, int w, int h, String glyph, String key, Runnable action) {
+        var tooltip = label(key);
+        var icon = addRenderableWidget(new FilterButton(x, y, w, h, Component.literal(glyph), action, ignored -> tooltip.copy()));
+        icon.setTooltip(Tooltip.create(tooltip));
+        return icon;
     }
 
-    private void refresh() {
-        if (cancel == null) return;
-        boolean editable = waiting == null && !conflicted;
-        boolean editingRules = editable && !(chemical() && capture);
-        modeButton.active = componentButton.active = editingRules;
-        componentButton.visible = !chemical();
-        modeButton.setMessage(label(mode == Mode.ALLOWLIST ? "allow" : "deny"));
-        componentButton.setMessage(label(components == ComponentMode.EXACT_COMPONENTS ? "exact" : "ignore"));
-        var visible = choosingTag ? heldTags : selectors;
-        for (int i = 0; i < ROWS; i++) {
-            int index = offset + i;
-            rows[i].visible = index < visible.size();
-            remove[i].visible = rows[i].visible && !choosingTag;
-            remove[i].active = editingRules;
-            if (!rows[i].visible) continue;
-            var name = Component.literal(visible.get(index));
-            rows[i].setMessage(name);
-            rows[i].setTooltip(Tooltip.create(name));
-            rows[i].active = choosingTag && editingRules && !selectors.contains(visible.get(index)) && selectors.size() < DagGraph.MAX_ALLOW;
+    private void refreshControls() {
+        boolean editable = editable();
+        boolean editing = editable && !picking();
+        drawer.active = waiting == null;
+        mode.active = components.active = editing;
+        mode.setMessage(label(draft.mode() == Mode.ALLOWLIST ? "allow" : "deny"));
+        components.setMessage(label(draft.exact() ? "exact" : "ignore"));
+        manual.active = editing;
+        manual.setEditable(editing);
+        if (!editing && getFocused() == manual) clearFocus();
+        add.active = editing && draft.canAdd(manual.getValue());
+        tag.active = editable;
+        String glyph = picking() ? "x" : "#";
+        if (!glyph.equals(tag.getMessage().getString())) {
+            tag.setMessage(Component.literal(glyph));
+            tag.setTooltip(Tooltip.create(label(picking() ? "back" : "held_tags")));
         }
-        previous.active = offset > 0;
-        next.active = offset + ROWS < visible.size();
-        manual.active = editingRules && !choosingTag;
-        manual.setEditable(manual.active);
-        manual.setVisible(!choosingTag);
-        if (!manual.active && getFocused() == manual) setFocused(null);
-        add.active = manual.active && selectors.size() < DagGraph.MAX_ALLOW && validSelector(manual.getValue());
-        add.visible = !choosingTag;
-        heldId.visible = !chemical() && !choosingTag;
-        heldId.active = heldId.visible && editable && selectors.size() < DagGraph.MAX_ALLOW;
-        tags.active = tags.visible = !chemical();
-        tags.active &= editable;
-        tags.setMessage(label(choosingTag ? "back" : "held_tags"));
-        sample.visible = chemical() || !choosingTag && components == ComponentMode.EXACT_COMPONENTS;
-        sample.active = editable && (chemical() || edge.filter().selection().isExact());
-        sample.setMessage(label(chemical() ? capture ? "cancel_sample" : "held_chemical" : capture ? "use_sample" : "keep_sample"));
-        apply.active = editable && !choosingTag && current();
+        previous.visible = next.visible = size() > FilterLayout.PAGE_SIZE;
+        previous.active = editable && offset > 0;
+        next.active = editable && offset + FilterLayout.PAGE_SIZE < size();
+        apply.active = editing && draft.ready();
         cancel.active = waiting == null;
     }
 
-    private boolean chemical() { return edge.type() == MediaType.CHEMICAL; }
+    private void refreshTiles() {
+        offset = Math.clamp(offset, 0, (Math.max(0, size() - 1) / FilterLayout.PAGE_SIZE) * FilterLayout.PAGE_SIZE);
+        var visible = new ArrayList<FilterMaterial.Preview>();
+        var selectors = picking() ? tags : draft.selectors();
+        for (int i = offset, end = Math.min(size(), offset + FilterLayout.PAGE_SIZE); i < end; i++) {
+            if (!tanks.isEmpty()) {
+                var sample = tanks.get(i);
+                visible.add(FilterMaterial.preview(minecraft, edge.type(), sample.id().toString(), sample.components(), sample.amount()));
+            } else {
+                visible.add(FilterMaterial.preview(minecraft, edge.type(), selectors.get(i), draft.preview(), 1000));
+            }
+        }
+        tiles = List.copyOf(visible);
+        var source = draft.source();
+        exactPreview = source == null ? null
+                : FilterMaterial.preview(minecraft, edge.type(), source.id().toString(), draft.preview(), 1000);
+    }
+
+    private int size() { return tanks.isEmpty() ? tags.isEmpty() ? draft.selectors().size() : tags.size() : tanks.size(); }
+    private boolean picking() { return !tags.isEmpty() || !tanks.isEmpty(); }
+
+    private void page(int direction) {
+        offset += direction * FilterLayout.PAGE_SIZE;
+        refreshTiles();
+        refreshControls();
+    }
+
+    private void changed() {
+        notice = null;
+        refreshTiles();
+        refreshControls();
+    }
 
     private boolean current() {
         var live = LiveLineNetwork.snapshot();
@@ -177,165 +179,338 @@ final class AdvancedFilterScreen extends Screen {
                 && AutoUiClient.canEditFilters() && (live == null || snapshot.lineId().equals(live.lineId()));
     }
 
-    private void page(int delta) {
-        offset = Math.clamp(offset + delta, 0, lastPage(choosingTag ? heldTags.size() : selectors.size()));
-        refresh();
+    private boolean editable() { return waiting == null && !conflicted && current(); }
+
+    /** Null means that JEI should not attach a sidebar to this screen. */
+    public ScreenRectangle jeiBounds() {
+        if (layout == null || layout.drawer() == null) return null;
+        var panel = layout.panel();
+        return new ScreenRectangle(panel.left(), panel.top(), panel.width(), layout.drawer().bottom() - panel.top());
     }
 
-    private static int lastPage(int size) { return Math.max(0, size - 1) / ROWS * ROWS; }
-
-    private boolean validSelector(String text) {
-        if (text.isBlank() || selectors.contains(text)) return false;
-        try {
-            new Selection(Mode.ALLOWLIST, ComponentMode.IGNORE_COMPONENTS, List.of(text));
-            return true;
-        } catch (IllegalArgumentException invalid) {
-            return false;
-        }
+    public ScreenRectangle ghostTarget(MediaType media, String selector) {
+        return jeiBounds() != null && minecraft.screen == this && media == edge.type() && editable() && !picking()
+                && draft.canAdd(selector) ? layout.ghost() : null;
     }
 
-    private void addSelector(String text) {
-        if (selectors.size() < DagGraph.MAX_ALLOW && validSelector(text)) {
-            selectors.add(text);
-            choosingTag = false;
-            offset = lastPage(selectors.size());
-            notice = null;
-        }
-        refresh();
+    public void acceptGhost(MediaType media, String selector) {
+        if (ghostTarget(media, selector) != null && draft.add(selector)) changed();
     }
 
     private void addManual() {
-        addSelector(manual.getValue());
-        manual.setValue("");
+        if (draft.add(manual.getValue())) {
+            manual.setValue("");
+            changed();
+        }
     }
 
-    private void remove(int row) {
-        selectors.remove(offset + row);
-        offset = Math.min(offset, lastPage(selectors.size()));
-        refresh();
-    }
-
-    private void pick(int row) {
-        if (choosingTag) addSelector(heldTags.get(offset + row));
-    }
-
-    private void addHeld() {
-        readHeld(false);
-        refresh();
+    private void toggleDrawer() {
+        if (waiting != null) return;
+        drawerOpen = !drawerOpen;
+        setDragging(false);
+        stopDrag();
+        if (!drawerOpen) closePicker();
+        rebuildWidgets();
     }
 
     private void toggleTags() {
-        if (choosingTag) {
-            choosingTag = false;
-            offset = 0;
-        } else readHeld(true);
-        refresh();
+        if (picking()) closePicker();
+        else if (editable()) takeInventory(minecraft.player.getInventory().selected, true);
     }
 
-    private void readHeld(boolean tagsOnly) {
-        if (!current()) return;
-        try {
-            var mainHand = minecraft.player.getMainHandItem();
-            if (edge.type() == MediaType.ITEM && !mainHand.isEmpty()) {
-                if (tagsOnly) showTags(mainHand.getTags().map(tag -> "#" + tag.location()).sorted().toList());
-                else addSelector(BuiltInRegistries.ITEM.getKey(mainHand.getItem()).toString());
-            } else if (edge.type() == MediaType.FLUID) {
-                var fluid = MediaCapabilityAdapter.heldFluid(mainHand);
-                if (fluid.isEmpty()) notice = "hold_fluid";
-                else if (tagsOnly) showTags(fluid.getTags().map(tag -> "#" + tag.location()).sorted().toList());
-                else addSelector(BuiltInRegistries.FLUID.getKey(fluid.getFluid()).toString());
-            } else notice = "hold_item";
-        } catch (RuntimeException invalidHeldCapability) {
-            notice = "filter_invalid";
+    private void closePicker() {
+        tags = List.of();
+        tanks = List.of();
+        offset = 0;
+        refreshTiles();
+        refreshControls();
+    }
+
+    private ItemStack stack(int slot) { return minecraft.player.getInventory().getItem(slot); }
+
+    private void takeInventory(int slot, boolean pickTags) {
+        var samples = InventoryFilterSample.samples(edge.type(), stack(slot));
+        if (samples.isEmpty()) {
+            notice = pickTags ? "filter_no_tags" : "filter_no_content";
+        } else if (samples.size() == 1) {
+            takeSample(samples.getFirst(), slot, pickTags);
+        } else {
+            pickSlot = slot;
+            tagsAfterTank = pickTags;
+            tanks = samples;
+            offset = 0;
+            changed();
         }
     }
 
-    private void showTags(List<String> tags) {
-        heldTags = tags.stream().filter(tag -> tag.length() <= EdgeFilter.MAX_SELECTOR_LENGTH).toList();
-        if (heldTags.isEmpty()) notice = "filter_no_tags";
-        else {
-            choosingTag = true;
-            offset = 0;
-            notice = null;
+    private void takeSample(Sample sample, int slot, boolean pickTags) {
+        String selector = sample.id().toString();
+        if (pickTags) {
+            var options = FilterMaterial.tags(edge.type(), sample.id()).stream()
+                    .filter(value -> value.length() <= EdgeFilter.MAX_SELECTOR_LENGTH).toList();
+            if (options.isEmpty()) notice = "filter_no_tags";
+            else {
+                tags = options;
+                offset = 0;
+                changed();
+            }
+            return;
         }
+        boolean existing = draft.selectors().contains(selector);
+        if (!existing && !draft.canAdd(selector)) {
+            notice = draft.selectors().size() == DagGraph.MAX_ALLOW ? "filter_full" : "filter_invalid";
+            return;
+        }
+        if (edge.type() != MediaType.CHEMICAL) {
+            try {
+                var source = sample.reference(slot, level.registryAccess());
+                if (!source.validFor(edge.type())) throw new IllegalArgumentException("Invalid inventory filter sample");
+                draft.capture(source, sample.components());
+            } catch (IllegalArgumentException invalid) {
+                if (draft.exact()) {
+                    notice = "filter_invalid";
+                    return;
+                }
+            }
+        }
+        if (!existing) draft.add(selector);
+        changed();
+    }
+
+    private void pickTile(int index) {
+        int selected = offset + index;
+        if (!tanks.isEmpty()) {
+            var sample = tanks.get(selected);
+            closePicker();
+            takeSample(sample, pickSlot, tagsAfterTank);
+        } else if (!tags.isEmpty()) {
+            var selector = tags.get(selected);
+            if (draft.add(selector)) {
+                closePicker();
+                changed();
+            }
+        } else {
+            draft.remove(tiles.get(index).selector());
+            changed();
+        }
+    }
+
+    @Override
+    public boolean mouseClicked(double x, double y, int button) {
+        if (button == 0 && drawer.active && drawer.isMouseOver(x, y)) {
+            drawer.playDownSound(minecraft.getSoundManager());
+            toggleDrawer();
+            return true;
+        }
+        if (editable()) {
+            if (button == 0) {
+                for (int i = 0; i < tiles.size(); i++) {
+                    if (FilterLayout.contains(layout.selector(i), x, y)) {
+                        pickTile(i);
+                        return true;
+                    }
+                }
+            }
+            if (!picking()) {
+                if (button == 1 && exactPreview != null && FilterLayout.contains(layout.ghost(), x, y)) {
+                    draft.resetSample();
+                    changed();
+                    return true;
+                }
+                int slot = layout.inventorySlotAt(x, y);
+                if (slot >= 0) {
+                    if (button == 1 || button == 0 && hasShiftDown()) takeInventory(slot, button == 1);
+                    else if (button == 0 && !stack(slot).isEmpty()) {
+                        dragSlot = slot;
+                        dragStack = stack(slot).copy();
+                    }
+                    return true;
+                }
+            }
+        }
+        return super.mouseClicked(x, y, button);
+    }
+
+    @Override
+    public boolean mouseDragged(double x, double y, int button, double dx, double dy) {
+        return button == 0 && dragSlot >= 0 || super.mouseDragged(x, y, button, dx, dy);
+    }
+
+    @Override
+    public boolean mouseReleased(double x, double y, int button) {
+        if (button == 0 && dragSlot >= 0) {
+            if (editable() && FilterLayout.contains(layout.ghost(), x, y)) {
+                if (ItemStack.isSameItemSameComponents(dragStack, stack(dragSlot))) takeInventory(dragSlot, false);
+                else notice = "filter_sample_changed";
+            }
+            stopDrag();
+            return true;
+        }
+        return super.mouseReleased(x, y, button);
+    }
+
+    private void stopDrag() {
+        dragSlot = -1;
+        dragStack = ItemStack.EMPTY;
     }
 
     private void submit() {
-        if (!apply.active || !current()) return;
-        if (edge.allow().stream().anyMatch(rule -> rule.indexOf('#') > 0)) {
+        if (!apply.active || !editable()) return;
+        if (draft.needsLegacyConfirmation()) {
             minecraft.setScreen(new ConfirmScreen(replace -> {
                 minecraft.setScreen(this);
-                if (replace && current()) applyDraft();
+                if (replace && editable()) applyDraft();
             }, label("replace_legacy"), label("legacy_warning"), label("replace_legacy"), label("cancel")));
         } else applyDraft();
     }
 
     private void applyDraft() {
-        boolean heldChemical = chemical() && capture;
-        var selection = heldChemical || selectors.isEmpty() ? Selection.EMPTY : new Selection(mode, components, selectors);
+        var selection = draft.selection();
+        var source = draft.source();
         boolean sent = parent.submitExternal(ticket -> {
             if (!ticket.expectedRevision().equals(snapshot.revision())) return null;
             waiting = ticket.id();
             return new DagFilterNetwork.Request(ticket.id(), ticket.line(), edge.id(), edge.type(),
-                    ticket.expectedRevision(), selection, heldChemical || capture && selection.isExact());
+                    ticket.expectedRevision(), selection, false, source);
         });
         timeout = PAGE_TIMEOUT;
         conflicted = !sent;
         notice = sent ? "applying" : "edit_conflict";
-        refresh();
+        refreshControls();
     }
 
-    @Override public void tick() {
+    @Override
+    public void tick() {
         if (minecraft.level != level) {
             minecraft.setScreen(null);
             return;
         }
-        var result = waiting == null ? null : CanvasEditNetwork.take(waiting);
-        if (waiting != null && result != null && waiting.equals(result.id())) {
-            waiting = null;
-            parent.finishExternalEdit(result);
-            notice = result.view().diagnostic();
-            if ("ok".equals(notice)) {
-                onClose();
-                return;
+        if (waiting != null) {
+            var result = CanvasEditNetwork.take(waiting);
+            if (result != null) {
+                waiting = null;
+                parent.finishExternalEdit(result);
+                notice = result.view().diagnostic();
+                if ("ok".equals(notice)) {
+                    onClose();
+                    return;
+                }
+                conflicted = "edit_conflict".equals(notice) || "filter_conflict".equals(notice) || "stale".equals(notice);
+            } else if (--timeout == 0) {
+                abandon();
+                conflicted = true;
+                notice = "timeout";
             }
-            conflicted = "edit_conflict".equals(notice) || "filter_conflict".equals(notice) || "stale".equals(notice);
-        } else if (waiting != null && --timeout == 0) {
+        }
+        refreshControls();
+    }
+
+    private void abandon() {
+        if (waiting != null) {
             parent.finishExternalEdit(null);
             CanvasEditNetwork.clear();
             waiting = null;
-            conflicted = true;
-            notice = "timeout";
         }
-        refresh();
     }
 
-    @Override public boolean keyPressed(int key, int scancode, int modifiers) {
-        if (key == GLFW.GLFW_KEY_ESCAPE && choosingTag && waiting == null) {
-            toggleTags();
+    @Override
+    public boolean keyPressed(int key, int scan, int mods) {
+        if (key == GLFW.GLFW_KEY_TAB && waiting == null) {
+            toggleDrawer();
+            return true;
+        }
+        if (key == GLFW.GLFW_KEY_ESCAPE && picking() && waiting == null) {
+            closePicker();
             return true;
         }
         if ((key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) && manual.isFocused() && add.active) {
             addManual();
             return true;
         }
-        return super.keyPressed(key, scancode, modifiers);
+        return super.keyPressed(key, scan, mods);
     }
 
-    @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float dt) {
+    @Override
+    public void render(GuiGraphics graphics, int x, int y, float dt) {
         var painter = new UiPainter(graphics, font);
+        var panel = layout.panel();
         painter.rect(0, 0, width, height, theme.get(BACKGROUND));
-        painter.frame(left, top, panelWidth, 205, 6, theme.get(LINE), theme.get(PANEL));
-        painter.textLine(getTitle(), left + 12, top + 9, panelWidth - 24, theme.get(ACCENT), true);
-        var list = choosingTag ? label("held_tags") : label("count", selectors.size(), DagGraph.MAX_ALLOW);
-        painter.textLine(list, left + 12, top + 53, panelWidth - 70, theme.get(MUTED), false);
-        if (notice != null) {
-            var label = status(notice);
-            painter.textLine(label, left + 12, top + 182, panelWidth - 142, theme.get(statusColor(notice)), false);
-            if (mouseX >= left + 12 && mouseX < left + panelWidth - 132 && mouseY >= top + 177 && mouseY < top + 196
-                    && painter.width(label, false) > panelWidth - 142) graphics.renderTooltip(font, label, mouseX, mouseY);
+        frame(painter, panel, 5, LINE, PANEL);
+        painter.textLine(getTitle(), panel.left() + FilterLayout.PAD, panel.top() + 8, panel.width() - 42, theme.get(ACCENT), true);
+        var caption = !tanks.isEmpty() ? label("contents") : !tags.isEmpty() ? label("held_tags")
+                : label("count", draft.selectors().size(), DagGraph.MAX_ALLOW);
+        painter.textLine(caption, panel.left() + FilterLayout.PAD, panel.top() + 65, panel.width() - 56, theme.get(MUTED), false);
+
+        int hover = -1;
+        for (int i = 0; i < FilterLayout.PAGE_SIZE; i++) {
+            var bounds = layout.selector(i);
+            boolean highlighted = i < tiles.size() && FilterLayout.contains(bounds, x, y);
+            frame(painter, bounds, 2, highlighted ? ACCENT : LINE, highlighted ? HOVER : SURFACE);
+            if (i < tiles.size()) tiles.get(i).render(minecraft, graphics, bounds.left() + 1, bounds.top() + 1);
+            if (highlighted) hover = i;
         }
-        super.render(graphics, mouseX, mouseY, dt);
+
+        var ghost = layout.ghost();
+        boolean ghostHover = !picking() && FilterLayout.contains(ghost, x, y);
+        frame(painter, ghost, 3, ghostHover || dragSlot >= 0 ? ACCENT : LINE, ghostHover ? HOVER : SURFACE);
+        int center = ghost.left() + ghost.width() / 2;
+        if (!picking() && exactPreview != null) exactPreview.render(minecraft, graphics, center - 8, ghost.top() + 4);
+        else graphics.drawCenteredString(font, "+", center, ghost.top() + 7, theme.get(picking() ? MUTED : ACCENT));
+        var ghostText = label(!picking() && exactPreview != null ? "sample" : "ghost");
+        painter.textLine(ghostText, Math.max(ghost.left() + 3, center - painter.width(ghostText, false) / 2),
+                ghost.top() + 23, ghost.width() - 6, theme.get(MUTED), false);
+
+        var diagnostic = notice != null ? notice : !draft.ready() ? "filter_sample_required" : null;
+        if (diagnostic != null) {
+            painter.textLine(status(diagnostic), panel.left() + FilterLayout.PAD, panel.top() + 123,
+                    panel.width() - 121, theme.get(statusColor(diagnostic)), false);
+        }
+
+        int slot = renderDrawer(graphics, painter, x, y);
+        super.render(graphics, x, y, dt);
+        if (dragSlot >= 0) {
+            graphics.renderFakeItem(dragStack, x + 5, y + 5);
+        } else if (hover >= 0) {
+            var sample = tanks.isEmpty() ? null : tanks.get(offset + hover);
+            var action = !editable() ? null : label(picking() ? "choose_material" : "remove");
+            tiles.get(hover).tooltip(minecraft, graphics, x, y, action, draft.exact() || sample != null,
+                    sample == null ? 0 : sample.amount(), sample == null ? -1 : sample.tank());
+        } else if (ghostHover) {
+            if (exactPreview == null) {
+                graphics.renderTooltip(font, label(draft.exact() && draft.hasSample() ? "ghost_keep_tip" : "ghost_tip"), x, y);
+            } else exactPreview.tooltip(minecraft, graphics, x, y, label("reset_sample_tip"), true, 0, -1);
+        } else if (slot >= 0 && !stack(slot).isEmpty()) {
+            var item = stack(slot);
+            var lines = new ArrayList<>(Screen.getTooltipFromItem(minecraft, item));
+            if (editable() && !picking()) lines.add(label("inventory_tip"));
+            graphics.renderTooltip(font, lines, item.getTooltipImage(), item, x, y);
+        } else if (diagnostic != null && x >= panel.left() + FilterLayout.PAD && x < panel.right() - 109
+                && y >= panel.top() + 118 && y < panel.top() + 136) {
+            graphics.renderTooltip(font, status(diagnostic), x, y);
+        }
+    }
+
+    private int renderDrawer(GuiGraphics graphics, UiPainter painter, int x, int y) {
+        var drawer = layout.drawer();
+        if (drawer == null || minecraft.player == null) return -1;
+        frame(painter, drawer, 4, LINE, PANEL);
+        painter.textLine(minecraft.player.getInventory().getName(), drawer.left() + FilterLayout.PAD, drawer.top() + 5,
+                drawer.width() - 2 * FilterLayout.PAD, theme.get(MUTED), false);
+        int hover = layout.inventorySlotAt(x, y);
+        for (int slot = 0; slot < Inventory.INVENTORY_SIZE; slot++) {
+            var bounds = layout.inventory(slot);
+            frame(painter, bounds, 2, slot == hover ? ACCENT : LINE, slot == hover ? HOVER : SURFACE);
+            var item = stack(slot);
+            if (!item.isEmpty()) {
+                graphics.renderItem(item, bounds.left() + 1, bounds.top() + 1);
+                graphics.renderItemDecorations(font, item, bounds.left() + 1, bounds.top() + 1);
+            }
+        }
+        return hover;
+    }
+
+    private void frame(UiPainter painter, ScreenRectangle bounds, int radius, UiTheme.Color border, UiTheme.Color fill) {
+        painter.frame(bounds.left(), bounds.top(), bounds.width(), bounds.height(), radius, theme.get(border), theme.get(fill));
     }
 
     private static Component label(String name, Object... args) { return t("advanced_filter." + name, args); }
@@ -345,25 +520,24 @@ final class AdvancedFilterScreen extends Screen {
     @Override public boolean isPauseScreen() { return false; }
     @Override public boolean shouldCloseOnEsc() { return waiting == null; }
     @Override public void onClose() { if (waiting == null) minecraft.setScreen(minecraft.level == level ? parent : null); }
+    @Override public void removed() { stopDrag(); abandon(); }
 
     private final class FilterButton extends Button {
-        FilterButton(int x, int y, int width, int height, Component text, Runnable action) {
-            this(x, y, width, height, text, action, DEFAULT_NARRATION);
+        FilterButton(int x, int y, int w, int h, Component text, Runnable action) {
+            this(x, y, w, h, text, action, DEFAULT_NARRATION);
         }
 
-        FilterButton(int x, int y, int width, int height, Component text, Runnable action, CreateNarration narration) {
-            super(x, y, width, height, text, ignored -> action.run(), narration);
+        FilterButton(int x, int y, int w, int h, Component text, Runnable action, CreateNarration narration) {
+            super(layout.panel().left() + x, layout.panel().top() + y, w, h, text, ignored -> action.run(), narration);
         }
 
         @Override public void renderWidget(GuiGraphics graphics, int x, int y, float tick) {
             var painter = new UiPainter(graphics, font);
-            int border = theme.get(active && isHoveredOrFocused() ? ACCENT : LINE);
-            int fill = theme.get(active && isHoveredOrFocused() ? HOVER : SURFACE);
-            painter.frame(getX(), getY(), getWidth(), getHeight(), 3, border, fill);
-            var message = getMessage();
-            int inset = Math.max(4, (getWidth() - painter.width(message, false)) / 2);
-            painter.textLine(message, getX() + inset, getY() + (getHeight() - font.lineHeight) / 2,
-                    getWidth() - inset - 4, theme.get(active ? TEXT : MUTED), false);
+            boolean highlighted = active && isHoveredOrFocused();
+            frame(painter, getRectangle(), 3, highlighted ? ACCENT : LINE, highlighted ? HOVER : SURFACE);
+            int inset = Math.max(3, (getWidth() - painter.width(getMessage(), false)) / 2);
+            painter.textLine(getMessage(), getX() + inset, getY() + (getHeight() - font.lineHeight) / 2,
+                    getWidth() - inset - 3, theme.get(active ? TEXT : MUTED), false);
         }
     }
 }

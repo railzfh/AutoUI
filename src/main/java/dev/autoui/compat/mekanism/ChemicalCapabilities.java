@@ -1,6 +1,7 @@
 package dev.autoui.compat.mekanism;
 
 import dev.autoui.logistics.chemical.ChemicalPort;
+import dev.autoui.logistics.chemical.ChemicalStack;
 import dev.autoui.logistics.chemical.ChemicalTransfer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -8,6 +9,8 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 /** Optional chemical capability entry points shared by world probes and held samples. */
@@ -44,6 +47,24 @@ public final class ChemicalCapabilities {
             if (!sample.isEmpty()) return sample.id();
         }
         return null;
+    }
+
+    public record TankSample(int tank, ChemicalStack stack) {}
+
+    public static List<TankSample> itemSamples(ItemStack held) {
+        if (held.isEmpty()) return List.of();
+        try {
+            var port = bridge().item(held.copyWithCount(1));
+            if (port == null) return List.of();
+            var samples = new ArrayList<TankSample>();
+            for (int tank = 0, limit = Math.min(port.tanks(), ChemicalTransfer.TANKS_PER_STEP); tank < limit; tank++) {
+                var stack = port.contents(tank);
+                if (stack != null && !stack.isEmpty()) samples.add(new TankSample(tank, stack));
+            }
+            return List.copyOf(samples);
+        } catch (RuntimeException incompatibleCapability) {
+            return List.of();
+        }
     }
 
     /** Scopes an injected adapter to the caller's synchronous world operation. */

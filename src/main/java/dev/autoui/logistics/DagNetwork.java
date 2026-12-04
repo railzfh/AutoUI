@@ -66,7 +66,7 @@ public final class DagNetwork {
 
     public enum Op {
         READ, ADD_NODE, REMOVE_NODE, ADD_EDGE, REMOVE_EDGE, SET_HELD, CLEAR_FILTER,
-        BIND_RELAY, CLEAR_RELAY, TOGGLE_EDGE, TOGGLE_LINE, QUICK_CONNECT, SET_POLICY,
+        BIND_RELAY, CLEAR_RELAY, TOGGLE_EDGE, TOGGLE_LINE, SET_POLICY,
         TOGGLE_HANDOFF, ADD_MEMBER, REMOVE_MEMBER, SET_DISPATCH
     }
 
@@ -112,7 +112,7 @@ public final class DagNetwork {
                     && (role != EdgeRole.NORMAL || priority != 0 || !ThresholdRule.NONE.equals(threshold))) return false;
             boolean unspecifiedFaces = fromFace == DagGraph.DEFAULT_FACE && toFace == DagGraph.DEFAULT_FACE;
             return switch (op) {
-                case READ, ADD_NODE, TOGGLE_LINE, QUICK_CONNECT -> unspecifiedFaces && unused(a) && unused(b);
+                case READ, ADD_NODE, TOGGLE_LINE -> unspecifiedFaces && unused(a) && unused(b);
                 case REMOVE_NODE -> unspecifiedFaces && index(a, MAX_NODES) && unused(b);
                 case BIND_RELAY -> unspecifiedFaces && index(a, MAX_EDGES) && index(b, MAX_NODES);
                 case REMOVE_EDGE, SET_HELD, CLEAR_FILTER, CLEAR_RELAY, TOGGLE_EDGE ->
@@ -381,7 +381,7 @@ public final class DagNetwork {
             buf.writeBlockPos(node.pos()).writeUtf(node.block().toString(), MAX_NAME);
             buf.writeEnum(node.input()).writeEnum(node.output());
             buf.writeVarInt(node.ports().size());
-            for (var port : node.ports()) buf.writeEnum(port.type()).writeVarInt(port.face());
+            for (var port : node.ports()) buf.writeEnum(port.type()).writeVarInt(port.face()).writeByte(port.mode());
             buf.writeBoolean(node.handoff()).writeEnum(node.mode()).writeVarInt(node.members().size());
             for (var member : node.members()) {
                 buf.writeVarInt(member.id()).writeBlockPos(member.pos()).writeUtf(member.status(), MAX_KEY);
@@ -432,7 +432,9 @@ public final class DagNetwork {
             var out = FACES[readFace(buf)];
             int portCount = readRange(buf, 0, DagGraph.MAX_PORTS_PER_NODE, "DAG port count");
             var ports = new ArrayList<DagGraph.Port>(portCount);
-            for (int p = 0; p < portCount; p++) ports.add(new DagGraph.Port(id, readMedia(buf), readFace(buf)));
+            for (int p = 0; p < portCount; p++) {
+                ports.add(new DagGraph.Port(id, readMedia(buf), readFace(buf), buf.readUnsignedByte()));
+            }
             boolean handoff = readFlag(buf, "DAG handoff");
             var mode = DISPATCH[readRange(buf, 0, DISPATCH.length - 1, "DAG dispatch mode")];
             int memberCount = readRange(buf, 1, profile.maxParallelMembersPerNode(), "DAG member count");
@@ -533,7 +535,7 @@ public final class DagNetwork {
         int ids = 0;
         for (var member : node.members()) {
             var pos = member.pos();
-            if (!validMemberId(member.id()) || pos == null || !pos.equals(BlockPos.of(pos.asLong())) || !positions.add(pos)
+            if (!validMemberId(member.id()) || pos == null || !pos.equals(BlockPos.of(pos.asLong())) || (!member.lost() && !positions.add(pos))
                     || (ids & 1 << member.id()) != 0 || !validKey(member.status())
                     || member.frontFace() == null || !member.frontFace().getAxis().isHorizontal()
                     || (member.deviceId() == null ? member.shared() || member.lost() : !deviceIds.add(member.deviceId()))) {
