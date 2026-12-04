@@ -371,6 +371,62 @@ public final class DagParallelGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void machineConsumptionBetweenPacketsCannotSpendTheSourceReserve(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
+            var source = new ItemStackHandler(2) {
+                @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                    var result = super.extractItem(slot, amount, simulate);
+                    if (!simulate && !result.isEmpty()) setStackInSlot(1, ItemStack.EMPTY);
+                    return result;
+                }
+            };
+            source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 192));
+            source.setStackInSlot(1, new ItemStack(Items.COAL, 64));
+            var target = new ItemStackHandler(4);
+            var rule = new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.ABSOLUTE, 128);
+            f.install(ITEM, List.of(new DagGraph.Edge(0, 0, 1, List.of(), true, -1, ITEM, 0, 0, EdgeRole.NORMAL, 0, rule)),
+                    Map.of(0, f.port(2, new Ports(source, null, null)), 1, f.port(3, new Ports(target, null, null))), Map.of());
+            f.start();
+            f.turn();
+            helper.assertValueEqual(source.getStackInSlot(0).getCount(), 128, "keep the reserve after machine consumption");
+            helper.assertValueEqual(f.line.dag.edge(0).moved, 64, "credit only the first packet");
+            helper.assertValueEqual(target.getStackInSlot(0).getCount(), 64, "first packet arrived");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void targetProductionAfterExtractionLeavesExcessInEscrow(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
+            var target = new ItemStackHandler(4);
+            var source = new ItemStackHandler() {
+                @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                    var result = super.extractItem(slot, amount, simulate);
+                    if (!simulate && !result.isEmpty()) {
+                        target.setStackInSlot(2, new ItemStack(Items.COAL, 64));
+                        target.setStackInSlot(3, new ItemStack(Items.COAL, 56));
+                    }
+                    return result;
+                }
+            };
+            source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 64));
+            var rule = new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.ABSOLUTE, 128);
+            f.install(ITEM, List.of(new DagGraph.Edge(0, 0, 1, List.of(), true, -1, ITEM, 0, 0, EdgeRole.NORMAL, 0, rule)),
+                    Map.of(0, f.port(2, new Ports(source, null, null)), 1, f.port(3, new Ports(target, null, null))), Map.of());
+            f.start();
+            f.turn();
+            var transit = f.line.dag.edge(0);
+            helper.assertValueEqual(target.getStackInSlot(0).getCount(), 8, "deliver only the current deficit");
+            helper.assertValueEqual(transit.pending.getCount(), 56, "keep the undelivered portion in escrow");
+            target.setStackInSlot(3, ItemStack.EMPTY);
+            f.turn();
+            helper.assertValueEqual(target.getStackInSlot(0).getCount(), 64, "deliver the escrow when space reopens");
+            helper.assertTrue(transit.pending.isEmpty() && transit.fault == null, "nothing lost or replayed");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void unknownSecondPacketIsNotReplayedOrChargedToAnIndependentRoute(GameTestHelper helper) {
         try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
             var source = new ItemStackHandler(2) {

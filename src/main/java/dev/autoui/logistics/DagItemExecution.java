@@ -47,7 +47,7 @@ final class DagItemExecution {
             cursor.prepareDelivery(slots);
             int start = cursor.deliveryStart;
             var outputs = TransferSlots.contiguous(slots, start);
-            var delivered = deliver(data, transit, target, outputs, budget, destination);
+            var delivered = deliver(data, transit, target, outputs, budget, destination, rule);
             int next = start + outputs.width();
             if (transit.pending.isEmpty()) cursor.deliveryStart = 0;
             else cursor.deliveryStart = delivered.moved() > 0 ? start : next == slots ? 0 : next;
@@ -147,7 +147,7 @@ final class DagItemExecution {
                         continue scan;
                     }
                     probedTarget = true;
-                    var simulation = insert(target, outputs, offer, true, destination);
+                    var simulation = insert(target, outputs, offer, true, destination, rule);
                     int room = simulation.moved();
                     if (room <= 0) {
                         retryTarget = true;
@@ -155,6 +155,19 @@ final class DagItemExecution {
                         else if (outcome == Status.EMPTY) outcome = Status.REJECTED;
                         continue scan;
                     }
+                    // Other slots can change inside a provider callback, even with the same sided handle.
+                    if (rule.mode() != ThresholdRule.Mode.NONE) {
+                        boolean reserve = rule.mode() == ThresholdRule.Mode.SOURCE_ABOVE;
+                        destination.accessing(reserve);
+                        if (!destination.portCurrent(reserve)) throw new IllegalStateException("Threshold access revoked");
+                        room = BufferCapacity.clipItems(reserve ? source : target, rule, room);
+                        if (room <= 0) {
+                            if (spent == 0) return waitForThreshold(transit, room);
+                            if (room < 0) outcome = Status.UNAVAILABLE;
+                            break scan;
+                        }
+                    }
+                    destination.accessing(false);
                     if (!destination.portCurrent(false)) throw new IllegalStateException("Destination capability invalidated");
                     destination.accessing(true);
                     if (!destination.portCurrent(true)) throw new IllegalStateException("Source capability invalidated");
@@ -185,7 +198,7 @@ final class DagItemExecution {
                     int amount = extracted.getCount();
                     spent += amount;
                     destination.accessing(false);
-                    var delivered = deliver(data, transit, target, outputs, amount, destination);
+                    var delivered = deliver(data, transit, target, outputs, amount, destination, rule);
                     if (delivered.moved() > bestMove || (slot == productive && delivered.moved() == remaining)) {
                         bestMove = delivered.moved();
                         bestSource = slot;
@@ -239,10 +252,10 @@ final class DagItemExecution {
     }
 
     private static Delivery deliver(LiveLineData data, Transit transit, IItemHandler target, TransferSlots outputs,
-                                    int budget, Destination destination) {
+                                    int budget, Destination destination, ThresholdRule rule) {
         var pending = transit.pending;
         int amount = Math.min(pending.getCount(), budget);
-        var result = insert(target, outputs, pending.copyWithCount(amount), false, destination);
+        var result = insert(target, outputs, pending.copyWithCount(amount), false, destination, rule);
         int accounted = result.moved() + result.unknown();
         transit.moved += result.moved();
         if (accounted > 0) {
@@ -263,14 +276,19 @@ final class DagItemExecution {
     private record Delivery(int moved, int unknown, boolean valid, int productiveSlot) {}
 
     private static Delivery insert(IItemHandler target, TransferSlots outputs, ItemStack stack, boolean simulate,
-                                   Destination destination) {
+                                   Destination destination, ThresholdRule rule) {
         int remaining = stack.getCount(), productiveSlot = -1, bestCount = 0;
         boolean valid = false;
         for (int attempt = 0; remaining > 0 && attempt < outputs.size(); attempt++) {
             int slot = outputs.targetSlot(attempt);
+            int request = remaining;
             try {
                 if (!destination.portCurrent(false)) throw new IllegalStateException("Destination capability invalidated");
                 if (!target.isItemValid(slot, stack)) continue;
+                if (!simulate && rule.mode() == ThresholdRule.Mode.TARGET_BELOW) {
+                    request = BufferCapacity.clipItems(target, rule, remaining);
+                    if (request <= 0) break; // Retain anything already extracted in escrow.
+                }
                 if (!simulate && !destination.portCurrent(false)) throw new IllegalStateException("Destination access revoked");
             } catch (RuntimeException unavailableSlot) {
                 if (simulate) throw unavailableSlot;
@@ -279,11 +297,11 @@ final class DagItemExecution {
             }
             int leftover;
             try {
-                var offered = stack.copyWithCount(remaining);
+                var offered = stack.copyWithCount(request);
                 if (!simulate) destination.attemptedWrite(false);
                 var rest = target.insertItem(slot, offered, simulate);
                 if (rest == null || !rest.isEmpty() && (!ItemStack.isSameItemSameComponents(stack, rest)
-                        || rest.getCount() > remaining)) {
+                        || rest.getCount() > request)) {
                     throw new IllegalStateException("Invalid item insertion remainder");
                 }
                 leftover = rest.getCount();
@@ -291,16 +309,16 @@ final class DagItemExecution {
                 if (simulate) throw unknownCommit;
                 // A mutating call may already have accepted these items. They cannot be retried safely.
                 destination.failed();
-                return new Delivery(stack.getCount() - remaining, remaining, valid, productiveSlot);
+                return new Delivery(stack.getCount() - remaining, request, valid, productiveSlot);
             }
             // Some sided wrappers defer recipe validation to insertion even for an empty slot.
-            int inserted = remaining - leftover;
+            int inserted = request - leftover;
             valid |= !simulate || inserted > 0 || !target.getStackInSlot(slot).isEmpty() || target.getSlotLimit(slot) <= 0;
             if (!simulate && inserted > bestCount) {
                 bestCount = inserted;
                 productiveSlot = slot;
             }
-            remaining = leftover;
+            remaining -= inserted;
         }
         return new Delivery(stack.getCount() - remaining, 0, valid, productiveSlot);
     }
