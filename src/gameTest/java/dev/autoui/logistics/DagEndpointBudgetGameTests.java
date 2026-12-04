@@ -214,6 +214,33 @@ public final class DagEndpointBudgetGameTests {
         });
     }
 
+    @GameTest(template = "line_test")
+    public static void targetThresholdIsRecheckedAfterExtractionCallback(GameTestHelper helper) {
+        withChemicalCapability(() -> {
+            for (var media : MediaType.values()) {
+                try (var f = new Fixture(helper)) {
+                    var rule = new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.ABSOLUTE, 5);
+                    var pair = f.add(media, 0, NORTH, 1, 10, Integer.MAX_VALUE, 1, 0, 0, rule);
+                    f.start();
+                    pair.source.afterExtract = () -> pair.target.stock[0] = 4;
+                    var governor = f.governor(64, 3);
+                    governor.beginTick(1);
+                    var before = f.counts();
+                    f.step(governor, 0);
+                    f.assertAccounting(governor, before, 64, 3);
+                    var transit = f.line.dag.edge(pair.edge.id());
+                    int escrow = transit.pending.getCount();
+                    helper.assertValueEqual(transit.moved, 1, "live threshold clips to the new room " + media);
+                    helper.assertValueEqual(pair.target.amount(), 5, "receiver does not exceed the threshold " + media);
+                    helper.assertValueEqual(escrow, media == ITEM ? 4 : 0, "refused units settle via item escrow only");
+                    helper.assertValueEqual(pair.source.amount() + pair.target.amount() + escrow, 14,
+                            "conserve the original 10 plus the callback's four units " + media);
+                }
+            }
+            helper.succeed();
+        });
+    }
+
     private static void withChemicalCapability(Runnable operation) {
         ChemicalCapabilities.withBridge(new ChemicalCapabilities.Bridge() {
             @Override public ChemicalPort block(Level level, BlockPos pos, Direction side) {
@@ -233,6 +260,7 @@ public final class DagEndpointBudgetGameTests {
         int probes, extracts, inserts;
         long resolutionNanos, commitNanos;
         boolean zeroExtract, unknownInsert;
+        Runnable afterExtract;
 
         Storage(long[] clock, int slots, int insertSlot, int commitLimit) {
             this.clock = clock;
@@ -252,6 +280,7 @@ public final class DagEndpointBudgetGameTests {
                 clock[0] += commitNanos;
                 if (zeroExtract) return 0;
                 stock[slot] -= taken;
+                if (afterExtract != null) afterExtract.run();
             }
             return taken;
         }
@@ -360,6 +389,11 @@ public final class DagEndpointBudgetGameTests {
 
         Pair add(MediaType media, int from, Direction side, int to, int amount, int targetLimit,
                  int slots, int sourceSlot, int targetSlot) {
+            return add(media, from, side, to, amount, targetLimit, slots, sourceSlot, targetSlot, ThresholdRule.NONE);
+        }
+
+        Pair add(MediaType media, int from, Direction side, int to, int amount, int targetLimit,
+                 int slots, int sourceSlot, int targetSlot, ThresholdRule threshold) {
             var source = new Storage(clock, slots, sourceSlot, Integer.MAX_VALUE);
             source.stock[sourceSlot] = amount;
             var target = new Storage(clock, slots, targetSlot, targetLimit);
@@ -367,7 +401,7 @@ public final class DagEndpointBudgetGameTests {
             attach(from, face, side, media, source);
             attach(to, 0, NORTH, media, target);
             var edge = new DagGraph.Edge(100 + pairs.size() * 41, from, to, List.of(), true, DagGraph.NO_RELAY,
-                    media, face, 0, EdgeRole.NORMAL, 0, ThresholdRule.NONE);
+                    media, face, 0, EdgeRole.NORMAL, 0, threshold);
             var pair = new Pair(media, source, target, edge);
             pairs.add(pair);
             return pair;

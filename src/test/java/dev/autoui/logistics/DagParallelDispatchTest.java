@@ -92,6 +92,67 @@ class DagParallelDispatchTest {
     }
 
     @Test
+    void suspendedPrioritySweepReachesLateMembersWithoutRecheckingThePrefix() {
+        var dispatch = new ParallelDispatch();
+        int[] members = {0, 3, 7, 12};
+        var missed = new ArrayList<String>();
+        int[] delivered = {0};
+        for (int slice = 0; slice < 5 && delivered[0] == 0; slice++) {
+            int[] remaining = {2};
+            dispatch.run(members, PRIORITY_FILL, members, PRIORITY_FILL, (from, to) -> {
+                if (remaining[0]-- == 0) return DEFERRED;
+                if (from == 12 && to == 12) {
+                    delivered[0]++;
+                    return USED;
+                }
+                missed.add(from + ":" + to);
+                return from == 12 ? NEXT_TARGET : NEXT_SOURCE;
+            });
+        }
+        assertEquals(1, delivered[0], "one logical visit makes progress across small slices");
+        assertEquals(List.of("0:0", "3:0", "7:0", "12:0", "12:3", "12:7"), missed);
+    }
+
+    @Test
+    void suspendedPairSpecificRetryDoesNotRestartThePreferredReceivers() {
+        var dispatch = new ParallelDispatch();
+        int[] members = {0, 7};
+        var attempted = new ArrayList<String>();
+        for (int slice = 0; slice < 2; slice++) {
+            int[] remaining = {2};
+            dispatch.run(members, PRIORITY_FILL, members, PRIORITY_FILL, (from, to) -> {
+                if (remaining[0]-- == 0) return DEFERRED;
+                attempted.add(from + ":" + to);
+                return from == 7 ? USED : INCOMPATIBLE;
+            });
+        }
+        assertEquals(List.of("0:0", "0:7", "7:0"), attempted);
+    }
+
+    @Test
+    void suspendedMatrixDoesNotResetItsLinearVisitLimit() {
+        var dispatch = new ParallelDispatch();
+        int[] sources = {0, 7}, targets = {0, 9, 10};
+        dispatch.run(sources, ROUND_ROBIN, targets, ROUND_ROBIN, (from, to) -> INCOMPATIBLE);
+
+        var attempted = new ArrayList<String>();
+        int[] paused = {0};
+        for (int slice = 0; slice < 4; slice++) {
+            int[] remaining = {1};
+            dispatch.run(sources, ROUND_ROBIN, targets, ROUND_ROBIN, (from, to) -> {
+                if (remaining[0]-- == 0) {
+                    paused[0]++;
+                    return DEFERRED;
+                }
+                attempted.add(from + ":" + to);
+                return NEXT_TARGET;
+            });
+        }
+        assertEquals(List.of("0:0", "0:9", "0:10", "7:0"), attempted);
+        assertEquals(3, paused[0], "the fourth pair completes the original logical visit");
+    }
+
+    @Test
     void sparseRoundRobinMatrixResumesUnderTheLinearVisitLimit() {
         var dispatch = new ParallelDispatch();
         int[] members = IntStream.range(0, 16).toArray();

@@ -65,6 +65,43 @@ public final class DagParallelGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void tightPhysicalBudgetResumesTheArrayPairSweep(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
+            var from = new HashMap<Integer, BlockPos>();
+            var to = new HashMap<Integer, BlockPos>();
+            var donor = new ItemStackHandler();
+            donor.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 7));
+            var receiver = new ItemStackHandler();
+            var full = new ItemStackHandler();
+            full.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 64));
+            var primarySource = f.port(2, new Ports(new ItemStackHandler(), null, null));
+            var primaryTarget = f.port(12, new Ports(full, null, null));
+            for (int member = 1; member <= 6; member++) {
+                from.put(member, f.port(2 + member, new Ports(member == 6 ? donor : new ItemStackHandler(), null, null)));
+                var output = member == 6 ? receiver : new ItemStackHandler();
+                if (member != 6) output.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 64));
+                to.put(member, f.port(12 + member, new Ports(output, null, null)));
+            }
+            var edge = edge(71, 0, 1, ITEM);
+            f.install(ITEM, List.of(edge), Map.of(0, primarySource, 1, primaryTarget), Map.of(0, from, 1, to), PRIORITY_FILL);
+            f.start();
+            var governor = new WorkBudgetGovernor(new WorkBudgetGovernor.Limits(11, 0, 2, 0, 0,
+                    1, 0, 1, 0, 0, 1, 2, 2, 2), () -> 0);
+            var context = new WorkBudgetGovernor.Context(f.base.owner.getUUID(), f.base.level.dimension().location().toString(), f.line.id);
+            var dag = f.line.dag;
+            for (int tick = 1; tick <= 24 && receiver.getStackInSlot(0).isEmpty(); tick++) {
+                governor.beginTick(tick);
+                try (var work = governor.work(context)) {
+                    dag.worldStep.transfer(f.scope(), f.base.data, f.line, 0, edge, dag.edge(edge.id()), 7, null, work);
+                }
+            }
+            helper.assertValueEqual(receiver.getStackInSlot(0).getCount(), 7, "the late pair receives at the original endpoints");
+            helper.assertValueEqual(donor.getStackInSlot(0).getCount(), 0, "one exact extraction from the late source");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void fanoutSharesAnEmptySourceSlotBeforeEitherEdgeWrites(GameTestHelper helper) {
         try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
             int[] emptyReads = {0};

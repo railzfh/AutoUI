@@ -626,7 +626,7 @@ final class DagDispatch {
                 observation.partialScan = deferred == MediaCommitAccess.Deferred.BUDGET;
                 observation.state = observation.partialScan ? "waiting" : "unavailable";
                 if (!observation.partialScan) pointToAccessedMember();
-                return remember(observation.partialScan ? STOP : lastAccessSource ? NEXT_SOURCE : NEXT_TARGET);
+                return remember(observation.partialScan ? DEFERRED : lastAccessSource ? NEXT_SOURCE : NEXT_TARGET);
             } catch (RuntimeException unusableCapability) {
                 failed();
                 observation.state = "unavailable";
