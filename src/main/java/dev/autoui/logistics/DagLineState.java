@@ -107,6 +107,7 @@ final class DagLineState {
     final int[] bucketCursors = new int[DagGraph.SCHEDULE_BUCKETS];
     final DagContention competition;
     final DagDispatch.WorldStep worldStep = new DagDispatch.WorldStep();
+    WorkBudgetGovernor.Work dispatchWork = WorkBudgetGovernor.Work.UNLIMITED;
     private final BitSet itemOutputs = new BitSet();
     private final BitSet sharedSourceEdges = new BitSet();
     final Map<Integer, Transit> transit = new HashMap<>();
