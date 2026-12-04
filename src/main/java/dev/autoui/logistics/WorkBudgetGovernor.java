@@ -30,11 +30,11 @@ public final class WorkBudgetGovernor {
     /** A previously authorized physical capability face, not a handler or block-entity reference. */
     public record Endpoint(String dimension, long position, int face, String media) {}
 
-    public record Usage(long units, long nanos) {}
+    public record Usage(long units, long nanos, long denied) {}
     public record Totals(Usage probe, Usage recheck, Usage commit, Usage compile, Usage maintenance, long deferred,
                          long slowCalls, long cooldownSkips, long attempts, long moved, long maxCallNanos) {}
     public record Snapshot(long tick, Totals current, Totals total, Limits limits) {}
-    public record SlowEndpoint(long retryAtTick, long lastNanos, long maxNanos, long slowCalls, boolean commit, int streak) {}
+    public record SlowEndpoint(long retryAtTick, long lastNanos, long maxNanos, long slowCalls, boolean commit, int streak, Context lastContext) {}
 
     private enum Lane { PROBE, RECHECK, COMMIT, COMPILE, MAINTENANCE }
     private enum Metric { DEFERRED, SLOW_CALLS, COOLDOWN_SKIPS, ATTEMPTS, MOVED, MAX_CALL }
@@ -146,7 +146,7 @@ public final class WorkBudgetGovernor {
             requirePositive(units);
             governor.checkpoint();
             int reserved = Math.min(units, governor.available(Lane.RECHECK));
-            if (units - reserved > governor.available(Lane.PROBE)) return defer();
+            if (units - reserved > governor.available(Lane.PROBE)) return defer(Lane.RECHECK);
             charge(Lane.RECHECK, reserved, 0);
             charge(Lane.PROBE, units - reserved, 0);
             lane = reserved == units ? Lane.RECHECK : Lane.PROBE;
@@ -163,7 +163,8 @@ public final class WorkBudgetGovernor {
             governor.checkpoint();
             int rechecks = rechecking ? Math.min(worstCaseSettlementProbes, governor.available(Lane.RECHECK)) : 0;
             int probes = worstCaseSettlementProbes - rechecks;
-            if (worstCaseWrites > governor.available(Lane.COMMIT) || probes > governor.available(Lane.PROBE)) return defer();
+            if (worstCaseWrites > governor.available(Lane.COMMIT)) return defer(Lane.COMMIT);
+            if (probes > governor.available(Lane.PROBE)) return defer(rechecking ? Lane.RECHECK : Lane.PROBE);
             heldWrites = worstCaseWrites;
             heldProbe = probes;
             heldRecheck = rechecks;
@@ -241,7 +242,7 @@ public final class WorkBudgetGovernor {
             long retryAt = governor.tick + (4L << streak);
             long max = previous == null ? elapsed : Math.max(previous.maxNanos(), elapsed);
             long calls = previous == null ? 1 : previous.slowCalls() + 1;
-            governor.slow.put(endpoint, new SlowEndpoint(retryAt, elapsed, max, calls, commit, streak));
+            governor.slow.put(endpoint, new SlowEndpoint(retryAt, elapsed, max, calls, commit, streak, context));
             trim(governor.slow, governor.limits.slowEndpoints());
         }
 
@@ -258,15 +259,18 @@ public final class WorkBudgetGovernor {
             if (governor == null) return true;
             requirePositive(units);
             governor.checkpoint();
-            if (units > governor.available(kind)) return defer();
+            if (units > governor.available(kind)) return defer(kind);
             charge(kind, units, 0);
             lane = kind;
             return true;
         }
 
-        private boolean defer() {
+        private boolean defer(Lane deniedLane) {
             paused = true;
             metric(Metric.DEFERRED, 1);
+            governor.server.denied(governor.tick, deniedLane);
+            if (owner != null) owner.denied(governor.tick, deniedLane);
+            if (profile != null) profile.denied(governor.tick, deniedLane);
             return false;
         }
 
@@ -334,6 +338,11 @@ public final class WorkBudgetGovernor {
             total.charge(kind.ordinal(), units, nanos);
         }
 
+        void denied(long now, Lane lane) {
+            current(now).denied[lane.ordinal()]++;
+            total.denied[lane.ordinal()]++;
+        }
+
         void metric(long now, Metric key, long value) {
             current(now).metric(key, value);
             total.metric(key, value);
@@ -345,6 +354,7 @@ public final class WorkBudgetGovernor {
     private static final class Counts {
         private final long[] units = new long[Lane.values().length], nanos = new long[units.length];
         private final long[] metrics = new long[Metric.values().length];
+        private final long[] denied = new long[units.length];
 
         void charge(int kind, long count, long elapsed) {
             units[kind] += count;
@@ -360,9 +370,10 @@ public final class WorkBudgetGovernor {
             Arrays.fill(units, 0);
             Arrays.fill(nanos, 0);
             Arrays.fill(metrics, 0);
+            Arrays.fill(denied, 0);
         }
 
-        private Usage usage(Lane kind) { return new Usage(units[kind.ordinal()], nanos[kind.ordinal()]); }
+        private Usage usage(Lane kind) { return new Usage(units[kind.ordinal()], nanos[kind.ordinal()], denied[kind.ordinal()]); }
 
         Totals freeze() {
             return new Totals(usage(Lane.PROBE), usage(Lane.RECHECK), usage(Lane.COMMIT), usage(Lane.COMPILE),

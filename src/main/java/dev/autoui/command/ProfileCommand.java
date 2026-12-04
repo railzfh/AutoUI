@@ -7,6 +7,8 @@ import dev.autoui.AutoUi;
 import dev.autoui.logistics.FactoryProfiles;
 import dev.autoui.logistics.FactoryProfiles.EdgeView;
 import dev.autoui.logistics.FactoryProfiles.LineView;
+import dev.autoui.logistics.FactoryScheduler;
+import dev.autoui.logistics.WorkBudgetGovernor.Context;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.network.chat.Component;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -60,19 +62,30 @@ public final class ProfileCommand {
         say(source, String.format(Locale.ROOT,
                 "AutoUI: %d lines (%d with online owner), %d running, %d paused, %d backoff edges. Dispatch %.2f us/tick (%.3f%% of 50000 us/tick).",
                 lines.size(), online, running, lines.size() - running, deferred, cost, 100 * cost / TICK_MICROS));
-        showTop(source, lines, DEFAULT_LIMIT);
+        var budget = BudgetReport.read(FactoryScheduler.workBudget(server));
+        say(source, BudgetReport.usage(budget.server()));
+        say(source, BudgetReport.totals(budget.server()));
+        budget.warnings(null, DEFAULT_LIMIT).forEach(message -> say(source, message));
+        showTop(source, lines, DEFAULT_LIMIT, budget);
         return lines.size();
     }
 
     private static int top(CommandSourceStack source, int limit) {
-        return showTop(source, FactoryProfiles.lines(source.getServer()), limit);
+        var budget = BudgetReport.read(FactoryScheduler.workBudget(source.getServer()));
+        say(source, BudgetReport.usage(budget.server()));
+        return showTop(source, FactoryProfiles.lines(source.getServer()), limit, budget);
     }
 
-    private static int showTop(CommandSourceStack source, List<LineView> lines, int limit) {
+    private static int showTop(CommandSourceStack source, List<LineView> lines, int limit, BudgetReport budget) {
         var expensive = lines.stream().filter(line -> line.timing().sampled()).sorted(COST_ORDER).limit(limit).toList();
         say(source, "Top " + limit + " by measured average dispatch cost:");
         if (expensive.isEmpty()) say(source, "No sampled lines.");
-        for (var line : expensive) say(source, describe(line, FactoryProfiles.edges(source.getServer(), line, 1, false)));
+        for (var line : expensive) {
+            say(source, describe(line, FactoryProfiles.edges(source.getServer(), line, 1, false)));
+            var context = context(line);
+            say(source, BudgetReport.totals(budget.lines().get(context)));
+            budget.warnings(context, 1).forEach(message -> say(source, message));
+        }
         return expensive.size();
     }
 
@@ -96,12 +109,19 @@ public final class ProfileCommand {
             return 0;
         }
         say(source, describe(line, edges));
+        var report = BudgetReport.read(FactoryScheduler.workBudget(source.getServer()));
+        var work = report.lines().get(context(line));
+        say(source, BudgetReport.usage(work));
+        say(source, BudgetReport.totals(work));
+        report.warnings(context(line), DEFAULT_LIMIT).forEach(message -> say(source, message));
         if (edges.rows().isEmpty()) say(source, "No configured edges.");
         else if (edges.totalPages() > 1) say(source, "Edge page " + page + "/" + edges.totalPages() +
                 " (local observations only; /autoui profile line \"" + line.qualifiedId() + "\" <page>).");
         for (var edge : edges.rows()) say(source, describe(edge));
         return 1;
     }
+
+    private static Context context(LineView line) { return new Context(line.owner(), line.dimension().toString(), line.id()); }
 
     private static String describe(LineView line, FactoryProfiles.EdgePage page) {
         var timing = line.timing();

@@ -13,6 +13,32 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ProfileCommandTest {
     @Test
+    void governorReportSeparatesExhaustionFromSlowCallsAndAttributesTheOriginalCaller() {
+        var clock = new java.util.concurrent.atomic.AtomicLong();
+        var gov = new dev.autoui.logistics.WorkBudgetGovernor(dev.autoui.logistics.WorkBudgetGovernor.Limits.DEFAULT, clock::get);
+        var line = new dev.autoui.logistics.WorkBudgetGovernor.Context(java.util.UUID.randomUUID(), "minecraft:overworld", "line-2");
+        var port = new dev.autoui.logistics.WorkBudgetGovernor.Endpoint(line.dimension(),
+                new net.minecraft.core.BlockPos(-3, 64, 17).asLong(), 2, "FLUID");
+        gov.beginTick(17);
+        try (var work = gov.work(line)) {
+            assertTrue(work.probe(1));
+            var start = clock.get();
+            clock.addAndGet(2_000_000);
+            work.recordEndpointCall(port, start, false);
+            assertFalse(work.probe(1), "elapsed allowance can exhaust before unit allowance");
+        }
+        var view = gov.snapshot(line);
+        var report = BudgetReport.usage(view);
+        assertTrue(report.contains("probe=1/2048") && report.contains("deferred=1") && report.contains("tick=17"), report);
+        assertEquals(1, view.current().probe().denied());
+        var row = gov.slowEndpoints().get(port);
+        assertEquals(line, row.lastContext());
+        var message = BudgetReport.endpoint(port, row, 17);
+        assertTrue(message.contains("-3, 64, 17") && message.contains("north/FLUID")
+                && message.contains("2000.00 us") && message.contains("retry"), message);
+    }
+
+    @Test
     void commandTreeRequiresLevelTwoForTheWholeSubtree() {
         var dispatcher = new CommandDispatcher<CommandSourceStack>();
         ProfileCommand.register(dispatcher);
