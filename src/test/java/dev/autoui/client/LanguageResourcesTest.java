@@ -42,7 +42,7 @@ class LanguageResourcesTest {
             var legacy = "autoui.blueprint.legacy_version";
             assertTrue(catalog.has(legacy), locale + ": " + legacy);
             var message = catalog.get(legacy).getAsString();
-            for (var version : List.of("v1", "v9", "v" + dev.autoui.canvas.blueprint.WorkflowBlueprint.SCHEMA_VERSION)) {
+            for (var version : List.of("v1", "v10", "v" + dev.autoui.canvas.blueprint.WorkflowBlueprint.SCHEMA_VERSION)) {
                 assertTrue(message.contains(version), locale + ": missing " + version + " in " + legacy);
             }
         }

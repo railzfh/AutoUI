@@ -109,7 +109,7 @@
   "autoui.blueprint.export_short": "Export",
   "autoui.blueprint.export_unavailable": "Cannot copy this blueprint. Check for changed device bindings.",
   "autoui.blueprint.copied": "Blueprint copied to the clipboard.",
-  "autoui.blueprint.legacy_version": "Blueprint versions v1 through v9 are no longer supported. Rebuild the line and export it as v10.",
+  "autoui.blueprint.legacy_version": "Blueprint versions v1 through v10 are no longer supported. Rebuild the line and export it as v11.",
   "autoui.blueprint.invalid": "Invalid blueprint [%s] at %s: %s",
   "autoui.live.title": "Factory Console",
   "autoui.live.open": "Factory console",
@@ -565,5 +565,7 @@
   "autoui.dag.advanced_filter.selector_syntax": "namespace:id, #namespace:tag, @namespace, !@namespace\nVetoes require an allowlist with a positive selector.",
   "autoui.dag.advanced_filter.remove_or_namespace": "Click: remove / Middle-click: @namespace",
   "autoui.dag.advanced_filter.veto_mode_tip": "Remove namespace vetoes before switching modes.",
-  "autoui.dag.status.filter_namespace_positive": "Add a match first"
+  "autoui.dag.status.filter_namespace_positive": "Add a match first",
+  "autoui.dag.status.compile_budget": "Edit took too long; try a smaller change.",
+  "autoui.registrar.feedback.compile_budget": "Edit took too long; try a smaller change."
 }
