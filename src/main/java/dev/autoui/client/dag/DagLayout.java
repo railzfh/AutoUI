@@ -39,15 +39,15 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
         }
     }
 
-    record Frame(Rect toolbar, Rect layers, Rect recordType, Rect board, Rect graph, Rect inspector, Rect footer) {
-        List<Rect> toolbarControls() { return toolbar.split(50, 34, 30, 40, 31, 62, 33); }
+    record Frame(Rect toolbar, Rect layers, Rect layerAction, Rect board, Rect graph, Rect inspector, Rect footer) {
+        List<Rect> toolbarControls() { return toolbar.split(62, 44, 62, 44); }
         List<Rect> layerControls() { return layers.splitWithGap(2, 28, 39, 34, 44, 39); }
         Rect inspectorControl(int y) {
             return new Rect(inspector.x() + 6, inspector.y() + y, inspector.width() - 12, 16);
         }
         List<Rect> inspectorRow(int y) { return inspectorControl(y).split(1, 1); }
         PolicyControls policyControls() {
-            return new PolicyControls(inspectorRow(35), inspectorControl(52).split(3, 2),
+            return new PolicyControls(inspectorControl(52).split(3, 2),
                     inspectorControl(69).split(3, 2), inspectorControl(86).split(1, 5, 1),
                     inspectorControl(103).split(1, 1, 1), inspectorControl(125));
         }
@@ -69,7 +69,7 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
             return new NodeRow(new Rect(bounds.x() + 2, bounds.y(), actionX - bounds.x() - 6, height), List.copyOf(cells));
         }
     }
-    record PolicyControls(List<Rect> faces, List<Rect> role, List<Rect> mode, List<Rect> amount,
+    record PolicyControls(List<Rect> role, List<Rect> mode, List<Rect> amount,
                           List<Rect> presets, Rect apply) {}
     record NodeControls(List<Rect> tabs, List<Rect> dispatch, PagedRows peers, PagedRows members, Rect action) {}
     record NodeRow(Rect text, List<Rect> actions) {}
@@ -226,6 +226,12 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
         return null;
     }
 
+    PortGroup port(int id, MediaType media, boolean output) {
+        var node = node(id);
+        if (node == null) return null;
+        return node.ports().stream().filter(port -> port.type() == media && port.output() == output).findFirst().orElse(null);
+    }
+
     DagLayout panToNode(int id) {
         var node = node(id);
         var graph = frame.graph();
@@ -356,11 +362,11 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
         if (!frame.graph().contains(x, y)) return null;
         for (var node : nodes.reversed()) {
             if (!layer.includes(node.view())) continue;
+            if (node.box().contains(x, y + scroll)) return null;
             for (var port : node.ports()) {
                 if (layer.includes(port.type()) && Math.abs(x - port.center().x()) <= 2.5
                         && Math.abs(y + scroll - port.center().y()) < 3) return port;
             }
-            if (node.box().contains(x, y + scroll)) return null;
         }
         return null;
     }

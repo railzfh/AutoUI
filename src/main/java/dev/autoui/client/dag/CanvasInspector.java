@@ -17,10 +17,9 @@ record CanvasInspector(UiPainter p, Font font, UiTheme theme, Rect box, DagEdito
         p.frame(box.x(), box.y(), box.width(), box.height(), 4, theme.get(LINE), theme.get(PANEL));
         var edge = editor.edge();
         if (edge == null) {
-            var title = t(editor.mode() == DagEditor.Mode.EDGE_CONFIRM ? "policy.new_link" : "inspector");
-            p.textLine(title, box.x() + 8, box.y() + 7, box.width() - 58, theme.get(ACCENT), true);
+            p.textLine(t("inspector"), box.x() + 8, box.y() + 7, box.width() - 16, theme.get(ACCENT), true);
         }
-        if (editor.policy() != null) return drawPolicy(edge, mouseX, mouseY);
+        if (editor.policy() != null && edge != null) return drawPolicy(edge, mouseX, mouseY);
         if (edge != null) return drawEdge(edge, mouseX, mouseY, edge.id() == blockedEdge);
         var node = editor.node();
         if (node != null) return nodes.details() ? drawNode(node, mouseX, mouseY, node.id() == blockedNode)
@@ -30,17 +29,9 @@ record CanvasInspector(UiPainter p, Font font, UiTheme theme, Rect box, DagEdito
     }
 
     private Component drawPolicy(EdgeView edge, int x, int y) {
-        if (edge != null) {
-            line(edgeTitle(edge), 23, mediaColor(edge.type()), true);
-            line(edgeFaces(edge), 38, TEXT, false);
-            return over(x, y, 35, 16) ? edgeFaces(edge) : null;
-        }
-        var source = editor.node();
-        var target = editor.target();
-        line(t("policy.endpoints", source.id(), target.id(), media(editor.activeMedia())), 23,
-                mediaColor(editor.activeMedia()), true);
-        return over(x, y, 21, 12) ? t("node_tooltip", source.id(), nodeName(source))
-                .append("\n").append(t("target_device", target.id(), nodeName(target))) : null;
+        line(edgeTitle(edge), 23, mediaColor(edge.type()), true);
+        line(edgeFaces(edge), 38, TEXT, false);
+        return over(x, y, 35, 16) ? edgeFaces(edge) : null;
     }
 
     private Component drawEdge(EdgeView edge, int x, int y, boolean blocked) {

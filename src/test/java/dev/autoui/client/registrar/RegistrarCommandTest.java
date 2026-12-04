@@ -16,8 +16,13 @@ class RegistrarCommandTest {
     }
 
     @Test
-    void addingAPortSendsTheRelativeFaceTokenAndLogicalNode() {
-        assertEquals(new RegistrarCommand("PORT", "line-8", "FLUID:LEFT:expected", 13),
-                RegistrarCommand.port("line-8", 13, "expected", MediaType.FLUID, RelativeFace.LEFT));
+    void cyclingAPortSendsTheDesiredModeForTheDeviceIdentityAndRelativeFace() {
+        String id = "4d7399a0-8c9a-49f2-91ce-45be52ee3589";
+        var mode = PortMode.OFF;
+        for (int expected : new int[] {33, 34, 35, 32}) {
+            mode = mode.next();
+            assertEquals(new RegistrarCommand("PORT", "line-8", id, expected),
+                    RegistrarCommand.port("line-8", id, MediaType.FLUID, RelativeFace.LEFT, mode));
+        }
     }
 }

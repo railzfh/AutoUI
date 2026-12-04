@@ -50,10 +50,10 @@ public final class DagText {
 
     static Color statusColor(String state) {
         return switch (state) {
-            case "running", "moved", "ok", "quick_connected", "relay_added", "rules_copied", "rules_pasted" -> ACCENT;
+            case "running", "moved", "ok", "relay_added", "rules_copied", "rules_pasted" -> ACCENT;
             case "held", "gated" -> SIGNAL;
             case "paused", "connecting", "waiting", "empty", "threshold_met", "unknown" -> MUTED;
-            case "edge_target", "edge_confirm", "edge_policy", "relay_target", "applying" -> NUMBER;
+            case "edge_policy", "relay_target", "applying" -> NUMBER;
             default -> ALERT;
         };
     }

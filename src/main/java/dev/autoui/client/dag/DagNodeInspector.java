@@ -8,7 +8,6 @@ import dev.autoui.client.dag.DagLayout.PagedRows;
 import dev.autoui.client.dag.DagLayout.Rect;
 import dev.autoui.client.dag.DagScreen.Control;
 import dev.autoui.client.registrar.RegistrarClient;
-import dev.autoui.client.registrar.DeviceRegistrarScreen;
 import dev.autoui.logistics.DagNetwork.MemberView;
 import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.PeerView;
@@ -57,8 +56,8 @@ final class DagNodeInspector {
         }
         toggle = screen.control(layout.action(), Component.empty(), () -> screen.send(editor.request(Op.TOGGLE_HANDOFF)), null);
         var arrayActions = layout.action().split(1, 1);
-        add = screen.control(arrayActions.getFirst(), Component.translatable("autoui.registrar.tab.bindings"),
-                () -> screen.openDevices(DeviceRegistrarScreen.Tab.BINDINGS), null);
+        add = screen.control(arrayActions.getFirst(), t("array.add"),
+                () -> screen.openDevices(null, RegistrarClient.canvasArray(editor.expectedLine(), editor.node().id())), "array.add_tip");
         locateAll = screen.control(arrayActions.getLast(), t("array.locate_all"), screen::locateNode, "array.locate_all");
         add.padding = locateAll.padding = TAB_PADDING;
         for (var row : layout.peers().rows()) {
@@ -139,12 +138,14 @@ final class DagNodeInspector {
         }
         if (showPeers) toggle.setMessage(t(node.handoff() ? "handoff.disable" : "handoff.enable"));
         show(toggle, showPeers, ready && editor.request(Op.TOGGLE_HANDOFF) != null);
-        show(add, showMembers && DagEditor.registered(node), ready && RegistrarClient.available());
+        boolean canJoin = showMembers && DagEditor.registered(node)
+                && RegistrarClient.canvasArray(editor.expectedLine(), node.id()) >= 0;
+        show(add, canJoin, ready && RegistrarClient.available());
         show(locateAll, showMembers && node.members().size() > 1, canLocate);
     }
 
     private void remove(MemberView member) {
-        if (member.deviceId() != null) screen.openDevices(DeviceRegistrarScreen.Tab.BINDINGS);
+        if (member.deviceId() != null) screen.openDevice(member.deviceId());
         else screen.send(editor.nodeRequest(Op.REMOVE_MEMBER, member.id()));
     }
 

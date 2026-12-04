@@ -79,7 +79,7 @@ final class DagXray {
         var board = frame.board();
         var graph = frame.graph();
         int strip = stripHeight(frame);
-        return new Frame(frame.toolbar(), frame.layers(), frame.recordType(),
+        return new Frame(frame.toolbar(), frame.layers(), frame.layerAction(),
                 new Rect(board.x(), board.y() + strip, board.width(), board.height() - strip),
                 new Rect(graph.x(), graph.y() + strip, graph.width(), graph.height() - strip),
                 frame.inspector(), frame.footer());

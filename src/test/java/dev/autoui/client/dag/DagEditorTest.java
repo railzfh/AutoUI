@@ -21,6 +21,7 @@ import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -51,7 +52,8 @@ class DagEditorTest {
         editor.layer(DagLayer.ITEM);
         editor.pickNode(0);
         assertNull(editor.request(Op.REMOVE_NODE));
-        assertFalse(editor.begin(DagEditor.Mode.EDGE_TARGET));
+        assertEquals(List.of(), DagEditor.faces(furnace, MediaType.ITEM, true));
+        assertEquals(List.of(RelativeFace.UP.code()), DagEditor.faces(furnace, MediaType.ITEM, false));
         editor.layer(DagLayer.ALL);
         assertNull(editor.request(Op.REMOVE_NODE), "bound devices detach through registrar, not generic graph removal");
         editor.pickNode(relay.id());
@@ -64,80 +66,26 @@ class DagEditorTest {
     private static final EdgeView EDGE = new EdgeView(23, 8, 1, List.of("minecraft:iron_ingot"), true, 9, "running", 2);
 
     @Test
-    void quickConnectSendsOneScopedRequestAndWaitsForTheServerEdges() {
+    void onlyReadingIsAvailableBeforeTheFirstMatchingSnapshot() {
         var editor = new DagEditor("line-2");
         assertEquals(new Request("line-2", Op.READ, -1, -1), editor.request(Op.READ));
         assertNull(editor.request(Op.ADD_NODE), "no edits before the first matching snapshot");
-        assertNull(editor.request(Op.QUICK_CONNECT));
-        var devices = List.of(NODES.get(2), NODES.getFirst(), NODES.get(1));
-        editor.receive(new Reply("line-2", false, devices, List.of(), "ok"));
-        assertEquals(new Request("line-2", Op.QUICK_CONNECT, -1, -1), editor.request(Op.QUICK_CONNECT));
-        assertTrue(editor.snapshot().edges().isEmpty(), "wait for both server edges, never show an optimistic link");
-        editor.receive(new Reply("line-2", false, devices, List.of(EDGE), "ok"));
-        assertNull(editor.request(Op.QUICK_CONNECT), "quick connect is only for unwired graphs");
+        assertTrue(editor.wireTargets(8, MediaType.ITEM, 1, EdgeRole.NORMAL).isEmpty());
     }
 
     @Test
-    void quickConnectNeedsExactlyThreeNonRelayDevicesAndAMatchingReply() {
+    void directionalPortsOfferOnlyTheirDeclaredSockets() {
         var editor = new DagEditor("line-2");
-        for (var nodes : List.of(NODES.subList(0, 2), NODES.subList(0, 4),
-                List.of(NODES.getFirst(), NODES.get(1), NODES.getLast()))) {
-            editor.receive(new Reply("line-2", false, nodes, List.of(), "ok"));
-            assertNull(editor.request(Op.QUICK_CONNECT));
-        }
-        editor.receive(new Reply("line-3", false, NODES.subList(0, 3), List.of(), "ok"));
-        assertNull(editor.request(Op.QUICK_CONNECT));
-    }
-
-    @Test
-    void connectsUsingLogicalNodeIdsInsteadOfArrayIndices() {
-        var editor = new DagEditor("line-2");
-        editor.receive(reply(List.of(), "ok"));
-        assertNull(editor.pickNode(8));
-        assertTrue(editor.begin(DagEditor.Mode.EDGE_TARGET));
-        assertNull(editor.pickNode(8));
-        assertNull(editor.pickNode(1), "a single face must still allow the role to be chosen before sending");
-        assertEquals(DagEditor.Mode.EDGE_CONFIRM, editor.mode());
-        assertEquals(new Request("line-2", Op.ADD_EDGE, 8, 1, MediaType.ITEM, 1, 1), editor.confirmEdge());
-        assertTrue(editor.snapshot().edges().isEmpty(), "no optimistic edge is added");
-    }
-
-    @Test
-    void multiFaceLinkRequiresExplicitConfirmationAndSendsBothChosenFaces() {
-        var editor = new DagEditor("line-2");
-        var from = fluidDevice(5, 0, 2);
-        var to = fluidDevice(7, 1, 4);
+        var from = directionalNode(5, new Port(5, MediaType.FLUID, 0, 1), new Port(5, MediaType.FLUID, 2, 2));
+        var to = directionalNode(7, new Port(7, MediaType.FLUID, 1, 3), new Port(7, MediaType.FLUID, 4, 2));
         editor.receive(new Reply("line-2", false, List.of(from, to, NODES.getFirst()), List.of(), "ok"));
-        editor.layer(DagLayer.FLUID);
-        assertNull(editor.pickNode(8));
-        assertNull(editor.node());
-        editor.pickNode(5);
-        editor.cycleFace(true, 1);
-        assertTrue(editor.begin(DagEditor.Mode.EDGE_TARGET));
-        assertNull(editor.pickNode(8), "an item-only device cannot be a fluid target");
-        assertNull(editor.pickNode(7), "multiple destination faces require confirmation");
-        assertEquals(DagEditor.Mode.EDGE_CONFIRM, editor.mode());
-        editor.cycleFace(false, 1);
-        assertEquals(new Request("line-2", Op.ADD_EDGE, 5, 7, MediaType.FLUID, 2, 4), editor.confirmEdge());
-        assertTrue(editor.snapshot().edges().isEmpty(), "the server is authoritative");
-    }
+        assertEquals(List.of(0), DagEditor.faces(from, MediaType.FLUID, false));
+        assertEquals(List.of(2), DagEditor.faces(from, MediaType.FLUID, true));
+        assertEquals(List.of(1), DagEditor.faces(to, MediaType.FLUID, false));
+        assertEquals(List.of(1, 4), DagEditor.faces(to, MediaType.FLUID, true));
 
-    @Test
-    void closesALoopBySendingFeedbackInTheFirstAddRequest() {
-        var editor = new DagEditor("line-2");
-        editor.receive(reply(List.of(EDGE), "ok"));
-        editor.pickNode(1);
-        assertTrue(editor.begin(DagEditor.Mode.EDGE_TARGET));
-        assertNull(editor.pickNode(8));
-        editor.cyclePolicyRole();
-        editor.policy().cyclePriority();
-        editor.policy().cycleMode();
-        editor.policy().adjust(-1);
-
-        var threshold = new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.PERCENT, 49);
-        assertEquals(new Request("line-2", Op.ADD_EDGE, 1, 8, MediaType.ITEM, 1, 1, EdgeRole.FEEDBACK, 1, threshold),
-                editor.confirmEdge());
-        assertEquals(List.of(EDGE), editor.snapshot().edges());
+        assertTrue(editor.wireTargets(5, MediaType.FLUID, 0, EdgeRole.NORMAL).isEmpty());
+        assertEquals(Map.of(7, List.of(1)), editor.wireTargets(5, MediaType.FLUID, 2, EdgeRole.NORMAL));
     }
 
     @Test
@@ -205,33 +153,15 @@ class DagEditorTest {
     }
 
     @Test
-    void changingLayersCancelsThePendingPortChoice() {
+    void changingLayersClosesPolicyEditingAndHidesAnIncompatibleEdge() {
         var editor = new DagEditor("line-2");
-        editor.receive(new Reply("line-2", false, List.of(fluidDevice(5, 0), fluidDevice(7, 2, 4)), List.of(), "ok"));
-        editor.layer(DagLayer.FLUID);
-        editor.pickNode(5);
-        assertTrue(editor.begin(DagEditor.Mode.EDGE_TARGET));
-        editor.pickNode(7);
-        editor.layer(DagLayer.ALL);
+        editor.receive(reply(List.of(EDGE), "ok"));
+        editor.selectEdge(23);
+        assertTrue(editor.begin(DagEditor.Mode.EDGE_POLICY));
+        editor.layer(DagLayer.ENERGY);
         assertEquals(DagEditor.Mode.SELECT, editor.mode());
-        assertNull(editor.confirmEdge());
-        assertEquals(5, editor.node().id());
-    }
-
-    @Test
-    void refreshedPortsCannotSilentlyReplaceTheChosenSourceFace() {
-        var editor = new DagEditor("line-2");
-        var target = fluidDevice(7, 2, 4);
-        editor.receive(new Reply("line-2", false, List.of(fluidDevice(5, 0, 3), target), List.of(), "ok"));
-        editor.layer(DagLayer.FLUID);
-        editor.pickNode(5);
-        assertTrue(editor.begin(DagEditor.Mode.EDGE_TARGET));
-        editor.pickNode(7);
-        editor.receive(new Reply("line-2", false, List.of(fluidDevice(5, 3), target), List.of(), "ok"));
-
-        assertEquals(DagEditor.Mode.SELECT, editor.mode());
-        assertNull(editor.confirmEdge());
-        assertEquals(5, editor.node().id(), "the device remains inspectable");
+        assertNull(editor.policy());
+        assertNull(editor.edge());
     }
 
     @Test
@@ -243,9 +173,9 @@ class DagEditorTest {
         assertEquals(MediaType.FLUID, editor.activeMedia());
         assertEquals(List.of(MediaType.FLUID), editor.allowedMedia());
         editor.pickNode(5);
-        assertFalse(editor.canBegin(DagEditor.Mode.EDGE_TARGET), "depth 1 cannot fit any connection");
+        assertTrue(editor.wireTargets(5, MediaType.FLUID, 0, EdgeRole.NORMAL).isEmpty(), "depth 1 cannot fit a forward connection");
         editor.layer(DagLayer.ITEM);
-        assertNull(editor.request(Op.QUICK_CONNECT));
+        assertTrue(editor.wireTargets(5, MediaType.FLUID, 0, EdgeRole.NORMAL).isEmpty());
     }
 
     @Test
@@ -264,7 +194,7 @@ class DagEditorTest {
         assertEquals(lost, editor.node());
         assertEquals(List.of(edge), editor.snapshot().edges());
         assertTrue(editor.canLocate(true, false));
-        assertFalse(editor.begin(DagEditor.Mode.EDGE_TARGET));
+        assertTrue(editor.wireTargets(5, MediaType.FLUID, RelativeFace.FRONT.code(), EdgeRole.NORMAL).isEmpty());
     }
 
     @Test
@@ -398,5 +328,10 @@ class DagEditorTest {
     private static NodeView fluidDevice(int id, int... faces) {
         return new NodeView(id, "Device " + id, new BlockPos(id, 64, 0), ResourceLocation.withDefaultNamespace("chest"),
                 Direction.UP, Direction.DOWN, java.util.Arrays.stream(faces).mapToObj(f -> new Port(id, MediaType.FLUID, f)).toList());
+    }
+
+    private static NodeView directionalNode(int id, Port... ports) {
+        return new NodeView(id, "Device " + id, new BlockPos(id, 64, 0), ResourceLocation.withDefaultNamespace("chest"),
+                Direction.UP, Direction.DOWN, List.of(ports));
     }
 }

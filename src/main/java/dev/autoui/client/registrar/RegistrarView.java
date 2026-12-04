@@ -1,6 +1,9 @@
 package dev.autoui.client.registrar;
 
 import dev.autoui.client.highlight.WorldDeviceMark;
+import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.registry.RelativeFace;
+import dev.autoui.logistics.registry.RegistrarPorts;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -10,6 +13,7 @@ import net.minecraft.resources.ResourceLocation;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -30,9 +34,11 @@ record RegistrarView(String scope, String line, String dimension, Set<String> se
     record ArrayChoice(int id, String name) {}
     record Reference(String line, int node, int member, int array) {}
     record Device(String id, String scope, String dimension, BlockPos pos, Direction front, ResourceLocation block,
-                  boolean lost, Map<String, List<String>> tags, List<Reference> refs) {
+                  boolean lost, Map<String, List<String>> tags, List<Reference> refs, RegistrarPorts ports) {
         boolean global() { return GLOBAL.equals(scope); }
         boolean active() { return !lost; }
+        boolean inLibrary(String line) { return global() || scope.equals(line); }
+        PortMode mode(MediaType media, RelativeFace face) { return PortMode.at(ports, media, face); }
         boolean referencedBy(String line) { return reference(line) != null; }
         Reference reference(String line) {
             for (var ref : refs) if (ref.line().equals(line)) return ref;
@@ -51,9 +57,9 @@ record RegistrarView(String scope, String line, String dimension, Set<String> se
             var nodes = new HashMap<Node, Map<Integer, String>>();
             for (var device : devices) {
                 ids.put(device.id(), device);
-                positions.put(new Position(device.dimension(), device.pos()), device.id());
+                if (device.active()) positions.put(new Position(device.dimension(), device.pos()), device.id());
                 for (var ref : device.refs()) {
-                    // The v24 slot ID is zero for the primary. Keep it first for whole-node location.
+                    // Slot zero is the primary. Keep it first for whole-node location.
                     nodes.computeIfAbsent(new Node(ref.line(), ref.node()), key -> new TreeMap<>())
                             .put(ref.member(), device.id());
                 }
@@ -92,7 +98,7 @@ record RegistrarView(String scope, String line, String dimension, Set<String> se
                 BlockPos.of(tag.getLong("pos")), Direction.byName(tag.getString("front")),
                 ResourceLocation.parse(tag.getString("block")), "LOST".equals(tag.getString("status")), Map.copyOf(tags),
                 compounds(tag, "refs", ref -> new Reference(ref.getString("line"), ref.getInt("node"),
-                        ref.getInt("member"), ref.getInt("array"))));
+                        ref.getInt("member"), ref.getInt("array"))), RegistrarPorts.fromBytes(tag.getByteArray("ports")));
     }
 
     private static List<String> strings(CompoundTag tag, String key) {
@@ -112,6 +118,11 @@ record RegistrarView(String scope, String line, String dimension, Set<String> se
     Scope scope(String id) { return scopeIndex.get(id); }
     Collection<Scope> scopes() { return scopeIndex.values(); }
     Collection<Device> devices() { return index.ids().values(); }
+    Device device(String id) { return index.ids().get(id); }
+
+    List<Device> library(String line) {
+        return devices().stream().filter(device -> device.inLibrary(line)).sorted(Comparator.comparing(Device::global)).toList();
+    }
 
     List<Device> rebindChoices(String id) {
         return devices().stream().filter(Device::lost)
@@ -119,7 +130,12 @@ record RegistrarView(String scope, String line, String dimension, Set<String> se
     }
 
     Device binding(String line, int node, int member) {
-        return index.ids().get(index.members(line, node).get(member));
+        return device(index.members(line, node).get(member));
+    }
+
+    ArrayChoice array(String line, int id) {
+        var canvas = scope(line);
+        return canvas == null ? null : canvas.arrays().stream().filter(array -> array.id() == id).findFirst().orElse(null);
     }
 
     Map<Integer, String> arrayNames(String line) {
@@ -149,6 +165,11 @@ record RegistrarView(String scope, String line, String dimension, Set<String> se
         }
         var device = binding(line, node, member);
         return device == null || !dimension.equals(device.dimension()) ? List.of() : List.of(mark(device, false));
+    }
+
+    WorldDeviceMark locateLost(String id) {
+        var device = device(id);
+        return device == null || !device.lost() || !dimension.equals(device.dimension()) ? null : mark(device, false);
     }
 
     private WorldDeviceMark mark(Device device, boolean inspection) {

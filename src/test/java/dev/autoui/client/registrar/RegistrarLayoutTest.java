@@ -1,6 +1,7 @@
 package dev.autoui.client.registrar;
 
 import com.google.gson.JsonParser;
+import dev.autoui.logistics.registry.RelativeFace;
 import org.junit.jupiter.api.Test;
 
 import java.awt.Font;
@@ -8,6 +9,7 @@ import java.awt.font.FontRenderContext;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -38,6 +40,25 @@ class RegistrarLayoutTest {
         assertEquals(List.of(entries.getLast()), layout.slice(entries, 10));
         assertEquals(List.of(0), layout.slice(List.of(0), 10));
         assertEquals(List.of(), layout.slice(List.of(), 10));
+    }
+
+    @Test
+    void allSixRelativeFacesRemainReachableInTheNetAtMinimumSize() {
+        var layout = RegistrarLayout.create(320, 180);
+        var net = layout.faces();
+        var front = net.get(RelativeFace.FRONT);
+        assertEquals(6, net.size());
+        assertEquals(6, new HashSet<>(net.values()).size());
+        assertTrue(net.get(RelativeFace.LEFT).right() < front.x());
+        assertTrue(net.get(RelativeFace.RIGHT).x() > front.right());
+        assertTrue(net.get(RelativeFace.BACK).x() > net.get(RelativeFace.RIGHT).right());
+        assertTrue(net.get(RelativeFace.UP).bottom() < front.y());
+        assertTrue(net.get(RelativeFace.DOWN).y() > front.bottom());
+        for (var box : net.values()) {
+            assertTrue(box.width() >= 50 && box.height() >= 18);
+            assertTrue(box.x() >= layout.left() && box.right() <= layout.left() + layout.width());
+            assertTrue(box.y() >= RegistrarLayout.ROW_Y && box.bottom() <= layout.footerY());
+        }
     }
 
     @Test

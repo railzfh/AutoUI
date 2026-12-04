@@ -1,6 +1,7 @@
 package dev.autoui.client.registrar;
 
 import dev.autoui.client.dag.DagScreen;
+import dev.autoui.client.highlight.CanvasLocator;
 import dev.autoui.client.highlight.WorldDeviceMark;
 import dev.autoui.client.highlight.WorldHighlighter;
 import dev.autoui.item.DeviceRegistrar;
@@ -144,6 +145,18 @@ public final class RegistrarClient {
 
     public static String arrayName(int node) {
         return view() == null ? null : arrayNames.get(node);
+    }
+
+    public static int canvasArray(String line, int node) {
+        var snapshot = view();
+        var device = snapshot == null ? null : snapshot.binding(line, node, 0);
+        return device == null ? -1 : device.reference(line).array();
+    }
+
+    static void locateLost(String id, Component label) {
+        var snapshot = view();
+        var mark = snapshot == null ? null : snapshot.locateLost(id);
+        if (mark != null) CanvasLocator.locateDevice(Minecraft.getInstance(), mark, label);
     }
 
     /** Member zero is the primary. Minus one locates the whole node, including the primary. */

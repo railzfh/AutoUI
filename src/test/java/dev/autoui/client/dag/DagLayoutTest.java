@@ -47,8 +47,8 @@ class DagLayoutTest {
             assertTrue(frame.inspector().bottom() < frame.footer().y());
             assertTrue(frame.footer().bottom() < 240);
             assertTrue(frame.layers().bottom() < frame.graph().y());
-            assertTrue(frame.layers().right() < frame.recordType().x());
-            assertTrue(frame.recordType().bottom() < frame.inspector().y());
+            assertTrue(frame.layers().right() < frame.layerAction().x());
+            assertTrue(frame.layerAction().bottom() < frame.inspector().y());
             assertTrue(frame.inspectorRow(125).getFirst().bottom() < frame.inspector().bottom());
             var tabs = frame.layerControls();
             assertEquals(5, tabs.size(), "All plus the four media fit in the layer strip");

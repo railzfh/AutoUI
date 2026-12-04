@@ -14,7 +14,8 @@ import net.minecraft.world.item.ItemStack;
 import static dev.autoui.client.UiTheme.Color.*;
 import static dev.autoui.client.dag.DagText.*;
 
-record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout, DagEditor editor, int scroll, DagXray xray) {
+record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout, DagEditor editor, int scroll,
+                    DagXray xray, DagSocketDrag wiring) {
     record Hit(PortGroup port, int node, int edge, DagBadge badge) {}
 
     static Hit hit(DagLayout layout, DagLayer layer, double x, double y, int scroll) {
@@ -32,7 +33,7 @@ record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout,
         return new Hit(port, node, edge, null);
     }
 
-    void draw(Hit hit, int blockedNode, int blockedEdge, boolean fresh) {
+    void draw(Hit hit, int blockedNode, int blockedEdge, boolean fresh, int x, int y) {
         var board = layout.frame().board();
         var graph = layout.frame().graph();
         p.frame(board.x(), board.y(), board.width(), board.height(), 4, c(LINE), c(CANVAS));
@@ -52,20 +53,29 @@ record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout,
         var choice = editor.edge();
         int selectedEdge = choice == null ? -1 : choice.id();
         g.enableScissor(graph.x(), graph.y(), graph.right(), graph.bottom());
-        g.pose().pushPose();
-        g.pose().translate(0, -scroll, 0);
         try {
-            for (var wire : layout.wires()) {
-                if (wire.id() != selectedEdge) drawWire(wire, false, hit.edge() == wire.id(), blockedEdge, fresh);
+            g.pose().pushPose();
+            g.pose().translate(0, -scroll, 0);
+            try {
+                for (var wire : layout.wires()) {
+                    if (wire.id() != selectedEdge) drawWire(wire, false, hit.edge() == wire.id(), blockedEdge, fresh);
+                }
+                for (var wire : layout.wires()) {
+                    if (wire.id() == selectedEdge) drawWire(wire, true, false, blockedEdge, fresh);
+                }
+                if (wiring.type() != null) {
+                    var preview = wiring.path(layout, scroll, x, y);
+                    p.path(preview, 3.6, c(PANEL), false);
+                    p.path(preview, 1.8, c(mediaColor(wiring.type())), false);
+                }
+                for (var node : layout.nodes()) {
+                    if (editor.layer().includes(node.view())) drawNode(node, hit, node.id() == blockedNode);
+                }
+            } finally {
+                g.pose().popPose();
             }
-            for (var wire : layout.wires()) {
-                if (wire.id() == selectedEdge) drawWire(wire, true, false, blockedEdge, fresh);
-            }
-            for (var node : layout.nodes()) {
-                if (editor.layer().includes(node.view())) drawNode(node, hit, node.id() == blockedNode);
-            }
+            if (wiring.picker() != null) drawPicker(wiring.picker());
         } finally {
-            g.pose().popPose();
             g.disableScissor();
         }
         if (layout.maxScroll() > 0) {
@@ -114,20 +124,15 @@ record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout,
         var view = node.view();
         var box = node.box();
         var selected = editor.node();
-        var target = editor.target();
-        boolean chosen = selected != null && node.id() == selected.id() || target != null && node.id() == target.id();
-        boolean hover = node.id() == hit.node();
-        boolean candidate = switch (editor.mode()) {
-            case EDGE_TARGET, EDGE_CONFIRM -> editor.canTarget(view);
-            case RELAY_TARGET -> DagEditor.isRelay(view);
-            default -> false;
-        };
+        boolean chosen = selected != null && node.id() == selected.id();
+        boolean hover = node.id() == hit.node() && !wiring.captured();
+        boolean candidate = editor.mode() == DagEditor.Mode.RELAY_TARGET && DagEditor.isRelay(view);
         p.frame(box.x(), box.y(), box.width(), box.height(), 4,
                 c(blocked || DagBadge.primaryLost(view) ? ALERT : chosen ? ACCENT : hover || candidate ? NUMBER : LINE),
                 c(chosen || hover ? HOVER : SURFACE));
         drawNodeLabel(node);
         for (var port : node.ports()) {
-            if (editor.layer().includes(port.type())) drawPort(port, port.equals(hit.port()), chosen);
+            if (editor.layer().includes(port.type())) drawPort(port, port.equals(hit.port()));
         }
         for (var badge : node.badges()) drawBadge(badge, badge.equals(hit.badge()));
     }
@@ -178,15 +183,34 @@ record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout,
         p.textLine(name, box.x() + inset, box.y() + 13, box.width() - inset - 4, c(TEXT), false);
     }
 
-    private void drawPort(PortGroup port, boolean hover, boolean selected) {
+    private void drawPort(PortGroup port, boolean hover) {
         int cx = (int) port.center().x(), cy = (int) port.center().y(), color = c(mediaColor(port.type()));
-        boolean active = selected && port.type() == editor.activeMedia();
+        boolean compatible = wiring.compatible(port);
+        boolean expanded = wiring.picker() != null && port.equals(wiring.picker().port());
+        boolean emphasized = wiring.source(port) || expanded || hover && (compatible || !wiring.captured());
         int h = port.faces().size() > 1 ? 5 : 4;
-        if (hover || active) p.rect(cx - 2, cy - 3, 5, 6, c(TEXT));
-        p.frame(cx - 1, cy - 2, 3, h, 1, color, port.output() ? color : c(CANVAS));
+        if (emphasized || compatible) p.frame(cx - 3, cy - 3, 7, 6, 2, emphasized ? c(TEXT) : color, c(CANVAS));
+        p.frame(cx - 1, cy - 2, 3, h, 1, color, port.output() || compatible ? color : c(CANVAS));
+    }
+
+    private void drawPicker(DagSocketDrag.Picker picker) {
+        var panel = picker.box();
+        int medium = c(mediaColor(picker.port().type()));
+        p.frame(panel.x(), panel.y(), panel.width(), panel.height(), 3, medium, c(PANEL));
+        for (var cell : picker.cells()) {
+            var box = cell.box();
+            boolean hover = cell.enabled() && cell.face() == wiring.hoveredFace();
+            p.frame(box.x() + 1, box.y() + 1, box.width() - 2, box.height() - 2, 2,
+                    hover ? medium : c(LINE), c(hover ? HOVER : SURFACE));
+            var label = side(cell.face());
+            int inset = Math.max(2, (box.width() - p.width(label, false)) / 2);
+            p.textLine(label, box.x() + inset, box.y() + (box.height() - 9) / 2,
+                    box.width() - inset - 2, cell.enabled() ? c(TEXT) : c(MUTED), false);
+        }
     }
 
     Component tooltip(Hit hit, boolean fresh) {
+        if (wiring.captured() || wiring.picker() != null) return null;
         var node = editor.visibleNode(hit.node());
         if (node != null) {
             if (hit.badge() != null) {
