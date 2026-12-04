@@ -310,6 +310,7 @@ public final class DeviceRegistrarGameTests {
             f.level.setBlockAndUpdate(f.source, Blocks.BARREL.defaultBlockState());
             // The shared server world can contain earlier test runs. Wait for the real bounded scan
             // to reach this owner; its turn is not guaranteed within a fixed 45 ticks.
+            helper.runAtTickTime(helper.testInfo.getTimeoutTicks() - 1L, f::close);
             helper.succeedWhen(() -> {
                 helper.assertValueEqual(device(f, second).getString("status"), "LOST", "same-kind replacement did not inherit identity");
                 helper.assertValueEqual(device(f, first).getString("status"), "LOST", "silent type change detected by normal server ticks");
