@@ -68,7 +68,7 @@ final class DagLineState {
         int lost;
         String state = "waiting";
         int moved;
-        boolean partialScan;
+        boolean partialScan, committedDuringPause;
         long lastAttemptNanos = -1;
         int telemetryFaultNode = -1, telemetryFaultMember = -1;
 
@@ -105,11 +105,13 @@ final class DagLineState {
     final List<DagGraph.Edge> ordered;
     final Map<Integer, List<DagGraph.Port>> ports;
     private final Map<Integer, List<DagGraph.Edge>> incidentEdges;
+    final int[] turnBudget = new int[MediaType.values().length];
     final int[] bucketCursors = new int[DagGraph.SCHEDULE_BUCKETS];
     final DagContention competition;
     final DagDispatch.WorldStep worldStep = new DagDispatch.WorldStep();
     WorkBudgetGovernor.Work dispatchWork = WorkBudgetGovernor.Work.UNLIMITED;
     DagDispatch.Turn turn;
+    DagResume resume;
     private final BitSet itemOutputs = new BitSet();
     private final BitSet sharedSourceEdges = new BitSet();
     final Map<Integer, Transit> transit = new HashMap<>();
@@ -464,6 +466,7 @@ final class DagLineState {
 
     void resetBackoff() {
         turn = null;
+        resume = null;
         backoff.clear();
         for (var gate : relays) gate.state = null;
         neighborWakes.clear();
@@ -480,6 +483,7 @@ final class DagLineState {
     }
 
     boolean sharedSource(int index) { return sharedSourceEdges.get(index); }
+    boolean hasSharedSources() { return !sharedSourceEdges.isEmpty(); }
 
     private static boolean membersInRange(BlockPos from, Map<Integer, Device> extras, int radius) {
         return extras == null || extras.values().stream().allMatch(device -> ControllerAccess.inRange(from, device.pos(), radius));

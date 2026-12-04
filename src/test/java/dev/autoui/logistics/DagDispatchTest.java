@@ -129,7 +129,8 @@ class DagDispatchTest {
             lines[i].running = true;
         }
         var clock = new AtomicLong();
-        var governor = constrained(clock, 2, 12);
+        var governor = new WorkBudgetGovernor(new WorkBudgetGovernor.Limits(
+                2, 1, 8, 1, 12, 5, 5, 10, 10, 10, 50, 8, 8, 8), clock::get);
         for (int tick = 1; tick <= 1200; tick++) {
             governor.beginTick(tick);
             for (int i = 0; i < lines.length; i++) {
@@ -139,14 +140,14 @@ class DagDispatchTest {
                 try (var work = governor.work(context)) {
                     DagDispatch.resume(null, null, line, tick, work, 12, (scope, data, current, edge, observation, budget) -> {
                         if (!work.probe(1)) return 0;
-                        clock.incrementAndGet();
+                        clock.addAndGet(7);
                         done[owner][edge.type().ordinal()]++;
                         return observation.moved = 1;
                     });
                 }
             }
             var used = governor.snapshot().current();
-            assertTrue(used.probe().units() <= 2);
+            assertTrue(used.probe().units() <= 1, "the clock blocks a second probe before the count does");
             assertTrue(used.maintenance().units() <= 12);
         }
         for (var stock : done) for (var units : stock) assertTrue(units > 0, java.util.Arrays.toString(stock));

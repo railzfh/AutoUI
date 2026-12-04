@@ -102,6 +102,41 @@ public final class DagParallelGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void partialItemSettlementKeepsTheCommittingMemberForTheRestOfTheTurn(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
+            var primary = new ItemStackHandler(2);
+            primary.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 64));
+            primary.setStackInSlot(1, new ItemStack(Items.IRON_INGOT, 64));
+            var alternate = new ItemStackHandler();
+            alternate.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 64));
+            var receiver = new ItemStackHandler(4);
+            var input = f.port(2, new Ports(primary, null, null));
+            var other = f.port(3, new Ports(alternate, null, null));
+            var output = f.port(4, new Ports(receiver, null, null));
+            var edge = edge(70, 0, 1, ITEM);
+            f.install(ITEM, List.of(edge), Map.of(0, input, 1, output), Map.of(0, Map.of(1, other)), ROUND_ROBIN);
+            f.start();
+            var governor = new WorkBudgetGovernor(new WorkBudgetGovernor.Limits(
+                    256, 0, 2, 0, 64, 100, 0, 100, 0, 100, 10, 4, 4, 4), () -> 0);
+            var context = new WorkBudgetGovernor.Context(f.base.owner.getUUID(), f.base.level.dimension().location().toString(), f.line.id);
+            for (int tick = 1; tick <= 2; tick++) {
+                governor.beginTick(tick);
+                try (var work = governor.work(context)) {
+                    boolean complete = DagDispatch.resume(f.scope(), f.base.data, f.line, tick, work, 64, null);
+                    helper.assertValueEqual(complete, tick == 2, "only the exhausted primary finishes the logical turn");
+                }
+            }
+            helper.assertTrue(primary.getStackInSlot(0).isEmpty() && primary.getStackInSlot(1).isEmpty(),
+                    "both paid packets came from the originally chosen primary");
+            helper.assertValueEqual(alternate.getStackInSlot(0).getCount(), 64, "the other array member is not drained this turn");
+            helper.assertValueEqual(receiver.getStackInSlot(0).getCount() + receiver.getStackInSlot(1).getCount(),
+                    128, "receiver got both packets exactly once");
+            helper.assertValueEqual(f.line.pendingCount(), 0, "not a hidden second copy in escrow");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void fanoutSharesAnEmptySourceSlotBeforeEitherEdgeWrites(GameTestHelper helper) {
         try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
             int[] emptyReads = {0};

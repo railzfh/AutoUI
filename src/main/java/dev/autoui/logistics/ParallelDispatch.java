@@ -19,6 +19,8 @@ final class ParallelDispatch {
     private int rowVisits;
     private Sweep suspended;
 
+    void cancelSuspension() { suspended = null; }
+
     private enum Pass { PREFERRED, RETRY, MATRIX }
 
     /** Only compact member IDs and the unfinished pair survive a budget pause. */

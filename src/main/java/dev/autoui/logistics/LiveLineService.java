@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 /** The server-thread lifecycle for a line's graph and its run intent. */
 final class LiveLineService {
@@ -246,7 +247,15 @@ final class LiveLineService {
         return start(scope, data, line, false);
     }
 
+    static Readiness resume(ProbeScope scope, LiveLineData data, Line line, Supplier<Readiness> probe) {
+        return start(scope, data, line, false, probe);
+    }
+
     private static Readiness start(ProbeScope scope, LiveLineData data, Line line, boolean selected) {
+        return start(scope, data, line, selected, () -> readiness(scope, line));
+    }
+
+    private static Readiness start(ProbeScope scope, LiveLineData data, Line line, boolean selected, Supplier<Readiness> probe) {
         if (scope == null) return new Readiness(BlockingReason.CONTROLLER_REQUIRED);
         var owner = data.findLines(scope.owner());
         if (owner == null || (selected ? owner.active() : data.find(scope.owner(), line.id)) != line)
@@ -255,7 +264,7 @@ final class LiveLineService {
         var controller = anchor == null ? null : FactoryController.loaded(scope.level(), anchor);
         var graph = line.dag;
         var revision = line.graphRevision;
-        var ready = readiness(scope, line);
+        var ready = probe.get();
         // canReceive/canExtract and permission checks can call back into the world.
         // Compare the original generation after the last external call, before publishing intent.
         boolean allowed = scope.player() == null ? scope.anchorAvailable()
@@ -265,7 +274,7 @@ final class LiveLineService {
                 || !Objects.equals(anchor, owner.controllerPos)
                 || anchor != null && FactoryController.loaded(scope.level(), anchor) != controller
                 || line.dag != graph || !revision.equals(line.graphRevision)) return new Readiness(BlockingReason.UNAUTHORIZED);
-        if (!ready.runnable() || line.running) return ready;
+        if (ready == null || !ready.runnable() || line.running) return ready;
         resetMoves(line);
         line.running = line.desiredRunning = true;
         if (line.autoResume) data.setDirty();
@@ -283,6 +292,8 @@ final class LiveLineService {
         for (var transit : line.dag.transit.values()) {
             transit.state = "waiting";
             transit.moved = 0;
+            transit.committedDuringPause = false;
+            transit.dispatch.cancelSuspension();
         }
     }
 

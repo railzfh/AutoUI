@@ -64,12 +64,22 @@ final class DagDispatch {
     }
 
     static boolean resume(ProbeScope scope, LiveLineData data, Line line, long tick, Work work, int quantum, EdgeStep transfer) {
-        return resume(scope, data, line, tick, line.profile.maxBackoffMultiplier(), work, quantum, transfer);
+        return resume(scope, data, line, tick, line.profile.maxBackoffMultiplier(), new Slice(work, quantum, false), transfer);
+    }
+
+    static boolean scheduled(ProbeScope scope, LiveLineData data, Line line, long tick, Work work, int quantum) {
+        return resume(scope, data, line, tick, line.profile.maxBackoffMultiplier(), new Slice(work, quantum, true), null);
     }
 
     private static boolean resume(ProbeScope scope, LiveLineData data, Line line, long tick, int maxBackoff, Work work,
                                   int quantum, EdgeStep transfer) {
+        return resume(scope, data, line, tick, maxBackoff, new Slice(work, quantum, false), transfer);
+    }
+
+    private static boolean resume(ProbeScope scope, LiveLineData data, Line line, long tick, int maxBackoff, Slice slice,
+                                  EdgeStep transfer) {
         var dag = line.dag;
+        var work = slice.work;
         if (dag.dispatching) return false;
         if (!line.running || dag.ordered.isEmpty() || line.profile.maxEdgeAttempts() == 0) {
             dag.turn = null;
@@ -81,7 +91,7 @@ final class DagDispatch {
         try {
             if (dag.turn == null) dag.turn = new Turn(line, tick, maxBackoff);
             var turn = dag.turn;
-            boolean done = turn.run(scope, data, line, tick, new Slice(work, quantum), transfer);
+            boolean done = turn.run(scope, data, line, tick, slice, transfer);
             if (done && dag.turn == turn) dag.turn = null;
             return done;
         } finally {
@@ -94,15 +104,18 @@ final class DagDispatch {
     private static final class Slice implements BooleanSupplier {
         final Work work;
         int left;
+        boolean prepaid;
         DagSourceRound sources;
 
-        Slice(Work work, int left) {
+        Slice(Work work, int left, boolean prepaid) {
             this.work = work;
             this.left = left;
+            this.prepaid = prepaid;
         }
 
         @Override public boolean getAsBoolean() {
-            if (left == 0 || !work.maintenance(1)) return false;
+            if (left == 0 || !prepaid && !work.maintenance(1)) return false;
+            prepaid = false;
             left--;
             return true;
         }
@@ -118,7 +131,7 @@ final class DagDispatch {
         private final DagLineState dag;
         private final long startedTick;
         private final int maxBackoff, mediaMask;
-        private final int[] remaining = new int[MEDIA.length], visits = new int[MEDIA.length], admitted;
+        private final int[] remaining, visits = new int[MEDIA.length], admitted;
         private final Set<Integer> attempted = new HashSet<>(), exhausted = new HashSet<>(), feedback = new HashSet<>();
         private final Set<Integer> usedThisPass = new HashSet<>(), quiet = new HashSet<>();
         private int attempts, relay, awakeCount, searchAwake, searchQuiet, quietProbe = -1;
@@ -130,6 +143,7 @@ final class DagDispatch {
 
         Turn(Line line, long tick, int maxBackoff) {
             dag = line.dag;
+            remaining = dag.turnBudget;
             startedTick = tick;
             this.maxBackoff = maxBackoff;
             attempts = line.profile.maxEdgeAttempts();
@@ -190,7 +204,7 @@ final class DagDispatch {
             if (maxBackoff > 0) {
                 if (!dag.drainNeighborWakes(startedTick, slice)) return false;
                 while (scope != null && relay < dag.relayCount()) {
-                    if (!slice.work.probe(1)) return false;
+                    if (!slice.getAsBoolean() || !slice.work.probe(1)) return false;
                     dag.checkRelay(scope, relay++);
                 }
             }
@@ -348,7 +362,7 @@ final class DagDispatch {
             try {
                 int available = allowance - edgeSpent;
                 spent = step == null ? worldStep(scope, data, line, at, edge, observation, available,
-                        dag.sharedSource(at) ? slice.sourceRound() : null)
+                        dag.hasSharedSources() ? slice.sourceRound() : null)
                         : step.step(scope, data, line, edge, observation, available);
             } catch (RuntimeException unusableCapability) {
                 observation.state = "unavailable";
@@ -481,7 +495,7 @@ final class DagDispatch {
             @Override public boolean reserve(int writes, int probes) { return WorldStep.this.reserve(writes, probes); }
             @Override public void settle() { WorldStep.this.settle(); }
         };
-        private final ParallelDispatch.Attempt pair = this::tryPair;
+        private final ParallelDispatch.Attempt pair = this::settlePairVisit;
         private ProbeScope scope;
         private LiveLineData data;
         private Line line;
@@ -492,6 +506,7 @@ final class DagDispatch {
         private DagLineState.Device sourceBinding, targetBinding;
         private DagSourceRound round;
         private DagSourceRound.Source sourceGroup;
+        private Work work;
         private int index, fromMember, toMember, cachedFrom, cachedTo, budget, spent, accessed, faults;
         private boolean lastAccessSource, array, fluidHashPending, foundPartial, negativeFilter;
         private LegacyFluidFingerprints fluidHashes;
@@ -514,6 +529,7 @@ final class DagDispatch {
             this.edge = edge;
             this.observation = observation;
             this.budget = budget;
+            this.work = work;
             round = sources;
             spent = 0;
             foundPartial = false;
@@ -546,11 +562,24 @@ final class DagDispatch {
                 this.dag = null;
                 this.edge = null;
                 this.observation = null;
+                this.work = null;
                 source = target = null;
                 sourceBinding = targetBinding = null;
                 round = null;
                 sourceGroup = null;
             }
+        }
+
+        private ParallelDispatch.Outcome settlePairVisit(int from, int to) {
+            var result = tryPair(from, to);
+            if (result == DEFERRED || (spent > 0 && work.paused() && observation.fault == null)) {
+                observation.committedDuringPause |= spent > 0;
+                return DEFERRED;
+            }
+            if (!observation.committedDuringPause) return result;
+            // The earlier packet already chose this pair. Finish the visit here even if its next probe finds no stock.
+            observation.committedDuringPause = false;
+            return result == REFUNDED ? REFUNDED : USED;
         }
 
         private ParallelDispatch.Outcome tryPair(int from, int to) {
