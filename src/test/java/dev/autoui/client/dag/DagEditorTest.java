@@ -13,6 +13,7 @@ import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
@@ -25,6 +26,15 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DagEditorTest {
+    @Test
+    void wireFaceLabelsUseTheRelativeProtocolCodes() {
+        var order = List.of("front", "back", "left", "right", "up", "down");
+        for (int face = 0; face < order.size(); face++) {
+            var contents = (TranslatableContents) DagText.side(face).getContents();
+            assertEquals("autoui.dag.face." + order.get(face), contents.getKey());
+        }
+    }
+
     @Test
     void filteredLayersCannotRemoveWholeDevicesAndFurnaceTopCannotStartAnOutputLink() {
         var editor = new DagEditor("line-2");

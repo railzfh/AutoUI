@@ -24,6 +24,7 @@ import java.util.Locale;
 import static dev.autoui.client.UiTheme.Color.*;
 
 public final class DagText {
+    private static final List<String> RELATIVE_FACES = List.of("front", "back", "left", "right", "up", "down");
     private DagText() {}
 
     public static MutableComponent t(String key, Object... args) {
@@ -109,8 +110,8 @@ public final class DagText {
         return Component.translatable("autoui.live.side." + direction.getName());
     }
 
-    static Component side(int face) {
-        return face < 0 ? t("default_face") : side(Direction.values()[face]);
+    public static Component side(int face) {
+        return face < 0 || face >= RELATIVE_FACES.size() ? t("default_face") : t("face." + RELATIVE_FACES.get(face));
     }
 
     static Component sides(List<Integer> faces) {

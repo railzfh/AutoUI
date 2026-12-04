@@ -19,6 +19,7 @@ import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import org.lwjgl.opengl.GL11;
 
+import java.util.List;
 import java.util.OptionalDouble;
 
 @EventBusSubscriber(modid = AutoUi.ID, value = Dist.CLIENT)
@@ -40,6 +41,11 @@ public final class WorldHighlighter {
     private static ClientLevel lastLevel;
 
     private WorldHighlighter() {}
+
+    public static void showRegistry(List<HighlightTarget> targets) {
+        updateLevel(Minecraft.getInstance().level);
+        HIGHLIGHTS.showRegistry(targets);
+    }
 
     /** Pins a device for 15 seconds in the current client world. */
     public static void locate(ResourceLocation dimension, BlockPos pos, HighlightTarget.Kind kind, String label) {
@@ -96,7 +102,7 @@ public final class WorldHighlighter {
                 double x = target.x() - camera.x;
                 double y = target.y() - camera.y;
                 double z = target.z() - camera.z;
-                int rgb = target.kind().rgb();
+                int rgb = target.rgb();
                 LevelRenderer.renderLineBox(poses, vertices, x - padding, y - padding, z - padding,
                         x + 1 + padding, y + 1 + padding, z + 1 + padding,
                         (rgb >> 16 & 0xFF) / 255.0f, (rgb >> 8 & 0xFF) / 255.0f, (rgb & 0xFF) / 255.0f, alpha);

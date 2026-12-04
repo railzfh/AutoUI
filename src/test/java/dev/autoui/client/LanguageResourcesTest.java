@@ -42,8 +42,26 @@ class LanguageResourcesTest {
             var legacy = "autoui.blueprint.legacy_version";
             assertTrue(catalog.has(legacy), locale + ": " + legacy);
             var message = catalog.get(legacy).getAsString();
-            for (var version : List.of("v1", "v2", "v3", "v4", "v5", "v6", "v7")) {
+            for (var version : List.of("v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8")) {
                 assertTrue(message.contains(version), locale + ": missing " + version + " in " + legacy);
+            }
+        }
+    }
+
+    @Test
+    void bothLanguagesNameTheWandItsTabsAndServerFeedback() throws IOException {
+        for (var locale : List.of("en_us", "zh_cn")) {
+            var catalog = language(locale);
+            for (var key : List.of("item.autoui.device_registrar", "item.autoui.device_registrar.tooltip",
+                    "autoui.registrar.tab.scope", "autoui.registrar.tab.tags", "autoui.registrar.tab.arrays",
+                    "autoui.registrar.tab.rebind", "autoui.registrar.tab.highlight", "autoui.registrar.tab.delete")) {
+                assertTrue(catalog.has(key) && !catalog.get(key).getAsString().isBlank(), locale + ": " + key);
+            }
+            for (var reason : List.of("denied", "unavailable", "stale", "invalid", "limit", "held", "horizontal_only",
+                    "type_mismatch", "occupied", "registered", "tags_updated", "front_updated", "array_joined", "rebound",
+                    "delete_hint", "unregistered")) {
+                var key = "autoui.registrar.feedback." + reason;
+                assertTrue(catalog.has(key) && !catalog.get(key).getAsString().isBlank(), locale + ": " + key);
             }
         }
     }

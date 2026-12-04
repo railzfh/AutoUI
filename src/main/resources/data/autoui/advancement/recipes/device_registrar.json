@@ -1,0 +1,11 @@
+{
+  "parent": "minecraft:recipes/root",
+  "criteria": {
+    "has_copper": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": { "items": [{ "items": "minecraft:copper_ingot" }] }
+    }
+  },
+  "requirements": [["has_copper"]],
+  "rewards": { "recipes": ["autoui:device_registrar"] }
+}

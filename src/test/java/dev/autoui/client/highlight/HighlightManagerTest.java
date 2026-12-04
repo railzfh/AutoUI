@@ -20,6 +20,22 @@ class HighlightManagerTest {
     private final HighlightManager manager = new HighlightManager(clock::get);
 
     @Test
+    void registrarDisplaySurvivesReachAndExpiryAndClearsWithoutClearingPins() {
+        var filtered = new HighlightTarget(OVERWORLD, 0, 64, 0, FAULT, "Registry", 0, 0xFF5010);
+        manager.showRegistry(List.of(filtered));
+        clock.set(50_000);
+        manager.pruneReached(OVERWORLD, 0.5, 64.5, 0.5, 2.5);
+        assertEquals(List.of(filtered), manager.activeForDimension(OVERWORLD));
+
+        manager.pin(target(OVERWORLD, 0));
+        assertEquals(List.of(SOURCE), manager.activeForDimension(OVERWORLD).stream().map(HighlightTarget::kind).toList());
+        manager.showRegistry(List.of());
+        assertEquals("Input chest", manager.activeForDimension(OVERWORLD).getFirst().label());
+        clock.set(65_000);
+        assertTrue(manager.activeForDimension(OVERWORLD).isEmpty());
+    }
+
+    @Test
     void defaultPinExpiresAtExactlyFifteenSeconds() {
         manager.pin(target(OVERWORLD, 0));
         assertEquals(16_000, manager.activeForDimension(OVERWORLD).getFirst().expiresAtMs());

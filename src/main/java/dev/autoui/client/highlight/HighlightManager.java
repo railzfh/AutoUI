@@ -5,7 +5,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.LongSupplier;
 
-/** Holds recent pins for a single client world. Call from the owning thread. */
+/** Holds recent pins and the current registrar display for a single client world. */
 public final class HighlightManager {
     private static final long DEFAULT_DURATION_MS = 15_000;
     private static final long MAX_DURATION_MS = 60_000;
@@ -15,6 +15,7 @@ public final class HighlightManager {
 
     private final LongSupplier clock;
     private final LinkedHashMap<Location, HighlightTarget> targets = new LinkedHashMap<>();
+    private List<HighlightTarget> registry = List.of();
 
     public HighlightManager() {
         this(System::currentTimeMillis);
@@ -36,14 +37,16 @@ public final class HighlightManager {
         long duration = durationMs <= 0 ? DEFAULT_DURATION_MS : Math.min(durationMs, MAX_DURATION_MS);
         long expiry = now > Long.MAX_VALUE - duration ? Long.MAX_VALUE : now + duration;
 
-        var location = new Location(target.dimensionId(), target.x(), target.y(), target.z());
-        targets.putLast(location, new HighlightTarget(target.dimensionId(), target.x(), target.y(), target.z(),
-                target.kind(), target.label(), expiry));
+        targets.putLast(location(target), new HighlightTarget(target.dimensionId(), target.x(), target.y(), target.z(),
+                target.kind(), target.label(), expiry, target.rgb()));
         if (targets.size() > MAX_TARGETS) targets.pollFirstEntry();
     }
 
+    public void showRegistry(List<HighlightTarget> targets) { registry = List.copyOf(targets); }
+
     public void clear() {
         targets.clear();
+        registry = List.of();
     }
 
     public void clearAt(String dimensionId, int x, int y, int z) {
@@ -58,11 +61,16 @@ public final class HighlightManager {
         targets.values().removeIf(target -> target.expiresAtMs() <= now);
     }
 
-    /** Returns an immutable snapshot of live pins in the given dimension. */
+    /** Pins take precedence at overlapping positions, and only pins expire. */
     public List<HighlightTarget> activeForDimension(String dimensionId) {
         pruneExpired();
-        if (targets.isEmpty()) return List.of();
-        return targets.values().stream().filter(target -> target.dimensionId().equals(dimensionId)).toList();
+        return java.util.stream.Stream.concat(targets.values().stream(),
+                        registry.stream().filter(target -> !targets.containsKey(location(target))))
+                .filter(target -> target.dimensionId().equals(dimensionId)).toList();
+    }
+
+    private static Location location(HighlightTarget target) {
+        return new Location(target.dimensionId(), target.x(), target.y(), target.z());
     }
 
     /** Removes reached device pins; a controller can also be located while standing beside it. */
@@ -78,6 +86,6 @@ public final class HighlightManager {
     }
 
     boolean isEmpty() {
-        return targets.isEmpty();
+        return targets.isEmpty() && registry.isEmpty();
     }
 }
