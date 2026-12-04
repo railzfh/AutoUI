@@ -12,6 +12,8 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -130,6 +132,72 @@ public final class RegistrarSnapshot {
         }
         tag.put("refs", rows);
         return tag;
+    }
+
+    // The public NBT still contains tag names and dimensions; on the wire scope presets and the dimension are shared.
+    static CompoundTag pack(CompoundTag snapshot) {
+        var packet = snapshot.copy();
+        var presets = presets(packet);
+        for (var raw : compounds(packet, "devices", MAX_DEVICES)) {
+            var row = (CompoundTag) raw;
+            row.remove("dimension");
+            var tags = row.getCompound("tags");
+            var encoded = new CompoundTag();
+            for (var key : tags.getAllKeys()) {
+                var available = presets.get(key);
+                if (available == null) throw invalid();
+                var selected = names(tags, key);
+                var indices = new byte[selected.size()];
+                for (int i = 0; i < indices.length; i++) {
+                    int index = available.indexOf(selected.get(i));
+                    if (index == -1) throw invalid();
+                    indices[i] = (byte) index;
+                }
+                encoded.putByteArray(key, indices);
+            }
+            row.put("tags", encoded);
+        }
+        return packet;
+    }
+
+    static CompoundTag unpack(CompoundTag packet) {
+        var presets = presets(packet);
+        var dimension = text(packet, "dimension", MAX_RESOURCE);
+        for (var raw : compounds(packet, "devices", MAX_DEVICES)) {
+            var row = (CompoundTag) raw;
+            row.putString("dimension", dimension);
+            if (!(row.get("tags") instanceof CompoundTag encoded) || encoded.size() > MAX_SCOPES) throw invalid();
+            var tags = new CompoundTag();
+            int total = 0;
+            for (var key : encoded.getAllKeys()) {
+                var available = presets.get(key);
+                var indices = encoded.getByteArray(key);
+                if (available == null || !encoded.contains(key, Tag.TAG_BYTE_ARRAY)
+                        || indices.length == 0 || indices.length > MAX_TAGS || (total += indices.length) > MAX_DEVICE_TAGS) {
+                    throw invalid();
+                }
+                var selected = new ArrayList<String>(indices.length);
+                int seen = 0;
+                for (int index : indices) {
+                    if (index < 0 || index >= available.size() || (seen & (1 << index)) != 0) throw invalid();
+                    seen |= 1 << index;
+                    selected.add(available.get(index));
+                }
+                tags.put(key, writeNames(selected));
+            }
+            row.put("tags", tags);
+        }
+        return packet;
+    }
+
+    private static Map<String, List<String>> presets(CompoundTag packet) {
+        var tags = new HashMap<String, List<String>>();
+        for (var raw : compounds(packet, "scopes", MAX_SCOPES)) {
+            var scope = (CompoundTag) raw;
+            var id = text(scope, "id", LiveLineNetwork.MAX_LINE_ID_LENGTH);
+            if (tags.put(id, names(scope, "tags")) != null) throw invalid();
+        }
+        return tags;
     }
 
     static void validate(CompoundTag tag) {

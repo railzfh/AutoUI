@@ -23,7 +23,7 @@ import java.util.UUID;
 /** Dimension-local reservations and fair world checks; only the owner can read or edit their library. */
 public final class RegistrarRegistry {
     public static final String GLOBAL = "GLOBAL";
-    public static final int MAX_DEVICES = 256, MAX_TAGS = 12, MAX_DEVICE_TAGS = 20, MAX_ARRAYS = 16,
+    public static final int MAX_DEVICES = 512, MAX_TAGS = 12, MAX_DEVICE_TAGS = 20, MAX_ARRAYS = 16,
             MAX_SCOPES = 9, MAX_RESOURCE = 256;
     static final int MAX_NODES = DagGraph.MAX_NODES;
 

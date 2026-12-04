@@ -124,7 +124,7 @@ class LiveLineDataTest {
                 0, new DagLineState.Device(BlockPos.ZERO, barrel, Direction.NORTH, Direction.NORTH),
                 1, new DagLineState.Device(BlockPos.ZERO.east(), barrel, Direction.SOUTH, Direction.SOUTH))));
         var tag = data.save(new CompoundTag(), RegistryAccess.EMPTY);
-        assertEquals(7, savedLine(tag).getCompound("dag").getByteArray("logical")[0]);
+        assertEquals(8, savedLine(tag).getCompound("dag").getByteArray("logical")[0]);
         var restored = LiveLineData.load(tag, RegistryAccess.EMPTY).find(OWNER);
         assertEquals(graph, restored.dag.graph);
         assertFalse(restored.running);

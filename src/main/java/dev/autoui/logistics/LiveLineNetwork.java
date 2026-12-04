@@ -6,6 +6,7 @@ import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.productivity.CanvasEditNetwork;
 import dev.autoui.logistics.profiling.LineTimingSnapshot;
+import dev.autoui.logistics.registry.RegistrarNetwork;
 import dev.autoui.logistics.telemetry.LineTelemetry.RateSnapshot;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
@@ -320,6 +321,7 @@ public final class LiveLineNetwork {
     @SubscribeEvent
     public static void register(RegisterPayloadHandlersEvent event) {
         var registrar = event.registrar(PROTOCOL).optional();
+        RegistrarNetwork.register(registrar, RegistrarSessions::request);
         DagNetwork.register(registrar);
         CanvasEditNetwork.register(registrar, CanvasEditService::handle, LiveLineService::syncGraph);
         registrar.playToServer(Request.ID, Request.CODEC, (req, ctx) -> {
