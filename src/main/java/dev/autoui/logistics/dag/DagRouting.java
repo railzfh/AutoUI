@@ -29,6 +29,7 @@ final class DagRouting {
     static DagRouting compile(int nodes, List<Edge> ordered, Map<Integer, Integer> nodeIndices, CompileBudget budget) {
         budget.reserve(nodes);
         var outputs = new Output[nodes][];
+        var indexing = new ArrayList<Output>();
         budget.checkpoint();
         for (int i = 0; i < ordered.size(); i++) {
             budget.work(1);
@@ -41,9 +42,10 @@ final class DagRouting {
             }
             var routes = outputs[node];
             int port = port(edge.type(), edge.fromFace());
-            if (routes[port] == null) routes[port] = new Output();
-            routes[port].add(edge, i, budget);
+            if (routes[port] == null) routes[port] = new Output(edge.type());
+            routes[port].add(edge, i, indexing, budget);
         }
+        for (var output : indexing) output.finish(budget);
         budget.checkpoint();
         return new DagRouting(outputs);
     }
@@ -71,11 +73,11 @@ final class DagRouting {
         var output = output(nodeIndex, MediaType.ITEM, edge.fromFace());
         if (output == null) return RouteOwners.NONE;
         var item = sample.getItem();
-        var explicit = output.explicit(BuiltInRegistries.ITEM.getKey(item), null);
+        var id = BuiltInRegistries.ITEM.getKey(item);
+        var explicit = output.explicit(id, null);
+        var candidates = output.advanced.candidates(id, item.builtInRegistryHolder(), explicit);
         DataComponentPatch patch = null;
-        for (int i = 0; i < output.advanced.size(); i++) {
-            var candidate = output.advanced.get(i);
-            if (!candidate.before(explicit)) break;
+        for (Rule candidate; (candidate = candidates.next()) != null; ) {
             var filter = candidate.filter();
             boolean selected = filter.selects(item);
             if (selected && filter.selection().isExact()) {
@@ -102,11 +104,11 @@ final class DagRouting {
         var output = output(nodeIndex, MediaType.FLUID, edge.fromFace());
         if (output == null) return RouteOwners.NONE;
         var fluid = sample.getFluid();
-        var explicit = output.explicit(BuiltInRegistries.FLUID.getKey(fluid), legacyHash);
+        var id = BuiltInRegistries.FLUID.getKey(fluid);
+        var explicit = output.explicit(id, legacyHash);
+        var candidates = output.advanced.candidates(id, fluid.builtInRegistryHolder(), explicit);
         DataComponentPatch patch = null;
-        for (int i = 0; i < output.advanced.size(); i++) {
-            var candidate = output.advanced.get(i);
-            if (!candidate.before(explicit)) break;
+        for (Rule candidate; (candidate = candidates.next()) != null; ) {
             var filter = candidate.filter();
             boolean selected = filter.selects(fluid);
             if (selected && filter.selection().isExact()) {
@@ -126,28 +128,34 @@ final class DagRouting {
         var output = output(nodeIndex, MediaType.CHEMICAL, edge.fromFace());
         if (output == null) return RouteOwners.NONE;
         var explicit = output.explicit(sample.id(), null);
-        for (int i = 0; i < output.advanced.size(); i++) {
-            var candidate = output.advanced.get(i);
-            if (!candidate.before(explicit)) break;
+        var candidates = output.advanced.candidates(sample.id(), null, explicit);
+        for (Rule candidate; (candidate = candidates.next()) != null; ) {
             if (candidate.filter().matches(sample)) return candidate.owners();
         }
         return output.owners(explicit);
     }
 
-    private record Rule(int index, EdgeFilter filter, RouteOwners owners) {
+    record Rule(int index, EdgeFilter filter, RouteOwners owners) {
         boolean before(Rule other) { return other == null || index < other.index; }
     }
 
     private static final class Output {
+        private final MediaType media;
         private final Map<ResourceLocation, Rule> byId = new HashMap<>();
         private final Map<ResourceLocation, Map<String, Rule>> byComponent = new HashMap<>();
-        private List<Rule> advanced = List.of();
+        private List<Rule> advancedRules;
+        private DagRoutingIndex advanced = DagRoutingIndex.EMPTY;
         private RouteOwners fallback = RouteOwners.NONE;
 
-        void add(Edge edge, int index, CompileBudget budget) {
+        Output(MediaType media) { this.media = media; }
+
+        void add(Edge edge, int index, List<Output> indexing, CompileBudget budget) {
             if (!edge.filter().isEmpty()) {
-                if (advanced.isEmpty()) advanced = new ArrayList<>();
-                advanced.add(new Rule(index, edge.filter(), new RouteOwners(edge.id(), -1)));
+                if (advancedRules == null) {
+                    advancedRules = new ArrayList<>();
+                    indexing.add(this);
+                }
+                advancedRules.add(new Rule(index, edge.filter(), new RouteOwners(edge.id(), -1)));
                 return;
             }
             if (edge.allow().isEmpty()) {
@@ -164,6 +172,11 @@ final class DagRouting {
                 else byComponent.computeIfAbsent(ResourceLocation.parse(filter.substring(0, hash)), ignored -> new HashMap<>())
                         .putIfAbsent(filter.substring(hash + 1), rule);
             }
+        }
+
+        void finish(CompileBudget budget) {
+            advanced = DagRoutingIndex.compile(media, advancedRules, budget);
+            advancedRules = null;
         }
 
         Rule explicit(ResourceLocation id, String componentHash) {
