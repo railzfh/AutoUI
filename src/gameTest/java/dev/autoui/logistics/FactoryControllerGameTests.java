@@ -381,7 +381,8 @@ public final class FactoryControllerGameTests {
 
     static boolean startItems(Owner owner, LiveLineData data, LiveLineData.Line line) {
         var scope = ControllerAccess.graph(owner, data.findLines(owner.getUUID()).controllerPos);
-        return LiveLineService.start(scope, data, line).runnable();
+        return (data.find(owner.getUUID()) == line ? LiveLineService.start(scope, data, line)
+                : LiveLineService.resume(scope, data, line)).runnable();
     }
 
     private static ChestBlockEntity chest(ServerLevel level, BlockPos pos) {

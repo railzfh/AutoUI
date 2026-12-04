@@ -13,8 +13,12 @@ final class GameTestBudgets implements AutoCloseable {
     private final LiveLineData original;
 
     private GameTestBudgets(GameTestHelper helper, Map<MediaType, Integer> limits, int depth) {
+        this(helper, limited(limits, depth));
+    }
+
+    private static ExecutionProfile limited(Map<MediaType, Integer> limits, int depth) {
         var defaults = ExecutionProfile.DEFAULT;
-        var profile = new ExecutionProfile(defaults.maxNodes(), defaults.maxEdges(), depth,
+        return new ExecutionProfile(defaults.maxNodes(), defaults.maxEdges(), depth,
                 defaults.allowedMedia(), defaults.allowFeedbackEdges(), defaults.allowCrossCanvasHandoff(),
                 defaults.maxEdgeAttempts(),
                 limits.getOrDefault(MediaType.ITEM, defaults.maxItems()),
@@ -23,6 +27,9 @@ final class GameTestBudgets implements AutoCloseable {
                 defaults.intervalTicks(), defaults.controllerRadius(), defaults.directRadius(),
                 defaults.maxParallelMembersPerNode(), defaults.maxHandoffPeersPerBuffer(),
                 limits.getOrDefault(MediaType.CHEMICAL, defaults.chemicalBudgetPerTurn()), defaults.maxBackoffMultiplier());
+    }
+
+    GameTestBudgets(GameTestHelper helper, ExecutionProfile profile) {
         level = helper.getLevel();
         original = LiveLineData.get(level);
         level.getDataStorage().set(LiveLineData.FILE_ID, new LiveLineData(profile));

@@ -58,7 +58,9 @@ final class CanvasEditService {
         return transact(player, request.ticket(), tx -> switch (request.change()) {
             case Run run -> {
                 if (run.start()) {
+                    var graph = tx.line().dag;
                     var ready = LiveLineService.start(tx.scope(), tx.data(), tx.line());
+                    requireCurrent(tx, graph);
                     yield new Result(tx.ticket().id(), DagLineView.reply(tx.scope(), tx.owner(), tx.line(), ready.diagnostic(), ready, -1),
                             null, null);
                 }

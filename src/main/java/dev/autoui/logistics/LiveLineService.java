@@ -239,7 +239,32 @@ final class LiveLineService {
     }
 
     static Readiness start(ProbeScope scope, LiveLineData data, Line line) {
+        return start(scope, data, line, true);
+    }
+
+    static Readiness resume(ProbeScope scope, LiveLineData data, Line line) {
+        return start(scope, data, line, false);
+    }
+
+    private static Readiness start(ProbeScope scope, LiveLineData data, Line line, boolean selected) {
+        if (scope == null) return new Readiness(BlockingReason.CONTROLLER_REQUIRED);
+        var owner = data.findLines(scope.owner());
+        if (owner == null || (selected ? owner.active() : data.find(scope.owner(), line.id)) != line)
+            return new Readiness(BlockingReason.UNAUTHORIZED);
+        var anchor = owner.controllerPos;
+        var controller = anchor == null ? null : FactoryController.loaded(scope.level(), anchor);
+        var graph = line.dag;
+        var revision = line.graphRevision;
         var ready = readiness(scope, line);
+        // canReceive/canExtract and permission checks can call back into the world.
+        // Compare the original generation after the last external call, before publishing intent.
+        boolean allowed = scope.player() == null ? scope.anchorAvailable()
+                : scope.sameAuthority(ControllerAccess.graph(scope.player(), owner.controllerPos));
+        if (!allowed || LiveLineData.existing(scope.level()) != data || data.findLines(scope.owner()) != owner
+                || (selected ? owner.active() : data.find(scope.owner(), line.id)) != line
+                || !Objects.equals(anchor, owner.controllerPos)
+                || anchor != null && FactoryController.loaded(scope.level(), anchor) != controller
+                || line.dag != graph || !revision.equals(line.graphRevision)) return new Readiness(BlockingReason.UNAUTHORIZED);
         if (!ready.runnable() || line.running) return ready;
         resetMoves(line);
         line.running = line.desiredRunning = true;

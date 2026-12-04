@@ -151,6 +151,31 @@ public final class DagParallelGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void finalPowerProbeCannotStartAfterRevokingTheOperator(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
+            boolean[] armed = {false};
+            var sink = new EnergyStorage(256) {
+                @Override public boolean canReceive() {
+                    if (armed[0]) f.base.owner.spectator = true;
+                    return true;
+                }
+            };
+            f.install(ENERGY, List.of(edge(0, 0, 1, ENERGY)),
+                    Map.of(0, f.port(2, new Ports(null, null, new EnergyStorage(256, 256, 256, 256))),
+                            1, f.port(3, new Ports(null, null, sink))), Map.of());
+            armed[0] = true;
+            var denial = LiveLineService.start(f.scope(), f.base.data, f.line);
+            helper.assertTrue(f.base.owner.spectator, "actual FE callback changed authority");
+            helper.assertTrue(!denial.runnable() && !f.line.running && !f.line.desiredRunning,
+                    "revoked authority cannot publish run intent");
+            armed[0] = false;
+            f.base.owner.spectator = false;
+            f.start();
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void aSharedPowerSourceDoesNotRepeatItsEligibilityCheckForABackup(GameTestHelper helper) {
         try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
             int[] eligibilityReads = {0};
@@ -801,14 +826,16 @@ public final class DagParallelGameTests {
         final FactoryControllerGameTests.Fixture base;
         final LiveLineData.Line line;
         private final List<BlockPos> placedPorts = new ArrayList<>();
+        private final GameTestBudgets budgets;
 
         Fixture(GameTestHelper helper) {
             this(helper, SMALL_TURN);
         }
 
         Fixture(GameTestHelper helper, ExecutionProfile profile) {
+            budgets = profile == ExecutionProfile.DEFAULT ? null : new GameTestBudgets(helper, profile);
             base = new FactoryControllerGameTests.Fixture(helper);
-            line = profile == ExecutionProfile.DEFAULT ? base.owned.active() : new LiveLineData.Line(1, "Array test", profile);
+            line = base.owned.active();
         }
 
         BlockPos port(int y, Ports ports) {
@@ -862,6 +889,7 @@ public final class DagParallelGameTests {
             }
             for (int y = 2; y <= 4; y++) base.level.removeBlock(base.source.above(y), false);
             base.close();
+            if (budgets != null) budgets.close();
         }
     }
 }
