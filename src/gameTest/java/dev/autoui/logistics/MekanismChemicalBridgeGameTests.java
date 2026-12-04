@@ -281,10 +281,10 @@ public final class MekanismChemicalBridgeGameTests {
             f.start(affected);
             turn(f);
             helper.assertTrue(!affected.running && !affected.desiredRunning, "uncertain commit must stop this line");
-            helper.assertValueEqual(affected.dag.edge(0).lost, 1000, "unaccounted quantity");
+            helper.assertValueEqual(affected.dag.edge(0).lost, 2500, "the whole uncertain extraction is charged");
             helper.assertValueEqual(affected.dag.edge(0).telemetryFaultNode, 1, "the broken target is isolated");
-            helper.assertValueEqual(from.contents(0).amount(), 1500L, "no speculative refund");
-            helper.assertValueEqual(failed.contents(0).amount(), 1000L, "the provider mutated once before throwing");
+            helper.assertValueEqual(from.contents(0).amount(), 0L, "no speculative refund");
+            helper.assertValueEqual(failed.contents(0).amount(), 2500L, "the provider mutated once before throwing");
 
             var otherTarget = f.anchor.east();
             f.level.setBlockAndUpdate(otherTarget, Blocks.BARREL.defaultBlockState());
@@ -296,11 +296,13 @@ public final class MekanismChemicalBridgeGameTests {
                 add(f, healthy, otherTarget, NORTH);
                 helper.assertValueEqual(FactoryControllerGameTests.connect(f.owner, healthy, 0, 1, CHEMICAL, NORTH, NORTH)
                         .diagnostic(), "ok", "connect the healthy provider");
+                helper.assertValueEqual(from.insert(0, new ChemicalStack(OXYGEN, 1500), false).amount(), 0L,
+                        "new stock for the healthy line");
                 f.start(healthy);
                 turn(f);
                 helper.assertTrue(healthy.running && !affected.running, "the bridge remains usable for other lines");
-                helper.assertValueEqual(port(f, otherTarget, NORTH).contents(0).amount(), 1000L, "healthy provider delivered normally");
-                helper.assertValueEqual(failed.contents(0).amount(), 1000L, "the failed commit was never retried");
+                helper.assertValueEqual(port(f, otherTarget, NORTH).contents(0).amount(), 1500L, "healthy provider delivered normally");
+                helper.assertValueEqual(failed.contents(0).amount(), 2500L, "the failed commit was never retried");
             } finally {
                 PORTS.remove(otherTarget);
                 f.level.removeBlock(otherTarget, false);
