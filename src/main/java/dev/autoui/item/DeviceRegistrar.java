@@ -9,6 +9,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.InteractionResultHolder;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -49,7 +50,7 @@ public final class DeviceRegistrar extends Item {
     public static void useOnBlock(PlayerInteractEvent.RightClickBlock event) {
         var player = event.getEntity();
         var holding = event.getItemStack();
-        boolean offhandReady = event.getHand() == InteractionHand.MAIN_HAND && holding.isEmpty()
+        boolean offhandReady = event.getHand() == InteractionHand.MAIN_HAND
                 && player.getOffhandItem().is(ITEM.get());
         if (player.isSpectator() || event.getUseItem() == TriState.FALSE || !(holding.is(ITEM.get()) || offhandReady)) return;
 
@@ -64,11 +65,20 @@ public final class DeviceRegistrar extends Item {
     @Override
     public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
         var stack = player.getItemInHand(hand);
-        if (player instanceof ServerPlayer server && !server.isSpectator()
-                && getPlayerPOVHitResult(level, server, ClipContext.Fluid.NONE).getType() == HitResult.Type.MISS) {
+        if (player instanceof ServerPlayer server && !server.isSpectator() && aimingAtAir(level, server)) {
             RegistrarService.open(server);
         }
         return InteractionResultHolder.sidedSuccess(stack, level.isClientSide());
+    }
+
+    private static boolean aimingAtAir(Level level, ServerPlayer player) {
+        if (getPlayerPOVHitResult(level, player, ClipContext.Fluid.NONE).getType() != HitResult.Type.MISS) return false;
+        var start = player.getEyePosition();
+        double reach = player.entityInteractionRange();
+        var ray = player.getViewVector(1.0F).scale(reach);
+        return ProjectileUtil.getEntityHitResult(player, start, start.add(ray),
+                player.getBoundingBox().expandTowards(ray).inflate(1),
+                entity -> !entity.isSpectator() && entity.isPickable(), reach * reach) == null;
     }
 
     @Override

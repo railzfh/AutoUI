@@ -20,6 +20,7 @@ import dev.autoui.logistics.registry.RegistrarRegistry.Ref;
 import dev.autoui.logistics.registry.RegistrarScope;
 import dev.autoui.logistics.registry.RegistrarSnapshot;
 import dev.autoui.logistics.registry.RelativeFace;
+import dev.autoui.logistics.registry.RegistrarPorts;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -296,14 +297,17 @@ public final class RegistrarService {
             }
             case PORT -> {
                 var parts = request.value().split(":", -1);
-                require(parts.length == 2, "invalid");
+                require(parts.length == 3, "invalid");
                 int node = request.number();
                 var binding = line.dag.devices.get(node);
-                require(binding != null && binding.deviceId() != null, "stale");
+                require(binding != null && binding.deviceId() != null && binding.deviceId().toString().equals(parts[2]), "stale");
                 var device = ctx.library().device(binding.deviceId());
                 require(RegistrarGraphEdits.matches(device, binding) && RegistrarGraphEdits.usableIn(device, line), "stale");
                 requireActive(ctx.access(), device);
-                batch.port(line, node, MediaType.valueOf(parts[0]), RelativeFace.valueOf(parts[1]).code());
+                var media = MediaType.valueOf(parts[0]);
+                var face = RelativeFace.valueOf(parts[1]);
+                require(RegistrarPorts.canDeclare(device.block(), media, face), "unavailable");
+                batch.port(line, node, media, face.code());
             }
             default -> throw new RegistrarGraphEdits.Rejected("invalid");
         }

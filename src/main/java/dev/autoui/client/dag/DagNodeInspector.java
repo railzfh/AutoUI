@@ -8,7 +8,7 @@ import dev.autoui.client.dag.DagLayout.PagedRows;
 import dev.autoui.client.dag.DagLayout.Rect;
 import dev.autoui.client.dag.DagScreen.Control;
 import dev.autoui.client.registrar.RegistrarClient;
-import dev.autoui.client.registrar.RegistrarScreen;
+import dev.autoui.client.registrar.DeviceRegistrarScreen;
 import dev.autoui.logistics.DagNetwork.MemberView;
 import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.PeerView;
@@ -57,7 +57,7 @@ final class DagNodeInspector {
         }
         toggle = screen.control(layout.action(), Component.empty(), () -> screen.send(editor.request(Op.TOGGLE_HANDOFF)), null);
         add = screen.control(layout.action(), Component.translatable("autoui.registrar.tab.bindings"),
-                () -> screen.openDevices(RegistrarScreen.Tab.BINDINGS), null);
+                () -> screen.openDevices(DeviceRegistrarScreen.Tab.BINDINGS), null);
         for (var row : layout.peers().rows()) {
             int i = jumpButtons.size();
             jumpButtons.add(screen.control(row.actions().getFirst(), Component.literal(">"),
@@ -147,7 +147,7 @@ final class DagNodeInspector {
     }
 
     private void remove(MemberView member) {
-        if (member.deviceId() != null) screen.openDevices(RegistrarScreen.Tab.BINDINGS);
+        if (member.deviceId() != null) screen.openDevices(DeviceRegistrarScreen.Tab.BINDINGS);
         else screen.send(editor.nodeRequest(Op.REMOVE_MEMBER, member.id()));
     }
 

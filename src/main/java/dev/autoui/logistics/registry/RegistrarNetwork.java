@@ -83,7 +83,13 @@ public final class RegistrarNetwork {
     }
 
     public static void send(String op, String scope, String value, int number) {
-        var view = latest == null ? NO_VIEW : latest.view();
+        if (!Op.SYNC.name().equals(op)) throw new IllegalArgumentException("Registrar edits require the displayed view");
+        send(op, scope, value, number, NO_VIEW);
+    }
+
+    public static Response received() { return latest; }
+
+    public static void send(String op, String scope, String value, int number, UUID view) {
         PacketDistributor.sendToServer(new Request(Op.valueOf(op), scope, value, number, view));
     }
 

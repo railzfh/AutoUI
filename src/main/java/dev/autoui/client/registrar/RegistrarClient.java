@@ -6,7 +6,6 @@ import dev.autoui.logistics.registry.RegistrarNetwork;
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
@@ -18,11 +17,11 @@ import java.util.Objects;
 public final class RegistrarClient {
     private static final int SYNC_INTERVAL = 40;
     private static ClientLevel level;
-    private static CompoundTag packet;
+    private static RegistrarNetwork.Response packet;
     private static RegistrarView view;
     private static Map<Integer, String> arrayNames = Map.of();
     private static String liveLine;
-    private static int syncIn, readIn;
+    private static int syncIn;
     private static Component feedback;
     private static long feedbackUntil;
 
@@ -41,7 +40,7 @@ public final class RegistrarClient {
             view = null;
             arrayNames = Map.of();
             liveLine = null;
-            syncIn = readIn = 0;
+            syncIn = 0;
             feedback = null;
         }
         if (level == null || client.player == null || !available()) {
@@ -53,15 +52,13 @@ public final class RegistrarClient {
         boolean open = RegistrarNetwork.takeOpen();
         var line = currentLine();
         boolean lineChanged = !Objects.equals(line, liveLine);
-        boolean poll = open || levelChanged || lineChanged || --readIn <= 0;
-        var current = poll ? RegistrarNetwork.snapshot() : packet;
-        if (poll) readIn = 4;
-        boolean packetChanged = !Objects.equals(packet, current);
+        var current = RegistrarNetwork.received();
+        boolean packetChanged = packet != current;
         if (open || packetChanged || lineChanged || levelChanged) {
             var dimension = level.dimension().location().toString();
-            if (open || packetChanged) {
+            if (open || packetChanged || levelChanged) {
                 packet = current;
-                var received = RegistrarView.read(current);
+                var received = current == null ? null : RegistrarView.read(current.state());
                 view = received == null || !received.dimension().isEmpty() && !dimension.equals(received.dimension())
                         ? null : received;
             }
@@ -71,10 +68,10 @@ public final class RegistrarClient {
             WorldHighlighter.showRegistry(view == null ? List.of()
                     : view.highlightTargets(dimension, view.line().isEmpty() ? line : view.line()));
         }
-        if (open) client.setScreen(new RegistrarScreen());
+        if (open) client.setScreen(new DeviceRegistrarScreen());
         if (syncIn > 0) syncIn--;
         if (syncIn == 0 && (lineChanged || levelChanged || view == null || view.highlight()
-                || client.screen instanceof RegistrarScreen)) sync();
+                || client.screen instanceof DeviceRegistrarScreen)) sync();
     }
 
     static RegistrarView view() { return view; }
@@ -112,9 +109,8 @@ public final class RegistrarClient {
     }
 
     static void send(RegistrarCommand command) {
-        if (level != null && view != null && available()) {
-            RegistrarNetwork.send(command.operation(), command.scope(), command.value(), command.number());
-            readIn = 0;
+        if (level != null && view != null && packet != null && available()) {
+            RegistrarNetwork.send(command.operation(), command.scope(), command.value(), command.number(), packet.view());
         }
     }
 }

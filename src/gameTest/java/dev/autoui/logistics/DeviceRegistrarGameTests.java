@@ -11,6 +11,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
@@ -22,6 +23,7 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
@@ -167,6 +169,47 @@ public final class DeviceRegistrarGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void offhandWandClaimsInteractiveBlocksAndEntityUseDoesNotOpenMenu(GameTestHelper helper) {
+        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            hold(f);
+            var line = f.owned.active();
+            apply(f, "SELECT_SCOPE", line.id, "", 0);
+            f.owner.setItemInHand(InteractionHand.OFF_HAND, f.owner.getMainHandItem().copy());
+            f.owner.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.STICK));
+            var hit = new BlockHitResult(Vec3.atCenterOf(f.target).add(0, 0, -.5), NORTH, f.target, false);
+            f.owner.aimed = hit;
+            f.owner.setPos(f.target.getX() + .5, f.target.getY(), f.target.getZ() - 1.5);
+            var event = new PlayerInteractEvent.RightClickBlock(f.owner, InteractionHand.MAIN_HAND, f.target, hit);
+            NeoForge.EVENT_BUS.post(event);
+            helper.assertTrue(event.isCanceled() && event.getCancellationResult().consumesAction(), "offhand wand consumes the first interaction before a chest opens");
+            var registered = deviceAt(f, f.target);
+            helper.assertValueEqual(registered.getString("front"), "north", "side from the first packet registered once");
+            int node = node(registered, line.id);
+            String invalid = RegistrarService.apply(f.owner, "PORT", line.id,
+                    "ITEM:LEFT:00000000-0000-0000-0000-000000000000", node);
+            helper.assertValueEqual(invalid, "stale", "a former primary cannot configure its replacement's ports");
+            apply(f, "DELETE_MODE", line.id, "", 1);
+            f.owner.setPos(f.anchor.getX() + .5, f.anchor.getY() + 8, f.anchor.getZ() + .5);
+            f.owner.setXRot(0);
+            f.owner.setYRot(0);
+            var pig = EntityType.PIG.create(f.level);
+            helper.assertTrue(pig != null, "pig created");
+            pig.setPos(f.owner.getX(), f.owner.getEyeY() - .4, f.owner.getZ() + 2);
+            f.level.addFreshEntity(pig);
+            try {
+                var wand = f.owner.getOffhandItem().getItem();
+                wand.use(f.level, f.owner, InteractionHand.OFF_HAND);
+                helper.assertTrue(snapshot(f).getBoolean("delete"), "entity PASS followed by item use cannot reset delete mode");
+                pig.discard();
+                f.owner.setShiftKeyDown(true);
+                wand.use(f.level, f.owner, InteractionHand.OFF_HAND);
+                helper.assertFalse(snapshot(f).getBoolean("delete"), "sneaking use in air opens and resets delete mode");
+            } finally { pig.discard(); }
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void breakNotificationAndRuntimeSweepDetectIndependentLosses(GameTestHelper helper) {
         var f = new FactoryControllerGameTests.Fixture(helper);
         try {
@@ -303,7 +346,7 @@ public final class DeviceRegistrarGameTests {
     }
     private static void port(FactoryControllerGameTests.Fixture f, LiveLineData.Line line, int node, int face) {
         var exists = line.dag.graph.ports().stream().anyMatch(p -> p.node() == node && p.type() == MediaType.ITEM && p.face() == face);
-        if (!exists) apply(f, "PORT", line.id, "ITEM:" + PORTS[face], node);
+        if (!exists) apply(f, "PORT", line.id, "ITEM:" + PORTS[face] + ":" + line.dag.devices.get(node).deviceId(), node);
     }
     private static void connect(FactoryControllerGameTests.Fixture f, LiveLineData.Line line, int a, int b, int face) {
         var request = new DagNetwork.Request(line.id, DagNetwork.Op.ADD_EDGE, a, b, MediaType.ITEM, face, face);

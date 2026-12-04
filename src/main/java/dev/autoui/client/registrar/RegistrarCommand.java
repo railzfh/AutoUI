@@ -12,7 +12,7 @@ record RegistrarCommand(String operation, String scope, String value, int number
         return new RegistrarCommand("REMOVE", line, device, 0);
     }
 
-    static RegistrarCommand port(String line, int node, MediaType media, RelativeFace face) {
-        return new RegistrarCommand("PORT", line, media.name() + ":" + face.name(), node);
+    static RegistrarCommand port(String line, int node, String device, MediaType media, RelativeFace face) {
+        return new RegistrarCommand("PORT", line, media.name() + ":" + face.name() + ":" + device, node);
     }
 }

@@ -11,6 +11,7 @@ import dev.autoui.client.registrar.RegistrarView.Scope;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.registry.RelativeFace;
+import dev.autoui.logistics.registry.RegistrarPorts;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -34,7 +35,7 @@ import static dev.autoui.client.UiTheme.Color.*;
 import static dev.autoui.client.registrar.RegistrarView.GLOBAL;
 
 /** The wand configuration and the canvas-specific library use the same compact paged list. */
-public final class RegistrarScreen extends Screen {
+public final class DeviceRegistrarScreen extends Screen {
     public enum Tab { SCOPE, TAGS, ARRAYS, REBIND, HIGHLIGHT, DELETE, LIBRARY, BINDINGS, PORTS, COLOR }
     private static final List<Tab> WAND_TABS = List.of(Tab.SCOPE, Tab.TAGS, Tab.ARRAYS, Tab.REBIND, Tab.HIGHLIGHT, Tab.DELETE);
     private static final List<Tab> CANVAS_TABS = List.of(Tab.ARRAYS, Tab.LIBRARY, Tab.BINDINGS, Tab.PORTS, Tab.COLOR);
@@ -69,9 +70,9 @@ public final class RegistrarScreen extends Screen {
     private boolean ready;
     private int page, targetArray = -1;
 
-    RegistrarScreen() { this(null, null, null, List.of(), null, Tab.SCOPE); }
+    DeviceRegistrarScreen() { this(null, null, null, List.of(), null, Tab.SCOPE); }
 
-    public RegistrarScreen(Screen parent, String line, NodeView node, List<MediaType> mediaOptions, MediaType media, Tab tab) {
+    public DeviceRegistrarScreen(Screen parent, String line, NodeView node, List<MediaType> mediaOptions, MediaType media, Tab tab) {
         super(t(line == null ? "title" : "canvas_title"));
         this.parent = parent;
         this.line = line;
@@ -323,11 +324,12 @@ public final class RegistrarScreen extends Screen {
             media = mediaOptions.get((mediaOptions.indexOf(media) + 1) % mediaOptions.size());
             refresh();
         }, null, false, false);
-        return java.util.Arrays.stream(RelativeFace.values()).map(face -> {
+        return java.util.Arrays.stream(RelativeFace.values()).filter(face ->
+                RegistrarPorts.canDeclare(node.block(), media, face)).map(face -> {
             var label = DagText.side(face.code());
             boolean exists = node.ports().stream().anyMatch(port -> port.type() == media && port.face() == face.code());
             Runnable add = exists || !current ? null : () -> {
-                send(RegistrarCommand.port(line, node.id(), media, face));
+                send(RegistrarCommand.port(line, node.id(), expectedDevice, media, face));
                 if (parent instanceof DagScreen canvas) canvas.selectPortMedium(media);
                 onClose();
             };

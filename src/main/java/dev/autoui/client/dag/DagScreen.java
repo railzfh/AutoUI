@@ -6,8 +6,8 @@ import dev.autoui.client.UiTheme;
 import dev.autoui.client.dag.DagEditor.Mode;
 import dev.autoui.client.dag.DagLayout.Rect;
 import dev.autoui.client.registrar.RegistrarClient;
-import dev.autoui.client.registrar.RegistrarScreen;
-import dev.autoui.client.registrar.RegistrarScreen.Tab;
+import dev.autoui.client.registrar.DeviceRegistrarScreen;
+import dev.autoui.client.registrar.DeviceRegistrarScreen.Tab;
 import dev.autoui.logistics.DagNetwork;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.DagNetwork.Op;
@@ -525,7 +525,7 @@ public final class DagScreen extends Screen {
         if (!ready() || !RegistrarClient.available()) return;
         var node = editor.node();
         restoreNode = node == null ? -1 : node.id();
-        minecraft.setScreen(new RegistrarScreen(this, lineId(), tab == Tab.ARRAYS ? null : node,
+        minecraft.setScreen(new DeviceRegistrarScreen(this, lineId(), tab == Tab.ARRAYS ? null : node,
                 editor.allowedMedia(), editor.activeMedia(), tab));
     }
 

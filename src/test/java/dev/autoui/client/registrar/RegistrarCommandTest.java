@@ -17,7 +17,7 @@ class RegistrarCommandTest {
 
     @Test
     void addingAPortSendsTheRelativeFaceTokenAndLogicalNode() {
-        assertEquals(new RegistrarCommand("PORT", "line-8", "FLUID:LEFT", 13),
-                RegistrarCommand.port("line-8", 13, MediaType.FLUID, RelativeFace.LEFT));
+        assertEquals(new RegistrarCommand("PORT", "line-8", "FLUID:LEFT:expected", 13),
+                RegistrarCommand.port("line-8", 13, "expected", MediaType.FLUID, RelativeFace.LEFT));
     }
 }
