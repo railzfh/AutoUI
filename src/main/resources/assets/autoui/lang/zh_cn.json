@@ -524,6 +524,7 @@
   "autoui.registrar.feedback.occupied": "该设备位置或引用已被占用。",
   "autoui.registrar.feedback.port_in_use": "端口方向正被连线使用，请先移除连线。",
   "autoui.registrar.feedback.port_conflict": "设备与阵列的端口设置不同，请先改为相同设置。",
+  "autoui.registrar.feedback.relay_control": "此继电器用红石控制连线。",
   "autoui.registrar.feedback.registered": "设备已录入。",
   "autoui.registrar.feedback.tags_updated": "设备标签和归属已更新。",
   "autoui.registrar.feedback.front_updated": "设备正面、标签和归属已更新。",

@@ -524,6 +524,7 @@
   "autoui.registrar.feedback.occupied": "That device position or reference is already occupied.",
   "autoui.registrar.feedback.port_in_use": "Remove the links using this port direction before changing it.",
   "autoui.registrar.feedback.port_conflict": "The device and array port settings do not match. Match them first.",
+  "autoui.registrar.feedback.relay_control": "Use this relay to control a link with redstone.",
   "autoui.registrar.feedback.registered": "Device registered.",
   "autoui.registrar.feedback.tags_updated": "Device tags and ownership updated.",
   "autoui.registrar.feedback.front_updated": "Device front, tags, and ownership updated.",

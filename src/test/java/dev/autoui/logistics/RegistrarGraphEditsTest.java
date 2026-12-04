@@ -37,6 +37,22 @@ class RegistrarGraphEditsTest {
     }
 
     @Test
+    void controlRelayWithAnOldTransportDraftCanStillBeAddedAsAGate() {
+        var owner = new LiveLineData().editLines(OWNER);
+        var line = owner.active();
+        var relay = new Device(ID, line.id, START, Direction.NORTH,
+                dev.autoui.canvas.blueprint.WorkflowBlueprint.RELAY_BLOCK, false, Map.of())
+                .withPorts(line.id, RegistrarPorts.EMPTY.with(0, DagGraph.Port.BOTH));
+        owner.registrar.put(relay);
+        var edit = new RegistrarGraphEdits.Batch(owner);
+        edit.attach(line, -1, relay, false);
+        assertTrue(edit.commit());
+        assertTrue(line.dag.devices.get(0).relay());
+        assertTrue(line.dag.graph.ports().isEmpty());
+        assertEquals(RegistrarPorts.EMPTY, owner.registrar.device(ID).ports(line.id));
+    }
+
+    @Test
     void failedSecondLineLeavesFirstLineAndCanonicalBindingUnchanged() {
         var fixture = new Fixture();
         var first = fixture.first.dag;

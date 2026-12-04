@@ -373,6 +373,11 @@ public final class DeviceRegistrarScreen extends Screen {
             var locate = Component.translatable("autoui.live.locate");
             tabButtons.get(3).show(locate, null, () -> locateLost(device, deviceRow(device, null, false, null).label()), false, -1, true);
         }
+        if (dev.autoui.canvas.blueprint.WorkflowBlueprint.RELAY_BLOCK.equals(device.block())) {
+            var hint = t("feedback.relay_control");
+            tool(0, 1, hint, null, hint, false, false);
+            return;
+        }
         showPortTools(device);
         if (media == null) return;
         for (var face : RelativeFace.values()) {

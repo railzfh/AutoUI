@@ -188,7 +188,8 @@ final class RegistrarGraphEdits {
                 detach(line, device);
             }
             final int node, member;
-            var draft = device.ports(line.id);
+            // The built-in redstone gate has no transport sockets. Discard stale pre-release drafts on attach.
+            var draft = StockRelay.BLOCK.getId().equals(device.block()) ? RegistrarPorts.EMPTY : device.ports(line.id);
             if (array == null || array.node() == -1) {
                 node = newNode(work);
                 member = 0;
@@ -228,6 +229,7 @@ final class RegistrarGraphEdits {
         }
 
         void port(Line line, Device device, int index, int mode) {
+            if (StockRelay.BLOCK.getId().equals(device.block()) && mode != 0) throw new Rejected("relay_control");
             var slot = find(line.dag, device.id());
             if (slot == null) {
                 put(device.withPorts(line.id, device.ports(line.id).with(index, mode)));
