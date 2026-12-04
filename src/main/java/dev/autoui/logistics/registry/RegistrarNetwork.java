@@ -8,6 +8,12 @@ import dev.autoui.logistics.registry.RegistrarRegistry.Device;
 import dev.autoui.logistics.registry.RegistrarRegistry.Library;
 import dev.autoui.logistics.registry.RegistrarRegistry.Ref;
 import io.netty.handler.codec.DecoderException;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.ints.IntList;
+import it.unimi.dsi.fastutil.ints.IntLists;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.longs.LongList;
+import it.unimi.dsi.fastutil.longs.LongLists;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -39,7 +45,7 @@ public final class RegistrarNetwork {
     public static final UUID NO_VIEW = new UUID(0, 0);
     private static Response latest;
     private static boolean pendingOpen;
-    private static UUID seenOpenIntent;
+    private static UUID consumedOpenIntent;
 
     private RegistrarNetwork() {}
 
@@ -149,8 +155,16 @@ public final class RegistrarNetwork {
         }
     }
 
+    public record ProjectedPages(PagedWire.Batch batch, LongList positions, IntList pageEnds) {
+        public int through(int page) {
+            return page < 0 ? 0 : page < pageEnds.size() ? pageEnds.getInt(page) : positions.size();
+        }
+    }
+
     public static final class PageWriter implements AutoCloseable {
         private final PagedWire.Builder pages = new PagedWire.Builder();
+        private final LongArrayList positions = new LongArrayList();
+        private final IntArrayList pageEnds = new IntArrayList();
         private final CompoundTag header;
         private final Map<String, List<String>> presets;
         private final String line, dimension;
@@ -192,12 +206,17 @@ public final class RegistrarNetwork {
 
         public void device(Device device, List<Ref> refs) {
             var row = RegistrarSnapshot.writeDevice(device, dimension, line, refs);
-            append(DEVICE, RegistrarSnapshot.packDevice(row, presets));
+            int page = append(DEVICE, RegistrarSnapshot.packDevice(row, presets));
+            if (!device.lost()) {
+                while (pageEnds.size() <= page) pageEnds.add(positions.size());
+                positions.add(device.pos().asLong());
+                pageEnds.set(page, positions.size());
+            }
         }
 
-        private void append(int kind, CompoundTag row) {
+        private int append(int kind, CompoundTag row) {
             account(row);
-            pages.add(buf -> buf.writeByte(kind).writeNbt(row));
+            return pages.addIndexed(buf -> buf.writeByte(kind).writeNbt(row));
         }
 
         private void account(CompoundTag row) {
@@ -210,15 +229,18 @@ public final class RegistrarNetwork {
 
         public PagedWire.Batch finish() { return pages.finish(); }
 
+        public ProjectedPages finishProjection() {
+            return new ProjectedPages(finish(), LongLists.unmodifiable(positions), IntLists.unmodifiable(pageEnds));
+        }
+
         @Override public void close() { pages.close(); }
     }
 
     public static void receive(List<PagedWire.Page> pages, RegistryAccess registries) {
         var response = decodePages(pages, registries);
         latest = response;
-        boolean newIntent = response.openIntent != null && !response.openIntent.equals(seenOpenIntent);
-        pendingOpen = !NO_VIEW.equals(response.view()) && (pendingOpen || newIntent || response.openIntent == null && response.open());
-        seenOpenIntent = response.openIntent;
+        boolean open = response.openIntent == null ? response.open() : !response.openIntent.equals(consumedOpenIntent);
+        pendingOpen = !NO_VIEW.equals(response.view()) && (pendingOpen || open);
     }
 
     static Response decodePages(List<PagedWire.Page> pages, RegistryAccess registries) {
@@ -290,16 +312,17 @@ public final class RegistrarNetwork {
     }
 
     public static boolean takeOpen() {
-        boolean open = pendingOpen;
+        if (!pendingOpen) return false;
         pendingOpen = false;
-        return open;
+        if (latest.openIntent != null) consumedOpenIntent = latest.openIntent;
+        return true;
     }
 
     public static void clear() {
         latest = null;
         pendingOpen = false;
         PagedNetwork.cancel(PagedWire.Kind.REGISTRAR);
-        seenOpenIntent = null;
+        consumedOpenIntent = null;
     }
 
     public static void register(PayloadRegistrar registrar, BiConsumer<ServerPlayer, Request> handler) {

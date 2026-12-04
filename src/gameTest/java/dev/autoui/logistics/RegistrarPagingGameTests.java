@@ -32,6 +32,7 @@ import net.neoforged.neoforge.network.registration.ChannelAttributes;
 import net.neoforged.neoforge.network.registration.NetworkChannel;
 import net.neoforged.neoforge.network.registration.NetworkPayloadSetup;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -40,6 +41,11 @@ import java.util.UUID;
 @GameTestHolder(AutoUi.ID)
 @PrefixGameTestTemplate(false)
 public final class RegistrarPagingGameTests {
+    private static final String KEY = "Registrar final key";
+    private static final String REVOKED_KEY = "Registrar rotated key";
+    private static final String STALE_EDIT = "Retired view edit";
+    private static final int LOST_ROWS = 1104;
+
     @GameTest(template = "line_test", timeoutTicks = 320)
     public static void negotiatedRegistrarCoalescesPollsAndRechecksTheLastDevicesLock(GameTestHelper helper) {
         var fixture = new PagingFixture(helper);
@@ -93,23 +99,156 @@ public final class RegistrarPagingGameTests {
         });
     }
 
+    @GameTest(template = "line_test", timeoutTicks = 460)
+    public static void relockingAnEarlyEncodedRowRetiresTheWholePublication(GameTestHelper helper) {
+        relock(helper, Relock.ENCODING);
+    }
+
+    @GameTest(template = "line_test", timeoutTicks = 460)
+    public static void relockingAQueuedRowsBarrelBeforeItsPagePreventsDisclosure(GameTestHelper helper) {
+        relock(helper, Relock.QUEUED);
+    }
+
+    @GameTest(template = "line_test", timeoutTicks = 460)
+    public static void anAcceptedViewIsRedactedAfterRelockingEvenWithoutAnotherPoll(GameTestHelper helper) {
+        relock(helper, Relock.PUBLISHED);
+    }
+
+    private enum Relock { ENCODING, QUEUED, PUBLISHED }
+
+    private static void relock(GameTestHelper helper, Relock when) {
+        var fixture = new PagingFixture(helper, when.ordinal() + 1, when == Relock.ENCODING, false);
+        fixture.equipKey();
+        fixture.lockWith(when == Relock.PUBLISHED ? KEY : REVOKED_KEY);
+        fixture.channels(true);
+        RegistrarSessions.open(fixture.player);
+        helper.onEachTick(new Runnable() {
+            private int stage;
+            private long maintenance, lockedAt, libraryRevision;
+            private UUID oldToken, graphRevision, openIntent;
+
+            @Override public void run() {
+                if (fixture.closed) return;
+                try {
+                    tick(fixture.read());
+                    if (!fixture.closed && helper.getTick() >= 440) helper.fail("Registrar did not finish lock recovery");
+                } catch (RuntimeException failure) {
+                    fixture.close();
+                    throw failure;
+                }
+            }
+
+            private void tick(RegistrarNetwork.Response reply) {
+                switch (stage) {
+                    case 0 -> {
+                        if (reply == null) return;
+                        helper.assertTrue(!RegistrarNetwork.NO_VIEW.equals(reply.view()), "baseline must issue a view token");
+                        helper.assertValueEqual(rows(reply), LOST_ROWS + (when == Relock.PUBLISHED ? 1 : 0), "baseline row count");
+                        helper.assertTrue(reply.open() && reply.openIntent() != null, "baseline is a real registrar open");
+                        oldToken = reply.view();
+                        openIntent = reply.openIntent();
+                        if (when == Relock.PUBLISHED) {
+                            lock();
+                        } else {
+                            // The accepted view did not include this row, so only the in-flight guard can catch its revocation.
+                            fixture.lockWith(KEY);
+                            maintenance = fixture.maintenance();
+                            fixture.sync();
+                            stage = 1;
+                        }
+                    }
+                    case 1 -> {
+                        helper.assertTrue(reply == null, "the second publication must still be incomplete");
+                        var queued = PagedNetwork.queued(fixture.player, PagedWire.Kind.REGISTRAR, fixture.line,
+                                fixture.owner.active().graphRevision);
+                        if (when == Relock.ENCODING) {
+                            // One unit starts the writer; the first device is the row in question.
+                            if (fixture.maintenance() < maintenance + 2) return;
+                            helper.assertTrue(!queued && fixture.rawPages.isEmpty(), "the first row is encoded before enqueue");
+                        } else {
+                            if (!(queued && fixture.rawPages.stream().anyMatch(page -> page.index() == 0 && page.total() > 2))) return;
+                            helper.assertTrue(!fixture.disclosedInLastRead(), "only the safe prefix has been sent");
+                            fixture.traffic(false);
+                        }
+                        lock();
+                    }
+                    case 2 -> {
+                        if (when == Relock.QUEUED && helper.getTick() - lockedAt == 4) fixture.traffic(true);
+                        helper.assertTrue(!fixture.disclosedInLastRead(), "an outbound page disclosed the relocked row or its position");
+                        if (reply == null) {
+                            if (helper.getTick() - lockedAt > 120) helper.fail("The stale accepted or pending view was not redacted");
+                            return;
+                        }
+                        helper.assertValueEqual(reply.view(), RegistrarNetwork.NO_VIEW, "a stale batch must not complete");
+                        helper.assertValueEqual(fixture.owner.active().graphRevision, graphRevision, "relock did not edit the graph");
+                        helper.assertValueEqual(fixture.owner.registrar.revision(), libraryRevision, "relock did not edit the library");
+                        var heldKey = fixture.player.getMainHandItem().get(DataComponents.CUSTOM_NAME);
+                        helper.assertTrue(heldKey != null && heldKey.getString().equals(KEY), "the held key never changed");
+                        stage = 3;
+                    }
+                    case 3 -> {
+                        helper.assertTrue(!fixture.disclosedInLastRead(), "a retry disclosed the row while the barrel was still locked");
+                        if (reply == null) return;
+                        helper.assertTrue(!RegistrarNetwork.NO_VIEW.equals(reply.view()) && !oldToken.equals(reply.view()),
+                                "the redacted batch was replaced with a fresh view token");
+                        helper.assertValueEqual(rows(reply), LOST_ROWS, "the retry must complete with every still-visible row");
+                        helper.assertValueEqual(reply.openIntent(), openIntent, "rebuilding kept the original open intent");
+                        RegistrarSessions.request(fixture.player, new RegistrarNetwork.Request(
+                                RegistrarNetwork.Op.TAG_CREATE, fixture.line, STALE_EDIT, 0, oldToken));
+                        helper.assertTrue(!fixture.owner.registrar.scope(fixture.line).tags().contains(STALE_EDIT),
+                                "the retired token must not authorize even an unrelated edit");
+                        fixture.lockWith(KEY);
+                        stage = 4;
+                    }
+                    case 4 -> {
+                        if (helper.getTick() % 10 == 0) fixture.sync();
+                        if (reply == null || rows(reply) != LOST_ROWS + 1) return;
+                        helper.assertTrue(!reply.view().equals(oldToken), "the recovered view has a fresh edit token");
+                        fixture.close();
+                        helper.succeed();
+                    }
+                    default -> throw new IllegalStateException("Unexpected relock test stage");
+                }
+            }
+
+            private void lock() {
+                fixture.lockWith(REVOKED_KEY);
+                graphRevision = fixture.owner.active().graphRevision;
+                libraryRevision = fixture.owner.registrar.revision();
+                lockedAt = helper.getTick();
+                stage = 2;
+            }
+        });
+    }
+
+    private static int rows(RegistrarNetwork.Response reply) {
+        return reply.state().getList("devices", Tag.TAG_COMPOUND).size();
+    }
+
     private static final class PagingFixture implements AutoCloseable {
         final GameTestHelper helper;
         final ServerPlayer player;
         final EmbeddedChannel channel;
         final PagedWire.Inbox inbox = new PagedWire.Inbox();
-        final BlockPos anchor = new BlockPos(2_112_055, 110, 2_112_055);
-        final ChunkPos chunk = new ChunkPos(anchor);
+        final BlockPos anchor;
+        final ChunkPos chunk;
         final LiveLineData data;
         final LiveLineData.PlayerLines owner;
         final String line;
         final Device last;
+        final ArrayList<PagedWire.Page> rawPages = new ArrayList<>();
         boolean unlocked, sawUpgrade, closed;
         String feedback = "";
         int polls;
 
         PagingFixture(GameTestHelper helper) {
+            this(helper, 0, false, true);
+        }
+
+        PagingFixture(GameTestHelper helper, int lane, boolean targetFirst, boolean sharedPosition) {
             this.helper = helper;
+            anchor = new BlockPos(2_112_055 + 32 * lane, 110, 2_112_055);
+            chunk = new ChunkPos(anchor);
             var level = helper.getLevel();
             player = helper.makeMockServerPlayerInLevel();
             channel = (EmbeddedChannel) player.connection.getConnection().channel();
@@ -125,13 +264,15 @@ public final class RegistrarPagingGameTests {
             line = owner.active().id;
             var pos = anchor.east();
             level.setBlockAndUpdate(pos, Blocks.BARREL.defaultBlockState());
-            ((BarrelBlockEntity) level.getBlockEntity(pos)).lockKey = new LockCode("Registrar final key");
             var barrel = ResourceLocation.withDefaultNamespace("barrel");
-            for (int i = 1; i <= 1104; i++) {
-                owner.registrar.put(new Device(UUID.randomUUID(), line, pos, Direction.NORTH, barrel, true, Map.of()));
-            }
             last = new Device(UUID.randomUUID(), line, pos, Direction.NORTH, barrel, false, Map.of());
-            owner.registrar.put(last);
+            lockWith(KEY);
+            if (targetFirst) owner.registrar.put(last);
+            for (int i = 0; i < LOST_ROWS; i++) {
+                owner.registrar.put(new Device(UUID.randomUUID(), line, sharedPosition ? pos : anchor.west(),
+                        Direction.NORTH, barrel, true, Map.of()));
+            }
+            if (!targetFirst) owner.registrar.put(last);
         }
 
         void channels(boolean expanded) {
@@ -144,7 +285,12 @@ public final class RegistrarPagingGameTests {
                     new NetworkPayloadSetup(Map.of(ConnectionProtocol.PLAY, channels)));
         }
 
+        void traffic(boolean writable) {
+            channel.unsafe().outboundBuffer().setUserDefinedWritability(1, writable);
+        }
+
         RegistrarNetwork.Response read() {
+            rawPages.clear();
             channel.flushOutbound();
             RegistrarNetwork.Response result = null;
             for (Object packet; (packet = channel.readOutbound()) != null;) {
@@ -157,7 +303,10 @@ public final class RegistrarPagingGameTests {
                     }
                     if (!(packet instanceof ClientboundCustomPayloadPacket custom)) continue;
                     List<PagedWire.Page> pages = switch (custom.payload()) {
-                        case PagedWire.Page page when page.kind() == PagedWire.Kind.REGISTRAR -> inbox.accept(page, helper.getTick());
+                        case PagedWire.Page page when page.kind() == PagedWire.Kind.REGISTRAR -> {
+                            rawPages.add(page);
+                            yield inbox.accept(page, helper.getTick());
+                        }
                         case PagedWire.Control control when control.page().kind() == PagedWire.Kind.REGISTRAR ->
                                 inbox.acceptControl(control, helper.getTick()) == PagedWire.Inbox.ControlAcceptance.ACCEPT
                                         ? List.of(control.page()) : null;
@@ -174,10 +323,46 @@ public final class RegistrarPagingGameTests {
             return result;
         }
 
-        void unlock() {
+        boolean disclosedInLastRead() {
+            boolean[] found = {false};
+            for (var page : rawPages) {
+                PagedWire.readRecords(List.of(page), player.registryAccess(), buf -> {
+                    int kind = buf.readUnsignedByte();
+                    if (kind == 0) {
+                        buf.readBoolean();
+                        buf.readUUID();
+                        if (buf.readBoolean()) buf.readUUID();
+                    }
+                    var row = buf.readNbt();
+                    if (kind == 2 && (row.getString("id").equals(last.id().toString())
+                            || row.getLong("pos") == last.pos().asLong())) found[0] = true;
+                });
+            }
+            return found[0];
+        }
+
+        long maintenance() {
+            return FactoryScheduler.workBudget(helper.getLevel().getServer()).ownerSnapshot(player.getUUID())
+                    .total().maintenance().units();
+        }
+
+        void sync() {
+            RegistrarSessions.request(player, new RegistrarNetwork.Request(
+                    RegistrarNetwork.Op.SYNC, line, "", 0, RegistrarNetwork.NO_VIEW));
+        }
+
+        void equipKey() {
             var key = new ItemStack(Items.STICK);
-            key.set(DataComponents.CUSTOM_NAME, Component.literal("Registrar final key"));
+            key.set(DataComponents.CUSTOM_NAME, Component.literal(KEY));
             player.setItemInHand(InteractionHand.MAIN_HAND, key);
+        }
+
+        void lockWith(String key) {
+            ((BarrelBlockEntity) helper.getLevel().getBlockEntity(last.pos())).lockKey = new LockCode(key);
+        }
+
+        void unlock() {
+            equipKey();
             unlocked = true;
         }
 

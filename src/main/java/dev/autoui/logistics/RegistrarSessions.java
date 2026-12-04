@@ -6,10 +6,12 @@ import dev.autoui.logistics.model.Availability;
 import dev.autoui.logistics.registry.RegistrarNetwork;
 import dev.autoui.logistics.registry.RegistrarNetwork.Op;
 import dev.autoui.logistics.registry.RegistrarNetwork.PageWriter;
+import dev.autoui.logistics.registry.RegistrarNetwork.ProjectedPages;
 import dev.autoui.logistics.registry.RegistrarNetwork.Request;
 import dev.autoui.logistics.registry.RegistrarNetwork.Response;
 import dev.autoui.logistics.registry.RegistrarRegistry.Device;
 import dev.autoui.logistics.registry.RegistrarSnapshot;
+import it.unimi.dsi.fastutil.longs.LongList;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
@@ -41,6 +43,8 @@ public final class RegistrarSessions {
     // At most four partially encoded batches may hold a wire/NBT budget at once.
     private static final int ACTIVE_PROJECTIONS = 4, ROWS_PER_SLICE = 64, RETRY_TICKS = 100;
     private static final long SLICE_NANOS = 400_000;
+    private static final int RECHECK_INTERVAL = 20, RECHECK_GRACE_TICKS = 100;
+    private static final long RECHECK_SLICE_NANOS = 200_000;
 
     private RegistrarSessions() {}
 
@@ -140,6 +144,7 @@ public final class RegistrarSessions {
 
     private static final class ProjectionQueue {
         final LinkedHashMap<ServerPlayer, Projection> waiting = new LinkedHashMap<>();
+        final LinkedHashMap<ServerPlayer, Published> published = new LinkedHashMap<>();
         int active;
 
         void cancel(ServerPlayer player) { release(waiting.remove(player)); }
@@ -151,6 +156,25 @@ public final class RegistrarSessions {
                 projection.devices = null;
                 active--;
             }
+        }
+    }
+
+    private static final class Published {
+        final String line;
+        final LongList positions;
+        int next, recheckAt, expireAt;
+
+        Published(String line, LongList positions, int now) {
+            this.line = line;
+            this.positions = positions;
+            checked(now);
+        }
+
+        void checked(int now) {
+            next = 0;
+            recheckAt = now + RECHECK_INTERVAL;
+            // If the budget never permits a complete sweep, retire the old view anyway.
+            expireAt = recheckAt + Math.max(RECHECK_GRACE_TICKS, 8 * Math.ceilDiv(positions.size(), ROWS_PER_SLICE));
         }
     }
 
@@ -346,7 +370,8 @@ public final class RegistrarSessions {
         }
         var line = ctx.owner().active();
         var level = ctx.access().level();
-        try (var work = governor.work(new WorkBudgetGovernor.Context(player.getUUID(), level.dimension().location().toString(), line.id))) {
+        var metering = GraphWorkQueue.context(level, player.getUUID(), line.id);
+        try (var work = governor.work(metering)) {
             if (projection.writer == null) {
                 if (queue.active >= ACTIVE_PROJECTIONS || !work.maintenance(1)) return true;
                 projection.start(ctx);
@@ -355,7 +380,7 @@ public final class RegistrarSessions {
             for (int i = 0; i < ROWS_PER_SLICE && projection.devices.hasNext(); i++) {
                 if (System.nanoTime() - start >= SLICE_NANOS || !work.maintenance(1)) return true;
                 var device = projection.devices.next();
-                // Locks and world access are checked only for this projection, never reused by later syncs.
+                // Omit unavailable rows here; emitted rows are checked anew when their page can be sent.
                 if (device.lost() || RegistrarService.access(ctx.access(), device.pos()) == Availability.AVAILABLE) {
                     projection.writer.device(device, RegistrarGraphEdits.refs(ctx.owner(), device));
                 }
@@ -363,12 +388,20 @@ public final class RegistrarSessions {
             if (projection.devices.hasNext()) return true;
             if (!work.maintenance(1)) return true;
             var view = projection.view;
-            var sent = PagedNetwork.send(player, PagedWire.Kind.REGISTRAR, line.id, view.graph, null, () -> {
+            var pages = projection.writer.finishProjection();
+            var sent = PagedNetwork.sendGuarded(player, PagedWire.Kind.REGISTRAR, line.id, view.graph, () -> {
                 var current = RegistrarService.context(player, false);
                 return current != null && projection.current(current, player, SESSIONS.get(player));
-            }, projection.writer.finish(), failure -> {
-                if (session.view != view || queue.waiting.containsKey(player)) return;
-                if (failure == PagedNetwork.Failure.BUSY) {
+            }, pages.batch(), page -> checkPage(player, governor, metering, pages, page), () -> {
+                if (pages.positions().isEmpty()) queue.published.remove(player);
+                else queue.published.put(player, new Published(line.id, pages.positions(), server.getTickCount()));
+            }, failure -> {
+                if (session.view != view) return;
+                if (failure == PagedNetwork.Failure.REVOKED) {
+                    retire(player, queue, session, RegistrarService.context(player, false));
+                } else if (queue.waiting.containsKey(player)) {
+                    return;
+                } else if (failure == PagedNetwork.Failure.BUSY) {
                     refuse(player, session, view, projection.viewer, Unavailable.BUSY, projection.open);
                 } else {
                     session.view = null;
@@ -383,6 +416,82 @@ public final class RegistrarSessions {
         return false;
     }
 
+    private static PagedNetwork.PageGate checkPage(ServerPlayer player, WorkBudgetGovernor governor,
+                                                  WorkBudgetGovernor.Context metering, ProjectedPages pages, int page) {
+        int start = pages.through(page - 1), end = pages.through(page);
+        if (start == end) return PagedNetwork.PageGate.SEND;
+        var ctx = RegistrarService.context(player, false);
+        if (ctx == null) return PagedNetwork.PageGate.REVOKED;
+        try (var work = governor.work(metering)) {
+            // Never retain partial authorization: a deferred page starts fresh on its next send attempt.
+            for (int i = start; i < end; i++) {
+                if (!work.recheck(1)) return PagedNetwork.PageGate.DEFER;
+                if (!accessible(ctx, pages.positions().getLong(i))) return PagedNetwork.PageGate.REVOKED;
+            }
+            return PagedNetwork.PageGate.SEND;
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOW)
+    public static void recheckPublished(ServerTickEvent.Post event) {
+        var server = event.getServer();
+        var queue = PROJECTIONS.get(server);
+        if (queue == null || queue.published.isEmpty()) return;
+        int now = server.getTickCount();
+        var expired = queue.published.entrySet().stream().filter(entry -> now - entry.getValue().expireAt >= 0)
+                .map(Map.Entry::getKey).toList();
+        for (var player : expired) retire(player, queue, SESSIONS.get(player), null);
+        var governor = GraphWorkQueue.budget(server);
+        long start = System.nanoTime();
+        for (int turns = queue.published.size(); turns > 0 && !queue.published.isEmpty(); turns--) {
+            var entry = queue.published.pollFirstEntry();
+            var player = entry.getKey();
+            var view = entry.getValue();
+            var session = SESSIONS.get(player);
+            if (session != null && server.getPlayerList().getPlayer(player.getUUID()) == player
+                    && (now - view.recheckAt < 0 || recheck(player, queue, session, view, governor, now, start))) {
+                queue.published.put(player, view);
+            }
+            if (System.nanoTime() - start >= RECHECK_SLICE_NANOS) break;
+        }
+    }
+
+    private static boolean recheck(ServerPlayer player, ProjectionQueue queue, Session session, Published view,
+                                   WorkBudgetGovernor governor, int now, long start) {
+        try (var work = governor.work(GraphWorkQueue.context(player.serverLevel(), player.getUUID(), view.line))) {
+            if (!work.maintenance(1)) return true;
+            var ctx = RegistrarService.context(player, false);
+            if (ctx == null) {
+                retire(player, queue, session, null);
+                return false;
+            }
+            int end = Math.min(view.positions.size(), view.next + ROWS_PER_SLICE);
+            for (; view.next < end; view.next++) {
+                if (System.nanoTime() - start >= RECHECK_SLICE_NANOS || !work.recheck(1)) return true;
+                if (!accessible(ctx, view.positions.getLong(view.next))) {
+                    retire(player, queue, session, ctx);
+                    return false;
+                }
+            }
+            if (view.next == view.positions.size()) view.checked(now);
+            return true;
+        }
+    }
+
+    private static boolean accessible(Context ctx, long pos) {
+        return RegistrarService.access(ctx.access(), BlockPos.of(pos)) == Availability.AVAILABLE;
+    }
+
+    private static void retire(ServerPlayer player, ProjectionQueue queue, Session session, Context refresh) {
+        queue.cancel(player);
+        queue.published.remove(player);
+        if (session == null) return;
+        session.view = null;
+        session.refused = null;
+        sendEmpty(player);
+        if (refresh != null) send(player, refresh, false);
+    }
+
     private static void refuse(ServerPlayer player, Session session, View view, Viewer viewer, Unavailable reason, boolean open) {
         var previous = session.refused;
         session.view = null;
@@ -393,6 +502,8 @@ public final class RegistrarSessions {
     }
 
     private static boolean sendEmpty(ServerPlayer player) {
+        var queue = PROJECTIONS.get(player.serverLevel().getServer());
+        if (queue != null) queue.published.remove(player);
         var response = new Response(false, RegistrarNetwork.NO_VIEW, RegistrarSnapshot.empty());
         PagedNetwork.cancelServer(player, PagedWire.Kind.REGISTRAR);
         return PagedNetwork.sendCompact(player, PagedWire.Kind.REGISTRAR, null, RegistrarNetwork.pages(response));
@@ -400,7 +511,10 @@ public final class RegistrarSessions {
 
     private static void cancelProjection(ServerPlayer player) {
         var queue = PROJECTIONS.get(player.serverLevel().getServer());
-        if (queue != null) queue.cancel(player);
+        if (queue != null) {
+            queue.cancel(player);
+            queue.published.remove(player);
+        }
     }
 
     @SubscribeEvent

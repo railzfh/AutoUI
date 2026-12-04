@@ -173,6 +173,11 @@ public final class PagedWire {
         Builder(int maxPages) { this.maxPages = maxPages; }
 
         public void add(Consumer<FriendlyByteBuf> writer) {
+            addIndexed(writer);
+        }
+
+        /** Returns the zero-based page that owns this record. */
+        public int addIndexed(Consumer<FriendlyByteBuf> writer) {
             scratch.clear();
             int size;
             try {
@@ -188,6 +193,7 @@ public final class PagedWire {
             }
             current.add(writer);
             bytes += size;
+            return parts.size();
         }
 
         private void flush() {

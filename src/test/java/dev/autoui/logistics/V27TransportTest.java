@@ -191,6 +191,41 @@ class V27TransportTest {
     }
 
     @Test
+    void guardedPagesWaitForBudgetAndWritabilityAndDropTheRevokedSuffix() {
+        var outbox = new PagedNetwork.Outbox<String>();
+        var writable = new AtomicBoolean(true);
+        var deferred = new AtomicBoolean(true);
+        var checked = new ArrayList<Integer>();
+        var sent = new ArrayList<Integer>();
+        var aborted = new ArrayList<PagedNetwork.Failure>();
+        assertTrue(outbox.offer("owner", REGISTRAR, LINE, REV, transfer(3, 18_000), 1, () -> true, writable::get,
+                index -> {
+                    checked.add(index);
+                    if (index == 2) return PagedNetwork.PageGate.REVOKED;
+                    if (index == 1 && deferred.get()) return PagedNetwork.PageGate.DEFER;
+                    return PagedNetwork.PageGate.SEND;
+                }, sent::add, aborted::add));
+        outbox.pump(1, (owner, line, units, work) -> false);
+        writable.set(false);
+        outbox.pump(2);
+        assertTrue(checked.isEmpty());
+        assertTrue(sent.isEmpty());
+
+        writable.set(true);
+        outbox.pump(3);
+        assertEquals(List.of(0, 1), checked);
+        assertEquals(List.of(0), sent);
+        assertTrue(aborted.isEmpty());
+
+        deferred.set(false);
+        outbox.pump(4);
+        assertEquals(List.of(0, 1, 1, 2), checked);
+        assertEquals(List.of(0, 1), sent);
+        assertEquals(List.of(PagedNetwork.Failure.REVOKED), aborted);
+        assertFalse(outbox.current("owner", REGISTRAR, LINE, REV));
+    }
+
+    @Test
     void healthyThreeHundredPageBatchesFinishWithTwentyPlayersUnderTheServerCap() {
         var outbox = new PagedNetwork.Outbox<Integer>();
         var batch = transfer(38_400, 32);
@@ -436,6 +471,31 @@ class V27TransportTest {
             assertThrows(DecoderException.class, () -> RegistrarNetwork.receive(malformed, RegistryAccess.EMPTY));
             assertThrows(DecoderException.class, () -> RegistrarNetwork.receive(pages.subList(0, pages.size() - 1), RegistryAccess.EMPTY));
             assertEquals(intent, RegistrarNetwork.received().openIntent(), "a rejected late row must not clear or replace the prior view");
+        } finally {
+            RegistrarNetwork.clear();
+        }
+    }
+
+    @Test
+    void registrarRedactionPreservesAnUnconsumedOpenIntentButDoesNotReopenAConsumedOne() {
+        var library = new RegistrarRegistry().library(UUID.randomUUID());
+        var state = RegistrarSnapshot.write(library, Map.of(LINE, "Main"), LINE, ResourceLocation.parse(WORLD),
+                row -> true, row -> List.of());
+        var intent = UUID.randomUUID();
+        var allowed = roundTrip(RegistrarNetwork.pages(new RegistrarNetwork.Response(false, REQUEST, state, intent)),
+                REGISTRAR, LINE, REV, null);
+        var redacted = roundTrip(RegistrarNetwork.pages(new RegistrarNetwork.Response(false,
+                RegistrarNetwork.NO_VIEW, RegistrarSnapshot.empty())), REGISTRAR, null, null, null);
+        try {
+            RegistrarNetwork.receive(allowed, RegistryAccess.EMPTY);
+            RegistrarNetwork.receive(redacted, RegistryAccess.EMPTY);
+            assertFalse(RegistrarNetwork.takeOpen());
+            RegistrarNetwork.receive(allowed, RegistryAccess.EMPTY);
+            assertTrue(RegistrarNetwork.takeOpen());
+
+            RegistrarNetwork.receive(redacted, RegistryAccess.EMPTY);
+            RegistrarNetwork.receive(allowed, RegistryAccess.EMPTY);
+            assertFalse(RegistrarNetwork.takeOpen(), "refreshing the same open intent must not reopen the UI");
         } finally {
             RegistrarNetwork.clear();
         }
