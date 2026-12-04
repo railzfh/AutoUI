@@ -26,6 +26,45 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DagLayoutTest {
     @Test
+    void zoomAtCursorAndPanKeepPickingAndPortGeometryTogether() {
+        var view = new DagViewport();
+        var frame = DagLayout.frame(427, 240);
+        view.resize(frame, reply(List.of(node(1), node(2)), List.of(edge(0, 1, 2))));
+        var box = view.layout().node(1).box();
+        int x = box.x() + box.width() / 2, y = box.y() + box.height() / 2;
+        assertTrue(view.zoomAt(x, y, 1));
+        assertEquals(1, view.layout().nodeAt(x, y, view.scroll(), DagLayer.ALL));
+        assertTrue(view.layout().node(1).box().width() > box.width());
+        view.move(11, 0);
+        var port = view.layout().node(1).ports().getFirst();
+        assertEquals(port, view.layout().portAt(port.center().x(), port.center().y() - view.scroll(), view.scroll(), DagLayer.ALL));
+        assertEquals(1, view.layout().nodeAt(x + 11, y, view.scroll(), DagLayer.ALL));
+    }
+
+    @Test
+    void largeSparseCanvasCullsCardsButKeepsAWireCrossingTheViewport() {
+        var frame = DagLayout.frame(426, 240);
+        var nodes = IntStream.range(0, 500).map(i -> 1_000_000 + 17 * i).mapToObj(DagLayoutTest::node).toList();
+        var edges = new ArrayList<EdgeView>();
+        edges.add(edge(900_000, nodes.getFirst().id(), nodes.get(38).id()));
+        for (int offset : List.of(1, 40, 79)) {
+            for (int i = 0; edges.size() < 1000 && i + offset < nodes.size(); i++) {
+                if (i % 39 != 38) edges.add(edge(900_000 + edges.size(), nodes.get(i).id(), nodes.get(i + offset).id()));
+            }
+        }
+        var layout = DagLayout.create(frame, reply(nodes, edges));
+        assertEquals(1000, edges.size());
+        assertEquals(39, layout.layers());
+        var middle = layout.panToNode(nodes.get(19).id());
+        var slice = middle.visible(0);
+        assertTrue(slice.nodes().size() < 100 && slice.wires().size() < 300);
+        assertTrue(slice.nodes().stream().noneMatch(n -> n.id() == nodes.getFirst().id() || n.id() == nodes.get(38).id()));
+        assertTrue(slice.wires().stream().anyMatch(w -> w.id() == 900_000));
+        var node = middle.node(nodes.get(19).id());
+        var scroll = middle.centerNode(node.id(), 0);
+        assertEquals(node.id(), middle.nodeAt(node.box().x() + 4, node.box().y() + 4 - scroll, scroll, DagLayer.ALL));
+    }
+    @Test
     void chineseDeviceDetailsLeaveInkClearOfTabsOtherRowsAndFirstAction() {
         var frame = DagLayout.frame(427, 240);
         var tabs = frame.nodeControls().tabs().getFirst();
@@ -272,7 +311,9 @@ class DagLayoutTest {
         var b = reply(List.of(node(1), node(4), node(7)), List.of(edge(3, 7, 1), edge(21, 7, 4)));
         var frame = DagLayout.frame(427, 240);
         var layout = DagLayout.create(frame, a);
-        assertEquals(DagLayout.create(frame, b), layout);
+        var reordered = DagLayout.create(frame, b);
+        assertEquals(reordered.nodes(), layout.nodes());
+        assertEquals(reordered.wires(), layout.wires());
         for (var wire : layout.wires()) {
             var tip = wire.arrow().get(1);
             assertEquals(wire.id(), layout.edgeAt(tip.x(), tip.y(), 0, DagLayer.ALL));

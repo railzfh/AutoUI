@@ -50,6 +50,7 @@ public final class DagScreen extends Screen {
     private final DagXray xray;
     private final CanvasHistory history = new CanvasHistory();
     private final DagViewport viewport = new DagViewport();
+    private boolean panning;
     private final DagRefresh refresh;
     private final KeyMapping opener;
     private ClientLevel level;
@@ -357,6 +358,7 @@ public final class DagScreen extends Screen {
     @Override public boolean isPauseScreen() { return false; }
     @Override public void onClose() { minecraft.setScreen(level == minecraft.level ? parent : null); }
     @Override public void removed() {
+        panning = false;
         wiring.reset();
         if (canvas != null) {
             canvas.cancelDrag();
@@ -387,6 +389,10 @@ public final class DagScreen extends Screen {
     @Override public boolean mouseClicked(double x, double y, int button) {
         if (wiring.captured()) return true;
         var layout = viewport.layout();
+        if (button == GLFW.GLFW_MOUSE_BUTTON_MIDDLE && layout.frame().graph().contains(x, y)) {
+            panning = true;
+            return true;
+        }
         if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && layout.frame().graph().contains(x, y)) {
             setFocused(null);
             int scroll = viewport.scroll();
@@ -409,6 +415,10 @@ public final class DagScreen extends Screen {
     }
 
     @Override public boolean mouseDragged(double x, double y, int button, double dx, double dy) {
+        if (panning && button == GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
+            viewport.move(dx, dy);
+            return true;
+        }
         if (wiring.captured()) {
             wiring.update(viewport.layout(), viewport.scroll(), x, y, ready());
             return true;
@@ -417,6 +427,10 @@ public final class DagScreen extends Screen {
     }
 
     @Override public boolean mouseReleased(double x, double y, int button) {
+        if (panning && button == GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
+            panning = false;
+            return true;
+        }
         if (wiring.captured()) {
             if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) send(wiring.release(viewport.layout(), viewport.scroll(), x, y, ready()));
             return true;
@@ -425,7 +439,8 @@ public final class DagScreen extends Screen {
     }
 
     @Override public boolean mouseScrolled(double x, double y, double horizontal, double vertical) {
-        return viewport.scrollAt(x, y, vertical) || wiring.captured() || super.mouseScrolled(x, y, horizontal, vertical);
+        return wiring.captured() || (hasControlDown() ? viewport.zoomAt(x, y, vertical) : viewport.scrollAt(x, y, vertical))
+                || super.mouseScrolled(x, y, horizontal, vertical);
     }
 
     @Override public void render(GuiGraphics g, int x, int y, float delta) {

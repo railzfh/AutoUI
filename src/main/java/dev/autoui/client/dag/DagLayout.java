@@ -2,7 +2,6 @@ package dev.autoui.client.dag;
 
 import dev.autoui.canvas.CanvasCable;
 import dev.autoui.canvas.Viewport.Point;
-import dev.autoui.logistics.DagNetwork;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.DagNetwork.Reply;
@@ -17,7 +16,41 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.stream.IntStream;
 
-record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLayout.Wire> wires, int maxScroll, int panOffset) {
+final class DagLayout {
+    private final Frame frame;
+    private final int layers, contentHeight, contentWidth, maxScroll;
+    private final DagScene scene;
+    private final DagScene.Camera camera;
+    private int visibleScroll = -1;
+    private DagScene.Visible visible;
+
+    private DagLayout(Frame frame, int layers, int width, int height, DagScene scene, int pan, double zoom) {
+        this.frame = frame;
+        this.layers = layers;
+        this.contentWidth = width;
+        this.contentHeight = height;
+        this.scene = scene;
+        camera = new DagScene.Camera(frame.graph(), pan, zoom);
+        maxScroll = Math.max(0, (int)Math.round(height * zoom) - frame.graph().height());
+    }
+
+    Frame frame() { return frame; }
+    int layers() { return layers; }
+    int maxScroll() { return maxScroll; }
+    int panOffset() { return camera.pan(); }
+    double zoom() { return camera.zoom(); }
+    boolean hasNodes(DagLayer layer) { return scene.populated.contains(layer); }
+    List<Node> nodes() { return zoom() == 1 && panOffset() == 0 ? scene.nodes : scene.nodes.stream().map(camera::node).toList(); }
+    List<Wire> wires() { return zoom() == 1 && panOffset() == 0 ? scene.wires : scene.wires.stream().map(camera::wire).toList(); }
+    DagScene.Visible visible(int scroll) {
+        if (visible == null || scroll != visibleScroll) {
+            visible = scene.visible(camera, scroll);
+            visibleScroll = scroll;
+        }
+        return visible;
+    }
+    private static Rect content(Rect graph, int width) { return new Rect(graph.x(), graph.y(), width, graph.height()); }
+
     private static final int NODE_H = 24, ROW = 32, SIDE = 6;
     private static final int TOOL = 17, TOOL_GAP = 3, TITLE_TOOLS = 6;
 
@@ -137,17 +170,20 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
     }
 
     static DagLayout create(Frame frame, Reply reply, int dragged, CanvasPosition preview) {
-        if (reply == null || reply.nodes().isEmpty()) return new DagLayout(frame, 0, List.of(), List.of(), 0, 0);
-        var graph = frame.graph();
+        if (reply == null || reply.nodes().isEmpty()) return new DagLayout(frame, 0, frame.graph().width(), frame.graph().height(), new DagScene(List.of(), List.of()), 0, 1);
         var edges = reply.edges().stream().sorted(Comparator.comparingInt(EdgeView::id)).toList();
         var groups = reply.graph().layers();
         int layers = groups.size();
-        var layersById = new int[DagNetwork.MAX_NODES];
-        for (int layer = 0; layer < layers; layer++) for (int id : groups.get(layer)) layersById[id] = layer;
+        // Keep readable compact layouts; when even the sockets won't fit, give the canvas room to pan.
+        int width = frame.graph().width();
+        if ((width - 2 * SIDE) / layers < 16) width = Math.toIntExact(2 * SIDE + 84L * layers);
+        var graph = content(frame.graph(), width);
+        var layersById = new HashMap<Integer, Integer>();
+        for (int layer = 0; layer < layers; layer++) for (int id : groups.get(layer)) layersById.put(id, layer);
         int rows = groups.stream().mapToInt(List::size).max().orElse(1);
         int rowHeight = ROW + DagBadge.STEP * reply.nodes().stream().mapToInt(DagBadge::rows).max().orElse(0);
         int bypassCount = (int) edges.stream().filter(e -> e.role() != EdgeRole.FEEDBACK
-                && layersById[e.to()] - layersById[e.from()] > 1).count();
+                && layersById.get(e.to()) - layersById.get(e.from()) > 1).count();
         int returns = (int) edges.stream().filter(e -> e.role() == EdgeRole.FEEDBACK).count();
         int upperBand = feedbackBand((returns + 1) / 2), lowerBand = feedbackBand(returns / 2);
         int topBand = upperBand + (bypassCount == 0 ? 0 : 16);
@@ -155,9 +191,9 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
         int columnWidth = (graph.width() - 2 * SIDE) / layers;
         int nodeWidth = Math.max(1, Math.min(88, columnWidth - Math.clamp(columnWidth / 3, 8, 16)));
         var nodes = new ArrayList<Node>(reply.nodes().size());
-        var views = new NodeView[DagNetwork.MAX_NODES];
-        reply.nodes().forEach(node -> views[node.id()] = node);
-        var byId = new Node[DagNetwork.MAX_NODES];
+        var views = new HashMap<Integer, NodeView>();
+        reply.nodes().forEach(node -> views.put(node.id(), node));
+        var byId = new HashMap<Integer, Node>();
         for (int layer = 0; layer < layers; layer++) {
             var group = groups.get(layer);
             int center = columnX(graph, layers, layer);
@@ -166,14 +202,14 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
             for (int row = 0; row < group.size(); row++) {
                 int id = group.get(row);
                 var box = new Rect(center - nodeWidth / 2, top + row * rowHeight, nodeWidth, NODE_H);
-                var position = id == dragged ? preview : views[id].layout();
+                var position = id == dragged ? preview : views.get(id).layout();
                 if (position != null) {
-                    var area = placementArea(graph, contentHeight, box.width(), DagBadge.rows(views[id]));
+                    var area = placementArea(graph, contentHeight, box.width(), DagBadge.rows(views.get(id)));
                     box = new Rect(project(area.x(), area.width(), position.x()), project(area.y(), area.height(), position.y()),
                             nodeWidth, NODE_H);
                 }
-                var node = new Node(views[id], layer, box, ports(views[id], box), DagBadge.layout(views[id], box, columnWidth));
-                byId[id] = node;
+                var node = new Node(views.get(id), layer, box, ports(views.get(id), box), DagBadge.layout(views.get(id), box, columnWidth));
+                byId.put(id, node);
                 nodes.add(node);
             }
         }
@@ -186,8 +222,8 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
         var wires = new ArrayList<Wire>(edges.size());
         for (var edge : edges) {
             int a = edge.from(), b = edge.to();
-            var start = anchor(byId[a], edge.type(), true, edge.fromFace());
-            var end = anchor(byId[b], edge.type(), false, edge.toFace());
+            var start = anchor(byId.get(a), edge.type(), true, edge.fromFace());
+            var end = anchor(byId.get(b), edge.type(), false, edge.toFace());
             if (edge.role() == EdgeRole.FEEDBACK) {
                 int offset = 5 + feedback / 2 * 6;
                 double lane = graph.y() + (feedback++ % 2 == 0 ? offset : contentHeight - offset);
@@ -195,14 +231,14 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
                 continue;
             }
             List<Point> path;
-            boolean manual = a == dragged || b == dragged || views[a].layout() != null || views[b].layout() != null;
+            boolean manual = a == dragged || b == dragged || views.get(a).layout() != null || views.get(b).layout() != null;
             if (manual && end.x() <= start.x()) {
-                int top = Math.min(byId[a].box().y(), byId[b].box().y());
-                int bottom = Math.max(bottom(byId[a]), bottom(byId[b]));
+                int top = Math.min(byId.get(a).box().y(), byId.get(b).box().y());
+                int bottom = Math.max(bottom(byId.get(a)), bottom(byId.get(b)));
                 double lane = top - graph.y() >= graph.y() + contentHeight - bottom ? top - 4 : bottom + 4;
                 path = CanvasCable.roundedPath(List.of(start, new Point(start.x() + 3, start.y()),
                         new Point(start.x() + 3, lane), new Point(end.x() - 3, lane), new Point(end.x() - 3, end.y()), end), 3);
-            } else if (manual || layersById[b] - layersById[a] == 1) {
+            } else if (manual || layersById.get(b) - layersById.get(a) == 1) {
                 var key = new Parallel(a, b, edge.type());
                 int count = totals.get(key), index = used.merge(key, 1, Integer::sum) - 1;
                 double spread = (index - (count - 1) / 2.0) * Math.min(4, 20.0 / Math.max(1, count - 1));
@@ -217,7 +253,7 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
             double arrowWidth = Math.clamp((end.x() - start.x()) / 2.0, 1, 5);
             wires.add(new Wire(edge.id(), edge.type(), edge.role(), path, arrow(end, arrowWidth)));
         }
-        return new DagLayout(frame, layers, List.copyOf(nodes), List.copyOf(wires), contentHeight - graph.height(), 0);
+        return new DagLayout(frame, layers, width, contentHeight, new DagScene(nodes, wires), 0, 1);
     }
 
     private static Rect placementArea(Rect graph, int contentHeight, int nodeWidth, int badgeRows) {
@@ -238,17 +274,13 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
     }
 
     CanvasPosition canvasPosition(int id, double x, double y) {
-        var node = node(id);
+        var node = scene.byNode.get(id);
         if (node == null) return null;
-        var graph = frame.graph();
-        var area = placementArea(graph, graph.height() + maxScroll, node.box().width(), DagBadge.rows(node.view()));
-        return new CanvasPosition(unproject(area.x(), area.width(), x - panOffset), unproject(area.y(), area.height(), y));
+        var area = placementArea(content(frame.graph(), contentWidth), contentHeight, node.box().width(), DagBadge.rows(node.view()));
+        return new CanvasPosition(unproject(area.x(), area.width(), camera.worldX(x)), unproject(area.y(), area.height(), camera.worldY(y)));
     }
 
-    Node node(int id) {
-        for (var node : nodes) if (node.id() == id) return node;
-        return null;
-    }
+    Node node(int id) { return camera.node(scene.byNode.get(id)); }
 
     PortGroup port(int id, MediaType media, boolean output) {
         var node = node(id);
@@ -259,24 +291,16 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
     DagLayout panToNode(int id) {
         var node = node(id);
         var graph = frame.graph();
-        return node == null ? this : pan(panOffset + graph.x() + graph.width() / 2 - node.box().x() - node.box().width() / 2);
+        return node == null ? this : pan(panOffset() + graph.x() + graph.width() / 2 - node.box().x() - node.box().width() / 2);
     }
 
     DagLayout pan(int offset) {
-        if (offset == panOffset || nodes.isEmpty()) return this;
-        int delta = offset - panOffset;
-        var shiftedNodes = nodes.stream().map(node -> new Node(node.view(), node.layer(), node.box().shiftX(delta),
-                node.ports().stream().map(port -> new PortGroup(port.node(), port.type(), port.output(), port.faces(),
-                        shift(port.center(), delta))).toList(),
-                node.badges().stream().map(badge -> new DagBadge(badge.kind(), badge.box().shiftX(delta), badge.label(), badge.tone()))
-                        .toList())).toList();
-        var shiftedWires = wires.stream().map(wire -> new Wire(wire.id(), wire.type(), wire.role(),
-                wire.path().stream().map(point -> shift(point, delta)).toList(),
-                wire.arrow().stream().map(point -> shift(point, delta)).toList())).toList();
-        return new DagLayout(frame, layers, shiftedNodes, shiftedWires, maxScroll, offset);
+        return withCamera(offset, zoom());
     }
 
-    private static Point shift(Point point, int delta) { return new Point(point.x() + delta, point.y()); }
+    DagLayout withCamera(int pan, double zoom) {
+        return pan == panOffset() && zoom == zoom() ? this : new DagLayout(frame, layers, contentWidth, contentHeight, scene, pan, zoom);
+    }
 
     private static int feedbackBand(int count) { return count == 0 ? 0 : 5 + 6 * count; }
 
@@ -302,10 +326,19 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
         return List.of(new Point(tip.x() - 2, tip.y() - reach), tip, new Point(tip.x() + 2, tip.y() - reach));
     }
 
-    int columnX(int layer) { return columnX(frame.graph(), layers, layer); }
+    int columnX(int layer) { return (int)Math.round(camera.x(columnX(content(frame.graph(), contentWidth), layers, layer))); }
+
+    int firstColumnAt(int x) {
+        int low = 0, high = layers;
+        while (low < high) {
+            int mid = low + (high - low) / 2;
+            if (columnX(mid) < x) low = mid + 1; else high = mid;
+        }
+        return low;
+    }
 
     private static int columnX(Rect graph, int layers, int layer) {
-        return graph.x() + SIDE + (2 * layer + 1) * (graph.width() - 2 * SIDE) / (2 * layers);
+        return graph.x() + SIDE + (int)((2L * layer + 1) * (graph.width() - 2 * SIDE) / (2L * layers));
     }
 
     private static List<Point> curve(Point start, Point end, double spread) {
@@ -355,12 +388,10 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
     }
 
     int revealEdge(int id, int scroll) {
-        for (var wire : wires) {
-            if (wire.id() != id) continue;
-            double y = (wire.role() == EdgeRole.FEEDBACK ? wire.arrow().get(1) : CanvasCable.pointAt(wire.path(), .5)).y();
-            return reveal(y, y + 1, scroll);
-        }
-        return scroll;
+        var wire = scene.byWire.get(id);
+        if (wire == null) return scroll;
+        double y = camera.y((wire.role() == EdgeRole.FEEDBACK ? wire.arrow().get(1) : CanvasCable.pointAt(wire.path(), .5)).y());
+        return reveal(y, y + 1, scroll);
     }
 
     private int reveal(double top, double bottom, int scroll) {
@@ -372,14 +403,14 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
 
     int nodeAt(double x, double y, int scroll, DagLayer layer) {
         if (frame.graph().contains(x, y)) {
-            for (var node : nodes.reversed()) if (layer.includes(node.view()) && node.box().contains(x, y + scroll)) return node.id();
+            for (var node : visible(scroll).nodes().reversed()) if (layer.includes(node.view()) && node.box().contains(x, y + scroll)) return node.id();
         }
         return -1;
     }
 
     PortGroup portAt(double x, double y, int scroll, DagLayer layer) {
         if (!frame.graph().contains(x, y)) return null;
-        for (var node : nodes.reversed()) {
+        for (var node : visible(scroll).nodes().reversed()) {
             if (!layer.includes(node.view())) continue;
             if (node.box().contains(x, y + scroll)) return null;
             for (var port : node.ports()) {
@@ -396,7 +427,7 @@ record DagLayout(Frame frame, int layers, List<DagLayout.Node> nodes, List<DagLa
         double nearestTip = 4;
         int marker = -1;
         int found = -1;
-        for (var wire : wires) {
+        for (var wire : visible(scroll).wires()) {
             if (!layer.includes(wire.type())) continue;
             var path = wire.path();
             for (int i = 1; i < path.size(); i++) {
