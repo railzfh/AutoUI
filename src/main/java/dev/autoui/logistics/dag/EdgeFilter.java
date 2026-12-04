@@ -38,7 +38,7 @@ public final class EdgeFilter {
     public enum Mode { ALLOWLIST, DENYLIST }
     public enum ComponentMode { IGNORE_COMPONENTS, EXACT_COMPONENTS }
 
-    public static final int MAX_SELECTOR_LENGTH = DagGraph.MAX_ITEM_ID_LENGTH + 1;
+    public static final int MAX_SELECTOR_LENGTH = DagGraph.MAX_ITEM_ID_LENGTH + 2;
     public static final int MAX_PATCH_BYTES = 768;
     public static final int MAX_ENCODED_PATCH_LENGTH = 4 * ((MAX_PATCH_BYTES + 2) / 3);
     private static final int MAX_PATCH_HEAP = 8 * 1024, MAX_PATCH_DEPTH = 16, MAX_PATCH_COMPONENTS = 32;
@@ -51,9 +51,27 @@ public final class EdgeFilter {
             if (mode == null || components == null || selectors == null) throw new IllegalArgumentException("Missing edge filter");
             if (selectors.size() > DagGraph.MAX_ALLOW) throw new IllegalArgumentException("Selector count exceeds limit");
             var unique = new HashSet<String>();
+            boolean positive = false, veto = false;
             for (var selector : selectors) {
-                selectorId(selector);
+                if (selector == null || selector.length() > MAX_SELECTOR_LENGTH) {
+                    throw new IllegalArgumentException("Invalid filter selector");
+                }
+                int namespaceStart = namespaceStart(selector);
+                if (namespaceStart == 0) {
+                    selectorId(selector);
+                } else {
+                    var namespace = selector.substring(namespaceStart);
+                    if (namespace.isEmpty() || namespace.length() > DagGraph.MAX_ITEM_ID_LENGTH
+                            || !ResourceLocation.isValidNamespace(namespace)) {
+                        throw new IllegalArgumentException("Invalid filter namespace");
+                    }
+                }
+                positive |= namespaceStart != 2;
+                veto |= namespaceStart == 2;
                 if (!unique.add(selector)) throw new IllegalArgumentException("Duplicate filter selector");
+            }
+            if (veto && (mode != Mode.ALLOWLIST || !positive)) {
+                throw new IllegalArgumentException("Namespace vetoes require an allowlist with a positive selector");
             }
             selectors = List.copyOf(selectors);
             if (selectors.isEmpty() && (mode != Mode.ALLOWLIST || components != ComponentMode.IGNORE_COMPONENTS)) {
@@ -176,8 +194,11 @@ public final class EdgeFilter {
     boolean matchesPatch(DataComponentPatch patch) { return exact.matches(patch); }
     boolean accept(boolean matches) { return matches == (selection.mode() == Mode.ALLOWLIST); }
 
+    private static int namespaceStart(String selector) {
+        return selector.startsWith("@") ? 1 : selector.startsWith("!@") ? 2 : 0;
+    }
+
     private static ResourceLocation selectorId(String selector) {
-        if (selector == null || selector.length() > MAX_SELECTOR_LENGTH) throw new IllegalArgumentException("Invalid filter selector");
         String raw = selector.startsWith("#") ? selector.substring(1) : selector;
         var id = ResourceLocation.tryParse(raw);
         if (raw.length() > DagGraph.MAX_ITEM_ID_LENGTH || id == null || id.getNamespace().isEmpty()
@@ -187,11 +208,26 @@ public final class EdgeFilter {
         return id;
     }
 
-    private record Members<T>(Set<T> ids, List<TagKey<T>> tags) {
+    private record Namespaces(Set<String> includes, Set<String> vetoes) {
+        static Namespaces compile(Selection selection) {
+            var includes = new HashSet<String>();
+            var vetoes = new HashSet<String>();
+            for (var selector : selection.selectors()) {
+                int start = namespaceStart(selector);
+                if (start == 1) includes.add(selector.substring(start));
+                if (start == 2) vetoes.add(selector.substring(start));
+            }
+            return includes.isEmpty() && vetoes.isEmpty() ? null
+                    : new Namespaces(Set.copyOf(includes), Set.copyOf(vetoes));
+        }
+    }
+
+    private record Members<T>(Set<T> ids, List<TagKey<T>> tags, Namespaces namespaces) {
         static <T> Members<T> compile(Registry<T> registry, Selection selection) {
             var ids = new HashSet<T>();
             var tags = new ArrayList<TagKey<T>>();
             for (var selector : selection.selectors()) {
+                if (namespaceStart(selector) != 0) continue;
                 var id = selectorId(selector);
                 if (selector.startsWith("#")) {
                     var tag = TagKey.create(registry.key(), id);
@@ -201,30 +237,41 @@ public final class EdgeFilter {
                     ids.add(registry.getOptional(id).orElseThrow(() -> new IllegalArgumentException("Unknown filter ID")));
                 }
             }
-            return new Members<>(Set.copyOf(ids), List.copyOf(tags));
+            return new Members<>(Set.copyOf(ids), List.copyOf(tags), Namespaces.compile(selection));
         }
 
-        boolean contains(T value, Holder<T> holder) {
+        boolean contains(T value, Holder.Reference<T> holder) {
+            if (namespaces != null && holder.isBound()) {
+                var namespace = holder.key().location().getNamespace();
+                if (namespaces.vetoes().contains(namespace)) return false;
+                if (namespaces.includes().contains(namespace)) return true;
+            }
             if (ids.contains(value)) return true;
             for (int i = 0; i < tags.size(); i++) if (holder.is(tags.get(i))) return true;
             return false;
         }
     }
 
-    private record ChemicalMembers(Set<ResourceLocation> ids, List<ResourceLocation> tags) {
+    private record ChemicalMembers(Set<ResourceLocation> ids, List<ResourceLocation> tags, Namespaces namespaces) {
         static ChemicalMembers compile(Selection selection) {
             // The graph can load without Mekanism; tags are tested against the live sample's registry holder.
             var ids = new HashSet<ResourceLocation>();
             var tags = new ArrayList<ResourceLocation>();
             for (var selector : selection.selectors()) {
+                if (namespaceStart(selector) != 0) continue;
                 var id = selectorId(selector);
                 if (selector.startsWith("#")) tags.add(id);
                 else ids.add(id);
             }
-            return new ChemicalMembers(Set.copyOf(ids), List.copyOf(tags));
+            return new ChemicalMembers(Set.copyOf(ids), List.copyOf(tags), Namespaces.compile(selection));
         }
 
         boolean contains(ChemicalStack stack) {
+            if (namespaces != null) {
+                var namespace = stack.id().getNamespace();
+                if (namespaces.vetoes().contains(namespace)) return false;
+                if (namespaces.includes().contains(namespace)) return true;
+            }
             if (ids.contains(stack.id())) return true;
             for (int i = 0; i < tags.size(); i++) if (stack.is(tags.get(i))) return true;
             return false;

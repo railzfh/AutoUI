@@ -23,6 +23,7 @@ import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.fml.ModList;
@@ -38,6 +39,7 @@ import static dev.autoui.client.dag.DagText.*;
 /** The optional JEI plugin can see this screen and its ghost target, not its widgets or inventory. */
 public final class AdvancedFilterScreen extends Screen {
     private static final int PAGE_TIMEOUT = 60;
+    private enum SampleAction { MATERIAL, TAG, NAMESPACE }
 
     private final DagScreen parent;
     private final UiTheme theme;
@@ -46,15 +48,16 @@ public final class AdvancedFilterScreen extends Screen {
     private final FilterDraft draft;
     private FilterLayout layout;
     private ClientLevel level;
-    private boolean drawerOpen, conflicted, tagsAfterTank;
+    private boolean drawerOpen, conflicted;
     private int offset, timeout, pickSlot, dragSlot = -1;
+    private SampleAction tankAction;
     private ItemStack dragStack = ItemStack.EMPTY;
     private List<Sample> tanks = List.of();
     private List<String> tags = List.of();
     private List<FilterMaterial.Preview> tiles = List.of();
     private FilterMaterial.Preview exactPreview;
     private EditBox manual;
-    private Button drawer, mode, components, add, tag, previous, next, apply, cancel;
+    private Button drawer, mode, components, add, tag, namespace, previous, next, apply, cancel;
     private UUID waiting;
     private String notice;
 
@@ -88,14 +91,17 @@ public final class AdvancedFilterScreen extends Screen {
         components.visible = !chemical;
         components.setTooltip(Tooltip.create(label("components_tip")));
 
-        manual = addRenderableWidget(new EditBox(font, layout.panel().left() + FilterLayout.PAD,
-                layout.panel().top() + 42, body - 44, 18, label("selector")));
+        var inputBounds = layout.selectorInput();
+        manual = addRenderableWidget(new EditBox(font, inputBounds.left(), inputBounds.top(),
+                inputBounds.width(), inputBounds.height(), label("selector")));
         manual.setMaxLength(EdgeFilter.MAX_SELECTOR_LENGTH);
-        manual.setHint(Component.literal("namespace:id / #namespace:tag"));
+        manual.setHint(Component.literal("id / #tag / @mod / !@mod"));
+        manual.setTooltip(Tooltip.create(label("selector_syntax")));
         manual.setValue(input);
         manual.setResponder(value -> refreshControls());
-        add = icon(right - 40, 42, 18, 18, "+", "add", this::addManual);
-        tag = icon(right - 18, 42, 18, 18, "#", "held_tags", this::toggleTags);
+        add = selectorIcon(0, "+", "add", this::addManual);
+        tag = selectorIcon(1, "#", "held_tags", this::toggleTags);
+        namespace = selectorIcon(2, "@", "held_namespace", () -> takeHeld(SampleAction.NAMESPACE));
 
         previous = icon(right - 40, 61, 18, 14, "<", "previous", () -> page(-1));
         next = icon(right - 18, 61, 18, 14, ">", "next", () -> page(1));
@@ -116,11 +122,21 @@ public final class AdvancedFilterScreen extends Screen {
         return icon;
     }
 
+    private Button selectorIcon(int index, String glyph, String key, Runnable action) {
+        var bounds = layout.selectorButton(index);
+        return icon(bounds.left() - layout.panel().left(), bounds.top() - layout.panel().top(),
+                bounds.width(), bounds.height(), glyph, key, action);
+    }
+
     private void refreshControls() {
         boolean editable = editable();
         boolean editing = editable && !picking();
+        boolean modeLocked = !draft.canFlipMode();
         drawer.active = waiting == null;
-        mode.active = components.active = editing;
+        mode.active = editing && !modeLocked;
+        if (modeLocked && mode.getTooltip() == null) mode.setTooltip(Tooltip.create(label("veto_mode_tip")));
+        else if (!modeLocked && mode.getTooltip() != null) mode.setTooltip(null);
+        components.active = editing;
         mode.setMessage(label(draft.mode() == Mode.ALLOWLIST ? "allow" : "deny"));
         components.setMessage(label(draft.exact() ? "exact" : "ignore"));
         manual.active = editing;
@@ -128,6 +144,7 @@ public final class AdvancedFilterScreen extends Screen {
         if (!editing && getFocused() == manual) clearFocus();
         add.active = editing && draft.canAdd(manual.getValue());
         tag.active = editable;
+        namespace.active = editing;
         String glyph = picking() ? "x" : "#";
         if (!glyph.equals(tag.getMessage().getString())) {
             tag.setMessage(Component.literal(glyph));
@@ -215,7 +232,11 @@ public final class AdvancedFilterScreen extends Screen {
 
     private void toggleTags() {
         if (picking()) closePicker();
-        else if (editable()) takeInventory(minecraft.player.getInventory().selected, true);
+        else takeHeld(SampleAction.TAG);
+    }
+
+    private void takeHeld(SampleAction action) {
+        if (editable() && !picking()) takeInventory(minecraft.player.getInventory().selected, action);
     }
 
     private void closePicker() {
@@ -228,24 +249,23 @@ public final class AdvancedFilterScreen extends Screen {
 
     private ItemStack stack(int slot) { return minecraft.player.getInventory().getItem(slot); }
 
-    private void takeInventory(int slot, boolean pickTags) {
+    private void takeInventory(int slot, SampleAction action) {
         var samples = InventoryFilterSample.samples(edge.type(), stack(slot));
         if (samples.isEmpty()) {
-            notice = pickTags ? "filter_no_tags" : "filter_no_content";
+            notice = action == SampleAction.TAG ? "filter_no_tags" : "filter_no_content";
         } else if (samples.size() == 1) {
-            takeSample(samples.getFirst(), slot, pickTags);
+            takeSample(samples.getFirst(), slot, action);
         } else {
             pickSlot = slot;
-            tagsAfterTank = pickTags;
+            tankAction = action;
             tanks = samples;
             offset = 0;
             changed();
         }
     }
 
-    private void takeSample(Sample sample, int slot, boolean pickTags) {
-        String selector = sample.id().toString();
-        if (pickTags) {
+    private void takeSample(Sample sample, int slot, SampleAction action) {
+        if (action == SampleAction.TAG) {
             var options = FilterMaterial.tags(edge.type(), sample.id()).stream()
                     .filter(value -> value.length() <= EdgeFilter.MAX_SELECTOR_LENGTH).toList();
             if (options.isEmpty()) notice = "filter_no_tags";
@@ -256,25 +276,13 @@ public final class AdvancedFilterScreen extends Screen {
             }
             return;
         }
-        boolean existing = draft.selectors().contains(selector);
-        if (!existing && !draft.canAdd(selector)) {
-            notice = draft.selectors().size() == DagGraph.MAX_ALLOW ? "filter_full" : "filter_invalid";
-            return;
-        }
-        if (edge.type() != MediaType.CHEMICAL) {
-            try {
-                var source = sample.reference(slot, level.registryAccess());
-                if (!source.validFor(edge.type())) throw new IllegalArgumentException("Invalid inventory filter sample");
-                draft.capture(source, sample.components());
-            } catch (IllegalArgumentException invalid) {
-                if (draft.exact()) {
-                    notice = "filter_invalid";
-                    return;
-                }
-            }
-        }
-        if (!existing) draft.add(selector);
-        changed();
+        notice = draft.addSample(sample, slot, action == SampleAction.NAMESPACE, level.registryAccess());
+        if (notice == null) changed();
+    }
+
+    private void addSampleNamespace(ResourceLocation id) {
+        notice = draft.addNamespace(id);
+        if (notice == null) changed();
     }
 
     private void pickTile(int index) {
@@ -282,7 +290,7 @@ public final class AdvancedFilterScreen extends Screen {
         if (!tanks.isEmpty()) {
             var sample = tanks.get(selected);
             closePicker();
-            takeSample(sample, pickSlot, tagsAfterTank);
+            takeSample(sample, pickSlot, tankAction);
         } else if (!tags.isEmpty()) {
             var selector = tags.get(selected);
             if (draft.add(selector)) {
@@ -303,23 +311,33 @@ public final class AdvancedFilterScreen extends Screen {
             return true;
         }
         if (editable()) {
-            if (button == 0) {
+            if (button == 0 || button == 2 && !picking()) {
                 for (int i = 0; i < tiles.size(); i++) {
                     if (FilterLayout.contains(layout.selector(i), x, y)) {
-                        pickTile(i);
+                        var tile = tiles.get(i);
+                        if (button == 0) pickTile(i);
+                        else if (tile.isLiteralMaterial()) addSampleNamespace(ResourceLocation.parse(tile.selector()));
                         return true;
                     }
                 }
             }
             if (!picking()) {
-                if (button == 1 && exactPreview != null && FilterLayout.contains(layout.ghost(), x, y)) {
-                    draft.resetSample();
-                    changed();
-                    return true;
+                if (exactPreview != null && FilterLayout.contains(layout.ghost(), x, y)) {
+                    if (button == 1) {
+                        draft.resetSample();
+                        changed();
+                        return true;
+                    }
+                    if (button == 2) {
+                        addSampleNamespace(draft.source().id());
+                        return true;
+                    }
                 }
                 int slot = layout.inventorySlotAt(x, y);
                 if (slot >= 0) {
-                    if (button == 1 || button == 0 && hasShiftDown()) takeInventory(slot, button == 1);
+                    if (button == 2) takeInventory(slot, SampleAction.NAMESPACE);
+                    else if (button == 1) takeInventory(slot, SampleAction.TAG);
+                    else if (button == 0 && hasShiftDown()) takeInventory(slot, SampleAction.MATERIAL);
                     else if (button == 0 && !stack(slot).isEmpty()) {
                         dragSlot = slot;
                         dragStack = stack(slot).copy();
@@ -340,7 +358,7 @@ public final class AdvancedFilterScreen extends Screen {
     public boolean mouseReleased(double x, double y, int button) {
         if (button == 0 && dragSlot >= 0) {
             if (editable() && FilterLayout.contains(layout.ghost(), x, y)) {
-                if (ItemStack.isSameItemSameComponents(dragStack, stack(dragSlot))) takeInventory(dragSlot, false);
+                if (ItemStack.isSameItemSameComponents(dragStack, stack(dragSlot))) takeInventory(dragSlot, SampleAction.MATERIAL);
                 else notice = "filter_sample_changed";
             }
             stopDrag();
@@ -437,7 +455,8 @@ public final class AdvancedFilterScreen extends Screen {
         painter.rect(0, 0, width, height, theme.get(BACKGROUND));
         frame(painter, panel, 5, LINE, PANEL);
         painter.textLine(getTitle(), panel.left() + FilterLayout.PAD, panel.top() + 8, panel.width() - 42, theme.get(ACCENT), true);
-        var caption = !tanks.isEmpty() ? label("contents") : !tags.isEmpty() ? label("held_tags")
+        var caption = !tanks.isEmpty() ? label(tankAction == SampleAction.NAMESPACE ? "namespace_contents" : "contents")
+                : !tags.isEmpty() ? label("held_tags")
                 : label("count", draft.selectors().size(), DagGraph.MAX_ALLOW);
         painter.textLine(caption, panel.left() + FilterLayout.PAD, panel.top() + 65, panel.width() - 56, theme.get(MUTED), false);
 
@@ -446,7 +465,7 @@ public final class AdvancedFilterScreen extends Screen {
             var bounds = layout.selector(i);
             boolean highlighted = i < tiles.size() && FilterLayout.contains(bounds, x, y);
             frame(painter, bounds, 2, highlighted ? ACCENT : LINE, highlighted ? HOVER : SURFACE);
-            if (i < tiles.size()) tiles.get(i).render(minecraft, graphics, bounds.left() + 1, bounds.top() + 1);
+            if (i < tiles.size()) tiles.get(i).render(minecraft, graphics, theme, bounds.left() + 1, bounds.top() + 1);
             if (highlighted) hover = i;
         }
 
@@ -454,13 +473,14 @@ public final class AdvancedFilterScreen extends Screen {
         boolean ghostHover = !picking() && FilterLayout.contains(ghost, x, y);
         frame(painter, ghost, 3, ghostHover || dragSlot >= 0 ? ACCENT : LINE, ghostHover ? HOVER : SURFACE);
         int center = ghost.left() + ghost.width() / 2;
-        if (!picking() && exactPreview != null) exactPreview.render(minecraft, graphics, center - 8, ghost.top() + 4);
+        if (!picking() && exactPreview != null) exactPreview.render(minecraft, graphics, theme, center - 8, ghost.top() + 4);
         else graphics.drawCenteredString(font, "+", center, ghost.top() + 7, theme.get(picking() ? MUTED : ACCENT));
         var ghostText = label(!picking() && exactPreview != null ? "sample" : "ghost");
         painter.textLine(ghostText, Math.max(ghost.left() + 3, center - painter.width(ghostText, false) / 2),
                 ghost.top() + 23, ghost.width() - 6, theme.get(MUTED), false);
 
-        var diagnostic = notice != null ? notice : !draft.ready() ? "filter_sample_required" : null;
+        var diagnostic = notice != null ? notice : draft.needsPositiveSelector() ? "filter_namespace_positive"
+                : !draft.ready() ? "filter_sample_required" : null;
         if (diagnostic != null) {
             painter.textLine(status(diagnostic), panel.left() + FilterLayout.PAD, panel.top() + 123,
                     panel.width() - 121, theme.get(statusColor(diagnostic)), false);
@@ -472,8 +492,10 @@ public final class AdvancedFilterScreen extends Screen {
             graphics.renderFakeItem(dragStack, x + 5, y + 5);
         } else if (hover >= 0) {
             var sample = tanks.isEmpty() ? null : tanks.get(offset + hover);
-            var action = !editable() ? null : label(picking() ? "choose_material" : "remove");
-            tiles.get(hover).tooltip(minecraft, graphics, x, y, action, draft.exact() || sample != null,
+            var tile = tiles.get(hover);
+            var action = !editable() ? null : label(picking() ? "choose_material"
+                    : tile.isLiteralMaterial() ? "remove_or_namespace" : "remove");
+            tile.tooltip(minecraft, graphics, x, y, action, draft.exact() || sample != null,
                     sample == null ? 0 : sample.amount(), sample == null ? -1 : sample.tank());
         } else if (ghostHover) {
             if (exactPreview == null) {
@@ -482,7 +504,10 @@ public final class AdvancedFilterScreen extends Screen {
         } else if (slot >= 0 && !stack(slot).isEmpty()) {
             var item = stack(slot);
             var lines = new ArrayList<>(Screen.getTooltipFromItem(minecraft, item));
-            if (editable() && !picking()) lines.add(label("inventory_tip"));
+            if (editable() && !picking()) {
+                lines.add(label("inventory_tip"));
+                lines.add(label("inventory_namespace_tip"));
+            }
             graphics.renderTooltip(font, lines, item.getTooltipImage(), item, x, y);
         } else if (diagnostic != null && x >= panel.left() + FilterLayout.PAD && x < panel.right() - 109
                 && y >= panel.top() + 118 && y < panel.top() + 136) {

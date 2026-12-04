@@ -6,6 +6,7 @@ import net.minecraft.world.entity.player.Inventory;
 record FilterLayout(ScreenRectangle panel, ScreenRectangle drawer) {
     private static final int PANEL_HEIGHT = 140, DRAWER_HEIGHT = 94, GAP = 4;
     static final int PAD = 8, CELL = 19, COLUMNS = 8, GRID_TOP = 76, PAGE_SIZE = COLUMNS * 2;
+    private static final int ENTRY_TOP = 42, ENTRY_BUTTON_SIZE = 18, ENTRY_BUTTONS = 3;
     private static final int INVENTORY_CELL = 18, INVENTORY_COLUMNS = 9;
 
     static FilterLayout calculate(int width, int height, boolean drawer, boolean jei) {
@@ -15,6 +16,16 @@ record FilterLayout(ScreenRectangle panel, ScreenRectangle drawer) {
         int left = (width - sidebar - panelWidth) / 2;
         return new FilterLayout(new ScreenRectangle(left, top, panelWidth, PANEL_HEIGHT),
                 drawer ? new ScreenRectangle(left, top + PANEL_HEIGHT + GAP, panelWidth, DRAWER_HEIGHT) : null);
+    }
+
+    ScreenRectangle selectorInput() {
+        int left = panel.left() + PAD;
+        return new ScreenRectangle(left, panel.top() + ENTRY_TOP, selectorButton(0).left() - left - GAP, ENTRY_BUTTON_SIZE);
+    }
+
+    ScreenRectangle selectorButton(int index) {
+        int left = panel.right() - PAD + GAP - (ENTRY_BUTTONS - index) * (ENTRY_BUTTON_SIZE + GAP);
+        return new ScreenRectangle(left, panel.top() + ENTRY_TOP, ENTRY_BUTTON_SIZE, ENTRY_BUTTON_SIZE);
     }
 
     ScreenRectangle selector(int tile) {

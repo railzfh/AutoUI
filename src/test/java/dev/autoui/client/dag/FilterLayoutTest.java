@@ -36,4 +36,19 @@ class FilterLayoutTest {
         assertEquals(-1, open.inventorySlotAt(open.drawer().left(), open.drawer().top()));
         assertEquals(-1, closed.inventorySlotAt(open.inventory(0).left(), open.inventory(0).top()));
     }
+
+    @Test
+    void namespaceShortcutAndEntryStayWithinTheNarrowPanelWithOrWithoutJei() {
+        for (boolean jei : new boolean[]{false, true}) {
+            var layout = FilterLayout.calculate(320, 240, true, jei);
+            var input = layout.selectorInput();
+            assertTrue(input.width() >= 140);
+            for (int button = 0; button < 3; button++) {
+                var bounds = layout.selectorButton(button);
+                assertTrue(layout.panel().containsPoint(bounds.right() - 1, bounds.bottom() - 1));
+                assertFalse(input.overlaps(bounds));
+                if (button > 0) assertFalse(bounds.overlaps(layout.selectorButton(button - 1)));
+            }
+        }
+    }
 }
