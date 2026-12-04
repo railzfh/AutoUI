@@ -102,6 +102,7 @@ final class DagLineState {
     final int[] bucketCursors = new int[DagGraph.SCHEDULE_BUCKETS];
     final DagDispatch.WorldStep worldStep = new DagDispatch.WorldStep();
     private final long itemOutputs;
+    final long sharedSourceEdges;
     final Map<Integer, Transit> transit = new HashMap<>();
     private final EdgeTelemetry[] edgeTelemetry;
     final AdaptiveEdgeBackoff backoff;
@@ -191,10 +192,16 @@ final class DagLineState {
         fromNeighbors = new long[slots];
         toNeighbors = new long[slots];
         long[] endpoints = new long[DagGraph.MAX_NODES * turnVisits.length], gates = new long[DagGraph.MAX_NODES];
+        long[] sourcePorts = new long[endpoints.length * (DagGraph.FACE_COUNT + 1)];
+        long sharedSources = 0;
         int relayMask = 0;
         for (var edge : ordered) {
             if (!edge.enabled()) continue;
             long bit = 1L << edge.id();
+            int output = endpointIndex(edge, edge.from()) * (DagGraph.FACE_COUNT + 1) + edge.fromFace() + 1;
+            if (sourcePorts[output] != 0) sharedSources |= sourcePorts[output] | bit;
+            sourcePorts[output] |= bit;
+            if (bindings.containsKey(edge.to())) sharedSources |= bit;
             endpoints[endpointIndex(edge, edge.from())] |= bit;
             endpoints[endpointIndex(edge, edge.to())] |= bit;
             if (edge.relay() != DagGraph.NO_RELAY) {
@@ -202,6 +209,7 @@ final class DagLineState {
                 relayMask |= 1 << edge.relay();
             }
         }
+        sharedSourceEdges = sharedSources;
         for (var edge : ordered) {
             long others = ~(1L << edge.id());
             fromNeighbors[edge.id()] = endpoints[endpointIndex(edge, edge.from())] & others;
@@ -242,7 +250,7 @@ final class DagLineState {
         relayNodes = edgeMemberFaults = new int[0];
         relayStates = new String[0];
         ports = Map.of();
-        itemOutputs = 0;
+        itemOutputs = sharedSourceEdges = 0;
         this.invalidGraph = invalidGraph.copy();
         this.invalidTransit = invalidTransit == null ? null : invalidTransit.copy();
     }

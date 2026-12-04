@@ -361,9 +361,14 @@ public final class DagGraph {
     }
 
     public boolean routesTo(Edge edge, ItemStack sample) {
-        if (edge.type() != MediaType.ITEM || !validNodeId(edge.from()) || sample.isEmpty()) return false;
+        return includes(routedEdges(edge, sample), edge.id());
+    }
+
+    /** Stable edge-ID bits for this material on the given logical output, before live admission. */
+    public long routedEdges(Edge edge, ItemStack sample) {
+        if (edge.type() != MediaType.ITEM || !validNodeId(edge.from()) || sample.isEmpty()) return 0;
         var routing = routes[routeIndex(edge.from(), edge.type(), edge.fromFace())];
-        if (routing == null) return false;
+        if (routing == null) return 0;
         var item = sample.getItem();
         var match = routing.explicit(BuiltInRegistries.ITEM.getKey(item), null);
         DataComponentPatch patch = null;
@@ -380,9 +385,9 @@ public final class DagGraph {
                     selected = filter.matchesPatch(patch);
                 }
             }
-            if (filter.accept(selected)) return candidate.id() == edge.id();
+            if (filter.accept(selected)) return edgeBit(candidate.id());
         }
-        return owns(routing, edge, match);
+        return owners(routing, match);
     }
 
     /** A competing legacy rule on this output may reserve this ID, regardless of its edge's enabled state. */
@@ -393,9 +398,13 @@ public final class DagGraph {
     }
 
     public boolean routesTo(Edge edge, FluidStack sample, String legacyHash) {
-        if (edge.type() != MediaType.FLUID || !validNodeId(edge.from()) || sample.isEmpty()) return false;
+        return includes(routedEdges(edge, sample, legacyHash), edge.id());
+    }
+
+    public long routedEdges(Edge edge, FluidStack sample, String legacyHash) {
+        if (edge.type() != MediaType.FLUID || !validNodeId(edge.from()) || sample.isEmpty()) return 0;
         var routing = routes[routeIndex(edge.from(), edge.type(), edge.fromFace())];
-        if (routing == null) return false;
+        if (routing == null) return 0;
         var fluid = sample.getFluid();
         var match = routing.explicit(BuiltInRegistries.FLUID.getKey(fluid), legacyHash);
         DataComponentPatch patch = null;
@@ -411,23 +420,37 @@ public final class DagGraph {
                     selected = filter.matchesPatch(patch);
                 }
             }
-            if (filter.accept(selected)) return candidate.id() == edge.id();
+            if (filter.accept(selected)) return edgeBit(candidate.id());
         }
-        return owns(routing, edge, match);
+        return owners(routing, match);
     }
 
     public boolean routesTo(Edge edge, ChemicalStack sample) {
-        if (edge.type() != MediaType.CHEMICAL || !validNodeId(edge.from()) || sample.isEmpty()) return false;
+        return includes(routedEdges(edge, sample), edge.id());
+    }
+
+    public long routedEdges(Edge edge, ChemicalStack sample) {
+        if (edge.type() != MediaType.CHEMICAL || !validNodeId(edge.from()) || sample.isEmpty()) return 0;
         var routing = routes[routeIndex(edge.from(), MediaType.CHEMICAL, edge.fromFace())];
-        if (routing == null) return false;
+        if (routing == null) return 0;
         var match = routing.explicit(sample.id(), null);
         for (long bits = routing.advancedScheduleMask; bits != 0; bits &= bits - 1) {
             var candidate = orderedEdges.get(Long.numberOfTrailingZeros(bits));
             if (!precedes(candidate, match)) break;
-            if (candidate.filter().matches(sample)) return candidate.id() == edge.id();
+            if (candidate.filter().matches(sample)) return edgeBit(candidate.id());
         }
-        return owns(routing, edge, match);
+        return owners(routing, match);
     }
+
+    private static long owners(Routing routing, Edge match) {
+        return match != null ? edgeBit(match.id()) : edgeBit(routing.primary) | edgeBit(routing.overflow);
+    }
+
+    private static boolean includes(long routes, int id) {
+        return id >= 0 && id < MAX_EDGES && (routes & edgeBit(id)) != 0;
+    }
+
+    private static long edgeBit(int id) { return id < 0 ? 0 : 1L << id; }
 
     private static boolean owns(Routing routing, Edge edge, Edge match) {
         return match != null ? match.id() == edge.id()

@@ -9,6 +9,8 @@ import net.neoforged.neoforge.items.IItemHandler;
 import java.util.function.Predicate;
 
 final class DagItemExecution {
+    private static final int PACKET_LIMIT = 64;
+
     private DagItemExecution() {}
 
     interface Destination {
@@ -55,12 +57,18 @@ final class DagItemExecution {
 
     static int transfer(LiveLineData data, Transit transit, IItemHandler source, Destination destination,
                         Predicate<ItemStack> routed, int budget, ThresholdRule rule, TransferSlots.Cursor cursor) {
+        return transfer(data, transit, source, destination, routed, budget, rule, cursor, null);
+    }
+
+    static int transfer(LiveLineData data, Transit transit, IItemHandler source, Destination destination,
+                        Predicate<ItemStack> routed, int budget, ThresholdRule rule, TransferSlots.Cursor cursor,
+                        DagSourceRound.Source observations) {
         transit.moved = 0;
         transit.partialScan = false;
         if (budget <= 0) return 0;
         destination.accessing(true);
         try {
-            int slots = source.getSlots();
+            int slots = observations == null ? source.getSlots() : observations.itemSlots(source);
             if (slots <= 0) return waitForThreshold(transit, -1);
             cursor.prepareSource(slots);
         } catch (RuntimeException unusableProbe) {
@@ -76,85 +84,97 @@ final class DagItemExecution {
         int productive = cursor.productiveSource();
         boolean testedProductive = productive < 0;
         boolean probedTarget = false, retryTarget = false;
+        int extraPackets = TransferSlots.PER_STEP - 1;
         var outcome = Status.EMPTY;
         try {
+            scan:
             for (int attempt = 0; attempt < inputs.size() && spent < budget; attempt++) {
                 if (offset + attempt < inputs.width()) inspected++;
                 int slot = inputs.sourceSlot(attempt, offset);
                 testedProductive |= slot == productive;
-                int remaining = budget - spent;
-                destination.accessing(true);
-                var offer = source.extractItem(slot, remaining, true);
-                if (offer == null || offer.getCount() > remaining) {
-                    throw new IllegalStateException("Invalid simulated item extraction");
-                }
-                if (offer.isEmpty() || !routed.test(offer)) continue;
-                if (target == null) {
-                    destination.accessing(false);
-                    target = destination.open();
-                    if (target == null || target == source) return 0;
-                    if (rule.mode() != ThresholdRule.Mode.NONE) {
-                        boolean reserve = rule.mode() == ThresholdRule.Mode.SOURCE_ABOVE;
-                        destination.accessing(reserve);
-                        budget = BufferCapacity.clipItems(reserve ? source : target, rule, budget);
-                        if (budget <= 0) return waitForThreshold(transit, budget);
-                        remaining = budget;
-                    }
-                    destination.accessing(false);
-                    int slots = target.getSlots();
-                    if (slots <= 0) return waitForThreshold(transit, -1);
-                    cursor.prepareTarget(slots);
-                    outputs = cursor.targets();
-                }
-                if (offer.getCount() > remaining) offer = offer.copyWithCount(remaining);
-                destination.accessing(false);
-                if (!destination.accepts(offer)) {
-                    if (outcome == Status.EMPTY) outcome = Status.REJECTED;
-                    continue;
-                }
-                probedTarget = true;
-                var simulation = insert(target, outputs, offer, true, destination);
-                int room = simulation.moved();
-                if (room <= 0) {
-                    retryTarget = true;
-                    if (simulation.valid()) outcome = Status.BLOCKED;
-                    else if (outcome == Status.EMPTY) outcome = Status.REJECTED;
-                    continue;
-                }
-                var expected = offer.copy();
-                ItemStack extracted;
-                try {
+                boolean repeat;
+                do {
+                    int remaining = budget - spent;
+                    int request = Math.min(PACKET_LIMIT, remaining);
                     destination.accessing(true);
-                    extracted = source.extractItem(slot, room, false);
-                } catch (RuntimeException unknownCommit) {
-                    extracted = null;
-                }
-                if (extracted == null) {
-                    destination.failed();
-                    spent += room;
-                    fault(data, transit, "lost", room);
-                    break;
-                }
-                if (extracted.isEmpty()) continue;
-                transit.pending = extracted.copy();
-                data.setDirty();
-                if (!matchesExtraction(expected, extracted, room)) {
-                    // The real extraction disagreed with simulation. Never deliver it under a different rule.
-                    destination.failed();
-                    spent += room;
-                    fault(data, transit, "rejected", 0);
-                    break;
-                }
-                int amount = extracted.getCount();
-                spent += amount;
-                destination.accessing(false);
-                var delivered = deliver(data, transit, target, outputs, amount, destination);
-                if (delivered.moved() > bestMove || (slot == productive && delivered.moved() == remaining)) {
-                    bestMove = delivered.moved();
-                    bestSource = slot;
-                    bestTarget = delivered.productiveSlot();
-                }
-                if (!transit.pending.isEmpty() || transit.fault != null) break;
+                    var observed = observations == null ? null : observations.item(slot, request, false);
+                    var offer = observed == null ? simulate(source, slot, request) : observed.stack();
+                    if (offer.isEmpty() || !routed.test(offer)) continue scan;
+                    if (observed != null && observed.reused()) {
+                        // A sibling may have committed after the sweep. Cached stock only selects candidates.
+                        offer = observations.item(slot, request, true).stack();
+                        if (offer.isEmpty() || !routed.test(offer)) continue scan;
+                    }
+                    if (target == null) {
+                        destination.accessing(false);
+                        target = destination.open();
+                        if (target == null || target == source) return 0;
+                        if (rule.mode() != ThresholdRule.Mode.NONE) {
+                            boolean reserve = rule.mode() == ThresholdRule.Mode.SOURCE_ABOVE;
+                            destination.accessing(reserve);
+                            budget = BufferCapacity.clipItems(reserve ? source : target, rule, budget);
+                            if (budget <= 0) return waitForThreshold(transit, budget);
+                            remaining = budget;
+                        }
+                        destination.accessing(false);
+                        int slots = target.getSlots();
+                        if (slots <= 0) return waitForThreshold(transit, -1);
+                        cursor.prepareTarget(slots);
+                        outputs = cursor.targets();
+                    }
+                    if (offer.getCount() > remaining) offer = offer.copyWithCount(remaining);
+                    destination.accessing(false);
+                    if (!destination.accepts(offer)) {
+                        if (outcome == Status.EMPTY) outcome = Status.REJECTED;
+                        continue scan;
+                    }
+                    probedTarget = true;
+                    var simulation = insert(target, outputs, offer, true, destination);
+                    int room = simulation.moved();
+                    if (room <= 0) {
+                        retryTarget = true;
+                        if (simulation.valid()) outcome = Status.BLOCKED;
+                        else if (outcome == Status.EMPTY) outcome = Status.REJECTED;
+                        continue scan;
+                    }
+                    var expected = offer.copy();
+                    ItemStack extracted;
+                    try {
+                        destination.accessing(true);
+                        if (observations != null) observations.writeSlot(slot);
+                        extracted = source.extractItem(slot, room, false);
+                    } catch (RuntimeException unknownCommit) {
+                        extracted = null;
+                    }
+                    if (extracted == null) {
+                        destination.failed();
+                        spent += room;
+                        fault(data, transit, "lost", room);
+                        break scan;
+                    }
+                    if (extracted.isEmpty()) continue scan;
+                    transit.pending = extracted.copy();
+                    data.setDirty();
+                    if (!matchesExtraction(expected, extracted, room)) {
+                        // The real extraction disagreed with simulation. Never deliver it under a different rule.
+                        destination.failed();
+                        spent += room;
+                        fault(data, transit, "rejected", 0);
+                        break scan;
+                    }
+                    int amount = extracted.getCount();
+                    spent += amount;
+                    destination.accessing(false);
+                    var delivered = deliver(data, transit, target, outputs, amount, destination);
+                    if (delivered.moved() > bestMove || (slot == productive && delivered.moved() == remaining)) {
+                        bestMove = delivered.moved();
+                        bestSource = slot;
+                        bestTarget = delivered.productiveSlot();
+                    }
+                    if (!transit.pending.isEmpty() || transit.fault != null) break scan;
+                    repeat = spent < budget && extraPackets > 0 && amount == Math.min(request, expected.getMaxStackSize());
+                    if (repeat) extraPackets--;
+                } while (repeat);
             }
         } catch (RuntimeException unusableProbe) {
             // A later probe failing must not refund earlier extractions to sibling edges.
@@ -175,6 +195,14 @@ final class DagItemExecution {
             };
         }
         return spent;
+    }
+
+    static ItemStack simulate(IItemHandler source, int slot, int request) {
+        var offer = source.extractItem(slot, request, true);
+        if (offer == null || !offer.isEmpty() && offer.getCount() > Math.min(request, offer.getMaxStackSize())) {
+            throw new IllegalStateException("Invalid simulated item extraction");
+        }
+        return offer;
     }
 
     private static boolean matchesExtraction(ItemStack expected, ItemStack extracted, int limit) {
