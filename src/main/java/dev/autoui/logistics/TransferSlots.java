@@ -2,6 +2,7 @@ package dev.autoui.logistics;
 
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.media.FluidTransfer;
+import dev.autoui.logistics.media.MediaCommitAccess.Deferred;
 import dev.autoui.logistics.model.Status;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.fluids.FluidStack;
@@ -39,11 +40,30 @@ record TransferSlots(int start, int width, int extra) {
         return attempt < width ? start + attempt : extra;
     }
 
+    static final class ProbeCursor {
+        int next;
+        boolean valid;
+        private ItemStack variant = ItemStack.EMPTY;
+
+        void begin(ItemStack stack) {
+            if (ItemStack.isSameItemSameComponents(variant, stack)) return;
+            reset();
+            variant = stack.copyWithCount(1);
+        }
+
+        void reset() {
+            next = 0;
+            valid = false;
+            variant = ItemStack.EMPTY;
+        }
+    }
+
     static final class TargetCursor {
         private int deliverySlots = -1;
         private Cursor primary;
         private Cursor[] members;
         int deliveryStart;
+        final ProbeCursor deliveryProbe = new ProbeCursor();
 
         Cursor pair(int sourceMember) {
             if (sourceMember == 0) {
@@ -59,6 +79,7 @@ record TransferSlots(int start, int width, int extra) {
             if (deliverySlots == count) return;
             deliverySlots = count;
             deliveryStart = 0;
+            deliveryProbe.reset();
         }
     }
 
@@ -67,6 +88,8 @@ record TransferSlots(int start, int width, int extra) {
         private int sourceSlots = -1;
         private int sourceStart, sourceOffset, productiveSource = -1;
         private int targetSlots = -1, targetStart, productiveTarget = -1;
+        private int probeSource = -1;
+        private ProbeCursor receiver;
         private boolean retry, restartSource;
         private Status outcome = Status.EMPTY, rangeOutcome = Status.EMPTY;
         private FluidTransfer.TargetCursor<FluidStack> fluid;
@@ -97,6 +120,8 @@ record TransferSlots(int start, int width, int extra) {
             if (negativeHints == null) return false;
             try {
                 return negativeHints.skip(slot, source, hint.tick(), hint.generation());
+            } catch (Deferred deferred) {
+                throw deferred;
             } catch (RuntimeException unusableHint) {
                 negativeHints = null;
                 return false;
@@ -107,6 +132,8 @@ record TransferSlots(int start, int width, int extra) {
             if (negativeHints == null) return;
             try {
                 negativeHints.rememberRejected(slot, source, offer);
+            } catch (Deferred deferred) {
+                throw deferred;
             } catch (RuntimeException unusableHint) {
                 negativeHints = null;
             }
@@ -119,6 +146,19 @@ record TransferSlots(int start, int width, int extra) {
             productiveTarget = -1;
             targetStart = 0;
             retry = false;
+            clearProbe();
+        }
+
+        ProbeCursor receiver(int source) {
+            if (receiver == null) receiver = new ProbeCursor();
+            if (probeSource != source) receiver.reset();
+            probeSource = source;
+            return receiver;
+        }
+
+        void clearProbe() {
+            probeSource = -1;
+            if (receiver != null) receiver.reset();
         }
 
         TransferSlots sources() { return scanning(sourceSlots, sourceStart, productiveSource); }
@@ -148,6 +188,7 @@ record TransferSlots(int start, int width, int extra) {
             sourceOffset += inspected;
             if (sourceOffset < width) return searching(status);
 
+            clearProbe();
             sourceOffset = 0;
             int nextTarget = retry ? targetStart + scanWidth(targetSlots, targetStart) : targetSlots;
             retry = false;
@@ -170,6 +211,7 @@ record TransferSlots(int start, int width, int extra) {
             sourceStart = sourceOffset = targetStart = 0;
             outcome = rangeOutcome = Status.EMPTY;
             retry = restartSource = false;
+            clearProbe();
         }
 
         private static Status merge(Status observed, Status candidate) {

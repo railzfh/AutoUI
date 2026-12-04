@@ -8,6 +8,7 @@ import static dev.autoui.logistics.dag.ThresholdRule.Mode.*;
 import static dev.autoui.logistics.dag.ThresholdRule.Unit.*;
 import static dev.autoui.logistics.media.MediaTransferStatus.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
 
 class EnergyTransferTest {
@@ -122,6 +123,38 @@ class EnergyTransferTest {
     }
 
     @Test
+    void reservesTheEntireSettlementBeforeExtraction() {
+        var source = new Battery(100, 100);
+        var target = new Battery(0, 100);
+        var access = new Reservation(false);
+
+        assertThrows(MediaCommitAccess.Deferred.class, () -> EnergyTransfer.step(
+                100, true, true, source::extract, target::receive, source::receive, access));
+        assertEquals(100, source.stored, "a denied reservation must not extract");
+        assertEquals(0, target.stored, "a denied reservation must not deliver");
+        assertEquals(3, access.writes);
+        assertEquals(1, access.probes);
+        assertEquals(0, access.settled);
+    }
+
+    @Test
+    void uncertainDeliveryClosesTheReservationWithoutRefunding() {
+        var source = new Battery(100, 100);
+        var target = new Battery(0, 100);
+        var access = new Reservation(true);
+
+        assertEquals(new EnergyTransfer.Result(UNAVAILABLE, 0, 0, 100), EnergyTransfer.step(
+                100, true, true, source::extract, (amount, simulate) -> {
+                    if (simulate) return amount;
+                    target.receive(30, false);
+                    throw new IllegalStateException("Target wrote before throwing");
+                }, (amount, simulate) -> fail("An opaque write must not be refunded"), access));
+        assertEquals(1, access.settled);
+        assertEquals(0, source.stored);
+        assertEquals(30, target.stored);
+    }
+
+    @Test
     void separatesRefundedAndUnrecoverableEnergy() {
         var source = new Battery(100, 100);
         var target = new Battery(0, 100);
@@ -206,6 +239,24 @@ class EnergyTransferTest {
 
     private static EnergyTransfer.Result transfer(Battery source, Battery target, int budget) {
         return EnergyTransfer.step(budget, true, true, source::extract, target::receive, source::receive);
+    }
+
+    private static final class Reservation implements MediaCommitAccess {
+        private final boolean allow;
+        private int writes, probes, settled;
+
+        Reservation(boolean allow) { this.allow = allow; }
+
+        @Override public boolean portCurrent(boolean source) { return true; }
+        @Override public void attemptedWrite(boolean source) {}
+
+        @Override public boolean reserve(int writes, int probes) {
+            this.writes = writes;
+            this.probes = probes;
+            return allow;
+        }
+
+        @Override public void settle() { settled++; }
     }
 
     private static final class Battery {

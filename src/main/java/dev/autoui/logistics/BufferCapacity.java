@@ -10,6 +10,7 @@ import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.media.FluidIdentity;
 import dev.autoui.logistics.media.FluidTransfer;
+import dev.autoui.logistics.media.MediaCommitAccess.Deferred;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.neoforged.neoforge.energy.IEnergyStorage;
@@ -37,6 +38,8 @@ final class BufferCapacity {
                 case ENERGY -> handler instanceof IEnergyStorage energy && energy.canReceive() && energy.getMaxEnergyStored() > 0;
                 case CHEMICAL -> handler instanceof ChemicalPort chemical && ChemicalStorage.present(chemical);
             };
+        } catch (Deferred deferred) {
+            throw deferred;
         } catch (RuntimeException unreadableCapacity) {
             return false;
         }
@@ -177,9 +180,13 @@ final class BufferCapacity {
     }
 
     static int clipItems(IItemHandler handler, ThresholdRule rule, int budget) {
+        return clipItems(handler, rule, budget, ITEM_SLOTS);
+    }
+
+    static int clipItems(IItemHandler handler, ThresholdRule rule, int budget, int maxSlots) {
         if (rule.mode() == ThresholdRule.Mode.NONE) return budget;
         int slots = handler.getSlots();
-        if (slots <= 0 || slots > ITEM_SLOTS) return -1;
+        if (slots <= 0 || slots > Math.min(ITEM_SLOTS, maxSlots)) return -1;
         long amount = 0, capacity = 0;
         for (int slot = 0; slot < slots; slot++) {
             var stack = handler.getStackInSlot(slot);

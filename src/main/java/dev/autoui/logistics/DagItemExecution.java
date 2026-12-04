@@ -2,6 +2,8 @@ package dev.autoui.logistics;
 
 import dev.autoui.logistics.DagLineState.Transit;
 import dev.autoui.logistics.dag.ThresholdRule;
+import dev.autoui.logistics.media.MediaCommitAccess;
+import dev.autoui.logistics.media.MediaCommitAccess.Deferred;
 import dev.autoui.logistics.model.Status;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.items.IItemHandler;
@@ -13,16 +15,16 @@ final class DagItemExecution {
 
     private DagItemExecution() {}
 
-    interface Destination {
+    interface Destination extends MediaCommitAccess {
         IItemHandler open();
         boolean accepts(ItemStack stack);
         TransferSlots.TargetCursor slots();
         void accessing(boolean source);
         void failed();
-        default boolean portCurrent(boolean source) { return true; }
+        @Override default boolean portCurrent(boolean source) { return true; }
 
         /** Called immediately before a real capability write, whatever it eventually returns. */
-        default void attemptedWrite(boolean sourcePort) {}
+        @Override default void attemptedWrite(boolean sourcePort) {}
     }
 
     static int deliverPending(LiveLineData data, Transit transit, Destination destination, int budget, ThresholdRule rule) {
@@ -47,11 +49,35 @@ final class DagItemExecution {
             cursor.prepareDelivery(slots);
             int start = cursor.deliveryStart;
             var outputs = TransferSlots.contiguous(slots, start);
-            var delivered = deliver(data, transit, target, outputs, budget, destination, rule);
             int next = start + outputs.width();
-            if (transit.pending.isEmpty()) cursor.deliveryStart = 0;
-            else cursor.deliveryStart = delivered.moved() > 0 ? start : next == slots ? 0 : next;
+            Delivery delivered;
+            if (destination.budgeted()) {
+                var offer = transit.pending.copyWithCount(Math.min(transit.pending.getCount(), budget));
+                var probe = cursor.deliveryProbe;
+                var simulation = insert(target, outputs, offer, true, destination, rule, probe, slots);
+                if (simulation.moved() == 0) {
+                    probe.reset();
+                    cursor.deliveryStart = next == slots ? 0 : next;
+                    transit.state = simulation.valid() ? "held" : "rejected";
+                    return 0;
+                }
+                int slot = simulation.productiveSlot();
+                if (!destination.reserve(1, settlementProbes(rule, slots))) throw Deferred.BUDGET;
+                try {
+                    delivered = deliver(data, transit, target, only(slot), simulation.moved(), destination, rule, slots);
+                } finally {
+                    destination.settle();
+                }
+                probe.reset();
+                cursor.deliveryStart = transit.pending.isEmpty() ? 0 : delivered.moved() > 0 ? slot : (slot + 1) % slots;
+            } else {
+                delivered = deliver(data, transit, target, outputs, budget, destination, rule, slots);
+                if (transit.pending.isEmpty()) cursor.deliveryStart = 0;
+                else cursor.deliveryStart = delivered.moved() > 0 ? start : next == slots ? 0 : next;
+            }
             return delivered.moved() + delivered.unknown();
+        } catch (Deferred deferred) {
+            throw deferred;
         } catch (RuntimeException unusableProbe) {
             destination.failed();
             transit.state = "unavailable";
@@ -79,6 +105,8 @@ final class DagItemExecution {
             }
             cursor.prepareSource(slots);
             cursor.prepareHints(source, slots, hint);
+        } catch (Deferred deferred) {
+            throw deferred;
         } catch (RuntimeException unusableProbe) {
             destination.failed();
             transit.state = "unavailable";
@@ -90,14 +118,18 @@ final class DagItemExecution {
         int offset = cursor.sourceOffset(), inspected = 0, spent = 0;
         int bestMove = 0, bestSource = -1, bestTarget = -1;
         int productive = cursor.productiveSource();
+        int targetSlots = 0;
         boolean testedProductive = productive < 0;
         boolean probedTarget = false, retryTarget = false;
+        boolean fairCandidate = false;
+        Deferred deferred = null;
         int extraPackets = TransferSlots.PER_STEP - 1;
         var outcome = Status.EMPTY;
         try {
             scan:
             for (int attempt = 0; attempt < inputs.size() && spent < budget; attempt++) {
-                if (offset + attempt < inputs.width()) inspected++;
+                fairCandidate = offset + attempt < inputs.width();
+                if (fairCandidate) inspected++;
                 int slot = inputs.sourceSlot(attempt, offset);
                 testedProductive |= slot == productive;
                 boolean repeat = false;
@@ -135,9 +167,9 @@ final class DagItemExecution {
                             remaining = budget;
                         }
                         destination.accessing(false);
-                        int slots = target.getSlots();
-                        if (slots <= 0) return waitForThreshold(transit, -1);
-                        cursor.prepareTarget(slots);
+                        targetSlots = target.getSlots();
+                        if (targetSlots <= 0) return waitForThreshold(transit, -1);
+                        cursor.prepareTarget(targetSlots);
                         outputs = cursor.targets();
                     }
                     if (offer.getCount() > remaining) offer = offer.copyWithCount(remaining);
@@ -147,9 +179,11 @@ final class DagItemExecution {
                         continue scan;
                     }
                     probedTarget = true;
-                    var simulation = insert(target, outputs, offer, true, destination, rule);
+                    var probe = destination.budgeted() ? cursor.receiver(slot) : null;
+                    var simulation = insert(target, outputs, offer, true, destination, rule, probe, targetSlots);
                     int room = simulation.moved();
                     if (room <= 0) {
+                        if (probe != null) cursor.clearProbe();
                         retryTarget = true;
                         if (simulation.valid()) outcome = Status.BLOCKED;
                         else if (outcome == Status.EMPTY) outcome = Status.REJECTED;
@@ -172,43 +206,59 @@ final class DagItemExecution {
                     destination.accessing(true);
                     if (!destination.portCurrent(true)) throw new IllegalStateException("Source capability invalidated");
                     var expected = offer.copy();
-                    ItemStack extracted;
+                    if (!destination.reserve(2, destination.budgeted() ? settlementProbes(rule, targetSlots) : 0)) {
+                        throw Deferred.BUDGET;
+                    }
+                    int amount;
                     try {
-                        destination.attemptedWrite(true);
-                        extracted = source.extractItem(slot, room, false);
-                    } catch (RuntimeException unknownCommit) {
-                        extracted = null;
-                    }
-                    if (extracted == null) {
-                        destination.failed();
-                        spent += room;
-                        fault(data, transit, "lost", room);
-                        break scan;
-                    }
-                    if (extracted.isEmpty()) continue scan;
-                    transit.pending = extracted.copy();
-                    data.setDirty();
-                    if (!matchesExtraction(expected, extracted, room)) {
-                        // The real extraction disagreed with simulation. Never deliver it under a different rule.
-                        destination.failed();
-                        spent += room;
-                        fault(data, transit, "rejected", 0);
-                        break scan;
-                    }
-                    int amount = extracted.getCount();
-                    spent += amount;
-                    destination.accessing(false);
-                    var delivered = deliver(data, transit, target, outputs, amount, destination, rule);
-                    if (delivered.moved() > bestMove || (slot == productive && delivered.moved() == remaining)) {
-                        bestMove = delivered.moved();
-                        bestSource = slot;
-                        bestTarget = delivered.productiveSlot();
+                        ItemStack extracted;
+                        try {
+                            destination.attemptedWrite(true);
+                            extracted = source.extractItem(slot, room, false);
+                        } catch (RuntimeException unknownCommit) {
+                            extracted = null;
+                        }
+                        if (extracted == null) {
+                            destination.failed();
+                            spent += room;
+                            fault(data, transit, "lost", room);
+                            break scan;
+                        }
+                        if (probe != null) cursor.clearProbe();
+                        if (extracted.isEmpty()) {
+                            if (destination.budgeted()) break scan;
+                            continue scan;
+                        }
+                        transit.pending = extracted.copy();
+                        data.setDirty();
+                        if (!matchesExtraction(expected, extracted, room)) {
+                            // The real extraction disagreed with simulation. Never deliver it under a different rule.
+                            destination.failed();
+                            spent += room;
+                            fault(data, transit, "rejected", 0);
+                            break scan;
+                        }
+                        amount = extracted.getCount();
+                        spent += amount;
+                        destination.accessing(false);
+                        var deliverySlots = probe == null ? outputs : only(simulation.productiveSlot());
+                        var delivered = deliver(data, transit, target, deliverySlots, amount, destination, rule, targetSlots);
+                        if (delivered.moved() > bestMove || (slot == productive && delivered.moved() == remaining)) {
+                            bestMove = delivered.moved();
+                            bestSource = slot;
+                            bestTarget = delivered.productiveSlot();
+                        }
+                    } finally {
+                        destination.settle();
                     }
                     if (!transit.pending.isEmpty() || transit.fault != null) break scan;
                     repeat = spent < budget && extraPackets > 0 && amount == Math.min(request, expected.getMaxStackSize());
                     if (repeat) extraPackets--;
                 } while (repeat);
             }
+        } catch (Deferred pause) {
+            if (fairCandidate) inspected--;
+            deferred = pause;
         } catch (RuntimeException unusableProbe) {
             // A later probe failing must not refund earlier extractions to sibling edges.
             destination.failed();
@@ -217,6 +267,10 @@ final class DagItemExecution {
         // A fair slot spending the whole allowance is not evidence that the old fallback dried up.
         if (testedProductive && bestMove > 0) cursor.remember(bestSource, bestTarget);
         var observed = cursor.advance(inspected, probedTarget, retryTarget, spent > 0 ? Status.MOVED : outcome);
+        if (deferred != null) {
+            if (spent == 0) throw deferred;
+            return spent;
+        }
         if (outcome == Status.UNAVAILABLE) transit.state = "unavailable";
         else if (spent == 0) {
             transit.partialScan = observed == Status.SEARCHING;
@@ -252,10 +306,10 @@ final class DagItemExecution {
     }
 
     private static Delivery deliver(LiveLineData data, Transit transit, IItemHandler target, TransferSlots outputs,
-                                    int budget, Destination destination, ThresholdRule rule) {
+                                    int budget, Destination destination, ThresholdRule rule, int approvedSlots) {
         var pending = transit.pending;
         int amount = Math.min(pending.getCount(), budget);
-        var result = insert(target, outputs, pending.copyWithCount(amount), false, destination, rule);
+        var result = insert(target, outputs, pending.copyWithCount(amount), false, destination, rule, null, approvedSlots);
         int accounted = result.moved() + result.unknown();
         transit.moved += result.moved();
         if (accounted > 0) {
@@ -275,18 +329,31 @@ final class DagItemExecution {
 
     private record Delivery(int moved, int unknown, boolean valid, int productiveSlot) {}
 
+    private static TransferSlots only(int slot) { return new TransferSlots(slot, 1, -1); }
+
+    private static int settlementProbes(ThresholdRule rule, int targetSlots) {
+        if (rule.mode() != ThresholdRule.Mode.TARGET_BELOW) return 1; // isItemValid before the actual insert.
+        return 2 + targetSlots * (rule.unit() == ThresholdRule.Unit.PERCENT ? 2 : 1);
+    }
+
     private static Delivery insert(IItemHandler target, TransferSlots outputs, ItemStack stack, boolean simulate,
-                                   Destination destination, ThresholdRule rule) {
+                                   Destination destination, ThresholdRule rule, TransferSlots.ProbeCursor probe,
+                                   int approvedSlots) {
         int remaining = stack.getCount(), productiveSlot = -1, bestCount = 0;
-        boolean valid = false;
-        for (int attempt = 0; remaining > 0 && attempt < outputs.size(); attempt++) {
+        if (probe != null) probe.begin(stack);
+        boolean valid = probe != null && probe.valid;
+        for (int attempt = probe == null ? 0 : probe.next; remaining > 0 && attempt < outputs.size(); attempt++) {
             int slot = outputs.targetSlot(attempt);
             int request = remaining;
             try {
                 if (!destination.portCurrent(false)) throw new IllegalStateException("Destination capability invalidated");
-                if (!target.isItemValid(slot, stack)) continue;
+                if (!target.isItemValid(slot, stack)) {
+                    if (probe != null) probe.next = attempt + 1;
+                    continue;
+                }
                 if (!simulate && rule.mode() == ThresholdRule.Mode.TARGET_BELOW) {
-                    request = BufferCapacity.clipItems(target, rule, remaining);
+                    request = destination.budgeted() ? BufferCapacity.clipItems(target, rule, remaining, approvedSlots)
+                            : BufferCapacity.clipItems(target, rule, remaining);
                     if (request <= 0) break; // Retain anything already extracted in escrow.
                 }
                 if (!simulate && !destination.portCurrent(false)) throw new IllegalStateException("Destination access revoked");
@@ -314,6 +381,11 @@ final class DagItemExecution {
             // Some sided wrappers defer recipe validation to insertion even for an empty slot.
             int inserted = request - leftover;
             valid |= !simulate || inserted > 0 || !target.getStackInSlot(slot).isEmpty() || target.getSlotLimit(slot) <= 0;
+            if (probe != null) {
+                if (inserted > 0) return new Delivery(inserted, 0, true, slot);
+                probe.next = attempt + 1;
+                probe.valid = valid;
+            }
             if (!simulate && inserted > bestCount) {
                 bestCount = inserted;
                 productiveSlot = slot;
