@@ -31,7 +31,7 @@ final class DagNodeInspector {
     private final NodeControls layout;
     private final List<Control> tabs, dispatch;
     private final Pager peers, members;
-    private final Control toggle, add;
+    private final Control toggle, add, locateAll;
     private final List<Control> jumpButtons = new ArrayList<>(), locateButtons = new ArrayList<>(), removeButtons = new ArrayList<>();
     private List<PeerView> peerRows = List.of();
     private List<MemberView> memberRows = List.of();
@@ -56,8 +56,11 @@ final class DagNodeInspector {
             members.page = previous.members.page;
         }
         toggle = screen.control(layout.action(), Component.empty(), () -> screen.send(editor.request(Op.TOGGLE_HANDOFF)), null);
-        add = screen.control(layout.action(), Component.translatable("autoui.registrar.tab.bindings"),
+        var arrayActions = layout.action().split(1, 1);
+        add = screen.control(arrayActions.getFirst(), Component.translatable("autoui.registrar.tab.bindings"),
                 () -> screen.openDevices(DeviceRegistrarScreen.Tab.BINDINGS), null);
+        locateAll = screen.control(arrayActions.getLast(), t("array.locate_all"), screen::locateNode, "array.locate_all");
+        add.padding = locateAll.padding = TAB_PADDING;
         for (var row : layout.peers().rows()) {
             int i = jumpButtons.size();
             jumpButtons.add(screen.control(row.actions().getFirst(), Component.literal(">"),
@@ -66,7 +69,7 @@ final class DagNodeInspector {
         for (var row : layout.members().rows()) {
             int i = locateButtons.size();
             var locate = screen.control(row.actions().getFirst(), t("array.locate"),
-                    () -> locate(memberRows.get(i)), "array.locate");
+                    () -> screen.locateMember(memberRows.get(i)), "array.locate");
             locate.crosshair = true;
             locateButtons.add(locate);
             removeButtons.add(screen.control(row.actions().getLast(), Component.literal("-"),
@@ -129,7 +132,7 @@ final class DagNodeInspector {
         for (int i = 0; i < jumpButtons.size(); i++) show(jumpButtons.get(i), i < peerRows.size(), canJump);
         for (int i = 0; i < locateButtons.size(); i++) {
             var member = i < memberRows.size() ? memberRows.get(i) : null;
-            show(locateButtons.get(i), member != null, canLocate && member != null && member.pos() != null && !DagBadge.lost(member));
+            show(locateButtons.get(i), member != null, canLocate && member != null && member.pos() != null);
             boolean registered = member != null && member.deviceId() != null;
             show(removeButtons.get(i), member != null && (registered || member.id() != 0), ready && member != null
                     && (registered ? RegistrarClient.available() : editor.nodeRequest(Op.REMOVE_MEMBER, member.id()) != null));
@@ -137,13 +140,7 @@ final class DagNodeInspector {
         if (showPeers) toggle.setMessage(t(node.handoff() ? "handoff.disable" : "handoff.enable"));
         show(toggle, showPeers, ready && editor.request(Op.TOGGLE_HANDOFF) != null);
         show(add, showMembers && DagEditor.registered(node), ready && RegistrarClient.available());
-    }
-
-    private void locate(MemberView member) {
-        var node = editor.node();
-        if (node == null || DagBadge.lost(member) || !node.members().contains(member)) return;
-        AutoUiClient.locateGraphMember(editor.expectedLine(), member,
-                t("node_tooltip", node.id(), nodeName(node)).append(" / ").append(memberTitle(member)));
+        show(locateAll, showMembers && node.members().size() > 1, canLocate);
     }
 
     private void remove(MemberView member) {

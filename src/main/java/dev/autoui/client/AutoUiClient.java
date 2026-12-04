@@ -3,6 +3,7 @@ package dev.autoui.client;
 import com.mojang.blaze3d.platform.InputConstants;
 import dev.autoui.AutoUi;
 import dev.autoui.client.dag.DagScreen;
+import dev.autoui.client.highlight.CanvasLocator;
 import dev.autoui.client.highlight.HighlightTarget;
 import dev.autoui.client.highlight.WorldHighlighter;
 import dev.autoui.client.registrar.RegistrarClient;
@@ -41,6 +42,8 @@ import java.util.Locale;
 public final class AutoUiClient {
     private static final KeyMapping OPEN = new KeyMapping("key.autoui.open", InputConstants.Type.KEYSYM,
             GLFW.GLFW_KEY_F8, "key.categories.autoui");
+    private static final KeyMapping CLEAR_PINS = new KeyMapping("key.autoui.clear_pins", InputConstants.Type.KEYSYM,
+            GLFW.GLFW_KEY_F9, "key.categories.autoui");
     private static DemoCanvasScreen demo;
     private static ClientLevel lastLevel;
     private static boolean requestedLineSync;
@@ -50,6 +53,7 @@ public final class AutoUiClient {
     @SubscribeEvent
     public static void registerKeys(RegisterKeyMappingsEvent event) {
         event.register(OPEN);
+        event.register(CLEAR_PINS);
     }
 
     static boolean matchesKey(int key, int scanCode) {
@@ -95,32 +99,44 @@ public final class AutoUiClient {
     }
 
     public static void locateGraphNode(String lineId, NodeView node, boolean fault) {
-        var current = LiveLineNetwork.snapshot();
-        if (current != null && !lineId.equals(current.lineId()) || node.pos() == null) return;
-        var kind = fault ? HighlightTarget.Kind.FAULT
-                : ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "stock_relay").equals(node.block())
-                    ? HighlightTarget.Kind.RELAY : HighlightTarget.Kind.MACHINE;
+        if (!currentLine(lineId) || node.pos() == null) return;
         var label = node.block() != null && node.block().toString().equals(node.name())
                 ? BuiltInRegistries.BLOCK.getOptional(node.block()).map(block -> block.getName())
                     .orElseGet(() -> Component.literal(node.name()))
                 : Component.literal(node.name());
-        locateBlock(node.pos(), kind, label);
+        locateBlock(node.pos(), graphNodeKind(node, fault), label);
     }
 
     public static void locateGraphMember(String lineId, MemberView member, Component label) {
-        var current = LiveLineNetwork.snapshot();
-        if (current != null && !lineId.equals(current.lineId()) || member.pos() == null) return;
+        if (!currentLine(lineId) || member.pos() == null) return;
         locateBlock(member.pos(), "healthy".equals(member.status()) ? HighlightTarget.Kind.MACHINE : HighlightTarget.Kind.FAULT, label);
+    }
+
+    public static void locateCanvasNode(String lineId, NodeView node, int member, boolean fault, Component label) {
+        var client = Minecraft.getInstance();
+        if (currentLine(lineId) && inLocateWorld(client)) {
+            CanvasLocator.locateNode(client, lineId, node, member, graphNodeKind(node, fault), label);
+        }
     }
 
     static void locateBlock(BlockPos pos, HighlightTarget.Kind kind, Component label) {
         var client = Minecraft.getInstance();
-        var level = client.level;
-        if (level == null || level != lastLevel || client.player == null) return;
-        WorldHighlighter.locate(level.dimension().location(), pos, kind, label.getString());
-        client.player.displayClientMessage(Component.translatable("autoui.live.located",
-                label, pos.getX(), pos.getY(), pos.getZ()), true);
-        client.setScreen(null);
+        if (inLocateWorld(client)) CanvasLocator.locateBlock(client, pos, kind, label);
+    }
+
+    private static boolean currentLine(String lineId) {
+        var current = LiveLineNetwork.snapshot();
+        return current == null || lineId.equals(current.lineId());
+    }
+
+    private static boolean inLocateWorld(Minecraft client) {
+        return client.level != null && client.level == lastLevel && client.player != null;
+    }
+
+    private static HighlightTarget.Kind graphNodeKind(NodeView node, boolean fault) {
+        return fault ? HighlightTarget.Kind.FAULT
+                : ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "stock_relay").equals(node.block())
+                    ? HighlightTarget.Kind.RELAY : HighlightTarget.Kind.MACHINE;
     }
 
     static void openDemo() {
@@ -176,6 +192,10 @@ public final class AutoUiClient {
                 send(Action.SYNC);
             }
             RegistrarClient.tick(client);
+            if (CLEAR_PINS.consumeClick() && client.screen == null && client.player != null) {
+                WorldHighlighter.clearPins();
+                client.player.displayClientMessage(Component.translatable("autoui.locate.cleared"), true);
+            }
             if (OPEN.consumeClick() && client.screen == null) {
                 if (connected) openLive();
                 else openDemo();

@@ -89,7 +89,8 @@ final class DagEditor {
 
     boolean canLocate(boolean currentLine, boolean switching, int id) {
         var target = node(id);
-        return currentLine && !switching && target != null && target.pos() != null && !DagBadge.primaryLost(target);
+        return currentLine && !switching && target != null && (target.members().isEmpty() ? target.pos() != null
+                : target.members().stream().anyMatch(member -> member.pos() != null));
     }
 
     String expectedLine() { return expectedLine; }

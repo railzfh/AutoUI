@@ -9,6 +9,7 @@ import dev.autoui.client.registrar.RegistrarClient;
 import dev.autoui.client.registrar.DeviceRegistrarScreen;
 import dev.autoui.client.registrar.DeviceRegistrarScreen.Tab;
 import dev.autoui.logistics.DagNetwork;
+import dev.autoui.logistics.DagNetwork.MemberView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.PeerView;
@@ -454,7 +455,8 @@ public final class DagScreen extends Screen {
         var live = liveState();
         boolean ready = ready(), drafting = editor.mode() == Mode.EDGE_CONFIRM;
         boolean policyOpen = editor.mode() == Mode.EDGE_POLICY, edgeDetails = edge != null && !policyOpen;
-        nodeInspector.update(ready, currentLine() && jump == null);
+        boolean locating = ready && editor.canLocate(freshSnapshot(), jump != null);
+        nodeInspector.update(ready, locating);
         boolean nodeDetails = node != null && !drafting && nodeInspector.details();
         for (var entry : edits.entrySet()) entry.getValue().active = ready && editor.request(entry.getKey()) != null;
         var type = edge == null ? null : edge.type();
@@ -487,7 +489,9 @@ public final class DagScreen extends Screen {
         recordType.active = editor.layer() == DagLayer.ALL && editor.allowedMedia().size() > 1;
         recordType.setMessage(t("record_type", media(editor.activeMedia())));
         locate.visible = nodeDetails;
-        locate.active = locate.visible && canLocate();
+        locate.active = locate.visible && locating;
+        if (locate.visible) locate.setMessage(node.members().size() > 1 ? t("array.locate_all")
+                : Component.translatable("autoui.live.locate"));
         sourceFace.visible = nodeDetails && editor.sourceFace() >= 0;
         sourceFace.active = sourceFace.visible && DagEditor.faces(node, editor.activeMedia(), true).size() > 1;
         sourceFace.setMessage(t("source_face", side(editor.sourceFace())));
@@ -511,14 +515,19 @@ public final class DagScreen extends Screen {
         edits.get(Op.QUICK_CONNECT).setTooltip(Tooltip.create(tip));
     }
 
-    boolean canLocate() { return editor.canLocate(currentLine(), jump != null); }
-    boolean canLocate(int id) { return editor.canLocate(currentLine(), jump != null, id); }
+    private boolean canLocate() { return editor.canLocate(ready() && freshSnapshot(), jump != null); }
+    boolean canLocate(int id) { return editor.canLocate(ready() && freshSnapshot(), jump != null, id); }
 
     void locateNode() {
-        if (canLocate()) {
-            var node = editor.node();
-            AutoUiClient.locateGraphNode(editor.expectedLine(), node, node.id() == blockedNode());
-        }
+        if (canLocate()) locate(editor.node(), -1);
+    }
+
+    void locateMember(MemberView member) {
+        if (canLocate() && editor.node().members().contains(member)) locate(editor.node(), member.id());
+    }
+
+    private void locate(NodeView node, int member) {
+        AutoUiClient.locateCanvasNode(lineId(), node, member, node.id() == blockedNode(), t("node_tooltip", node.id(), nodeName(node)));
     }
 
     void openDevices(Tab tab) {
