@@ -36,6 +36,10 @@ public final class FactoryScheduler {
 
     private FactoryScheduler() {}
 
+    public static WorkBudgetGovernor workBudget(MinecraftServer server) {
+        return ROTATIONS.computeIfAbsent(server, ignored -> new Rotation()).budget;
+    }
+
     static void track(ServerLevel level, BlockPos pos, UUID owner) {
         CONTROLLERS.computeIfAbsent(level, ignored -> new LinkedHashMap<>()).put(pos.immutable(), owner);
     }
@@ -179,6 +183,7 @@ public final class FactoryScheduler {
     private record Candidate(Key key, LiveLineData data, PlayerLines owned, ProbeScope scope) {}
 
     private static final class Rotation {
+        private final WorkBudgetGovernor budget = new WorkBudgetGovernor();
         private final LineTimingRegistry timings = new LineTimingRegistry();
         // Sum actual dispatch cost per base interval, including intervals with no dispatches.
         private final LineProfiler intervalCosts = new LineProfiler();
