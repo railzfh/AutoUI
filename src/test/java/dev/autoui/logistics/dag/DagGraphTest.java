@@ -90,7 +90,7 @@ class DagGraphTest {
     }
 
     @Test
-    void acceptsTheMaximumNodeEdgeAndDepthBudgets() {
+    void stillAcceptsGraphsAtTheFormerDefaultLimits() {
         var nodes = IntStream.range(0, 32).boxed().toList();
         var edges = new ArrayList<DagGraph.Edge>();
         for (int from = 0; from < 6; from++) {
@@ -117,8 +117,10 @@ class DagGraphTest {
         var edges = new ArrayList<>(chain(9));
         edges.add(edge(8, 0, 8));
 
+        var restricted = new ExecutionProfile(9, 9, 8, Set.of(ITEM), true, true,
+                8, 8, 0, 0, 20, 64, 128);
         assertThrows(IllegalArgumentException.class,
-                () -> new DagGraph(IntStream.range(0, 9).boxed().toList(), edges));
+                () -> new DagGraph(IntStream.range(0, 9).boxed().toList(), edges, List.of(), restricted));
     }
 
     @Test
@@ -127,9 +129,6 @@ class DagGraphTest {
         assertThrows(IllegalArgumentException.class, () -> new DagGraph(Arrays.asList(0, null), List.of()));
         assertThrows(IllegalArgumentException.class, () -> new DagGraph(List.of(1, 1), List.of()));
         assertThrows(IllegalArgumentException.class, () -> new DagGraph(List.of(-1), List.of()));
-        assertThrows(IllegalArgumentException.class, () -> new DagGraph(List.of(32), List.of()));
-        assertThrows(IllegalArgumentException.class,
-                () -> new DagGraph(IntStream.range(0, 33).boxed().toList(), List.of()));
     }
 
     @Test
@@ -138,7 +137,6 @@ class DagGraphTest {
         assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes, null));
         assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes, Arrays.asList(edge(0, 0, 1), null)));
         assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes, List.of(edge(-1, 0, 1))));
-        assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes, List.of(edge(48, 0, 1))));
         assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes, List.of(edge(0, 0, 3))));
         assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes, List.of(edge(0, 3, 1))));
         assertThrows(IllegalArgumentException.class, () -> new DagGraph(nodes, List.of(edge(0, 1, 1))));

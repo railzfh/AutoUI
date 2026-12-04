@@ -33,13 +33,14 @@ final class DagJump {
 
     int rootNode() { return root == null ? target.nodeId() : root.node(); }
 
-    Reply receive(Reply reply, String activeLine) {
+    Reply receive(Reply reply, String activeLine, java.util.UUID activeRevision) {
         if (reply != null) {
             if (reply.lineId() == null) return reply;
-            if (target.lineId().equals(reply.lineId()) && target.nodeId() == reply.focusedNode()
+            if (target.lineId().equals(reply.lineId()) && (!reply.hasTopology() || target.nodeId() == reply.focusedNode())
                     && "ok".equals(reply.diagnostic())) confirmed = reply;
         }
         // The reply authorizes the jump; the live snapshot confirms what the server will edit next.
-        return target.lineId().equals(activeLine) ? confirmed : null;
+        return confirmed != null && activeRevision != null && target.lineId().equals(activeLine)
+                && activeRevision.equals(confirmed.revision()) ? confirmed : null;
     }
 }

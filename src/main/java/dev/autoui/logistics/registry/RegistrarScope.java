@@ -63,8 +63,8 @@ public final class RegistrarScope {
     public void bindArray(int id, int node, ResourceLocation block) {
         var array = arrays.get(id);
         var occupied = atNode(node);
-        if (array == null || node < -1 || node >= RegistrarRegistry.MAX_NODES
-                || node != -1 && !RegistrarRegistry.validResource(block)
+        if (array == null || node < -1 || node != -1 && block == null
+                || block != null && !RegistrarRegistry.validResource(block)
                 || array.block() != null && !array.block().equals(block) || occupied != null && occupied.id() != id) {
             throw new IllegalArgumentException("Invalid array binding");
         }
@@ -107,7 +107,7 @@ public final class RegistrarScope {
             if (id < 0 || id == Integer.MAX_VALUE || !RegistrarRegistry.validName(name)
                     || arrays.containsKey(id) || arrays.values().stream().anyMatch(array -> array.name().equals(name))) continue;
             if (!RegistrarRegistry.validResource(block)) block = null;
-            if (node < 0 || node >= RegistrarRegistry.MAX_NODES || block == null || atNode(node) != null) node = -1;
+            if (node < 0 || block == null || atNode(node) != null) node = -1;
             arrays.put(id, new Array(id, name, node, block));
             nextArray = Math.max(nextArray, id + 1);
         }

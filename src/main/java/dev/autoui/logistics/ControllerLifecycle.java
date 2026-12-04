@@ -2,7 +2,6 @@ package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
 import dev.autoui.logistics.LiveLineNetwork.OpenConsolePayload;
-import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -30,7 +29,7 @@ final class ControllerLifecycle {
     }
 
     static void openConsole(ServerPlayer player, LiveLineData.PlayerLines owned) {
-        if (LiveLineNetwork.supports(player, Snapshot.ID)) {
+        if (LiveLineNetwork.supports(player, PagedWire.Page.ID)) {
             LiveLineNetwork.sendSnapshot(player, owned);
             if (LiveLineNetwork.supports(player, OpenConsolePayload.ID)) {
                 PacketDistributor.sendToPlayer(player, new OpenConsolePayload());

@@ -53,8 +53,9 @@ class RegistrarGraphTest {
         var before = line.dag;
         var held = new ItemStack(Items.IRON_INGOT, 7);
         before.edge(7).pending = held;
-        before.backoff.observe(7, "empty", true, 8, 20);
-        before.backoff.observe(7, "empty", true, 8, 20);
+        int schedule = before.graph.scheduleIndex(7);
+        before.backoff.observe(schedule, "empty", true, 8, 20);
+        before.backoff.observe(schedule, "empty", true, 8, 20);
         assertEquals(2, before.backoffMultiplier(7));
 
         RegistrarGraph.sync(line, 1, 0, TARGET, TO, BARREL, NORTH, true, false);

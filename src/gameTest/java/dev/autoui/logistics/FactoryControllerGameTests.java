@@ -107,8 +107,8 @@ public final class FactoryControllerGameTests {
             chest(level, source).setItem(0, new ItemStack(Items.IRON_INGOT, 12));
             helper.assertTrue(startItems(player, data, line), "configured line can start");
             FactoryScheduler.runInterval(level.getServer(), List.of(player));
-            helper.assertValueEqual(chest(level, edge).getItem(0).getCount(), 8, "real chest received one bounded turn");
-            helper.assertValueEqual(chest(level, source).getItem(0).getCount(), 4, "input lost only what was delivered");
+            helper.assertValueEqual(chest(level, edge).getItem(0).getCount(), 12, "real chest received the whole seeded load");
+            helper.assertValueEqual(chest(level, source).getItem(0).getCount(), 0, "input lost only what was delivered");
             helper.succeed();
         } finally {
             level.removeBlock(anchor, false);
@@ -191,7 +191,8 @@ public final class FactoryControllerGameTests {
 
     @GameTest(template = "line_test")
     public static void onlyOptedInGraphAndEnabledEdgesSurviveLeavingAndReload(GameTestHelper helper) {
-        try (var fixture = new Fixture(helper)) {
+        try (var fixture = new Fixture(helper, 80_000, 4000)) {
+            fixture.seedItems(640);
             var running = fixture.configure();
             fixture.enableResume(running);
             helper.assertValueEqual(edit(fixture.owner, running, DagNetwork.Op.TOGGLE_EDGE, 2, -1).diagnostic(),
@@ -216,7 +217,7 @@ public final class FactoryControllerGameTests {
             helper.assertTrue(running.running, "opted-in graph keeps running in the original dimension");
             helper.assertFalse(ordinary.running, "unopted graph stops on dimension change");
             FactoryScheduler.runInterval(server, List.of(traveler));
-            fixture.assertStock(24, 4096);
+            fixture.assertDelivery(384, 32_768);
 
             var reloaded = LiveLineData.load(saved, registries);
             var storage = fixture.level.getDataStorage();
@@ -229,13 +230,13 @@ public final class FactoryControllerGameTests {
                 var controllerTag = controller.saveWithFullMetadata(registries);
                 fixture.level.removeBlockEntity(fixture.anchor);
                 FactoryScheduler.runInterval(server, List.of());
-                fixture.assertStock(24, 4096);
+                fixture.assertDelivery(384, 32_768);
                 var restoredController = BlockEntity.loadStatic(fixture.anchor, fixture.level.getBlockState(fixture.anchor),
                         controllerTag, registries);
                 fixture.level.setBlockEntity(restoredController);
                 restoredController.onLoad();
                 FactoryScheduler.runInterval(server, List.of());
-                fixture.assertStock(16, 8192);
+                fixture.assertDelivery(128, 65_536);
                 helper.assertTrue(restored.byId(running.id).autoResume && restored.byId(running.id).running, "valid offline line resumes");
                 helper.assertFalse(restored.byId(paused.id).running || restored.byId(paused.id).desiredRunning,
                         "manual pause survives reload even with auto-resume on");
@@ -286,6 +287,7 @@ public final class FactoryControllerGameTests {
                     "an unloaded anchor gives no world access");
             helper.assertFalse(fixture.level.hasChunkAt(far), "neither probe loaded the chunk");
             PORTS.put(fixture.source, new Ports(fixture.from.energy(), fixture.from.fluid(), false));
+            fixture.level.invalidateCapabilities(fixture.source);
             var closed = MediaCapabilityAdapter.probeEnergy(scope, fixture.source, Direction.NORTH);
             helper.assertValueEqual(closed.status(), Availability.INACCESSIBLE, "all faces disabled is not an unsided fallback");
 
@@ -379,7 +381,8 @@ public final class FactoryControllerGameTests {
 
     static boolean startItems(Owner owner, LiveLineData data, LiveLineData.Line line) {
         var scope = ControllerAccess.graph(owner, data.findLines(owner.getUUID()).controllerPos);
-        return LiveLineService.start(scope, data, line).runnable();
+        return (data.find(owner.getUUID()) == line ? LiveLineService.start(scope, data, line)
+                : LiveLineService.resume(scope, data, line)).runnable();
     }
 
     private static ChestBlockEntity chest(ServerLevel level, BlockPos pos) {
@@ -417,11 +420,20 @@ public final class FactoryControllerGameTests {
         final BlockPos anchor, source, target;
         final LiveLineData data;
         final LiveLineData.PlayerLines owned;
-        final Ports from = new Ports(new EnergyStorage(20000, 20000, 20000, 18000), new FluidTank(4000));
-        final Ports to = new Ports(new EnergyStorage(20000), new FluidTank(4000));
+        final Ports from, to;
+        private final int initialEnergy;
+        private int initialItems;
 
         Fixture(GameTestHelper helper) {
+            this(helper, 18_000, 4000);
+        }
+
+        Fixture(GameTestHelper helper, int initialEnergy, int initialFluid) {
             this.helper = helper;
+            this.initialEnergy = initialEnergy;
+            int batterySize = Math.max(20_000, initialEnergy);
+            from = new Ports(new EnergyStorage(batterySize, batterySize, batterySize, initialEnergy), new FluidTank(initialFluid));
+            to = new Ports(new EnergyStorage(batterySize), new FluidTank(initialFluid));
             level = helper.getLevel();
             owner = new Owner(level);
             anchor = helper.absolutePos(ANCHOR);
@@ -432,12 +444,23 @@ public final class FactoryControllerGameTests {
             click(owner, anchor);
             level.setBlockAndUpdate(source, Blocks.CHEST.defaultBlockState());
             level.setBlockAndUpdate(target, Blocks.CHEST.defaultBlockState());
-            chest(level, source).setItem(0, new ItemStack(Items.IRON_INGOT, 32));
-            from.fluid().setFluid(new FluidStack(WATER, 4000));
+            seedItems(32);
+            from.fluid().setFluid(new FluidStack(WATER, initialFluid));
             PORTS.put(source, from);
             PORTS.put(target, to);
             data = LiveLineData.get(level);
             owned = data.findLines(owner.getUUID());
+        }
+
+        void seedItems(int count) {
+            initialItems = count;
+            var input = chest(level, source);
+            input.clearContent();
+            for (int slot = 0; count > 0; slot++) {
+                int batch = Math.min(count, Items.IRON_INGOT.getDefaultMaxStackSize());
+                input.setItem(slot, new ItemStack(Items.IRON_INGOT, batch));
+                count -= batch;
+            }
         }
 
         LiveLineData.Line configure() {
@@ -471,9 +494,14 @@ public final class FactoryControllerGameTests {
         }
 
         void assertStock(int sourceCount, int energyReceived) {
-            helper.assertValueEqual(chest(level, source).getItem(0).getCount(), sourceCount, "item extraction");
+            helper.assertValueEqual(chest(level, source).countItem(Items.IRON_INGOT), sourceCount, "item extraction");
             helper.assertValueEqual(to.energy().getEnergyStored(), energyReceived, "energy delivery");
-            helper.assertValueEqual(from.energy().getEnergyStored(), 18000 - energyReceived, "energy conservation");
+            helper.assertValueEqual(from.energy().getEnergyStored(), initialEnergy - energyReceived, "energy conservation");
+        }
+
+        void assertDelivery(int sourceCount, int energyReceived) {
+            assertStock(sourceCount, energyReceived);
+            helper.assertValueEqual(chest(level, target).countItem(Items.IRON_INGOT), initialItems - sourceCount, "item conservation");
         }
 
         @Override public void close() {

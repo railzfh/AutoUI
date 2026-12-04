@@ -1,6 +1,8 @@
 package dev.autoui.canvas.blueprint;
 
+import com.google.common.base.Utf8;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
@@ -17,16 +19,19 @@ import net.minecraft.resources.ResourceLocation;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /** Portable native graph with block and array layout hints, but without absolute bindings or run state. */
 public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> nodes,
                                 List<DagGraph.Edge> edges) {
-    public static final int SCHEMA_VERSION = 9;
-    public static final int MAX_NODES = DagGraph.MAX_NODES;
+    public static final int SCHEMA_VERSION = 11;
+    // Portable document budgets, not stable ID or execution graph limits.
+    public static final int MAX_NODES = 4_096, MAX_EDGES = 16_384, MAX_BINDINGS = 4_096;
+    public static final int MAX_SCAN_BINDINGS = 1_024;
     public static final int MAX_MEMBERS_PER_NODE = ExecutionProfile.MAX_PARALLEL_MEMBERS_PER_NODE;
-    public static final int MAX_BINDINGS = MAX_NODES * MAX_MEMBERS_PER_NODE;
-    public static final int MAX_JSON_LENGTH = 256 * 1024;
+    public static final int MAX_JSON_BYTES = 2 * 1024 * 1024;
+    public static final int MAX_JSON_LENGTH = MAX_JSON_BYTES;
     public static final int MAX_NAME_LENGTH = 64;
     public static final int MAX_BLOCK_ID_LENGTH = 256;
     public static final ResourceLocation RELAY_BLOCK = ResourceLocation.fromNamespaceAndPath("autoui", "stock_relay");
@@ -56,6 +61,9 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
         }
 
         public NodeSpec {
+            if (ports.size() > DagGraph.MAX_PORTS_PER_NODE || members.size() >= MAX_MEMBERS_PER_NODE) {
+                throw new InvalidBlueprint(ErrorCode.INVALID_NODE, "$.nodes", "Device port or member count exceeds limit");
+            }
             ports = List.copyOf(ports);
             members = List.copyOf(members);
         }
@@ -98,26 +106,47 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
         if (schemaVersion != SCHEMA_VERSION) throw new InvalidBlueprint(ErrorCode.UNSUPPORTED_VERSION, "$.schemaVersion",
                 "Expected schema version " + SCHEMA_VERSION);
         if (name == null) name = "";
-        if (name.length() > MAX_NAME_LENGTH || name.chars().anyMatch(Character::isISOControl)) {
+        if (name.length() > MAX_NAME_LENGTH || name.chars().anyMatch(Character::isISOControl) || !fitsJsonBudget(name)) {
             throw new InvalidBlueprint(ErrorCode.INVALID_NAME, "$.name", "Invalid blueprint name");
         }
         name = name.trim();
-        if (nodes.size() > MAX_NODES) throw new InvalidBlueprint(ErrorCode.TOO_MANY_NODES, "$.nodes", "Too many nodes");
-        if (edges.size() > DagGraph.MAX_EDGES) throw new InvalidBlueprint(ErrorCode.TOO_MANY_EDGES, "$.edges", "Too many edges");
+        checkCounts(nodes.size(), edges.size());
+        int bindings = nodes.size();
+        for (var node : nodes) bindings += node.members().size();
+        if (bindings > MAX_BINDINGS) {
+            throw new InvalidBlueprint(ErrorCode.TOO_MANY_NODES, "$.nodes", "Blueprint binding count exceeds " + MAX_BINDINGS);
+        }
         nodes = List.copyOf(nodes);
         edges = List.copyOf(edges);
         checkTopology(nodes, edges);
     }
 
-    public DagGraph graph() { return graph(nodes, edges); }
-
-    public DagGraph pausedGraph() {
-        return graph(nodes, edges.stream().map(edge -> edge.enabled() ? new DagGraph.Edge(edge.id(), edge.from(), edge.to(),
-                edge.allow(), false, edge.relay(), edge.type(), edge.fromFace(), edge.toFace(),
-                edge.role(), edge.priority(), edge.threshold(), edge.filter()) : edge).toList());
+    private static void checkCounts(int nodes, int edges) {
+        if (nodes > MAX_NODES) throw new InvalidBlueprint(ErrorCode.TOO_MANY_NODES, "$.nodes", "Blueprint node count exceeds " + MAX_NODES);
+        if (edges > MAX_EDGES) throw new InvalidBlueprint(ErrorCode.TOO_MANY_EDGES, "$.edges", "Blueprint edge count exceeds " + MAX_EDGES);
     }
 
-    private static DagGraph graph(List<NodeSpec> nodes, List<DagGraph.Edge> edges) {
+    public int bindingCount() { return nodes.size() + nodes.stream().mapToInt(node -> node.members().size()).sum(); }
+
+    private record Topology(List<Integer> ids, List<DagGraph.Port> ports, Map<Integer, NodePolicy> policies,
+                            Map<Integer, CanvasPosition> layout) {}
+
+    public DagGraph graph() {
+        var topology = topology(nodes);
+        return new DagGraph(topology.ids(), edges, topology.ports(), topology.policies(), topology.layout(), ExecutionProfile.DEFAULT);
+    }
+
+    public DagGraph pausedGraph() { return pausedGraph(ExecutionProfile.DEFAULT); }
+
+    public DagGraph pausedGraph(ExecutionProfile profile) {
+        var topology = topology(nodes);
+        var paused = edges.stream().map(edge -> edge.enabled() ? new DagGraph.Edge(edge.id(), edge.from(), edge.to(),
+                edge.allow(), false, edge.relay(), edge.type(), edge.fromFace(), edge.toFace(),
+                edge.role(), edge.priority(), edge.threshold(), edge.filter()) : edge).toList();
+        return DagGraph.compileCandidate(topology.ids(), paused, topology.ports(), topology.policies(), topology.layout(), profile);
+    }
+
+    private static Topology topology(List<NodeSpec> nodes) {
         var policies = new HashMap<Integer, NodePolicy>();
         var layout = new HashMap<Integer, CanvasPosition>();
         for (var node : nodes) {
@@ -125,8 +154,8 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
             if (!policy.equals(NodePolicy.DEFAULT)) policies.put(node.id(), policy);
             if (node.layout() != null) layout.put(node.id(), node.layout());
         }
-        return new DagGraph(nodes.stream().map(NodeSpec::id).toList(), edges,
-                nodes.stream().flatMap(node -> node.ports().stream()).toList(), policies, layout, ExecutionProfile.DEFAULT);
+        return new Topology(nodes.stream().map(NodeSpec::id).toList(),
+                nodes.stream().flatMap(node -> node.ports().stream()).toList(), policies, layout);
     }
 
     private static void checkTopology(List<NodeSpec> nodes, List<DagGraph.Edge> edges) {
@@ -159,7 +188,8 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
             }
         }
         try {
-            graph(nodes, edges);
+            var topology = topology(nodes);
+            DagGraph.validateTopology(topology.ids(), edges, topology.ports(), topology.policies(), ExecutionProfile.DEFAULT);
         } catch (IllegalArgumentException error) {
             throw new InvalidBlueprint(ErrorCode.INVALID_GRAPH, "$", error.getMessage());
         }
@@ -177,14 +207,12 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
                 || !node.members().isEmpty()) || node.members().size() >= MAX_MEMBERS_PER_NODE) {
             throw new InvalidBlueprint(ErrorCode.INVALID_NODE, path, "Invalid array or handoff policy");
         }
-        int ids = 0;
+        var ids = new HashSet<Integer>();
         var offsets = new HashSet<BlockPos>();
         for (var member : node.members()) {
-            int bit = 1 << member.id();
-            if ((ids & bit) != 0 || !offsets.add(member.offset())) {
+            if (!ids.add(member.id()) || !offsets.add(member.offset())) {
                 throw new InvalidBlueprint(ErrorCode.INVALID_NODE, path + ".members", "Duplicate member ID or offset");
             }
-            ids |= bit;
         }
     }
 
@@ -200,10 +228,12 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
 
     /** Export the actual execution topology, never a projection of the visual canvas. */
     public static WorkflowBlueprint fromSnapshot(String name, Snapshot snapshot) {
+        if (!snapshot.hasTopology()) throw new IllegalArgumentException("Canvas topology was not transmitted");
         return fromViews(name, snapshot.nodes(), snapshot.edges());
     }
 
     static WorkflowBlueprint fromViews(String name, List<NodeView> nodeViews, List<EdgeView> edgeViews) {
+        checkCounts(nodeViews.size(), edgeViews.size());
         var nodes = nodeViews.stream().map(node -> new NodeSpec(node.id(), portableBlock(node.block()), node.ports(),
                 node.handoff(), node.mode(), node.members().stream().filter(member -> member.id() != 0)
                         .map(member -> new MemberSpec(member.id(), member.pos().subtract(node.pos()))).toList(), node.layout())).toList();
@@ -228,9 +258,9 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
         return clean.toString();
     }
 
-    public String toJson() { return GsonBlueprintBackend.stringify(WorkflowBlueprintJson.write(this), true); }
-    public String toCompactJson() { return GsonBlueprintBackend.stringify(WorkflowBlueprintJson.write(this), false); }
-    public JsonObject toGsonObject() { return GsonBlueprintBackend.toJsonObject(WorkflowBlueprintJson.write(this)); }
+    public String toJson() { return GsonBlueprintBackend.stringify(this, true); }
+    public String toCompactJson() { return GsonBlueprintBackend.stringify(this, false); }
+    public JsonObject toGsonObject() { return JsonParser.parseString(toCompactJson()).getAsJsonObject(); }
     public static DecodeResult fromJson(String json) { return decode(json); }
 
     public static DecodeResult decode(String json) {
@@ -238,13 +268,22 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
     }
 
     public static DecodeResult decode(String json, HolderLookup.Provider registries) {
-        if (json == null || json.isBlank() || json.length() > MAX_JSON_LENGTH) {
-            return DecodeResult.failure(ErrorCode.INVALID_JSON, "$", "Empty or oversized blueprint JSON");
+        if (!fitsJsonBudget(json) || json.isBlank()) {
+            return DecodeResult.failure(ErrorCode.INVALID_JSON, "$", "Empty or invalid UTF-8 blueprint JSON, or exceeds 2 MiB");
         }
         try {
             return WorkflowBlueprintJson.read(BlueprintJson.parse(json), registries);
         } catch (BlueprintJson.JsonSyntaxException error) {
             return DecodeResult.failure(ErrorCode.INVALID_JSON, "$", error.getMessage());
+        }
+    }
+
+    public static boolean fitsJsonBudget(String json) {
+        if (json == null || json.length() > MAX_JSON_LENGTH) return false;
+        try {
+            return Utf8.encodedLength(json) <= MAX_JSON_BYTES;
+        } catch (IllegalArgumentException invalidUnicode) {
+            return false;
         }
     }
 

@@ -63,7 +63,7 @@ class DagHandoffIndexTest {
         var source = bind(owned, BUFFER, ITEM, true, false, false);
         var target = bind(owned, BUFFER, ITEM, false, true, true);
         var matching = target.dag.graph.edges().getFirst();
-        var unmatched = new Edge(2, 0, 2, List.of(), true, -1, ITEM, 1, 0);
+        var unmatched = new Edge(65, 0, 2, List.of(), true, -1, ITEM, 1, 0);
         var ports = new ArrayList<>(target.dag.graph.ports());
         ports.add(new Port(0, ITEM, 1));
         target.installGraph(new DagLineState(new DagGraph(target.dag.graph.nodes(), List.of(matching, unmatched),

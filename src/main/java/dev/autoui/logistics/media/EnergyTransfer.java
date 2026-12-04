@@ -20,11 +20,18 @@ public final class EnergyTransfer {
     @FunctionalInterface
     public interface Receive {
         int receive(int maxReceive, boolean simulate);
+        /** Optional capability probe used only before a refund. */
+        default boolean canReceive() { return true; }
     }
 
     /** The optional return callback is the source's receive operation, not the target's. */
     public static Result step(int budget, boolean canExtract, boolean canReceive, Extract extract, Receive receive,
                               Receive returnToSource) {
+        return step(budget, canExtract, canReceive, extract, receive, returnToSource, MediaCommitAccess.UNGUARDED);
+    }
+
+    static Result step(int budget, boolean canExtract, boolean canReceive, Extract extract, Receive receive,
+                       Receive returnToSource, MediaCommitAccess access) {
         if (budget <= 0) return new Result(EMPTY, 0, 0, 0);
         if (!canExtract) return new Result(UNAVAILABLE, 0, 0, 0);
         int offered = Math.clamp(extract.extract(budget, true), 0, budget);
@@ -33,6 +40,7 @@ public final class EnergyTransfer {
         int fit = Math.clamp(receive.receive(offered, true), 0, offered);
         if (fit == 0) return new Result(BLOCKED, 0, 0, 0);
 
+        if (!access.beforeExtract()) return new Result(UNAVAILABLE, 0, 0, 0);
         int extracted;
         try {
             extracted = extract.extract(fit, false);
@@ -42,21 +50,30 @@ public final class EnergyTransfer {
         if (extracted < 0) return new Result(UNAVAILABLE, 0, 0, fit);
         if (extracted == 0) return new Result(EMPTY, 0, 0, 0);
         int deliverable = Math.min(extracted, fit);
-        int moved;
+        boolean targetCurrent = access.beforeWrite(false);
+        int moved = 0;
         try {
-            moved = receive.receive(deliverable, false);
+            if (targetCurrent) moved = receive.receive(deliverable, false);
         } catch (RuntimeException uncertainReceive) {
             return new Result(UNAVAILABLE, 0, 0, extracted);
         }
         if (moved < 0 || moved > deliverable) return new Result(UNAVAILABLE, 0, 0, extracted);
         int leftover = extracted - moved;
         int returned = 0;
-        try {
-            if (leftover > 0 && returnToSource != null) returned = returnToSource.receive(leftover, false);
-        } catch (RuntimeException uncertainRefund) {
-            return new Result(UNAVAILABLE, moved, 0, leftover);
+        if (leftover > 0 && returnToSource != null) {
+            if (!access.current(true)) return new Result(UNAVAILABLE, moved, 0, leftover);
+            try {
+                if (returnToSource.canReceive()) {
+                    // The eligibility query itself can call back into the world.
+                    if (!access.beforeWrite(true)) return new Result(UNAVAILABLE, moved, 0, leftover);
+                    returned = returnToSource.receive(leftover, false);
+                }
+            } catch (RuntimeException uncertainRefund) {
+                return new Result(UNAVAILABLE, moved, 0, leftover);
+            }
         }
         if (returned < 0 || returned > leftover) return new Result(UNAVAILABLE, moved, 0, leftover);
-        return new Result(moved > 0 ? MOVED : BLOCKED, moved, returned, leftover - returned);
+        var status = !targetCurrent ? UNAVAILABLE : moved > 0 ? MOVED : BLOCKED;
+        return new Result(status, moved, returned, leftover - returned);
     }
 }

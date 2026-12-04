@@ -136,7 +136,7 @@ class RegistrarRegistryTest {
         var scope = library.scope(LINE);
         int empty = scope.createArray("Empty").id();
         int fitted = scope.createArray("Machine bank").id();
-        scope.bindArray(fitted, 7, BARREL);
+        scope.bindArray(fitted, 1_000_000_007, BARREL);
         scope.createTag("feed");
         library.put(device(ID, LINE, BlockPos.ZERO).withTags(LINE, List.of("feed")));
         library.config().select(LINE);
@@ -148,9 +148,9 @@ class RegistrarRegistryTest {
         assertEquals(library.device(ID), loaded.device(ID));
         assertEquals(-1, loaded.scope(LINE).array(empty).node());
         assertEquals(BARREL, loaded.scope(LINE).array(fitted).block());
-        assertEquals(7, loaded.scope(LINE).array(fitted).node());
+        assertEquals(1_000_000_007, loaded.scope(LINE).array(fitted).node());
         assertEquals(fitted, loaded.config().state().array());
-        assertThrows(IllegalArgumentException.class, () -> loaded.scope(LINE).bindArray(fitted, 7, CHEST));
+        assertThrows(IllegalArgumentException.class, () -> loaded.scope(LINE).bindArray(fitted, 1_000_000_007, CHEST));
 
         var removed = new RegistrarRegistry().library(OWNER);
         removed.load(tag, Set.of(OTHER_LINE));
@@ -165,13 +165,16 @@ class RegistrarRegistryTest {
         library.put(device(OTHER, OTHER_LINE, BlockPos.ZERO.east()));
         var state = RegistrarSnapshot.write(library, Map.of(LINE, "Main", OTHER_LINE, "Overflow"), LINE,
                 ResourceLocation.withDefaultNamespace("overworld"), entry -> entry.id().equals(ID),
-                entry -> List.of(new RegistrarRegistry.Ref(LINE, 1, 0, -1)));
+                entry -> List.of(new RegistrarRegistry.Ref(LINE, 1_000_000_001, 0, -1)));
+        assertDoesNotThrow(() -> RegistrarSnapshot.validate(state));
         var visible = state.getList("devices", Tag.TAG_COMPOUND);
         assertEquals(1, visible.size());
         assertEquals(ID.toString(), visible.getCompound(0).getString("id"));
         assertEquals("LOST", visible.getCompound(0).getString("status"));
         assertEquals("east", visible.getCompound(0).getString("front"));
-        assertEquals(LINE, visible.getCompound(0).getList("refs", Tag.TAG_COMPOUND).getCompound(0).getString("line"));
+        var reference = visible.getCompound(0).getList("refs", Tag.TAG_COMPOUND).getCompound(0);
+        assertEquals(LINE, reference.getString("line"));
+        assertEquals(1_000_000_001, reference.getInt("node"));
         assertEquals(LINE, state.getString("scope"));
     }
 

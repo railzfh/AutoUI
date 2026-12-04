@@ -6,8 +6,11 @@ import dev.autoui.logistics.dag.EdgeFilter.ComponentMode;
 import dev.autoui.logistics.dag.EdgeFilter.Mode;
 import dev.autoui.logistics.dag.EdgeFilter.Selection;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.media.InventoryFilterSample.Sample;
 import dev.autoui.logistics.media.InventoryFilterSample.Source;
+import net.minecraft.core.HolderLookup;
 import net.minecraft.core.component.DataComponentPatch;
+import net.minecraft.resources.ResourceLocation;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -46,7 +49,11 @@ final class FilterDraft {
     boolean exact() { return components == ComponentMode.EXACT_COMPONENTS; }
     boolean needsLegacyConfirmation() { return legacyFingerprint; }
 
-    void flipMode() { mode = mode == Mode.ALLOWLIST ? Mode.DENYLIST : Mode.ALLOWLIST; }
+    boolean canFlipMode() { return selectors.stream().noneMatch(FilterDraft::veto); }
+
+    void flipMode() {
+        if (canFlipMode()) mode = mode == Mode.ALLOWLIST ? Mode.DENYLIST : Mode.ALLOWLIST;
+    }
 
     void flipComponents() {
         if (media == MediaType.ITEM || media == MediaType.FLUID) {
@@ -55,9 +62,12 @@ final class FilterDraft {
     }
 
     boolean canAdd(String selector) {
-        if (selectors.size() >= DagGraph.MAX_ALLOW || selectors.contains(selector)) return false;
+        if (selector == null || selector.isEmpty() || selectors.size() >= DagGraph.MAX_ALLOW
+                || selectors.contains(selector)) return false;
+        var proposed = new ArrayList<>(selectors);
+        proposed.add(selector);
         try {
-            new Selection(Mode.ALLOWLIST, ComponentMode.IGNORE_COMPONENTS, List.of(selector));
+            new Selection(mode, ComponentMode.IGNORE_COMPONENTS, proposed);
             return true;
         } catch (IllegalArgumentException invalid) {
             return false;
@@ -67,6 +77,32 @@ final class FilterDraft {
     boolean add(String selector) {
         return canAdd(selector) && selectors.add(selector);
     }
+
+    String addNamespace(ResourceLocation id) {
+        String selector = namespaceSelector(id);
+        return selectors.contains(selector) || add(selector) ? null : addFailure();
+    }
+
+    String addSample(Sample sample, int slot, boolean namespace, HolderLookup.Provider registries) {
+        String selector = namespace ? namespaceSelector(sample.id()) : sample.id().toString();
+        boolean existing = selectors.contains(selector);
+        if (!existing && !canAdd(selector)) return addFailure();
+        if (media != MediaType.CHEMICAL) {
+            try {
+                var reference = sample.reference(slot, registries);
+                if (!reference.validFor(media)) throw new IllegalArgumentException("Invalid inventory filter sample");
+                capture(reference, sample.components());
+            } catch (IllegalArgumentException invalid) {
+                if (exact()) return "filter_invalid";
+            }
+        }
+        if (!existing) selectors.add(selector);
+        return null;
+    }
+
+    private String addFailure() { return selectors.size() == DagGraph.MAX_ALLOW ? "filter_full" : "filter_invalid"; }
+
+    private static String namespaceSelector(ResourceLocation id) { return "@" + id.getNamespace(); }
 
     void remove(String selector) { selectors.remove(selector); }
 
@@ -82,7 +118,10 @@ final class FilterDraft {
 
     Source source() { return exact() && !selectors.isEmpty() ? source : null; }
     boolean hasSample() { return source != null || original.selection().isExact(); }
-    boolean ready() { return selectors.isEmpty() || !exact() || hasSample(); }
+    boolean needsPositiveSelector() { return !selectors.isEmpty() && selectors.stream().allMatch(FilterDraft::veto); }
+    boolean ready() { return !needsPositiveSelector() && (selectors.isEmpty() || !exact() || hasSample()); }
+
+    private static boolean veto(String selector) { return selector.startsWith("!@"); }
 
     DataComponentPatch preview() {
         if (!exact()) return DataComponentPatch.EMPTY;

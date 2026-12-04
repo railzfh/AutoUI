@@ -8,9 +8,11 @@ import dev.autoui.logistics.BlueprintScanNetwork;
 import dev.autoui.logistics.BlueprintScanNetwork.ConfirmRequest;
 import dev.autoui.logistics.BlueprintScanNetwork.Reply;
 import dev.autoui.logistics.BlueprintScanNetwork.ScanRequest;
+import dev.autoui.logistics.BlueprintScanNetwork.ScanPage;
 import dev.autoui.logistics.BlueprintScanNetwork.Status;
 import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection;
+import dev.autoui.logistics.PagedWire;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ThresholdRule;
@@ -19,7 +21,6 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
-import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
 import java.util.ArrayList;
@@ -68,9 +69,9 @@ final class BlueprintPreviewScreen extends Screen {
     static boolean canOpen(LineSelection line) {
         var connection = Minecraft.getInstance().getConnection();
         return line != null && connection != null
-                && NetworkRegistry.hasChannel(connection, ScanRequest.ID.id())
+                && NetworkRegistry.hasChannel(connection, ScanPage.ID.id())
                 && NetworkRegistry.hasChannel(connection, ConfirmRequest.ID.id())
-                && NetworkRegistry.hasChannel(connection, Reply.ID.id());
+                && NetworkRegistry.hasChannel(connection, PagedWire.Page.ID.id());
     }
 
     static void open(FactoryScreen parent, UiTheme theme, LineSelection line) {
@@ -107,6 +108,8 @@ final class BlueprintPreviewScreen extends Screen {
 
     @Override public void onClose() { minecraft.setScreen(parent); }
 
+    @Override public void removed() { BlueprintScanNetwork.clear(); }
+
     @Override
     public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
         // The preview has its own opaque background.
@@ -124,10 +127,13 @@ final class BlueprintPreviewScreen extends Screen {
                 warning = status != Status.READY && status != Status.APPLIED;
                 if (status == Status.APPLIED) parent.hint(feedback);
                 requestId = null;
+            } else if (BlueprintScanNetwork.inProgress()) {
+                requestedAt = ticks;
             } else if (ticks - requestedAt >= 100) {
                 feedback = t("no_response");
                 warning = true;
                 requestId = null;
+                BlueprintScanNetwork.clear();
             }
         }
         updateActions();
@@ -166,7 +172,7 @@ final class BlueprintPreviewScreen extends Screen {
         }
         this.blueprint = blueprint;
         begin(request.requestId(), "scanning");
-        PacketDistributor.sendToServer(request);
+        BlueprintScanNetwork.send(request);
     }
 
     private void confirm() {
@@ -175,7 +181,7 @@ final class BlueprintPreviewScreen extends Screen {
         confirming = true;
         var request = new ConfirmRequest(UUID.randomUUID(), line.id(), preview.token());
         begin(request.requestId(), "confirming");
-        PacketDistributor.sendToServer(request);
+        BlueprintScanNetwork.send(request);
     }
 
     private void begin(UUID id, String message) {

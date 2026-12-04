@@ -5,7 +5,11 @@ import dev.autoui.logistics.DagGraphEditing.Refused;
 import dev.autoui.logistics.CanvasGraphEdits.Configuration;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
+import dev.autoui.logistics.LiveLineService.Readiness;
+import dev.autoui.logistics.PagedWire.GraphState;
+import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
+import dev.autoui.logistics.dag.DagGraphCodec;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.productivity.CanvasEditNetwork.*;
 import net.minecraft.resources.ResourceKey;
@@ -35,12 +39,28 @@ final class CanvasEditService {
         var scope = current.scope();
         var owned = current.owner();
         var target = owned.byId(request.peerLine());
+        var source = current.line();
+        var base = source.graphRevision;
+        var targetRevision = target == null ? null : target.graphRevision;
         if (target == null || DagHandoffView.links(scope, owned, current.line(), request.node()).stream().noneMatch(link ->
                 link.endpoint().line() == target && link.endpoint().node() == request.peerNode())) {
             return DagLineView.emptyReply("denied");
         }
+        var checked = ControllerAccess.activeGraph(player);
+        if (!scope.sameAuthority(checked.scope())) return DagLineView.emptyReply("denied");
+        if (checked.data() != current.data() || checked.owner() != owned || checked.line() != source
+                || !base.equals(checked.line().graphRevision) || owned.byId(target.id) != target
+                || !targetRevision.equals(target.graphRevision)) return DagLineView.emptyReply("stale");
         LiveLineService.selectLine(current.data(), owned, target.id);
-        return DagLineView.reply(scope, owned, target, "ok", LiveLineService.readiness(scope, target), request.peerNode());
+        // Selection deliberately rotates the target revision. Guard the reply with that new revision.
+        var allowed = PagedNetwork.graphGuard(player, target.id, target.graphRevision);
+        DagNetwork.Reply reply;
+        try {
+            reply = DagLineView.reply(scope, owned, target, "ok", LiveLineService.readiness(scope, target), request.peerNode());
+        } catch (RuntimeException unavailable) {
+            reply = DagLineView.compactReply(target, "ok", GraphState.UNAVAILABLE);
+        }
+        return allowed.getAsBoolean() ? reply : DagLineView.emptyReply("stale");
     }
 
     static Result handle(ServerPlayer player, Request request) {
@@ -56,9 +76,10 @@ final class CanvasEditService {
         return transact(player, request.ticket(), tx -> switch (request.change()) {
             case Run run -> {
                 if (run.start()) {
+                    var graph = tx.line().dag;
                     var ready = LiveLineService.start(tx.scope(), tx.data(), tx.line());
-                    yield new Result(tx.ticket().id(), DagLineView.reply(tx.scope(), tx.owner(), tx.line(), ready.diagnostic(), ready, -1),
-                            null, null);
+                    if (!ready.runnable()) requireCurrent(tx, graph);
+                    yield tx.reply(ready.diagnostic(), ready, null, null);
                 }
                 LiveLineService.stop(tx.data(), tx.line());
                 yield tx.reply("ok", null, null);
@@ -82,7 +103,23 @@ final class CanvasEditService {
 
     private record Transaction(Ticket ticket, ProbeScope scope, LiveLineData data, PlayerLines owner, Line line, Session session) {
         Result reply(String diagnostic, Step step, UUID clipboard) {
-            return new Result(ticket.id(), DagLineView.editReply(scope, owner, line, diagnostic), step, clipboard);
+            return reply(diagnostic, Readiness.READY, step, clipboard);
+        }
+
+        Result reply(String diagnostic, Readiness readiness, Step step, UUID clipboard) {
+            UUID revision = line.graphRevision;
+            var view = DagLineView.compactReply(line, diagnostic, GraphState.PENDING);
+            try {
+                view = DagLineView.reply(scope, owner, line, diagnostic, readiness, -1);
+            } catch (RuntimeException projectionFailed) {
+                // View probes can fail after an operation has committed. The outcome is already final.
+            }
+            var unavailable = changedTarget(this);
+            if (unavailable != null || !revision.equals(line.graphRevision)) {
+                return failure(ticket, "ok".equals(diagnostic) ? "edit_applied_refresh"
+                        : unavailable == null ? "edit_conflict" : unavailable);
+            }
+            return new Result(ticket.id(), view, step, clipboard);
         }
     }
 
@@ -92,15 +129,17 @@ final class CanvasEditService {
         if (error != null) return failure(ticket, error);
         var line = target.line();
         if (!line.graphRevision.equals(ticket.expectedRevision())) {
-            return new Result(ticket.id(), DagLineView.editReply(target.scope(), target.owner(), line, "edit_conflict"), null, null);
+            return new Result(ticket.id(), DagLineView.compactReply(line, "edit_conflict", GraphState.PENDING), null, null);
         }
         var session = SESSIONS.computeIfAbsent(player, ignored -> new Session());
         session.observe(line, target.scope().level().dimension());
         var tx = new Transaction(ticket, target.scope(), target.data(), target.owner(), line, session);
         try {
+            if (line.dag.dispatching) throw new Refused("edit_conflict");
             return operation.apply(tx);
         } catch (RuntimeException rejected) {
-            return tx.reply(editFailure(rejected), null, null);
+            String unavailable = changedTarget(tx);
+            return unavailable == null ? tx.reply(editFailure(rejected), null, null) : failure(ticket, unavailable);
         }
     }
 
@@ -119,16 +158,17 @@ final class CanvasEditService {
 
     private static Step commit(Transaction tx, int checkpoint, Mutation mutation) {
         var line = tx.line();
-        if (line.hasPendingItems()) throw new Refused("held");
         var current = line.dag;
+        if (current.invalidTransit != null) throw new Refused("held");
         if (!current.valid()) throw new Refused("invalid");
         var next = mutation.build(tx.scope(), current, line.profile);
-        if (next == current || checkpoint == -1 && next.valid() && next.pendingCount() == 0
+        requireCurrent(tx, current);
+        if (next == current || checkpoint == -1 && next.valid() && next.invalidTransit == null && next.pendingCount() == 0
                 && current.graph.equals(next.graph) && current.devices.equals(next.devices) && current.members.equals(next.members)) {
             return null;
         }
         validateRegisteredBindings(tx.data(), current, next);
-        LiveLineService.replaceGraph(tx.data(), line, next);
+        LiveLineService.editGraph(tx.data(), line, current, next);
         var session = tx.session();
         session.revision = line.graphRevision;
         if (checkpoint != -1) {
@@ -136,6 +176,22 @@ final class CanvasEditService {
             return null;
         }
         return session.remember(current, next);
+    }
+
+    private static void requireCurrent(Transaction tx, DagLineState expected) {
+        // Material and capability checks can run callbacks. Reacquire authority and compare the base after them.
+        var unavailable = changedTarget(tx);
+        if (unavailable != null) throw new Refused(unavailable);
+        if (tx.line().dag != expected || !tx.line().graphRevision.equals(tx.ticket().expectedRevision())) {
+            throw new Refused("edit_conflict");
+        }
+    }
+
+    private static String changedTarget(Transaction tx) {
+        var target = ControllerAccess.activeGraph(tx.scope().player());
+        if (!tx.scope().sameAuthority(target.scope())) return "denied";
+        return target.data() != tx.data() || target.owner() != tx.owner() || target.line() != tx.line()
+                ? "edit_conflict" : null;
     }
 
     // Only registrar operations can change registered slots or claim their world positions.
@@ -153,6 +209,8 @@ final class CanvasEditService {
 
     private static String editFailure(RuntimeException failure) {
         if (failure instanceof Refused) return failure.getMessage();
+        if (failure instanceof DagGraph.CompileLimitExceeded) return "compile_budget";
+        if (failure instanceof DagGraphCodec.StorageLimitExceeded) return "limit";
         if (!(failure instanceof IllegalArgumentException)) return "unavailable";
         String reason = failure.getMessage();
         return reason != null && reason.startsWith("Cycle rejected") ? "cycle"

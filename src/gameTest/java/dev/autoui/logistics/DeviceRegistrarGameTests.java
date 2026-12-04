@@ -288,6 +288,7 @@ public final class DeviceRegistrarGameTests {
     @GameTest(template = "line_test")
     public static void oneGlobalRebindFromSecondCanvasRestoresBothRunningLines(GameTestHelper helper) {
         try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            f.seedItems(320);
             hold(f);
             var a = f.owned.active();
             var buffer = f.anchor.above(2);
@@ -313,8 +314,8 @@ public final class DeviceRegistrarGameTests {
                 f.start(b);
                 turn(f, a);
                 turn(f, b);
-                int transferred = count(f, f.target);
-                helper.assertTrue(transferred > 0 && transferred < 32, "both lines first transported through same global buffer");
+                helper.assertValueEqual(count(f, f.target), 256, "both lines first transport one turn through the same global buffer");
+                helper.assertValueEqual(count(f, f.source), 64, "a second batch still requires the restored route");
                 // Empty the buffer into the downstream chest before breaking it.
                 run(f, b);
                 helper.assertValueEqual(count(f, buffer), 0, "breaking an empty buffer does not destroy stock");
@@ -327,7 +328,7 @@ public final class DeviceRegistrarGameTests {
                 apply(f, "REBIND_SELECT", b.id, id, 0);
                 click(f, replacement, EAST, true);
                 for (int i = 0; i < 48; i++) { turn(f, a); turn(f, b); }
-                helper.assertValueEqual(count(f, f.target), 32, "both running lines recovered after one B-side rebind");
+                helper.assertValueEqual(count(f, f.target), 320, "both running lines recovered after one B-side rebind");
                 helper.assertValueEqual(count(f, f.source) + count(f, replacement) + a.pendingCount() + b.pendingCount(), 0, "no stock duplicated or left behind");
                 apply(f, "REMOVE", b.id, id, 0);
                 helper.assertTrue(node(device(f, id), a.id) >= 0 && node(device(f, id), b.id) < 0, "detach only removes B's reference");

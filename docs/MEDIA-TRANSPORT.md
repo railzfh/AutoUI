@@ -30,7 +30,7 @@
 
 ## 能力与访问
 
-`MediaCapabilityAdapter` 使用 `Capabilities.EnergyStorage.BLOCK` 和 `Capabilities.FluidHandler.BLOCK`。每次查询先经 `UniversalDeviceAdapter.containerAccessQuietly`，包含世界坐标、区块加载状态及玩家 `mayInteract` 检查；跨维度玩家也不能获取可写句柄。调度在服务端线程完成，不缓存已探测的句柄、不主动加载区块。
+`MediaCapabilityAdapter` 使用 `Capabilities.EnergyStorage.BLOCK` 和 `Capabilities.FluidHandler.BLOCK`。每次查询先经 `UniversalDeviceAdapter.containerAccessQuietly`，包含世界坐标、区块加载状态及玩家 `mayInteract` 检查；跨维度玩家也不能获取可写句柄。调度在服务端线程完成，不主动加载区块。历史独立链路和预览不保留句柄；生产画布按 [ADR-031](./DECISIONS.md#adr-031以工作预算取代物流图的固定规模上限) 为已绑定端点缓存指定面的能力句柄，权限与锁仍实时核对。能力句柄有效不表示库存未变；换代或卸载后须重新探测。
 
 指定面有能力即优先使用该面。指定面没有能力时，可探测其他面和无向视图来判断设备是否存在能力，但这两种视图都不作为自动回退的可写句柄。标准能力无法区分「仅有无向接口」与「所有外部面被禁用但保留内部接口」；初期对两者均保守拒绝。`null` 面只允许探测存在性。`AVAILABLE` 返回选定面的句柄；`UNLOADED` 表示区块未加载；`MISSING` 表示位置无效或没有该类能力；`INACCESSIBLE` 表示无权限或当前面未暴露该类能力。
 

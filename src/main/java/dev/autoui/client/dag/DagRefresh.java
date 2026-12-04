@@ -6,6 +6,7 @@ import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
+import dev.autoui.logistics.PagedWire.GraphState;
 import dev.autoui.logistics.productivity.CanvasEditNetwork.*;
 
 import java.util.Objects;
@@ -58,10 +59,10 @@ final class DagRefresh {
 
     boolean ready() {
         var snapshot = editor.snapshot();
-        return !awaitingSnapshot && snapshot != null && snapshot.revision() != null;
+        return !awaitingSnapshot && snapshot != null && snapshot.hasTopology() && snapshot.revision() != null;
     }
 
-    boolean fresh() { return !awaitingSnapshot && ticks - lastSnapshotTick <= 2 * READ_INTERVAL + 8; }
+    boolean fresh() { return ready() && ticks - lastSnapshotTick <= 2 * READ_INTERVAL + 8; }
 
     void rememberNode(int id) { restoreNode = id; }
 
@@ -71,16 +72,17 @@ final class DagRefresh {
         viewport.update(editor.snapshot());
         if (editor.snapshot() != null && editor.expectedLine().equals(reply.lineId())) {
             confirmSnapshot();
-            if (requestedEdge >= 0) {
+            if (reply.hasTopology() && requestedEdge >= 0) {
                 selectEdge(requestedEdge);
                 requestedEdge = -1;
             }
-            if (restoreNode >= 0) {
+            if (reply.hasTopology() && restoreNode >= 0) {
                 editor.focusNode(restoreNode);
                 restoreNode = -1;
             }
         }
         postponeRead();
+        if (reply.graphState() == GraphState.LIMIT) nextRead = ticks + 100;
     }
 
     void selectEdge(int id) {
@@ -115,9 +117,11 @@ final class DagRefresh {
         boolean blockedNotice = ticks < noticeUntil && edgeToggleNotice(notice) && (startBlocker(snapshot, live) != BlockingReason.NONE
                 || restartNotice(notice) && (live == null || !live.runnable()));
         if (!blockedNotice && ticks < noticeUntil && notice != null && !"ok".equals(notice)
-                && (editor.mode() == Mode.SELECT || "timeout".equals(notice) || edgeToggleNotice(notice))) return notice;
+                && (editor.mode() == Mode.SELECT || "timeout".equals(notice) || "edit_reply_unknown".equals(notice)
+                || edgeToggleNotice(notice))) return notice;
         if (!"ok".equals(editor.diagnostic())) return editor.diagnostic();
         if (awaitingSnapshot || snapshot == null) return "connecting";
+        if (!snapshot.hasTopology()) return snapshot.graphState().diagnostic();
         if (blockedNotice && !snapshot.running()) return "paused";
         return switch (editor.mode()) {
             case EDGE_POLICY -> "edge_policy";
@@ -136,7 +140,7 @@ final class DagRefresh {
 
     static BlockingReason startBlocker(Reply graph, Snapshot live) {
         if (live != null) return live.runnable() ? BlockingReason.NONE : live.blockingReason();
-        if (graph == null || graph.running()) return BlockingReason.NONE;
+        if (graph == null || graph.running() || !graph.hasTopology()) return BlockingReason.NONE;
         if (graph.edges().isEmpty()) return BlockingReason.EMPTY_GRAPH;
         return graph.edges().stream().noneMatch(EdgeView::enabled) ? BlockingReason.NO_ENABLED_EDGE : BlockingReason.NONE;
     }

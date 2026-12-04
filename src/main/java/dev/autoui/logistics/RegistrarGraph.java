@@ -4,6 +4,7 @@ import dev.autoui.logistics.DagLineState.Device;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
+import dev.autoui.logistics.dag.DagGraphCodec;
 import dev.autoui.logistics.dag.NodePolicy;
 import dev.autoui.logistics.registry.RegistrarPorts;
 import dev.autoui.logistics.registry.RegistrarRegistry;
@@ -26,7 +27,7 @@ final class RegistrarGraph {
     static void sync(Line line, int node, int member, UUID id, BlockPos pos, ResourceLocation block,
                      Direction front, boolean lost, boolean shared) {
         var current = editable(line);
-        if (node < 0 || node >= DagGraph.MAX_NODES || member < 0 || member > NodePolicy.MAX_MEMBER_ID
+        if (node < 0 || member < 0 || member > NodePolicy.MAX_MEMBER_ID
                 || id == null || pos == null || !DagLineStore.validPosition(pos)) {
             throw new IllegalArgumentException("Invalid registry binding");
         }
@@ -75,7 +76,7 @@ final class RegistrarGraph {
             if (previous == null) ids.add(member);
             updateMembers(policies, node, graph.policy(node), ids);
         }
-        install(line, new DagLineState(new DagGraph(nodes, graph.edges(), graph.ports(), policies, graph.layout(), line.profile),
+        install(line, new DagLineState(DagGraph.compileCandidate(nodes, graph.edges(), graph.ports(), policies, graph.layout(), line.profile),
                 devices, members));
     }
 
@@ -112,7 +113,7 @@ final class RegistrarGraph {
                     edge.allow(), false, DagGraph.NO_RELAY, edge.type(), edge.fromFace(), edge.toFace(),
                     edge.role(), edge.priority(), edge.threshold(), edge.filter()));
         }
-        install(line, new DagLineState(new DagGraph(nodes, edges, ports, policies, layout, line.profile), devices, members));
+        install(line, new DagLineState(DagGraph.compileCandidate(nodes, edges, ports, policies, layout, line.profile), devices, members));
     }
 
     static void ports(Line line, int node, RegistrarPorts draft) {
@@ -121,7 +122,7 @@ final class RegistrarGraph {
         if (draft.equals(RegistrarPorts.fromGraph(current.ports.getOrDefault(node, List.of())))) return;
         if (device.relay()) throw new IllegalArgumentException("Relay cannot declare media");
         var graph = current.graph;
-        for (var edge : graph.edges()) {
+        for (var edge : current.incidentEdges(node)) {
             if ((edge.from() == node && !draft.allows(edge.type(), edge.fromFace(), true))
                     || (edge.to() == node && !draft.allows(edge.type(), edge.toFace(), false))) {
                 throw new RegistrarGraphEdits.Rejected("port_in_use");
@@ -130,7 +131,7 @@ final class RegistrarGraph {
         var ports = new ArrayList<>(graph.ports());
         ports.removeIf(port -> port.node() == node);
         ports.addAll(draft.project(node));
-        install(line, new DagLineState(new DagGraph(graph.nodes(), graph.edges(), ports, graph.policies(), graph.layout(), line.profile),
+        install(line, new DagLineState(DagGraph.compileCandidate(graph.nodes(), graph.edges(), ports, graph.policies(), graph.layout(), line.profile),
                 current.devices, current.members));
     }
 
@@ -140,6 +141,7 @@ final class RegistrarGraph {
 
     private static DagLineState editable(Line line) {
         if (!line.dag.valid() || line.dag.invalidTransit != null) throw new IllegalArgumentException("Invalid graph or transit");
+        if (line.dag.dispatching) throw new RegistrarGraphEdits.Rejected("stale");
         return line.dag;
     }
 
@@ -156,24 +158,31 @@ final class RegistrarGraph {
     }
 
     private static void install(Line line, DagLineState next) {
-        var current = line.dag;
-        var retained = new boolean[DagGraph.MAX_EDGES];
-        for (var edge : next.graph.edges()) retained[edge.id()] = true;
+        DagGraphCodec.checkBudget(next.graph);
+        refreshTransit(line.dag, next);
+        // A new state refreshes handoffs, backoff and capability scan cursors without pausing the line.
+        line.installGraph(next);
+    }
+
+    static void refreshTransit(DagLineState current, DagLineState next) {
+        next.transit.clear();
         for (var entry : current.transit.entrySet()) {
             int id = entry.getKey();
             var before = entry.getValue();
-            if (!retained[id]) {
-                if (!before.pending.isEmpty()) throw new RegistrarGraphEdits.Rejected("held");
-                continue;
-            }
             if (before.pending.isEmpty() && before.fault == null) continue;
+            var original = current.graph.edgeById(id);
+            var retained = next.graph.edgeById(id);
+            if (!before.pending.isEmpty() && (original == null || !original.equals(retained))) {
+                throw new RegistrarGraphEdits.Rejected("held");
+            }
+            if (retained == null || original == null) continue;
             var after = next.edge(id);
             after.pending = before.pending.copy();
             after.fault = before.fault;
             after.lost = before.lost;
             int node = before.telemetryFaultNode;
             var binding = current.device(node, before.telemetryFaultMember);
-            if (binding != null && next.devices.containsKey(node)) {
+            if (binding != null && (node == retained.from() || node == retained.to() || node == retained.relay())) {
                 for (int member : next.memberIds(node)) {
                     var candidate = next.device(node, member);
                     if (binding.equals(candidate) || binding.deviceId() != null && Objects.equals(binding.deviceId(), candidate.deviceId())) {
@@ -183,7 +192,5 @@ final class RegistrarGraph {
                 }
             }
         }
-        // A new state refreshes handoffs, backoff and capability scan cursors without pausing the line.
-        line.installGraph(next);
     }
 }

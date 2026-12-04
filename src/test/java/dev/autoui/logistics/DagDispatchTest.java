@@ -23,8 +23,11 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static dev.autoui.logistics.dag.EdgeRole.*;
@@ -73,6 +76,50 @@ class DagDispatchTest {
                 edge(4, 0, 2, ENERGY, 0, 0, NORMAL, 3),
                 edge(1, 1, 2, ENERGY, 0, 0, OVERFLOW, 3)));
         tryEachTurn(line, 5, List.of(9), List.of(9), List.of(9), List.of(9), List.of(9));
+    }
+
+    @Test
+    void highFanoutCompetitionClassifiesEachEligibleEdgeOnlyOncePerWindow() {
+        int branches = 900;
+        int highWinner = 10_000 + branches - 1;
+        var nodes = IntStream.rangeClosed(0, branches * 2).boxed().toList();
+        var edges = new ArrayList<Edge>();
+        for (int i = 0; i < branches; i++) {
+            int id = 10_000 + i;
+            edges.add(new Edge(id, 0, i + 1, List.of(), id == highWinner, DagGraph.NO_RELAY,
+                    FLUID, 0, 0, NORMAL, 3, ThresholdRule.NONE));
+            edges.add(edge(20_000 + i, 0, branches + i + 1, FLUID, 0, 0, OVERFLOW, 3));
+        }
+        var ports = nodes.stream().map(node -> new DagGraph.Port(node, FLUID, 0)).toList();
+        var graph = new DagGraph(nodes, edges, ports);
+        var blocking = new BitSet(edges.size());
+        int start = graph.bucketStart(8), winner = graph.scheduleIndex(highWinner);
+        blocking.set(winner);
+        blocking.set(start, edges.size());
+        var reads = new AtomicInteger();
+        var competition = graph.newContention();
+        competition.refresh(blocking, index -> {
+            reads.incrementAndGet();
+            return false;
+        });
+        for (int index = start; index < edges.size(); index++) {
+            assertTrue(competition.hasHigher(index, start), "the last higher-priority edge blocks every lower peer");
+        }
+        assertEquals(branches + 1, reads.get(), "the window shares classification across all lower peers");
+
+        var devices = nodes.stream().collect(Collectors.toMap(id -> id, id -> new DagLineState.Device(
+                new BlockPos(id % 43, 64, id / 43), ResourceLocation.withDefaultNamespace("barrel"),
+                Direction.NORTH, Direction.NORTH)));
+        var line = new LiveLineData.Line(1, "");
+        line.installGraph(new DagLineState(graph, devices));
+        line.running = true;
+        var attempted = new ArrayList<Integer>();
+        DagDispatch.run(null, null, line, (scope, data, current, candidate, observation, budget) -> {
+            attempted.add(candidate.id());
+            observation.partialScan = true;
+            return 0;
+        });
+        assertEquals(List.of(highWinner), attempted, "only the unresolved high-priority attempt uses the shared source");
     }
 
     @Test
@@ -153,10 +200,11 @@ class DagDispatchTest {
 
     @Test
     void aStableIdWakeReopensTheMatchingQuietSchedulePosition() {
+        int sparseId = 1_500_000_047;
         var line = line(1, 0, 1, 0, List.of(
                 edge(6, 5, 20, FLUID, 0, 2, NORMAL, 0),
                 edge(3, 1, 2, FLUID, 0, 0, NORMAL, 3),
-                edge(47, 31, 20, FLUID, 0, 1, FEEDBACK, 0)));
+                edge(sparseId, 31, 20, FLUID, 0, 1, FEEDBACK, 0)));
         var tried = new ArrayList<Integer>();
         DagDispatch.EdgeStep step = (scope, data, current, edge, observation, budget) -> {
             tried.add(edge.id());
@@ -166,12 +214,14 @@ class DagDispatchTest {
         };
 
         DagDispatch.run(null, null, line, step);
-        assertEquals(1L << 47, line.dag.waitingEdgeIds(), "handoff sees the ID, not schedule position zero");
-        line.dag.backoff.wakeNext(1L << 47, 20);
+        int schedule = line.dag.graph.scheduleIndex(sparseId);
+        assertTrue(line.dag.waitingFor(schedule), "the sparse edge is quiet at its compact position");
+        assertFalse(line.dag.waitingFor(line.dag.graph.scheduleIndex(6)));
+        line.dag.backoff.wakeNext(schedule, 20);
         DagDispatch.run(null, null, line, step);
 
-        assertEquals(List.of(47, 47), tried);
-        assertEquals(0L, line.dag.waitingEdgeIds());
+        assertEquals(List.of(sparseId, sparseId), tried);
+        assertFalse(line.dag.waitingFor(schedule));
     }
 
     @Test

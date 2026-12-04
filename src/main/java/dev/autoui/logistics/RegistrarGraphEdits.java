@@ -3,13 +3,12 @@ package dev.autoui.logistics;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
-import dev.autoui.logistics.dag.DagGraph;
-import dev.autoui.logistics.dag.NodePolicy;
 import dev.autoui.logistics.registry.RegistrarPorts;
 import dev.autoui.logistics.registry.RegistrarRegistry;
 import dev.autoui.logistics.registry.RegistrarRegistry.Device;
 import dev.autoui.logistics.registry.RegistrarRegistry.Ref;
 import dev.autoui.logistics.registry.RegistrarScope;
+import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 
 import java.util.ArrayList;
@@ -18,6 +17,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 
@@ -73,12 +73,7 @@ final class RegistrarGraphEdits {
     }
 
     static Slot find(DagLineState dag, UUID id) {
-        for (int node : dag.graph.nodes()) {
-            for (int member : dag.memberIds(node)) {
-                if (id.equals(dag.device(node, member).deviceId())) return new Slot(node, member);
-            }
-        }
-        return null;
+        return dag.registeredSlot(id);
     }
 
     static boolean projectLoss(PlayerLines owner, Device before) {
@@ -119,14 +114,23 @@ final class RegistrarGraphEdits {
 
     static final class Batch {
         private final PlayerLines owner;
+        private final Line selection;
+        private final long registryRevision;
+        private final Map<Line, Base> base = new LinkedHashMap<>();
         private final Map<Line, Line> prepared = new LinkedHashMap<>();
         private final Map<ArrayKey, ArrayMove> arrays = new LinkedHashMap<>();
         private final Map<UUID, Device> devices = new LinkedHashMap<>();
 
+        private record Base(DagLineState dag, UUID revision) {}
         private record ArrayKey(RegistrarScope scope, int id) {}
-        private record ArrayMove(int node, ResourceLocation block) {}
+        private record ArrayMove(RegistrarScope.Array original, int node, ResourceLocation block) {}
 
-        Batch(PlayerLines owner) { this.owner = owner; }
+        Batch(PlayerLines owner) {
+            this.owner = owner;
+            selection = owner.active();
+            registryRevision = owner.registrar.revision();
+            for (var line : owner.all()) base.put(line, new Base(line.dag, line.graphRevision));
+        }
 
         void update(Device before, Device after) {
             put(after);
@@ -173,15 +177,15 @@ final class RegistrarGraphEdits {
                 if (current.member() == 0 && work.dag.memberIds(current.node()).length == 1) {
                     if (array.node() == -1) {
                         var prior = scope.atNode(current.node());
-                        if (prior != null) arrays.put(new ArrayKey(scope, prior.id()), new ArrayMove(-1, prior.block()));
-                        arrays.put(new ArrayKey(scope, array.id()), new ArrayMove(current.node(), device.block()));
+                        if (prior != null) moveArray(scope, prior, -1, prior.block());
+                        moveArray(scope, array, current.node(), device.block());
                         return;
                     }
                     int previous = current.node();
                     if (!work.dag.ports.getOrDefault(previous, List.of()).isEmpty()
                             || work.dag.graph.position(previous) != null || work.dag.graph.policy(previous).handoff()
-                            || work.dag.graph.edges().stream().anyMatch(edge ->
-                            edge.from() == previous || edge.to() == previous || edge.relay() == previous)) {
+                            || !work.dag.incidentEdges(previous).isEmpty()
+                            || work.dag.graph.edges().stream().anyMatch(edge -> edge.relay() == previous)) {
                         throw new Rejected("occupied");
                     }
                 }
@@ -193,7 +197,7 @@ final class RegistrarGraphEdits {
             if (array == null || array.node() == -1) {
                 node = newNode(work);
                 member = 0;
-                if (array != null) arrays.put(new ArrayKey(scope, array.id()), new ArrayMove(node, device.block()));
+                if (array != null) moveArray(scope, array, node, device.block());
             } else {
                 node = array.node();
                 var primary = work.dag.devices.get(node);
@@ -218,7 +222,7 @@ final class RegistrarGraphEdits {
             if (work.dag.devices.get(slot.node()) == null) {
                 var scope = owner.registrar.scope(line.id);
                 var array = scope.atNode(slot.node());
-                if (array != null) arrays.put(new ArrayKey(scope, array.id()), new ArrayMove(-1, array.block()));
+                if (array != null) moveArray(scope, array, -1, array.block());
             }
         }
 
@@ -248,6 +252,7 @@ final class RegistrarGraphEdits {
         }
 
         void validatePlacement(ProbeScope scope, UUID id) {
+            requireCurrent();
             try {
                 for (var work : prepared.values()) {
                     var slot = find(work.dag, id);
@@ -258,7 +263,21 @@ final class RegistrarGraphEdits {
             }
         }
 
-        boolean commit() {
+        boolean commit() { return commit(null); }
+
+        boolean commit(ProbeScope scope) {
+            if (scope != null) {
+                var target = ControllerAccess.activeGraph(scope.player());
+                if (target.owner() != owner || !scope.sameAuthority(target.scope())) throw new Rejected("denied");
+            }
+            requireCurrent();
+            validateRegistryWrites();
+            for (var entry : prepared.entrySet()) {
+                var line = entry.getKey();
+                var next = entry.getValue().dag;
+                // A world probe may have permitted a dispatch without changing the graph revision.
+                if (line.dag != next) RegistrarGraph.refreshTransit(line.dag, next);
+            }
             boolean changed = !arrays.isEmpty();
             for (var entry : prepared.entrySet()) {
                 var line = entry.getKey();
@@ -278,7 +297,47 @@ final class RegistrarGraphEdits {
 
         private Line stage(Line line) {
             if (line == null || !line.dag.valid()) throw new Rejected("invalid");
+            if (line.dag.dispatching || !base.containsKey(line)) throw new Rejected("stale");
             return prepared.computeIfAbsent(line, Line::detached);
+        }
+
+        private void requireCurrent() {
+            if (owner.active() != selection || owner.registrar.revision() != registryRevision
+                    || owner.all().size() != base.size()) throw new Rejected("stale");
+            for (var entry : base.entrySet()) {
+                var line = entry.getKey();
+                var before = entry.getValue();
+                if (owner.byId(line.id) != line || line.dag != before.dag() || !line.graphRevision.equals(before.revision())
+                        || prepared.containsKey(line) && line.dag.dispatching) throw new Rejected("stale");
+            }
+        }
+
+        private void moveArray(RegistrarScope scope, RegistrarScope.Array array, int node, ResourceLocation block) {
+            arrays.put(new ArrayKey(scope, array.id()), new ArrayMove(array, node, block));
+        }
+
+        private void validateRegistryWrites() {
+            var arrayNodes = new HashMap<RegistrarScope, Map<Integer, Integer>>();
+            for (var entry : arrays.entrySet()) {
+                var key = entry.getKey();
+                var move = entry.getValue();
+                var current = key.scope().array(key.id());
+                if (!Objects.equals(current, move.original())
+                        || current.block() != null && !current.block().equals(move.block())) throw new Rejected("stale");
+                var nodes = arrayNodes.computeIfAbsent(key.scope(), scope -> {
+                    var index = new HashMap<Integer, Integer>();
+                    for (var array : scope.arrays()) if (array.node() >= 0) index.put(array.node(), array.id());
+                    return index;
+                });
+                nodes.remove(current.node());
+                if (move.node() >= 0 && nodes.putIfAbsent(move.node(), key.id()) != null) throw new Rejected("occupied");
+            }
+            var targetPositions = new HashSet<BlockPos>();
+            for (var device : devices.values()) {
+                var rejection = owner.registrar.rejection(device);
+                if (rejection != null) throw new Rejected(rejection);
+                if (!device.lost() && !targetPositions.add(device.pos())) throw new Rejected("occupied");
+            }
         }
 
         private static void requireMatch(Line line, Slot slot, Device device) {
@@ -293,21 +352,15 @@ final class RegistrarGraphEdits {
         }
 
         private static int newNode(Line line) {
-            if (line.dag.devices.size() < line.profile.maxNodes()) {
-                for (int i = 0; i < DagGraph.MAX_NODES; i++) {
-                    if (!line.dag.devices.containsKey(i)) return i;
-                }
-            }
-            throw new Rejected("limit");
+            int size = line.dag.devices.size();
+            if (size >= line.profile.maxNodes()) throw new Rejected("limit");
+            return DagGraphEditing.freeId(0, size, line.dag.devices::containsKey);
         }
 
         private static int newMember(Line line, int node) {
-            if (line.dag.memberIds(node).length < line.profile.maxParallelMembersPerNode()) {
-                for (int i = 1; i <= NodePolicy.MAX_MEMBER_ID; i++) {
-                    if (line.dag.device(node, i) == null) return i;
-                }
-            }
-            throw new Rejected("limit");
+            int size = line.dag.memberIds(node).length;
+            if (size >= line.profile.maxParallelMembersPerNode()) throw new Rejected("limit");
+            return DagGraphEditing.freeId(1, size - 1, id -> line.dag.device(node, id) != null);
         }
     }
 }

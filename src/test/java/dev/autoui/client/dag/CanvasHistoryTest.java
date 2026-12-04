@@ -1,10 +1,13 @@
 package dev.autoui.client.dag;
 
 import dev.autoui.logistics.DagNetwork;
+import dev.autoui.logistics.PagedWire.GraphState;
+import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.productivity.CanvasEditNetwork.*;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -90,6 +93,24 @@ class CanvasHistoryTest {
         var step = new Step(id(101), id(102));
         history.accept(result(accepted.id(), LINE, 2, "ok", step));
         assertEquals(new Restore(step.before()), history.undo().change());
+    }
+
+    @Test
+    void compactAppliedReceiptKeepsTheNewCompareRevisionAndOnlyAuthorizedUndoTokens() {
+        history.observe(LINE, id(1));
+        var edit = history.begin(removeEdge());
+        var step = new Step(id(101), id(102));
+        var compact = new DagNetwork.Reply(LINE, false, List.of(), List.of(), "ok", ExecutionProfile.DEFAULT,
+                -1, -1, -1, Map.of(), id(2), GraphState.LIMIT);
+        assertTrue(history.accept(new Result(edit.id(), compact, step, null)));
+        var undo = history.undo();
+        assertEquals(id(2), undo.expectedRevision());
+        assertEquals(new Restore(step.before()), undo.change());
+        var redacted = new Result(undo.id(), new DagNetwork.Reply(null, false, List.of(), List.of(), "edit_applied_refresh"), null, null);
+        assertTrue(history.accept(redacted));
+        assertTrue(redacted.applied());
+        assertFalse(history.canRedo());
+        assertNull(history.begin(removeEdge()), "refresh the current authority before making another edit");
     }
 
     private Step commit(int version) {

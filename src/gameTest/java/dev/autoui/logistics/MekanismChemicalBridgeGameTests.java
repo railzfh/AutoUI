@@ -57,6 +57,43 @@ public final class MekanismChemicalBridgeGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void configuredChemicalPortCachesTheNativeHandleButNotStock(GameTestHelper helper) {
+        withMekanism(helper, f -> {
+            var nativeTank = tank(null);
+            var queries = new AtomicInteger();
+            PORTS.put(f.source, face -> {
+                if (face != NORTH) return null;
+                queries.incrementAndGet();
+                return nativeTank;
+            });
+            expose(f.target, NORTH, List.of(tank(null)));
+            var line = f.owned.active();
+            f.bindMedia(line, CHEMICAL);
+            var scope = ControllerAccess.graph(f.owner, f.anchor);
+            var edge = line.dag.ordered.getFirst();
+            var warm = DagDeviceAccess.port(scope, line.dag, edge, true);
+            helper.assertTrue(DagDeviceAccess.generationCurrent(warm), "Mekanism resolved through a native generation");
+            int afterWarm = queries.get();
+            var port = (ChemicalPort) warm.handler();
+            helper.assertTrue(port.backingIdentity() == nativeTank, "the wrapper uses Mekanism's real tank");
+            helper.assertTrue(port.insert(0, new ChemicalStack(OXYGEN, 23), false).isEmpty(), "the selected face accepts oxygen");
+
+            var cached = DagDeviceAccess.port(scope, line.dag, edge, true);
+            helper.assertValueEqual(((ChemicalPort) cached.handler()).contents(0).amount(), 23L, "stock is live");
+            helper.assertValueEqual(queries.get(), afterWarm, "stock writes did not re-resolve Mekanism's capability");
+            helper.assertTrue(cached.capabilityGeneration() == warm.capabilityGeneration(), "same native generation");
+
+            var next = tank(null);
+            PORTS.put(f.source, face -> face == NORTH ? next : null);
+            f.level.invalidateCapabilities(f.source);
+            helper.assertFalse(DagDeviceAccess.generationCurrent(warm), "native invalidation revokes the old tank");
+            var replacement = DagDeviceAccess.port(scope, line.dag, edge, true);
+            helper.assertTrue(((ChemicalPort) replacement.handler()).backingIdentity() == next,
+                    "the new native handle is visible");
+        });
+    }
+
+    @GameTest(template = "line_test")
     public static void distinctMekanismProxiesCannotMoveStockIntoTheirSharedTank(GameTestHelper helper) {
         withMekanism(helper, f -> {
             var sharedChanges = new AtomicInteger();
@@ -78,12 +115,16 @@ public final class MekanismChemicalBridgeGameTests {
             add(f, line, f.source, NORTH);
             add(f, line, f.target, SOUTH);
             helper.assertValueEqual(FactoryControllerGameTests.connect(f.owner, line, 0, 1, CHEMICAL, NORTH, SOUTH).diagnostic(),
-                    "denied", "the graph rejects two single-tank faces of the same physical tank");
+                    "ok", "an explicit wire can save the player's intent");
+            var scope = ControllerAccess.graph(f.owner, f.anchor);
+            helper.assertValueEqual(LiveLineService.start(scope, f.data, line).diagnostic(), "denied",
+                    "the line cannot start with two single-tank faces of the same physical tank");
+            helper.assertFalse(line.running, "saving the wire did not enable an aliased transfer");
 
             expose(f.target, SOUTH, List.of(shared, distinct));
+            f.level.invalidateCapabilities(f.target);
             var partial = port(f, f.target, SOUTH);
-            helper.assertValueEqual(FactoryControllerGameTests.connect(f.owner, line, 0, 1, CHEMICAL, NORTH, SOUTH).diagnostic(),
-                    "ok", "a partial alias does not reject the entire pair");
+            helper.assertTrue(LiveLineService.readiness(scope, line).runnable(), "a partial alias does not reject the entire pair");
             result = move(from, partial);
             helper.assertValueEqual(result.moved(), 1000L, "the disjoint slot of a partially overlapping face can receive");
             helper.assertValueEqual(from.contents(0).amount(), 1500L, "the original tank lost only the delivered stock");
@@ -240,10 +281,10 @@ public final class MekanismChemicalBridgeGameTests {
             f.start(affected);
             turn(f);
             helper.assertTrue(!affected.running && !affected.desiredRunning, "uncertain commit must stop this line");
-            helper.assertValueEqual(affected.dag.edge(0).lost, 1000, "unaccounted quantity");
+            helper.assertValueEqual(affected.dag.edge(0).lost, 2500, "the whole uncertain extraction is charged");
             helper.assertValueEqual(affected.dag.edge(0).telemetryFaultNode, 1, "the broken target is isolated");
-            helper.assertValueEqual(from.contents(0).amount(), 1500L, "no speculative refund");
-            helper.assertValueEqual(failed.contents(0).amount(), 1000L, "the provider mutated once before throwing");
+            helper.assertValueEqual(from.contents(0).amount(), 0L, "no speculative refund");
+            helper.assertValueEqual(failed.contents(0).amount(), 2500L, "the provider mutated once before throwing");
 
             var otherTarget = f.anchor.east();
             f.level.setBlockAndUpdate(otherTarget, Blocks.BARREL.defaultBlockState());
@@ -255,11 +296,13 @@ public final class MekanismChemicalBridgeGameTests {
                 add(f, healthy, otherTarget, NORTH);
                 helper.assertValueEqual(FactoryControllerGameTests.connect(f.owner, healthy, 0, 1, CHEMICAL, NORTH, NORTH)
                         .diagnostic(), "ok", "connect the healthy provider");
+                helper.assertValueEqual(from.insert(0, new ChemicalStack(OXYGEN, 1500), false).amount(), 0L,
+                        "new stock for the healthy line");
                 f.start(healthy);
                 turn(f);
                 helper.assertTrue(healthy.running && !affected.running, "the bridge remains usable for other lines");
-                helper.assertValueEqual(port(f, otherTarget, NORTH).contents(0).amount(), 1000L, "healthy provider delivered normally");
-                helper.assertValueEqual(failed.contents(0).amount(), 1000L, "the failed commit was never retried");
+                helper.assertValueEqual(port(f, otherTarget, NORTH).contents(0).amount(), 1500L, "healthy provider delivered normally");
+                helper.assertValueEqual(failed.contents(0).amount(), 2500L, "the failed commit was never retried");
             } finally {
                 PORTS.remove(otherTarget);
                 f.level.removeBlock(otherTarget, false);

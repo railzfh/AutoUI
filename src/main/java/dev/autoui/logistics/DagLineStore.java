@@ -1,6 +1,5 @@
 package dev.autoui.logistics;
 
-import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraphCodec;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.NodePolicy;
@@ -66,11 +65,11 @@ final class DagLineStore {
         var graph = DagGraphCodec.decode(tag.getByteArray("logical"), registries);
         var devices = new HashMap<Integer, DagLineState.Device>();
         var members = new HashMap<Integer, Map<Integer, DagLineState.Device>>();
-        int bindingCount = graph.nodes().size();
+        long bindingCount = graph.nodes().size();
         for (int node : graph.nodes()) bindingCount += graph.policy(node).members().size();
         for (var element : compounds(tag.get("devices"), bindingCount)) {
             var entry = (CompoundTag) element;
-            int id = id(entry, DagGraph.MAX_NODES);
+            int id = id(entry);
             int member = entry.getInt("member");
             if (!entry.contains("member", Tag.TAG_INT) || member < 0 || member > NodePolicy.MAX_MEMBER_ID
                     || !graph.containsNode(id) || member != 0 && !graph.policy(id).members().contains(member)) {
@@ -109,9 +108,9 @@ final class DagLineStore {
     private static Map<Integer, DagLineState.Transit> readTransit(Tag raw, HolderLookup.Provider registries) {
         var buffers = new HashMap<Integer, DagLineState.Transit>();
         if (raw == null) return buffers;
-        for (var element : compounds(raw, DagGraph.MAX_EDGES)) {
+        for (var element : compounds(raw, DagGraphCodec.MAX_EDGE_RECORDS)) {
             var entry = (CompoundTag) element;
-            int id = id(entry, DagGraph.MAX_EDGES);
+            int id = id(entry);
             var state = new DagLineState.Transit();
             if (entry.contains("pending")) {
                 state.pending = ItemStack.parseOptional(registries, entry.getCompound("pending"));
@@ -132,7 +131,7 @@ final class DagLineStore {
         return buffers;
     }
 
-    private static ListTag compounds(Tag raw, int max) {
+    private static ListTag compounds(Tag raw, long max) {
         if (!(raw instanceof ListTag list) || list.size() > max
                 || !list.isEmpty() && list.getElementType() != Tag.TAG_COMPOUND) {
             throw new IllegalArgumentException("Malformed graph list");
@@ -140,9 +139,9 @@ final class DagLineStore {
         return list;
     }
 
-    private static int id(CompoundTag tag, int max) {
+    private static int id(CompoundTag tag) {
         int id = tag.getInt("id");
-        if (!tag.contains("id", Tag.TAG_INT) || id < 0 || id >= max) throw new IllegalArgumentException("Invalid ID");
+        if (!tag.contains("id", Tag.TAG_INT) || id < 0) throw new IllegalArgumentException("Invalid ID");
         return id;
     }
 
@@ -166,9 +165,11 @@ final class DagLineStore {
             return;
         }
         var buffers = new ListTag();
-        for (int id = 0; id < DagGraph.MAX_EDGES; id++) {
-            var buffer = state.transit.get(id);
-            if (buffer == null || buffer.pending.isEmpty() && buffer.fault == null) continue;
+        for (var saved : state.transit.entrySet().stream()
+                .filter(entry -> !entry.getValue().pending.isEmpty() || entry.getValue().fault != null)
+                .sorted(Map.Entry.comparingByKey()).toList()) {
+            int id = saved.getKey();
+            var buffer = saved.getValue();
             var entry = new CompoundTag();
             entry.putInt("id", id);
             if (!buffer.pending.isEmpty()) entry.put("pending", buffer.pending.saveOptional(registries));

@@ -147,7 +147,7 @@ public final class DagExecutionGraphGameTests {
 
     @GameTest(template = "line_test")
     public static void topologicalDispatchUsesRealFurnacePortsAndOneProfileSample(GameTestHelper helper) {
-        try (var fixture = new Fixture(helper)) {
+        try (var budgets = GameTestBudgets.limit(helper, ITEM, 8); var fixture = new Fixture(helper)) {
             var furnacePos = fixture.put(fixture.base.anchor.above(2), Blocks.FURNACE);
             var last = fixture.put(fixture.base.anchor.above(4), Blocks.BARREL);
             var furnace = (AbstractFurnaceBlockEntity) fixture.base.level.getBlockEntity(furnacePos);
@@ -193,7 +193,8 @@ public final class DagExecutionGraphGameTests {
             fixture.edit(SET_HELD, 1, 0);
             fixture.edit(TOGGLE_LINE, 0, 0);
             fixture.turn();
-            helper.assertValueEqual(fixture.count(fallback, Items.GOLD_INGOT), 4, "fallback receives only unmatched stock");
+            helper.assertValueEqual(fixture.count(fallback, Items.GOLD_INGOT), 7, "fallback receives only unmatched stock");
+            helper.assertValueEqual(fixture.count(fixture.base.source, Items.GOLD_INGOT), 0, "all unmatched stock is accounted for");
             for (int turn = 0; turn < 16 && !"blocked".equals(fixture.line.dag.edge(1).state); turn++) fixture.turn();
             helper.assertValueEqual(fixture.view().edges().get(1).state(), "blocked", "the complete scan proves backpressure");
             helper.assertValueEqual(fixture.count(fixture.base.source, Items.IRON_INGOT), 32, "iron stays at the source");
@@ -234,19 +235,23 @@ public final class DagExecutionGraphGameTests {
 
             fixture.turn();
             helper.assertValueEqual(fixture.count(fixture.base.target, Items.IRON_INGOT), 0, "unpowered edge is held");
-            helper.assertValueEqual(fixture.count(fallback, Items.GOLD_INGOT), 8, "powered sibling still moves");
+            helper.assertValueEqual(fixture.count(fallback, Items.GOLD_INGOT), 24, "powered sibling still moves");
             helper.assertValueEqual(fixture.line.timingSnapshot().samples(), 1L, "gating still costs one timed line turn");
+            fixture.container(fixture.base.source).setItem(1, new ItemStack(Items.GOLD_INGOT, 24));
             fixture.base.level.setBlockAndUpdate(power, Blocks.REDSTONE_BLOCK.defaultBlockState());
             fixture.base.level.removeBlock(otherPower, false);
             fixture.turn();
-            helper.assertValueEqual(fixture.count(fixture.base.target, Items.IRON_INGOT), 4, "power opens only the bound edge");
-            helper.assertValueEqual(fixture.count(fallback, Items.GOLD_INGOT), 8, "the other relay is now unpowered");
+            helper.assertValueEqual(fixture.count(fixture.base.target, Items.IRON_INGOT), 32, "power opens only the bound edge");
+            helper.assertValueEqual(fixture.count(fallback, Items.GOLD_INGOT), 24, "the other relay is now unpowered despite fresh stock");
             helper.assertValueEqual(fixture.line.timingSnapshot().samples(), 2L, "one more timed turn after switching relays");
+            fixture.container(fixture.base.source).setItem(0, new ItemStack(Items.IRON_INGOT, 32));
             fixture.base.level.removeBlock(relay, false);
             fixture.base.level.setBlockAndUpdate(otherPower, Blocks.REDSTONE_BLOCK.defaultBlockState());
             fixture.turn();
-            helper.assertValueEqual(fixture.count(fixture.base.target, Items.IRON_INGOT), 4, "missing relay fails closed");
-            helper.assertValueEqual(fixture.count(fallback, Items.GOLD_INGOT), 16, "sibling keeps transferring");
+            helper.assertValueEqual(fixture.count(fixture.base.target, Items.IRON_INGOT), 32, "missing relay fails closed");
+            helper.assertValueEqual(fixture.count(fixture.base.source, Items.IRON_INGOT), 32, "missing relay leaves the new batch untouched");
+            helper.assertValueEqual(fixture.count(fallback, Items.GOLD_INGOT), 48, "sibling keeps transferring");
+            helper.assertValueEqual(fixture.count(fixture.base.source, Items.GOLD_INGOT), 0, "both gold batches are accounted for");
             helper.assertValueEqual(fixture.line.timingSnapshot().samples(), 3L, "missing relay still costs one timed line turn");
             helper.assertTrue(fixture.view().running(), "a missing relay does not stop the whole line");
             helper.assertValueEqual(fixture.reload().find(fixture.base.owner.getUUID()).dag.graph, fixture.line.dag.graph,
@@ -257,7 +262,7 @@ public final class DagExecutionGraphGameTests {
 
     @GameTest(template = "line_test")
     public static void rejectedCycleDepthAndStaleWritesLeaveRunningGraphUnchanged(GameTestHelper helper) {
-        try (var fixture = new Fixture(helper)) {
+        try (var limit = GameTestBudgets.depth(helper, 8); var fixture = new Fixture(helper)) {
             fixture.add(fixture.base.source, Direction.NORTH);
             fixture.add(fixture.base.target, Direction.NORTH);
             for (int i = 0; i < 7; i++) fixture.add(fixture.put(fixture.base.anchor.above(i + 2), Blocks.BARREL), Direction.NORTH);
@@ -305,7 +310,8 @@ public final class DagExecutionGraphGameTests {
             helper.assertValueEqual(fixture.count(fixture.base.source, Items.IRON_INGOT), 32, "lock is rechecked on dispatch");
             fixture.container(boundary).lockKey = LockCode.NO_LOCK;
             fixture.turn();
-            helper.assertValueEqual(fixture.count(boundary, Items.IRON_INGOT), 8, "exactly 64 blocks is authorized");
+            helper.assertValueEqual(fixture.count(boundary, Items.IRON_INGOT), 32, "exactly 64 blocks is authorized");
+            helper.assertValueEqual(fixture.count(fixture.base.source, Items.IRON_INGOT), 0, "the unlocked delivery conserved stock");
             helper.succeed();
         }
     }
@@ -342,21 +348,21 @@ public final class DagExecutionGraphGameTests {
             fixture.edit(ADD_EDGE, 0, 1);
             fixture.edit(TOGGLE_LINE, 0, 0);
             fixture.turn();
-            helper.assertValueEqual(fixture.line.pendingCount(), 8, "commit remainder is buffered");
+            helper.assertValueEqual(fixture.line.pendingCount(), 32, "commit remainder is buffered");
             helper.assertValueEqual(fixture.apply(REMOVE_EDGE, 0, 0).diagnostic(), "held", "cannot orphan buffered stock");
 
             var reloaded = fixture.reload();
             var line = reloaded.find(fixture.base.owner.getUUID());
             helper.assertFalse(line.running || line.desiredRunning, "non-resuming saved graph is paused");
-            helper.assertValueEqual(line.pendingCount(), 8, "buffer survives saved-data reload");
+            helper.assertValueEqual(line.pendingCount(), 32, "buffer survives saved-data reload");
             helper.assertTrue(LiveLineService.recover(fixture.base.owner, reloaded, line), "paused owner can recover");
             helper.assertFalse(LiveLineService.recover(fixture.base.owner, reloaded, line), "recovery is single-use");
             var box = new AABB(fixture.base.owner.blockPosition()).inflate(2);
             var drops = fixture.base.level.getEntitiesOfClass(ItemEntity.class, box);
             helper.assertValueEqual(drops.stream().filter(drop -> drop.getItem().is(Items.IRON_INGOT))
-                    .mapToInt(drop -> drop.getItem().getCount()).sum(), 8, "all held items recovered once");
+                    .mapToInt(drop -> drop.getItem().getCount()).sum(), 32, "all held items recovered once");
             drops.forEach(ItemEntity::discard);
-            helper.assertValueEqual(fixture.count(fixture.base.source, Items.IRON_INGOT), 24, "source paid only for held items");
+            helper.assertValueEqual(fixture.count(fixture.base.source, Items.IRON_INGOT), 0, "source paid only for held items");
             helper.succeed();
         }
     }
@@ -369,7 +375,9 @@ public final class DagExecutionGraphGameTests {
                     return simulate ? ItemStack.EMPTY : new ItemStack(Items.STONE, stack.getCount());
                 }
             });
-            fixture.container(fixture.base.source).setItem(1, new ItemStack(Items.GOLD_INGOT, 20));
+            fixture.base.seedItems(128);
+            var source = fixture.container(fixture.base.source);
+            for (int slot = 2; slot < 7; slot++) source.setItem(slot, new ItemStack(Items.GOLD_INGOT, 64));
             fixture.add(fixture.base.source, Direction.NORTH);
             fixture.add(dishonest, Direction.NORTH);
             fixture.add(fixture.base.target, Direction.NORTH);
@@ -382,8 +390,10 @@ public final class DagExecutionGraphGameTests {
             fixture.turn();
             helper.assertValueEqual(fixture.view().edges().getFirst().state(), "lost", "ambiguous commit quarantines the damaged edge");
             helper.assertValueEqual(fixture.line.pendingCount(), 0, "impossible remainder does not mint recovery items");
-            helper.assertValueEqual(fixture.count(fixture.base.source, Items.IRON_INGOT), 28, "only one bounded attempt extracted");
-            helper.assertValueEqual(fixture.count(fixture.base.target, Items.GOLD_INGOT), 4, "sibling runs despite the damage");
+            helper.assertValueEqual(fixture.count(fixture.base.source, Items.IRON_INGOT), 64, "the fault stopped after one legal stack");
+            helper.assertValueEqual(fixture.line.dag.edge(0).lost, 64, "only the uncertain packet was charged");
+            helper.assertValueEqual(fixture.count(fixture.base.target, Items.GOLD_INGOT), 192, "sibling receives the rest of the item budget");
+            helper.assertValueEqual(source.countItem(Items.GOLD_INGOT), 128, "healthy delivery conserves the sibling's stock");
 
             var reloaded = fixture.reload();
             var storage = fixture.base.level.getDataStorage();
@@ -391,8 +401,10 @@ public final class DagExecutionGraphGameTests {
             try {
                 FactoryScheduler.runInterval(fixture.base.level.getServer(), List.of());
                 helper.assertValueEqual(fixture.view().edges().getFirst().state(), "lost", "fault survives world-owned auto-resume");
-                helper.assertValueEqual(fixture.count(fixture.base.source, Items.IRON_INGOT), 28, "damaged edge never retries");
-                helper.assertValueEqual(fixture.count(fixture.base.target, Items.GOLD_INGOT), 12, "healthy sibling resumed within its budget");
+                helper.assertValueEqual(reloaded.find(fixture.base.owner.getUUID()).dag.edge(0).lost, 64, "saved loss is not charged twice");
+                helper.assertValueEqual(fixture.count(fixture.base.source, Items.IRON_INGOT), 64, "damaged edge never retries");
+                helper.assertValueEqual(fixture.count(fixture.base.target, Items.GOLD_INGOT), 320, "healthy sibling resumes and delivers the rest");
+                helper.assertValueEqual(source.countItem(Items.GOLD_INGOT), 0, "all healthy stock remains accounted for");
             } finally {
                 storage.set(LiveLineData.FILE_ID, fixture.base.data);
             }
@@ -402,7 +414,7 @@ public final class DagExecutionGraphGameTests {
 
     @GameTest(template = "line_test")
     public static void failedProbeAfterAPartialMoveStillChargesThatMoveToTheLine(GameTestHelper helper) {
-        try (var fixture = new Fixture(helper)) {
+        try (var budgets = GameTestBudgets.limit(helper, ITEM, 8); var fixture = new Fixture(helper)) {
             var faulty = new ItemStackHandler(2) {
                 @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
                     if (slot == 1) throw new IllegalStateException("unavailable source slot");
@@ -453,9 +465,10 @@ public final class DagExecutionGraphGameTests {
             fixture.edit(TOGGLE_LINE, 0, 0);
             fixture.turn();
             helper.assertTrue(input.getStackInSlot(0).is(Items.IRON_INGOT), "inbound edge actually uses the north port");
-            helper.assertValueEqual(input.getStackInSlot(0).getCount(), 4, "input counted once");
-            helper.assertValueEqual(output.getStackInSlot(0).getCount(), 5, "outbound edge actually uses the south port");
-            helper.assertValueEqual(fixture.count(fixture.base.target, Items.GOLD_INGOT), 4, "output reaches destination");
+            helper.assertValueEqual(input.getStackInSlot(0).getCount(), 32, "input counted once");
+            helper.assertValueEqual(fixture.count(fixture.base.source, Items.IRON_INGOT), 0, "all input stock is accounted for");
+            helper.assertTrue(output.getStackInSlot(0).isEmpty(), "outbound edge actually uses the south port");
+            helper.assertValueEqual(fixture.count(fixture.base.target, Items.GOLD_INGOT), 9, "output reaches destination");
             helper.succeed();
         }
     }
@@ -572,7 +585,7 @@ public final class DagExecutionGraphGameTests {
 
     @GameTest(template = "line_test")
     public static void validatedReplacementClearsTicksAndStopsAllChannelsWithoutDiscardingHeldItems(GameTestHelper helper) {
-        try (var fixture = new Fixture(helper)) {
+        try (var fixture = Fixture.productionLoad(helper)) {
             fixture.base.configure();
             fixture.base.enableResume(fixture.line);
             fixture.base.start(fixture.line);
@@ -595,7 +608,9 @@ public final class DagExecutionGraphGameTests {
             helper.assertValueEqual(snap.timing().samples(), 0L, "replacement releases the profiler");
             helper.assertTrue(fixture.base.data.isDirty(), "replacement is persisted");
             fixture.turn();
-            fixture.base.assertStock(24, 4096);
+            fixture.base.assertDelivery(64, 32_768);
+            helper.assertValueEqual(fixture.base.to.fluid().getFluidAmount(), 8000, "replacement did not transfer the remaining fluid");
+            helper.assertValueEqual(fixture.base.from.fluid().getFluidAmount(), 2000, "fluid conservation after replacement");
             helper.succeed();
         }
     }
@@ -632,7 +647,8 @@ public final class DagExecutionGraphGameTests {
                 helper.assertTrue(ready.runnable() && ready.running(), "scheduler resumed when the same check succeeded");
                 helper.assertValueEqual(ready.blockedNode(), -1, "no residual blocked node");
                 helper.assertValueEqual(ready.blockedEdge(), -1, "no residual blocked edge");
-                helper.assertValueEqual(fixture.count(fixture.base.target, Items.IRON_INGOT), 8, "healthy resume spent one turn");
+                helper.assertValueEqual(fixture.count(fixture.base.target, Items.IRON_INGOT), 32, "healthy resume delivered the seeded stock");
+                helper.assertValueEqual(fixture.count(fixture.base.source, Items.IRON_INGOT), 0, "resuming conserved the delivery");
             } finally {
                 storage.set(LiveLineData.FILE_ID, fixture.base.data);
             }
@@ -642,16 +658,16 @@ public final class DagExecutionGraphGameTests {
 
     @GameTest(template = "line_test")
     public static void unifiedGraphKeepsSeparateConservativeEnergyAndFluidBudgets(GameTestHelper helper) {
-        try (var fixture = new Fixture(helper)) {
+        try (var fixture = Fixture.productionLoad(helper)) {
             fixture.base.configure();
             helper.assertValueEqual(fixture.view().nodes().size(), 2, "a chest is one node across all three media");
             helper.assertTrue(fixture.view().nodes().stream().allMatch(node -> node.ports().size() == 3),
                     "three media on each chest's north face remain separate ports");
             fixture.edit(TOGGLE_LINE, 0, 0);
             fixture.turn();
-            fixture.base.assertStock(24, 4096);
-            helper.assertValueEqual(fixture.base.to.fluid().getFluidAmount(), 1000, "fluid uses existing budget");
-            helper.assertValueEqual(fixture.base.from.fluid().getFluidAmount(), 3000, "fluid source lost only delivered amount");
+            fixture.base.assertDelivery(64, 32_768);
+            helper.assertValueEqual(fixture.base.to.fluid().getFluidAmount(), 8000, "fluid uses its own full allowance");
+            helper.assertValueEqual(fixture.base.from.fluid().getFluidAmount(), 2000, "fluid source lost only delivered amount");
             helper.assertValueEqual(fixture.line.timingSnapshot().samples(), 1L, "the mixed graph has one sampled turn");
             helper.succeed();
         }
@@ -673,9 +689,19 @@ public final class DagExecutionGraphGameTests {
         final List<BlockPos> extra = new ArrayList<>();
 
         Fixture(GameTestHelper helper) {
-            base = new FactoryControllerGameTests.Fixture(helper);
+            this(new FactoryControllerGameTests.Fixture(helper));
+        }
+
+        private Fixture(FactoryControllerGameTests.Fixture base) {
+            this.base = base;
             line = base.owned.active();
             base.owner.setPos(base.anchor.getX() + 0.5, base.anchor.getY() + 1, base.anchor.getZ() + 0.5);
+        }
+
+        static Fixture productionLoad(GameTestHelper helper) {
+            var base = new FactoryControllerGameTests.Fixture(helper, 40_000, 10_000);
+            base.seedItems(320);
+            return new Fixture(base);
         }
 
         BlockPos put(BlockPos pos, Block block) {

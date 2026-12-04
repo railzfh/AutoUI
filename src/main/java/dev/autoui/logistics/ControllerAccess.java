@@ -9,6 +9,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
 
+import java.util.Objects;
 import java.util.UUID;
 
 /** Separates live-player access from the stricter authority of a loaded world anchor. */
@@ -108,6 +109,10 @@ public final class ControllerAccess {
         public boolean anchored() { return anchor != null || offline != null; }
         UUID owner() { return player != null ? player.getUUID() : offline.getId(); }
         int linkRadius() { return anchored() ? 2 * profile.controllerRadius() : profile.directRadius(); }
+
+        boolean sameAuthority(ProbeScope other) {
+            return other != null && level == other.level && player == other.player && Objects.equals(anchor, other.anchor);
+        }
 
         public Availability check(BlockPos pos) {
             if (level == null || pos == null || player == null && offline == null) return Availability.UNBOUND;

@@ -31,7 +31,7 @@ class WorkflowBlueprintTest {
     private static final String RETURN_POLICY = "\"role\":\"feedback\",\"priority\":3,"
             + "\"threshold\":{\"mode\":\"target_below\",\"unit\":\"percent\",\"value\":50}";
     private static final String BRANCH = """
-            {"schemaVersion":9,"name":"Refinery","nodes":[
+            {"schemaVersion":11,"name":"Refinery","nodes":[
               {"id":0,"block":"test:machine","ports":[{"type":"item","face":2,"mode":2},{"type":"fluid","face":4,"mode":2},
                                                       {"type":"fluid","face":5,"mode":2},{"type":"energy","face":3,"mode":2}]},
               {"id":2,"block":"minecraft:furnace","ports":[{"type":"item","face":1,"mode":1},{"type":"item","face":0,"mode":2},
@@ -63,7 +63,9 @@ class WorkflowBlueprintTest {
         assertError(ErrorCode.LEGACY_VERSION, envelope("6", "[{\"worldPos\":[1,2,3]}]", "[]"));
         assertError(ErrorCode.LEGACY_VERSION, envelope("7", "[{\"worldPos\":[1,2,3]}]", "[]"));
         assertError(ErrorCode.LEGACY_VERSION, envelope("8", "[{\"worldPos\":[1,2,3]}]", "[]"));
-        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("10", "[]", "[]"));
+        assertError(ErrorCode.LEGACY_VERSION, envelope("9", "[]", "[]"));
+        assertError(ErrorCode.LEGACY_VERSION, envelope("10", "[{\"worldPos\":[1,2,3]}]", "[]"));
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("12", "[]", "[]"));
         assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("\"9\"", "[]", "[]"));
         assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("9.000000000000000000001", "[]", "[]"));
     }
@@ -128,14 +130,14 @@ class WorkflowBlueprintTest {
     }
 
     @Test
-    void bundledExampleUsesV9AndRejectsLegacyExamples() throws IOException {
+    void bundledExampleUsesV11AndRejectsLegacyExamples() throws IOException {
         net.neoforged.fml.loading.LoadingModList.of(List.of(), List.of(), List.of(), List.of(), java.util.Map.of());
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
         // A plain JUnit world has no datapack load; register the vanilla tag name for codec validation.
         net.minecraft.core.registries.BuiltInRegistries.ITEM.getOrCreateTag(net.minecraft.tags.TagKey.create(
                 net.minecraft.core.registries.Registries.ITEM, ResourceLocation.withDefaultNamespace("iron_ores")));
-        var example = decoded(Files.readString(Path.of("examples", "branched-workflow-v9.json")));
+        var example = decoded(Files.readString(Path.of("examples", "branched-workflow-v11.json")));
         var filter = example.edges().getFirst().filter().selection();
         assertTrue(filter.isExact());
         assertEquals(List.of("#minecraft:iron_ores"), filter.selectors());
@@ -152,6 +154,8 @@ class WorkflowBlueprintTest {
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v6.json")));
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v7.json")));
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v8.json")));
+        assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v9.json")));
+        assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v10.json")));
     }
 
     @Test
@@ -239,6 +243,42 @@ class WorkflowBlueprintTest {
     }
 
     @Test
+    void blueprintByteBudgetAppliesToTextAndGsonInputBeforeReadingTheTopology() {
+        var overByteBudget = "\u4e2d".repeat(750_000);
+        var json = "{\"schemaVersion\":11,\"name\":\"" + overByteBudget + "\",\"nodes\":[],\"edges\":[]}";
+        var oversized = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+        assertError(ErrorCode.INVALID_JSON, json);
+        assertEquals(ErrorCode.INVALID_JSON, WorkflowBlueprint.fromGsonObject(oversized).firstError().orElseThrow().code());
+
+        var cyclic = new com.google.gson.JsonObject();
+        cyclic.add("self", cyclic);
+        assertEquals(ErrorCode.INVALID_JSON, WorkflowBlueprint.fromGsonObject(cyclic).firstError().orElseThrow().code());
+    }
+
+    @Test
+    void rejectsExtremeNumberScalesAndNonHexadecimalUnicodeEscapes() {
+        assertError(ErrorCode.INVALID_JSON, envelope("100000000000000000000e2147483640", "[]", "[]"));
+        assertError(ErrorCode.INVALID_JSON, envelope("[]", "[]").replace("\"nodes\"", "\"nod\\u+065s\""));
+    }
+
+    @Test
+    void exportDoesNotReturnOversizedBlueprintText() {
+        var nodes = java.util.stream.IntStream.range(0, 60)
+                .mapToObj(i -> new WorkflowBlueprint.NodeSpec(i, id("test:tank"), List.of(new DagGraph.Port(i, MediaType.FLUID, 0))))
+                .toList();
+        var edgeFilters = Collections.nCopies(16, "m:" + "a".repeat(126) + "#" + "f".repeat(64));
+        var edges = new ArrayList<DagGraph.Edge>();
+        for (int from = 0; from < 40; from++) {
+            for (int to = 40; to < 60; to++) {
+                edges.add(new DagGraph.Edge(edges.size(), from, to, edgeFilters, true, -1, MediaType.FLUID, 0, 0));
+            }
+        }
+        var blueprint = new WorkflowBlueprint(11, "Wide filters", nodes, edges);
+        var error = assertThrows(IllegalArgumentException.class, blueprint::toCompactJson);
+        assertTrue(error.getMessage().contains("2 MiB"));
+    }
+
+    @Test
     void rejectsWorldRuntimeAndSidecarFieldsAtAnyObjectLevel() {
         assertError(ErrorCode.SENSITIVE_FIELD_FORBIDDEN, BRANCH.replace("\"name\":", "\"World_Pos\":[],\"name\":"));
         assertError(ErrorCode.SENSITIVE_FIELD_FORBIDDEN, BRANCH.replace("\"block\":\"test:machine\"",
@@ -251,17 +291,17 @@ class WorkflowBlueprintTest {
     }
 
     @Test
-    void emptyGraphsArePortableButGraphSizeAndDepthAreBounded() {
+    void emptyGraphsArePortableAndDocumentCountsAreBounded() {
         assertTrue(decoded(envelope("[]", "[]")).graph().nodes().isEmpty());
-        assertError(ErrorCode.TOO_MANY_NODES, envelope(repeated("{}", DagGraph.MAX_NODES + 1), "[]"));
-        assertError(ErrorCode.TOO_MANY_EDGES, envelope("[]", repeated("{}", DagGraph.MAX_EDGES + 1)));
+        assertError(ErrorCode.TOO_MANY_NODES, envelope(repeated("{}", 4_097), "[]"));
+        assertError(ErrorCode.TOO_MANY_EDGES, envelope("[]", repeated("{}", 16_385)));
         var nodes = new ArrayList<String>();
         var edges = new ArrayList<String>();
-        for (int i = 0; i <= DagGraph.MAX_DEPTH; i++) {
+        for (int i = 0; i < 40; i++) {
             nodes.add(node(i));
             if (i > 0) edges.add(edge(i - 1, i - 1, i, "item"));
         }
-        assertError(ErrorCode.INVALID_GRAPH, envelope(array(nodes), array(edges)));
+        assertEquals(40, decoded(envelope(array(nodes), array(edges))).graph().depth());
     }
 
     @Test

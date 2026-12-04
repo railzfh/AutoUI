@@ -95,17 +95,18 @@ class BottleneckAnalyzerTest {
     @Test
     void crossesOnlyAdvertisedDirectionAndAuthorizedPeerEdges() {
         var main = line(1, 2, edge(0, 0, 1));
-        var peer = line(2, 3, edge(0, 1, 0), edge(1, 0, 2));
+        var peer = line(2, 3, edge(0, 1, 0), edge(Integer.MAX_VALUE, 0, 2));
         sample(main, 0, BACKPRESSURED, 1);
         sample(peer, 0, FAULTED, 1);
-        sample(peer, 1, BACKPRESSURED, 2);
+        sample(peer, Integer.MAX_VALUE, BACKPRESSURED, 2);
         var endpoint = new DagHandoffIndex.Endpoint(peer, 0, peer.dag.devices.get(0),
                 peer.dag.graph.edges(), Map.of(), 0, 0);
-        var link = new DagHandoffIndex.Link(endpoint, 1L << 1, 1,
-                Map.of(new DagHandoffIndex.PortUse(ITEM, Direction.NORTH, false), 1L << 1));
+        var link = new DagHandoffIndex.Link(endpoint, DagNetwork.PeerDirection.DOWNSTREAM,
+                Map.of(new DagHandoffIndex.PortUse(ITEM, Direction.NORTH, false),
+                        List.of(peer.dag.graph.edgeById(Integer.MAX_VALUE))));
         var visible = BottleneckAnalyzer.analyze(main, 10, (line, node) -> node == 1 ? List.of(link) : List.of(),
                 (line, edge) -> true).get(0).cause();
-        assertEquals(1, visible.edge());
+        assertEquals(Integer.MAX_VALUE, visible.edge());
         assertEquals(BACKPRESSURED, visible.state());
         assertEquals(new EdgeDiagnostic.Handoff(1, "line-2", 0, new BlockPos(2, 64, 0)), visible.handoff());
         var hidden = BottleneckAnalyzer.analyze(main, 10, (line, node) -> List.of(link),

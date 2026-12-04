@@ -1,5 +1,6 @@
 package dev.autoui.client.dag;
 
+import dev.autoui.client.UiTheme;
 import dev.autoui.compat.mekanism.ChemicalFilterDisplay;
 import dev.autoui.logistics.dag.MediaType;
 import net.minecraft.ChatFormatting;
@@ -33,7 +34,15 @@ final class FilterMaterial {
 
     record Preview(String selector, ResourceLocation representative, int members, ItemStack item, FluidStack fluid,
                    ChemicalFilterDisplay.Info chemical) {
-        void render(Minecraft minecraft, GuiGraphics graphics, int x, int y) {
+        boolean isLiteralMaterial() { return !selector.startsWith("#") && !isNamespace(selector); }
+
+        void render(Minecraft minecraft, GuiGraphics graphics, UiTheme theme, int x, int y) {
+            if (isNamespace(selector)) {
+                boolean veto = selector.startsWith("!");
+                var color = veto ? UiTheme.Color.ALERT : UiTheme.Color.ACCENT;
+                graphics.drawCenteredString(minecraft.font, veto ? "!@" : "@", x + 8, y + 4, theme.get(color));
+                return;
+            }
             if (!item.isEmpty()) {
                 graphics.renderFakeItem(item, x, y);
             } else if (!fluid.isEmpty()) {
@@ -61,7 +70,10 @@ final class FilterMaterial {
                      long amount, int tank) {
             var lines = new ArrayList<Component>();
             boolean tag = selector.startsWith("#");
-            if (tag) {
+            boolean namespace = isNamespace(selector);
+            if (namespace) {
+                lines.add(text(selector.startsWith("!") ? "namespace_veto_name" : "namespace_name", selector));
+            } else if (tag) {
                 lines.add(text("tag_name", selector));
                 if (members >= 0) lines.add(text("tag_count", members).withStyle(ChatFormatting.GRAY));
                 if (representative != null) lines.add(text("tag_representative").withStyle(ChatFormatting.GRAY));
@@ -71,7 +83,7 @@ final class FilterMaterial {
             else if (chemical != null) lines.addAll(chemical.tooltip());
             if (representative != null && (item.isEmpty() || !minecraft.options.advancedItemTooltips)) {
                 lines.add(Component.literal(representative.toString()).withStyle(ChatFormatting.DARK_GRAY));
-            } else if (representative == null && members < 0) {
+            } else if (!namespace && representative == null && members < 0) {
                 if (!tag) lines.add(Component.literal(selector));
                 lines.add(text("unavailable_material").withStyle(ChatFormatting.GRAY));
             }
@@ -90,6 +102,7 @@ final class FilterMaterial {
     }
 
     static Preview preview(Minecraft minecraft, MediaType media, String selector, DataComponentPatch patch, long amount) {
+        if (isNamespace(selector)) return new Preview(selector, null, -1, ItemStack.EMPTY, FluidStack.EMPTY, null);
         boolean tag = selector.startsWith("#");
         var id = ResourceLocation.parse(tag ? selector.substring(1) : selector);
         return switch (media) {
@@ -115,6 +128,8 @@ final class FilterMaterial {
             case ENERGY -> new Preview(selector, null, -1, ItemStack.EMPTY, FluidStack.EMPTY, null);
         };
     }
+
+    private static boolean isNamespace(String selector) { return selector.startsWith("@") || selector.startsWith("!@"); }
 
     static List<String> tags(MediaType media, ResourceLocation id) {
         var tags = switch (media) {

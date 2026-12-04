@@ -133,7 +133,7 @@ public final class FactoryScheduler {
             attempted.add(line);
             line.nextTurn = rotation.tick + line.profile.intervalTicks();
             // A missing chunk or device may return; do not erase saved run intent on a refused resume.
-            if (line.running || LiveLineService.start(scope, candidate.data(), line).runnable()) {
+            if (line.running || LiveLineService.resume(scope, candidate.data(), line).runnable()) {
                 rotation.timings.bind(line, candidate.key().dimension());
                 dispatch(scope, candidate.data(), line, rotation);
             }

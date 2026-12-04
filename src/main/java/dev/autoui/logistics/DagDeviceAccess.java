@@ -30,9 +30,14 @@ import java.util.Map;
 import java.util.function.Predicate;
 
 final class DagDeviceAccess {
-    record Port(Availability status, Object handler, VanillaCookingFace cooking, BlockPos pos, Object singleChemicalTank) {
+    record Port(Availability status, Object handler, VanillaCookingFace cooking, BlockPos pos, Object singleChemicalTank,
+                Object capabilityGeneration) {
         Port(Availability status, Object handler, VanillaCookingFace cooking, BlockPos pos) {
             this(status, handler, cooking, pos, null);
+        }
+
+        Port(Availability status, Object handler, VanillaCookingFace cooking, BlockPos pos, Object singleChemicalTank) {
+            this(status, handler, cooking, pos, singleChemicalTank, null);
         }
 
         boolean accepts(ProbeScope scope, ItemStack stack) {
@@ -41,6 +46,12 @@ final class DagDeviceAccess {
     }
 
     private DagDeviceAccess() {}
+
+    /** Only confirms native handle lifetime. Permissions and partner reservations still need a live access check. */
+    static boolean generationCurrent(Port port) {
+        return port != null && port.status() == Availability.AVAILABLE
+                && port.capabilityGeneration() instanceof DagCapabilityCache.Generation generation && generation.current;
+    }
 
     static boolean canPair(ProbeScope scope, Port from, Port to, boolean array) {
         return from.handler() != to.handler()
@@ -137,7 +148,7 @@ final class DagDeviceAccess {
         int node = output ? edge.from() : edge.to();
         var device = dag.device(node, member);
         return port(scope, device, edge.type(), side(device, edge, output), output,
-                edge.fromFace() == DagGraph.DEFAULT_FACE, access(scope, device, dag));
+                edge.fromFace() == DagGraph.DEFAULT_FACE, access(scope, device, dag), dag);
     }
 
     static Port probeMember(ProbeScope scope, DagLineState dag, Edge edge, boolean output, int member) {
@@ -156,7 +167,7 @@ final class DagDeviceAccess {
     static Port port(ProbeScope scope, Map<Integer, Device> devices, Edge edge, boolean output) {
         var device = devices.get(output ? edge.from() : edge.to());
         return port(scope, device, edge.type(), side(device, edge, output), output,
-                edge.fromFace() == DagGraph.DEFAULT_FACE, access(scope, device, partner -> activelyBound(devices, partner)));
+                edge.fromFace() == DagGraph.DEFAULT_FACE, access(scope, device, partner -> activelyBound(devices, partner)), null);
     }
 
     static Direction side(Device device, Edge edge, boolean output) {
@@ -166,45 +177,47 @@ final class DagDeviceAccess {
 
     static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output, Map<Integer, Device> devices) {
         return port(scope, device, type, face, output, false,
-                access(scope, device, partner -> activelyBound(devices, partner)));
+                access(scope, device, partner -> activelyBound(devices, partner)), null);
     }
 
     static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output, DagLineState dag) {
-        return port(scope, device, type, face, output, false, access(scope, device, dag));
+        return port(scope, device, type, face, output, false, access(scope, device, dag), dag);
     }
 
     static Port inspectPlacement(ProbeScope scope, DagLineState dag, Device device, Edge edge, boolean output) {
-        return port(scope, device, edge.type(), side(device, edge, output), output, false, access(scope, device.pos(), dag));
+        return port(scope, device, edge.type(), side(device, edge, output), output, false, access(scope, device.pos(), dag), null);
     }
 
     private static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output,
-                             boolean legacy, Availability status) {
+                             boolean legacy, Availability status, DagLineState dag) {
         if (status != Availability.AVAILABLE) return new Port(status, null, null, null);
         var level = scope.level();
         var pos = device.pos();
         if (face == null || device.relay()) return new Port(Availability.MISSING, null, null, null);
+        var lookup = new DagCapabilityCache.Probe(scope, dag, device, face);
         if (type == MediaType.FLUID) {
-            var probe = MediaCapabilityAdapter.probeFluid(scope, pos, face);
-            return new Port(probe.status(), probe.value(), null, pos);
+            var probe = MediaCapabilityAdapter.probeFluid(scope, pos, face, () -> lookup.get(Capabilities.FluidHandler.BLOCK));
+            return new Port(probe.status(), probe.value(), null, pos, null, lookup.generation());
         }
         if (type == MediaType.ENERGY) {
-            var probe = MediaCapabilityAdapter.probeEnergy(scope, pos, face);
-            return new Port(probe.status(), probe.value(), null, pos);
+            var probe = MediaCapabilityAdapter.probeEnergy(scope, pos, face, () -> lookup.get(Capabilities.EnergyStorage.BLOCK));
+            return new Port(probe.status(), probe.value(), null, pos, null, lookup.generation());
         }
         if (type == MediaType.CHEMICAL) {
-            var handler = ChemicalCapabilities.block(level, pos, face);
+            var handler = ChemicalCapabilities.block(level, pos, face, lookup::get);
             int tanks = handler == null ? 0 : handler.tanks();
             return tanks <= 0 ? new Port(Availability.MISSING, null, null, null)
-                    : new Port(Availability.AVAILABLE, handler, null, pos, tanks == 1 ? handler.tankIdentity(0) : null);
+                    : new Port(Availability.AVAILABLE, handler, null, pos, tanks == 1 ? handler.tankIdentity(0) : null,
+                            lookup.generation());
         }
-        IItemHandler handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, face);
+        IItemHandler handler = lookup.get(Capabilities.ItemHandler.BLOCK);
         if (handler == null || handler.getSlots() <= 0) return new Port(Availability.MISSING, null, null, null);
         var cooking = UniversalDeviceAdapter.vanillaCookingFace(level.getBlockEntity(pos), handler, face);
         if (legacy && cooking != null) {
             handler = cooking.legacyPort(handler, output);
             if (handler == null) return new Port(Availability.INACCESSIBLE, null, null, null);
         }
-        return new Port(Availability.AVAILABLE, handler, cooking, pos);
+        return new Port(Availability.AVAILABLE, handler, cooking, pos, null, lookup.generation());
     }
 
     static Availability relayAvailability(ProbeScope scope, Device device) {

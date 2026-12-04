@@ -267,7 +267,7 @@ public final class RegistrarSnapshot {
                 var line = text(binding, "line", LiveLineNetwork.MAX_LINE_ID_LENGTH);
                 if (!scopeIds.contains(line) || GLOBAL.equals(line) || !lines.add(line)
                         || !GLOBAL.equals(owner) && !owner.equals(line)) throw invalid();
-                number(binding, "node", 0, MAX_NODES - 1);
+                number(binding, "node", 0, Integer.MAX_VALUE);
                 number(binding, "member", 0, NodePolicy.MAX_MEMBER_ID);
                 number(binding, "array", -1, Integer.MAX_VALUE - 1);
             }

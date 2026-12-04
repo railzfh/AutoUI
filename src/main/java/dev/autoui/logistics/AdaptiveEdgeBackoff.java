@@ -1,44 +1,48 @@
 package dev.autoui.logistics;
 
 import java.util.Arrays;
+import java.util.BitSet;
 
-/** Server-thread scheduling state indexed by the graph's stable edge IDs. */
+/** Server-thread backoff indexed by positions in the graph's dispatch schedule. */
 final class AdaptiveEdgeBackoff {
     private static final byte CHECKING = -1;
     private final byte[] multipliers, idleReasons;
     private final long[] nextProbe, wakeAt;
-    private long tick, deferredIds, queuedIds;
+    private final BitSet deferred, queued;
+    private long tick;
 
-    AdaptiveEdgeBackoff(int edgeIdSlots) {
-        multipliers = new byte[edgeIdSlots];
-        idleReasons = new byte[edgeIdSlots];
-        nextProbe = new long[edgeIdSlots];
-        wakeAt = new long[edgeIdSlots];
+    AdaptiveEdgeBackoff(int edges) {
+        multipliers = new byte[edges];
+        idleReasons = new byte[edges];
+        nextProbe = new long[edges];
+        wakeAt = new long[edges];
+        deferred = new BitSet(edges);
+        queued = new BitSet(edges);
     }
 
     long nextTick(int interval) { return tick + interval; }
 
-    long begin(long now) {
+    BitSet begin(long now) {
         tick = now;
-        long woken = 0;
-        for (long rest = queuedIds; rest != 0; rest &= rest - 1) {
-            int edge = Long.numberOfTrailingZeros(rest);
-            if (wakeAt[edge] <= now) woken |= 1L << edge;
+        var woken = new BitSet();
+        for (int edge = queued.nextSetBit(0); edge >= 0; edge = queued.nextSetBit(edge + 1)) {
+            if (wakeAt[edge] <= now) woken.set(edge);
         }
         wake(woken);
         return woken;
     }
 
     int multiplier(int edge) {
-        return edge >= 0 && edge < multipliers.length && (deferredIds & (1L << edge)) != 0 ? multipliers[edge] : 1;
+        return edge >= 0 && deferred.get(edge) ? multipliers[edge] : 1;
     }
 
-    long deferred() { return deferredIds; }
+    int deferredCount() { return deferred.cardinality(); }
 
-    boolean due(int edge) { return (deferredIds & (1L << edge)) == 0 || tick >= nextProbe[edge]; }
+    boolean isDeferred(int edge) { return deferred.get(edge); }
+
+    boolean due(int edge) { return !deferred.get(edge) || tick >= nextProbe[edge]; }
 
     void observe(int edge, String state, boolean canIdle, int max, int interval) {
-        long bit = 1L << edge;
         byte reason = canIdle ? switch (state) {
             case "empty" -> 1;
             case "blocked", "held" -> 2;
@@ -51,7 +55,7 @@ final class AdaptiveEdgeBackoff {
         if (reason <= 0) {
             // An incomplete bounded scan continues at base frequency, without inventing an idle result.
             if (reason != CHECKING) idleReasons[edge] = 0;
-            deferredIds &= ~bit;
+            deferred.clear(edge);
             return;
         }
         int multiplier = idleReasons[edge] != reason ? 1 : Math.min(multipliers[edge] * 2, Integer.highestOneBit(max));
@@ -59,31 +63,32 @@ final class AdaptiveEdgeBackoff {
         multipliers[edge] = (byte) multiplier;
         if (multiplier > 1) {
             nextProbe[edge] = tick + (long) interval * multiplier;
-            deferredIds |= bit;
+            deferred.set(edge);
         } else {
-            deferredIds &= ~bit;
+            deferred.clear(edge);
         }
     }
 
-    void wakeNext(long edgeIds, long writeTick) {
+    void wakeNext(int edge, long writeTick) {
         // A later dispatch in the same scheduler interval must not consume this wakeup.
-        for (long rest = edgeIds; rest != 0; rest &= rest - 1) {
-            int edge = Long.numberOfTrailingZeros(rest);
-            long bit = 1L << edge;
-            long next = writeTick + 1;
-            wakeAt[edge] = (queuedIds & bit) == 0 ? next : Math.min(wakeAt[edge], next);
-        }
-        queuedIds |= edgeIds;
+        long next = writeTick + 1;
+        wakeAt[edge] = queued.get(edge) ? Math.min(wakeAt[edge], next) : next;
+        queued.set(edge);
     }
 
-    void wake(long edgeIds) {
-        for (long rest = edgeIds; rest != 0; rest &= rest - 1) idleReasons[Long.numberOfTrailingZeros(rest)] = 0;
-        deferredIds &= ~edgeIds;
-        queuedIds &= ~edgeIds;
+    void wake(int edge) {
+        idleReasons[edge] = 0;
+        deferred.clear(edge);
+        queued.clear(edge);
+    }
+
+    void wake(BitSet edges) {
+        for (int edge = edges.nextSetBit(0); edge >= 0; edge = edges.nextSetBit(edge + 1)) wake(edge);
     }
 
     void clear() {
         Arrays.fill(idleReasons, (byte) 0);
-        deferredIds = queuedIds = 0;
+        deferred.clear();
+        queued.clear();
     }
 }

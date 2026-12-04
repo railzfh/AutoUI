@@ -60,14 +60,12 @@ final class DagNodeEditing {
                 DagGraphEditing.requireAvailable(DagDeviceAccess.access(scope, master.pos(), current.devices));
                 var device = sameBinding(master, pos);
                 requireDistance(scope, profile, master.pos(), device.pos());
-                requireFaces(scope, node, device, current.devices, current.ports.getOrDefault(node, List.of()), current.graph.edges());
-                for (var edge : current.graph.edges()) {
-                    if (edge.from() == node || edge.to() == node) {
-                        requireEdgeDistance(scope, profile, current.devices, device, edge, edge.from() == node);
-                    }
+                var incident = current.incidentEdges(node);
+                requireFaces(scope, node, device, current.devices, current.ports.getOrDefault(node, List.of()), incident);
+                for (var edge : incident) {
+                    requireEdgeDistance(scope, profile, current.devices, device, edge, edge.from() == node);
                 }
-                int id = 1;
-                while (ids.contains(id)) id++;
+                int id = DagGraphEditing.freeId(1, ids.size(), ids::contains);
                 var bindings = new HashMap<>(members.getOrDefault(node, Map.of()));
                 bindings.put(id, device);
                 members.put(node, bindings);
@@ -146,8 +144,7 @@ final class DagNodeEditing {
         for (int member : dag.memberIds(node)) {
             if (slot.member() == 0 || member == slot.member()) requireDistance(scope, profile, primary.pos(), dag.device(node, member).pos());
         }
-        for (var edge : dag.graph.edges()) {
-            if (edge.from() != node && edge.to() != node) continue;
+        for (var edge : dag.incidentEdges(node)) {
             boolean output = edge.from() == node;
             requireEdgeDistance(scope, profile, dag.devices, binding, edge, output);
             if (!DagGraphEditing.requiresReadyPorts(edge) && !dag.graph.policy(node).handoff()) continue;
@@ -167,11 +164,12 @@ final class DagNodeEditing {
             return;
         }
         var ports = dag.ports.getOrDefault(node, List.of());
+        var incident = dag.incidentEdges(node);
         for (int member : dag.memberIds(node)) {
             var device = dag.device(node, member);
             DagGraphEditing.requireAvailable(DagDeviceAccess.access(scope, device, dag));
             if (member != 0) requireDistance(scope, profile, primary.pos(), device.pos());
-            if (device.deviceId() == null) requireFaces(scope, node, device, dag.devices, ports, dag.graph.edges());
+            if (device.deviceId() == null) requireFaces(scope, node, device, dag.devices, ports, incident);
         }
     }
 
@@ -184,7 +182,6 @@ final class DagNodeEditing {
         }
         var used = new HashSet<Port>();
         for (var edge : edges) {
-            if (edge.from() != node && edge.to() != node) continue;
             boolean output = edge.from() == node;
             var face = DagDeviceAccess.side(device, edge, output);
             requirePort(scope, device, edge.type(), face, output, true, devices);

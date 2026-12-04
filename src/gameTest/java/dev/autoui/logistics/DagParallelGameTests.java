@@ -28,6 +28,7 @@ import net.neoforged.neoforge.fluids.capability.IFluidHandler.FluidAction;
 import net.neoforged.neoforge.fluids.capability.templates.FluidTank;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+import net.neoforged.neoforge.items.IItemHandler;
 import net.neoforged.neoforge.items.ItemStackHandler;
 
 import java.util.ArrayList;
@@ -47,7 +48,10 @@ import static net.minecraft.core.Direction.NORTH;
 @GameTestHolder(AutoUi.ID)
 @PrefixGameTestTemplate(false)
 public final class DagParallelGameTests {
-    private record Ports(ItemStackHandler items, FluidTank fluid, EnergyStorage energy) {}
+    private static final ExecutionProfile SMALL_TURN = new ExecutionProfile(32, 48, 8,
+            ExecutionProfile.DEFAULT.allowedMedia(), true, true, 8, 8, 1000, 4096, 20, 64, 128);
+
+    private record Ports(IItemHandler items, FluidTank fluid, EnergyStorage energy) {}
     private static final Map<BlockPos, Ports> PORTS = new HashMap<>();
 
     @SubscribeEvent
@@ -58,6 +62,429 @@ public final class DagParallelGameTests {
                 side == NORTH && PORTS.containsKey(pos) ? PORTS.get(pos).fluid() : null, Blocks.GOLD_BLOCK);
         event.registerBlock(Capabilities.EnergyStorage.BLOCK, (level, pos, state, entity, side) ->
                 side == NORTH && PORTS.containsKey(pos) ? PORTS.get(pos).energy() : null, Blocks.GOLD_BLOCK);
+    }
+
+    @GameTest(template = "line_test")
+    public static void fanoutSharesAnEmptySourceSlotBeforeEitherEdgeWrites(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
+            int[] emptyReads = {0};
+            var source = new ItemStackHandler(3) {
+                @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                    if (slot == 0 && simulate) emptyReads[0]++;
+                    return super.extractItem(slot, amount, simulate);
+                }
+            };
+            source.setStackInSlot(1, new ItemStack(Items.IRON_INGOT, 4));
+            source.setStackInSlot(2, new ItemStack(Items.GOLD_INGOT, 4));
+            var exact = new ItemStackHandler();
+            exact.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 64));
+            var fallback = new ItemStackHandler();
+            f.install(ITEM, List.of(new DagGraph.Edge(0, 0, 1, List.of("minecraft:iron_ingot"), true, -1, ITEM, 0, 0),
+                            edge(1, 0, 2, ITEM)),
+                    Map.of(0, f.port(2, new Ports(source, null, null)), 1, f.port(3, new Ports(exact, null, null)),
+                            2, f.port(4, new Ports(fallback, null, null))), Map.of());
+            f.start();
+            emptyReads[0] = 0;
+            f.turn();
+            helper.assertValueEqual(emptyReads[0], 1, "the sibling reuses the source's empty-slot observation");
+            helper.assertValueEqual(source.getStackInSlot(1).getCount(), 4, "the first edge only simulated");
+            helper.assertValueEqual(exact.getStackInSlot(0).getCount(), 64, "the exact target stayed full");
+            helper.assertTrue(fallback.getStackInSlot(0).is(Items.GOLD_INGOT), "fallback receives only gold");
+            helper.assertValueEqual(f.line.pendingCount(), 0, "no escrow is left over");
+            source.setStackInSlot(0, new ItemStack(Items.GOLD_INGOT));
+            f.turn();
+            helper.assertValueEqual(fallback.getStackInSlot(0).getCount(), 5, "next turn reads changed contents");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void smallerSimulationsDoNotHideStockFromAnEdgeWithMoreBudget(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var inventory = new ItemStackHandler() {
+                @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                    return amount < 8 ? ItemStack.EMPTY : super.extractItem(slot, amount, simulate);
+                }
+            };
+            inventory.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 8));
+            var exact = new ItemStackHandler();
+            var fallback = new ItemStackHandler();
+            f.install(ITEM, List.of(new DagGraph.Edge(0, 0, 1, List.of("minecraft:gold_ingot"), true, -1, ITEM, 0, 0),
+                            edge(1, 0, 2, ITEM)),
+                    Map.of(0, f.port(2, new Ports(inventory, null, null)), 1, f.port(3, new Ports(exact, null, null)),
+                            2, f.port(4, new Ports(fallback, null, null))), Map.of());
+            f.start();
+            f.turn();
+            helper.assertValueEqual(fallback.getStackInSlot(0).getCount(), 8, "the eight-item probe supersedes the empty four-item probe");
+            helper.assertTrue(inventory.getStackInSlot(0).isEmpty(), "the successful probe reached the source");
+            helper.assertTrue(exact.getStackInSlot(0).isEmpty(), "the exact route still only owns gold");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void aFluidOverflowReusesTheNormalRoutesSourceSample(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
+            int[] contentsReads = {0};
+            var source = new FluidTank(2000) {
+                @Override public FluidStack getFluidInTank(int tank) {
+                    contentsReads[0]++;
+                    return super.getFluidInTank(tank);
+                }
+            };
+            source.setFluid(new FluidStack(Fluids.WATER, 2000));
+            var full = tank(1000, new FluidStack(Fluids.WATER, 1000));
+            var overflow = new FluidTank(2000);
+            f.install(FLUID, List.of(edge(0, 0, 1, FLUID), new DagGraph.Edge(1, 0, 2, List.of(), true,
+                            -1, FLUID, 0, 0, EdgeRole.OVERFLOW, 0, ThresholdRule.NONE)),
+                    Map.of(0, f.port(2, new Ports(null, source, null)), 1, f.port(3, new Ports(null, full, null)),
+                            2, f.port(4, new Ports(null, overflow, null))), Map.of());
+            f.start();
+            contentsReads[0] = 0;
+            int initial = source.getFluidAmount();
+            f.turn();
+            helper.assertValueEqual(contentsReads[0], 1, "both edges share one physical tank observation");
+            helper.assertTrue(overflow.getFluidAmount() > 0, "overflow delivers when the normal target is full");
+            helper.assertValueEqual(source.getFluidAmount() + overflow.getFluidAmount(), initial, "fluid conserved");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void finalPowerProbeCannotStartAfterRevokingTheOperator(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
+            boolean[] armed = {false};
+            var sink = new EnergyStorage(256) {
+                @Override public boolean canReceive() {
+                    if (armed[0]) f.base.owner.spectator = true;
+                    return true;
+                }
+            };
+            f.install(ENERGY, List.of(edge(0, 0, 1, ENERGY)),
+                    Map.of(0, f.port(2, new Ports(null, null, new EnergyStorage(256, 256, 256, 256))),
+                            1, f.port(3, new Ports(null, null, sink))), Map.of());
+            armed[0] = true;
+            var denial = LiveLineService.start(f.scope(), f.base.data, f.line);
+            helper.assertTrue(f.base.owner.spectator, "actual FE callback changed authority");
+            helper.assertTrue(!denial.runnable() && !f.line.running && !f.line.desiredRunning,
+                    "revoked authority cannot publish run intent");
+            armed[0] = false;
+            f.base.owner.spectator = false;
+            f.start();
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void aSharedPowerSourceDoesNotRepeatItsEligibilityCheckForABackup(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
+            int[] eligibilityReads = {0};
+            var source = new EnergyStorage(50000, 50000, 50000, 40000) {
+                @Override public boolean canExtract() { eligibilityReads[0]++; return super.canExtract(); }
+            };
+            var full = new EnergyStorage(1000, 1000, 1000, 1000);
+            var backup = new EnergyStorage(50000);
+            f.install(ENERGY, List.of(new DagGraph.Edge(0, 0, 1, List.of(), true, -1, ENERGY, 0, 0,
+                            EdgeRole.NORMAL, 1, ThresholdRule.NONE), edge(1, 0, 2, ENERGY)),
+                    Map.of(0, f.port(2, new Ports(null, null, source)), 1, f.port(3, new Ports(null, null, full)),
+                            2, f.port(4, new Ports(null, null, backup))), Map.of());
+            f.start();
+            eligibilityReads[0] = 0;
+            f.turn();
+            helper.assertValueEqual(eligibilityReads[0], 3, "one eligibility probe plus one simulate and one execute");
+            helper.assertValueEqual(backup.getEnergyStored(), f.line.profile.maxEnergy(), "backup can spend the unused FE budget");
+            helper.assertValueEqual(source.getEnergyStored() + backup.getEnergyStored(), 40000, "FE conserved");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void aWriteToAnArrayMemberRefreshesItsAlreadyObservedOutput(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var tank = new FluidTank(1000);
+            var fed = tank(1000, new FluidStack(Fluids.WATER, 300));
+            var output = new FluidTank(1000);
+            f.install(FLUID, List.of(edge(0, 0, 1, FLUID),
+                            new DagGraph.Edge(1, 1, 2, List.of(), true, -1, FLUID, 0, 0,
+                                    EdgeRole.NORMAL, 1, ThresholdRule.NONE),
+                            new DagGraph.Edge(2, 1, 3, List.of(), true, -1, FLUID, 0, 0,
+                                    EdgeRole.OVERFLOW, 0, ThresholdRule.NONE)),
+                    Map.of(0, f.port(2, new Ports(null, fed, null)),
+                            1, f.port(3, new Ports(null, new FluidTank(0), null)),
+                            2, f.port(4, new Ports(null, new FluidTank(1000), null)),
+                            3, f.port(5, new Ports(null, output, null))),
+                    Map.of(1, Map.of(1, f.port(6, new Ports(null, tank, null)))));
+            f.start();
+            f.turn();
+            helper.assertValueEqual(f.line.dag.edge(1).state, "empty", "higher-priority attempt observed the empty array");
+            helper.assertValueEqual(output.getFluidAmount(), 300, "overflow can see the same-turn write into member one");
+            helper.assertValueEqual(fed.getFluidAmount() + tank.getFluidAmount(), 0, "nothing remains upstream");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void replacingSidedViewsAndATemporaryZeroShapeDoNotStarveLateSlots(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
+            var inventory = new ItemStackHandler(48);
+            var exact = new ItemStackHandler();
+            var other = new ItemStackHandler();
+            inventory.setStackInSlot(35, new ItemStack(Items.IRON_INGOT, 8));
+            var pos = f.port(2, new Ports(view(inventory, 48), null, null));
+            f.install(ITEM, List.of(new DagGraph.Edge(0, 0, 1, List.of("minecraft:iron_ingot"), true, -1, ITEM, 0, 0),
+                            edge(1, 0, 2, ITEM)),
+                    Map.of(0, pos, 1, f.port(3, new Ports(exact, null, null)), 2, f.port(4, new Ports(other, null, null))),
+                    Map.of());
+            f.start();
+            for (int turn = 0; turn < 9 && exact.getStackInSlot(0).getCount() < 8; turn++) {
+                PORTS.put(pos, new Ports(view(inventory, turn == 1 ? 0 : 48), null, null));
+                f.base.level.invalidateCapabilities(pos);
+                f.turn();
+            }
+            helper.assertValueEqual(exact.getStackInSlot(0).getCount(), 8, "replacement views eventually deliver all eight");
+            helper.assertTrue(inventory.getStackInSlot(35).isEmpty(), "restored late slot was reached");
+            helper.assertTrue(other.getStackInSlot(0).isEmpty(), "the reserved material never took the other route");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void losingAnOfficialGenerationStopsUsingItForLaterPackets(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
+            int[] extracts = {0};
+            var pos = f.base.anchor.above(2);
+            var source = new ItemStackHandler() {
+                @Override public int getSlotLimit(int slot) { return 192; }
+                @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                    var extracted = super.extractItem(slot, amount, simulate);
+                    if (!simulate && ++extracts[0] == 1) {
+                        PORTS.put(pos, new Ports(view(this, 1), null, null));
+                        f.base.level.invalidateCapabilities(pos);
+                    }
+                    return extracted;
+                }
+            };
+            source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 192));
+            var receiver = new ItemStackHandler(3);
+            f.install(ITEM, List.of(edge(0, 0, 1, ITEM)),
+                    Map.of(0, f.port(2, new Ports(source, null, null)), 1, f.port(3, new Ports(receiver, null, null))),
+                    Map.of());
+            f.start();
+            f.turn();
+            helper.assertValueEqual(extracts[0], 1, "invalidated sided handle was not called for the next packet");
+            helper.assertValueEqual(f.line.dag.edge(0).moved, 64, "the confirmed first packet stays credited");
+            f.turn();
+            helper.assertTrue(source.getStackInSlot(0).isEmpty(), "a subsequent turn resolves the replacement view");
+            helper.assertValueEqual(f.line.dag.edge(0).moved, 128, "the new generation delivered the remainder");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void aLaterSiblingRechecksPermissionEvenWhenTheNativeGenerationStaysLive(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
+            var chest = f.box(f.base.source);
+            chest.setItem(1, new ItemStack(Items.GOLD_INGOT, 4));
+            boolean[] locked = {false};
+            var refusing = new ItemStackHandler() {
+                @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+                    if (simulate && !locked[0]) {
+                        locked[0] = true;
+                        chest.lockKey = new LockCode("closed during sibling simulation");
+                    }
+                    return stack;
+                }
+            };
+            var output = new ItemStackHandler();
+            f.install(ITEM, List.of(new DagGraph.Edge(0, 0, 1, List.of("minecraft:iron_ingot"), true, -1, ITEM, 0, 0),
+                            edge(1, 0, 2, ITEM)),
+                    Map.of(0, f.base.source, 1, f.port(2, new Ports(refusing, null, null)),
+                            2, f.port(3, new Ports(output, null, null))), Map.of());
+            f.start();
+            f.turn();
+            helper.assertTrue(locked[0], "first edge changed the lock without a capability notification");
+            helper.assertTrue(output.getStackInSlot(0).isEmpty(), "sibling could not use the previously authorized handle");
+            helper.assertValueEqual(chest.getItem(1).getCount(), 4, "denial retained the reserved stock");
+            chest.lockKey = LockCode.NO_LOCK;
+            f.turn();
+            helper.assertValueEqual(output.getStackInSlot(0).getCount(), 4, "reopening restored its route");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void lockingSourceAfterFirstPacketPreservesCreditAndStopsExtraction(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
+            var chest = f.box(f.base.source);
+            chest.clearContent();
+            for (int i = 0; i < 3; i++) chest.setItem(i, new ItemStack(Items.IRON_INGOT, 64));
+            var receiver = new ItemStackHandler(3) {
+                private boolean locked;
+                @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+                    var remainder = super.insertItem(slot, stack, simulate);
+                    if (!locked && !simulate && remainder.getCount() < stack.getCount()) {
+                        locked = true;
+                        chest.lockKey = new LockCode("locked on first delivery");
+                    }
+                    return remainder;
+                }
+            };
+            f.install(ITEM, List.of(edge(0, 0, 1, ITEM)),
+                    Map.of(0, f.base.source, 1, f.port(2, new Ports(receiver, null, null))), Map.of());
+            f.start();
+            f.turn();
+            helper.assertValueEqual(f.count(f.base.source), 128, "locked source keeps both later packets");
+            helper.assertValueEqual(f.line.dag.edge(0).moved, 64, "first confirmed delivery retains credit");
+            helper.assertValueEqual(receiver.getStackInSlot(0).getCount(), 64, "receiver got the first packet");
+            chest.lockKey = LockCode.NO_LOCK;
+            f.turn();
+            helper.assertValueEqual(f.count(f.base.source), 0, "next authorized turn recovers");
+            helper.assertValueEqual(f.line.dag.edge(0).moved, 128, "only the remaining items moved");
+            helper.succeed();
+        }
+    }
+
+    private static IItemHandler view(ItemStackHandler handler, int slots) {
+        return new IItemHandler() {
+            @Override public int getSlots() { return slots; }
+            @Override public ItemStack getStackInSlot(int slot) { return handler.getStackInSlot(slot); }
+            @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+                return handler.insertItem(slot, stack, simulate);
+            }
+            @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                return handler.extractItem(slot, amount, simulate);
+            }
+            @Override public int getSlotLimit(int slot) { return handler.getSlotLimit(slot); }
+            @Override public boolean isItemValid(int slot, ItemStack stack) { return handler.isItemValid(slot, stack); }
+        };
+    }
+
+    @GameTest(template = "line_test")
+    public static void aHighStackSlotMovesFourLegalPacketsInOneDefaultTurn(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
+            int[] extracts = {0};
+            var source = new ItemStackHandler() {
+                @Override public int getSlotLimit(int slot) { return 320; }
+                @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                    helper.assertTrue(amount <= 64, "source receives a legal extraction request");
+                    if (!simulate) extracts[0]++;
+                    return super.extractItem(slot, amount, simulate);
+                }
+            };
+            source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 320));
+            var target = new ItemStackHandler(4) {
+                @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+                    helper.assertTrue(stack.getCount() <= stack.getMaxStackSize(), "target receives a legal stack");
+                    return super.insertItem(slot, stack, simulate);
+                }
+            };
+            f.install(ITEM, List.of(edge(0, 0, 1, ITEM)),
+                    Map.of(0, f.port(2, new Ports(source, null, null)), 1, f.port(3, new Ports(target, null, null))),
+                    Map.of());
+            f.start();
+            f.turn();
+            var transit = f.line.dag.edge(0);
+            helper.assertValueEqual(extracts[0], 4, "four executed extracts, not a synthetic 256-stack");
+            for (int slot = 0; slot < 4; slot++) {
+                helper.assertValueEqual(target.getStackInSlot(slot).getCount(), 64, "one full packet in receiver slot " + slot);
+            }
+            helper.assertValueEqual(transit.moved, 256, "all four packets reached their destination");
+            helper.assertValueEqual(source.getStackInSlot(0).getCount(), 64, "source retained exactly 64");
+            helper.assertTrue(transit.pending.isEmpty() && transit.fault == null, "no residual escrow or fault");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void machineConsumptionBetweenPacketsCannotSpendTheSourceReserve(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
+            var source = new ItemStackHandler(2) {
+                @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                    var result = super.extractItem(slot, amount, simulate);
+                    if (!simulate && !result.isEmpty()) setStackInSlot(1, ItemStack.EMPTY);
+                    return result;
+                }
+            };
+            source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 192));
+            source.setStackInSlot(1, new ItemStack(Items.COAL, 64));
+            var target = new ItemStackHandler(4);
+            var rule = new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.ABSOLUTE, 128);
+            f.install(ITEM, List.of(new DagGraph.Edge(0, 0, 1, List.of(), true, -1, ITEM, 0, 0, EdgeRole.NORMAL, 0, rule)),
+                    Map.of(0, f.port(2, new Ports(source, null, null)), 1, f.port(3, new Ports(target, null, null))), Map.of());
+            f.start();
+            f.turn();
+            helper.assertValueEqual(source.getStackInSlot(0).getCount(), 128, "keep the reserve after machine consumption");
+            helper.assertValueEqual(f.line.dag.edge(0).moved, 64, "credit only the first packet");
+            helper.assertValueEqual(target.getStackInSlot(0).getCount(), 64, "first packet arrived");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void targetProductionAfterExtractionLeavesExcessInEscrow(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
+            var target = new ItemStackHandler(4);
+            var source = new ItemStackHandler() {
+                @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                    var result = super.extractItem(slot, amount, simulate);
+                    if (!simulate && !result.isEmpty()) {
+                        target.setStackInSlot(2, new ItemStack(Items.COAL, 64));
+                        target.setStackInSlot(3, new ItemStack(Items.COAL, 56));
+                    }
+                    return result;
+                }
+            };
+            source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 64));
+            var rule = new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.ABSOLUTE, 128);
+            f.install(ITEM, List.of(new DagGraph.Edge(0, 0, 1, List.of(), true, -1, ITEM, 0, 0, EdgeRole.NORMAL, 0, rule)),
+                    Map.of(0, f.port(2, new Ports(source, null, null)), 1, f.port(3, new Ports(target, null, null))), Map.of());
+            f.start();
+            f.turn();
+            var transit = f.line.dag.edge(0);
+            helper.assertValueEqual(target.getStackInSlot(0).getCount(), 8, "deliver only the current deficit");
+            helper.assertValueEqual(transit.pending.getCount(), 56, "keep the undelivered portion in escrow");
+            target.setStackInSlot(3, ItemStack.EMPTY);
+            f.turn();
+            helper.assertValueEqual(target.getStackInSlot(0).getCount(), 64, "deliver the escrow when space reopens");
+            helper.assertTrue(transit.pending.isEmpty() && transit.fault == null, "nothing lost or replayed");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void unknownSecondPacketIsNotReplayedOrChargedToAnIndependentRoute(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
+            var source = new ItemStackHandler(2) {
+                @Override public int getSlotLimit(int slot) { return 320; }
+            };
+            source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 320));
+            source.setStackInSlot(1, new ItemStack(Items.GOLD_INGOT, 128));
+            var uncertain = new ItemStackHandler(2) {
+                @Override public ItemStack insertItem(int slot, ItemStack offer, boolean simulate) {
+                    var rest = super.insertItem(slot, offer, simulate);
+                    if (!simulate && slot == 1 && rest.isEmpty()) throw new IllegalStateException("second packet accepted before fault");
+                    return rest;
+                }
+            };
+            var fallback = new ItemStackHandler(2);
+            f.install(ITEM, List.of(new DagGraph.Edge(0, 0, 1, List.of("minecraft:iron_ingot"), true, -1, ITEM, 0, 0),
+                            edge(1, 0, 2, ITEM)),
+                    Map.of(0, f.port(2, new Ports(source, null, null)), 1, f.port(3, new Ports(uncertain, null, null)),
+                            2, f.port(4, new Ports(fallback, null, null))), Map.of());
+            f.start();
+            f.turn();
+            var transit = f.line.dag.edge(0);
+            helper.assertValueEqual(transit.moved, 64, "only the confirmed first packet is marked as moved");
+            helper.assertValueEqual(transit.lost, 64, "the uncertain packet is quarantined once");
+            helper.assertTrue(transit.pending.isEmpty(), "an uncertain write is never retained for retry");
+            helper.assertValueEqual(f.line.dag.edge(1).moved, 128, "the sibling keeps only its remaining allowance");
+            f.turn();
+            helper.assertValueEqual(source.getStackInSlot(0).getCount(), 192, "the faulted route did not extract again");
+            helper.assertValueEqual(uncertain.getStackInSlot(0).getCount() + uncertain.getStackInSlot(1).getCount(),
+                    128, "the endpoint physically received exactly two packets");
+            helper.assertTrue(fallback.getStackInSlot(0).is(Items.GOLD_INGOT), "the alternate route did not receive iron");
+            helper.succeed();
+        }
     }
 
     @GameTest(template = "line_test")
@@ -352,7 +779,7 @@ public final class DagParallelGameTests {
 
     @GameTest(template = "line_test")
     public static void readinessDoesNotOfferAStartWhenOnlyAnOutOfRangeMemberPairSurvives(GameTestHelper helper) {
-        try (var f = new Fixture(helper)) {
+        try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
             var center = f.base.anchor.above(40);
             var stock = new ItemStackHandler(1);
             stock.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 8));
@@ -399,8 +826,14 @@ public final class DagParallelGameTests {
         final FactoryControllerGameTests.Fixture base;
         final LiveLineData.Line line;
         private final List<BlockPos> placedPorts = new ArrayList<>();
+        private final GameTestBudgets budgets;
 
         Fixture(GameTestHelper helper) {
+            this(helper, SMALL_TURN);
+        }
+
+        Fixture(GameTestHelper helper, ExecutionProfile profile) {
+            budgets = profile == ExecutionProfile.DEFAULT ? null : new GameTestBudgets(helper, profile);
             base = new FactoryControllerGameTests.Fixture(helper);
             line = base.owned.active();
         }
@@ -435,7 +868,7 @@ public final class DagParallelGameTests {
                 positions.forEach((member, pos) -> bindings.put(member, binding(pos)));
                 members.put(id, bindings);
             });
-            var graph = new DagGraph(nodes, edges, ports, policies, ExecutionProfile.DEFAULT);
+            var graph = new DagGraph(nodes, edges, ports, policies, line.profile);
             LiveLineService.replaceGraph(base.data, line, new DagLineState(graph, devices, members));
         }
 
@@ -456,6 +889,7 @@ public final class DagParallelGameTests {
             }
             for (int y = 2; y <= 4; y++) base.level.removeBlock(base.source.above(y), false);
             base.close();
+            if (budgets != null) budgets.close();
         }
     }
 }

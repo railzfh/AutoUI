@@ -9,6 +9,7 @@ import dev.autoui.canvas.blueprint.WorkflowBlueprint.MemberSpec;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.NodeSpec;
 import dev.autoui.logistics.BlueprintScanNetwork.ConfirmRequest;
 import dev.autoui.logistics.BlueprintScanNetwork.Reply;
+import dev.autoui.logistics.BlueprintScanNetwork.ScanPage;
 import dev.autoui.logistics.BlueprintScanNetwork.ScanRequest;
 import dev.autoui.logistics.BlueprintScanNetwork.Status;
 import dev.autoui.logistics.dag.DagGraph;
@@ -26,6 +27,7 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -41,14 +43,14 @@ class BlueprintScanTest {
 
     @Test
     void packetsRoundTripGraphInAndServerCoordinatesOut() {
-        assertEquals("autoui:blueprint_scan_v25", ScanRequest.ID.id().toString());
-        assertEquals("autoui:blueprint_confirm_v25", ConfirmRequest.ID.id().toString());
-        assertEquals("autoui:blueprint_preview_v25", Reply.ID.id().toString());
+        assertEquals("autoui:blueprint_scan_v27", BlueprintScanNetwork.ScanPage.ID.id().toString());
+        assertEquals("autoui:blueprint_confirm_v27", ConfirmRequest.ID.id().toString());
+        assertEquals("autoui:view_page_v27", PagedWire.Page.ID.id().toString());
         var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Test", List.of(
                 new NodeSpec(1, CHEST, List.of(new DagGraph.Port(1, ITEM, 1)))), List.of());
         var request = ScanRequest.forBlueprint(REQUEST, "line-3", blueprint);
         assertEquals(blueprint, WorkflowBlueprint.decode(request.blueprintJson()).blueprint());
-        roundTrip(ScanRequest.CODEC, request);
+        roundTripUpload(request);
         roundTrip(ConfirmRequest.CODEC, new ConfirmRequest(REQUEST, "line-3", TOKEN));
         roundTrip(Reply.CODEC, new Reply(REQUEST, Status.INCOMPLETE, null, true, List.of(
                 new Slot(1, false, new Placement(new BlockPos(-123, 77, 3), CHEST,
@@ -62,7 +64,7 @@ class BlueprintScanTest {
 
     @Test
     void scanConfirmationAndPreviewRejectTrailingBytes() {
-        rejectsTrailing(ScanRequest.CODEC, new ScanRequest(REQUEST, "line-3", "{}"));
+        rejectsTrailing(ScanPage.CODEC, new ScanPage(REQUEST, "line-3", 2, 0, new byte[]{'{', '}'}));
         rejectsTrailing(ConfirmRequest.CODEC, new ConfirmRequest(REQUEST, "line-3", TOKEN));
         rejectsTrailing(Reply.CODEC, new Reply(REQUEST, Status.APPLIED, null, false, List.of()));
     }
@@ -134,7 +136,7 @@ class BlueprintScanTest {
             for (var slot : List.of(
                     new Slot(0, false, null, MissingReason.NO_COMPATIBLE_DEVICE),
                     new Slot(0, false, new Placement(BlockPos.ZERO, CHEST, List.of(port, port)), null),
-                    new Slot(WorkflowBlueprint.MAX_NODES, false, new Placement(BlockPos.ZERO, CHEST, List.of(port)), null),
+                    new Slot(-1, false, new Placement(BlockPos.ZERO, CHEST, List.of(port)), null),
                     new Slot(0, true, new Placement(BlockPos.ZERO, WorkflowBlueprint.RELAY_BLOCK, List.of(port)), null),
                     new Slot(0, false, new Placement(BlockPos.ZERO, WorkflowBlueprint.RELAY_BLOCK, List.of()), null))) {
                 buf.clear();
@@ -174,12 +176,12 @@ class BlueprintScanTest {
     @Test
     void malformedPacketEnvelopeFailsBeforeWorldAccess() {
         assertFalse(new ScanRequest(REQUEST, "line-1\n", "{}").valid());
-        assertFalse(new ScanRequest(REQUEST, "line-1", "x".repeat(WorkflowBlueprint.MAX_JSON_LENGTH + 1)).valid());
+        assertFalse(new ScanRequest(REQUEST, "line-1", "\u0800".repeat(BlueprintUploads.MAX_BYTES / 3 + 1)).valid());
         assertFalse(new ScanRequest(REQUEST, "line-1", "").valid());
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
-            buf.writeUUID(REQUEST).writeUtf("line-1").writeVarInt(WorkflowBlueprint.MAX_JSON_LENGTH * 3 + 1);
-            assertThrows(DecoderException.class, () -> ScanRequest.CODEC.decode(buf));
+            buf.writeUUID(REQUEST).writeUtf("line-1").writeVarInt(BlueprintUploads.MAX_BYTES + 1).writeVarInt(0);
+            assertThrows(DecoderException.class, () -> ScanPage.CODEC.decode(buf));
         } finally {
             buf.release();
         }
@@ -189,7 +191,7 @@ class BlueprintScanTest {
     void fullBoundedGraphFitsTheBlueprintPayloadCodec() {
         var nodes = new ArrayList<NodeSpec>();
         var members = IntStream.range(1, 16).mapToObj(id -> new MemberSpec(id, new BlockPos(id, 0, 0))).toList();
-        for (int i = 0; i < DagGraph.MAX_NODES; i++) {
+        for (int i = 0; i < 32; i++) {
             var ports = new ArrayList<DagGraph.Port>();
             for (var type : MediaType.values()) {
                 for (var side : RelativeFace.values()) ports.add(new DagGraph.Port(i, type, side.code()));
@@ -200,7 +202,7 @@ class BlueprintScanTest {
         var edges = new ArrayList<DagGraph.Edge>();
         var filters = IntStream.range(0, DagGraph.MAX_ALLOW)
                 .mapToObj(i -> "test:" + "a".repeat(123) + "#" + "%064x".formatted(i)).toList();
-        for (int i = 0; i < DagGraph.MAX_EDGES; i++) {
+        for (int i = 0; i < 48; i++) {
             edges.add(new DagGraph.Edge(i, i % 8, 8 + i / 8, filters, true, DagGraph.NO_RELAY, FLUID, 2, 2,
                     EdgeRole.OVERFLOW, 3,
                     new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.ABSOLUTE, Integer.MAX_VALUE)));
@@ -209,7 +211,7 @@ class BlueprintScanTest {
         var request = ScanRequest.forBlueprint(REQUEST, "line-9223372036854775807", blueprint);
         assertTrue(request.blueprintJson().length() > 32_767, "covers the full graph beyond vanilla's unknown-payload cap");
         assertTrue(request.valid());
-        roundTrip(ScanRequest.CODEC, request);
+        roundTripUpload(request);
         assertEquals(blueprint, WorkflowBlueprint.decode(request.blueprintJson()).blueprint());
     }
 
@@ -218,6 +220,27 @@ class BlueprintScanTest {
         assertFalse(BlueprintScanService.expired(100, 2499));
         assertTrue(BlueprintScanService.expired(100, 2500));
         assertFalse(BlueprintScanService.expired(Integer.MAX_VALUE - 10, Integer.MIN_VALUE + 20));
+    }
+
+    private static void roundTripUpload(ScanRequest request) {
+        var outgoing = new BlueprintUploads.Outgoing(request.requestId(), request.expectedLine(),
+                request.blueprintJson().getBytes(StandardCharsets.UTF_8));
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            ScanPage.CODEC.encode(buf, outgoing.next());
+            var first = ScanPage.CODEC.decode(buf);
+            var upload = new BlueprintUploads.Incoming(first, 0, () -> true);
+            assertTrue(upload.accept(first, 0));
+            int tick = 1;
+            while (!outgoing.done()) {
+                buf.clear();
+                ScanPage.CODEC.encode(buf, outgoing.next());
+                assertTrue(upload.accept(ScanPage.CODEC.decode(buf), tick++));
+            }
+            assertEquals(request.blueprintJson(), assertDoesNotThrow(upload::json));
+        } finally {
+            buf.release();
+        }
     }
 
     private static <T> void roundTrip(StreamCodec<FriendlyByteBuf, T> codec, T payload) {

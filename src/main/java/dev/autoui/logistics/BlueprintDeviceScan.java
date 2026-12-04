@@ -1,5 +1,6 @@
 package dev.autoui.logistics;
 
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Candidate;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Need;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Requirement;
@@ -35,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.PriorityQueue;
+import java.util.Set;
 import java.util.UUID;
 
 /** Bounded discovery of loaded block-entity devices with explicit binding faces. */
@@ -51,7 +53,7 @@ final class BlueprintDeviceScan {
     private BlueprintDeviceScan() {}
 
     static Result collect(ServerPlayer player, BlockPos anchor, int radius, String line, List<Requirement> requirements,
-                          Map<RegistrarPorts, Integer> nodesByDraft) {
+                          Map<RegistrarPorts, Set<Integer>> nodesByDraft) {
         var registryScope = ControllerAccess.graph(player, anchor);
         if (requirements.isEmpty() || registryScope == null) return new Result(List.of(), Map.of(), false);
         var wanted = new EnumMap<MediaType, EnumSet<Direction>>(MediaType.class);
@@ -81,8 +83,8 @@ final class BlueprintDeviceScan {
             if (!WorkflowBlueprint.validBlockId(block)) continue;
             var binding = RegistrarBlueprint.candidate(registryScope, line, pos, block);
             if (binding == null) continue;
-            int eligibleNodes = binding.draft() == null ? -1 : nodesByDraft.getOrDefault(binding.draft(), 0);
-            if (eligibleNodes == 0) continue;
+            var eligibleNodes = binding.draft() == null ? null : nodesByDraft.getOrDefault(binding.draft(), Set.of());
+            if (eligibleNodes != null && eligibleNodes.isEmpty()) continue;
             var partner = UniversalDeviceAdapter.connectedChestPartner(level, pos);
             var pairedEntity = partner == null ? null : level.getBlockEntity(partner);
             if (partner != null && (pairedEntity == null || pairedEntity.isRemoved()
@@ -95,7 +97,7 @@ final class BlueprintDeviceScan {
                 ports = ports(scope, pos, wanted, buffers);
                 if (ports.isEmpty() && !bareBlocks.contains(block)) continue;
             }
-            if (candidates.size() == WorkflowBlueprint.MAX_BINDINGS) {
+            if (candidates.size() == BlueprintWorldMatcher.MAX_CANDIDATES) {
                 truncated = true;
                 break;
             }

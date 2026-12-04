@@ -37,7 +37,7 @@ final class DagControls {
 
         var toolbar = frame.toolbarControls();
         devices = screen.control(toolbar.get(0), t("devices"), () -> screen.openDevices(null, -1), null);
-        run = edit(toolbar.get(1), "start", Op.TOGGLE_LINE, null);
+        run = screen.control(toolbar.get(1), t("start"), screen::toggleLine, null);
         theme = screen.control(toolbar.get(2), screen.themeName(), () -> {
             screen.cycleTheme();
             updateTheme();
@@ -98,10 +98,10 @@ final class DagControls {
         nodes.update(ready, locating);
         boolean nodeDetails = node != null && nodes.details();
 
-        boolean running = graph != null && graph.running();
-        boolean canStop = DagRefresh.lineWasActive(graph, live);
+        boolean running = live != null && live.running();
+        boolean canStop = live != null && live.canStop();
         run.setMessage(t(canStop ? "stop" : "start"));
-        editState(run, Op.TOGGLE_LINE, true, ready && (canStop || live != null && live.runnable()));
+        run.active = screen.canToggleLine(live);
         var blocker = DagRefresh.startBlocker(graph, live);
         run.tooltip(!running && blocker != BlockingReason.NONE ? AutoUiClient.blockingText(blocker) : null);
         devices.active = canRequest && registrar;

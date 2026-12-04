@@ -59,6 +59,7 @@ final class CanvasHistory {
         abandon();
         if (!"ok".equals(view.diagnostic())) {
             if ("stale".equals(view.diagnostic()) || "edit_conflict".equals(view.diagnostic())
+                    || "edit_applied_refresh".equals(view.diagnostic())
                     || "denied".equals(view.diagnostic()) && view.lineId() == null) observe(null, null);
             if (view.revision() != null) observe(view.lineId(), view.revision());
             if ("clipboard_stale".equals(view.diagnostic())) clipboard = null;

@@ -8,10 +8,12 @@ import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
+import net.neoforged.neoforge.capabilities.BlockCapability;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Function;
 
 /** Optional chemical capability entry points shared by world probes and held samples. */
 public final class ChemicalCapabilities {
@@ -21,6 +23,10 @@ public final class ChemicalCapabilities {
 
     public interface Bridge {
         ChemicalPort block(Level level, BlockPos pos, Direction side);
+        default ChemicalPort block(Level level, BlockPos pos, Direction side,
+                                   Function<BlockCapability<?, Direction>, Object> lookup) {
+            return block(level, pos, side);
+        }
         default ChemicalPort item(ItemStack stack) { return null; }
     }
 
@@ -34,7 +40,12 @@ public final class ChemicalCapabilities {
     }
 
     public static ChemicalPort block(Level level, BlockPos pos, Direction side) {
-        return side == null || !level.hasChunkAt(pos) ? null : bridge().block(level, pos, side);
+        return block(level, pos, side, null);
+    }
+
+    public static ChemicalPort block(Level level, BlockPos pos, Direction side,
+                                     Function<BlockCapability<?, Direction>, Object> lookup) {
+        return side == null || !level.hasChunkAt(pos) ? null : bridge().block(level, pos, side, lookup);
     }
 
     /** Returns the first visible nonempty chemical ID, or null. Does not drain or retain the held item. */

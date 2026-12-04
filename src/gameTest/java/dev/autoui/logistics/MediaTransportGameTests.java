@@ -288,11 +288,12 @@ public final class MediaTransportGameTests {
             helper.assertValueEqual(DagFilterNetwork.apply(f.player, request).view().diagnostic(), "denied", "protected endpoint veto");
             f.player.denied = null;
             f.line().dag.edge(1).pending = new ItemStack(Items.PAPER);
-            helper.assertValueEqual(DagFilterNetwork.apply(f.player, request).view().diagnostic(), "held", "pending stock veto");
-            f.line().dag.edge(1).pending = ItemStack.EMPTY;
             helper.assertTrue(f.line().running && f.edge(0).filter().isEmpty(), "refused edits changed neither state nor rule");
             var installed = DagFilterNetwork.apply(f.player, request);
-            helper.assertValueEqual(installed.view().diagnostic(), "ok", "known tag is installed");
+            helper.assertValueEqual(installed.view().diagnostic(), "ok", "independent fluid edge can be edited");
+            helper.assertTrue(ItemStack.matches(f.line().dag.edge(1).pending, new ItemStack(Items.PAPER)),
+                    "unrelated item remained in its original escrow");
+            f.line().dag.edge(1).pending = ItemStack.EMPTY;
             helper.assertTrue(installed.step() != null, "filter edit contributes an undoable step");
             f.start();
             helper.assertValueEqual(DagFilterNetwork.apply(f.player, request).view().diagnostic(), "edit_conflict", "old edge is stale");
@@ -341,13 +342,15 @@ public final class MediaTransportGameTests {
         var bad = new EnergyStorage(10000) {
             @Override public int getEnergyStored() { throw new IllegalStateException("device is restarting"); }
         };
+        var sourceFluid = tank(3000, Fluids.WATER, 2000);
         var targetFluid = new FluidTank(3000);
-        try (var fixture = new Fixture(helper, bad, new EnergyStorage(10000), tank(3000, Fluids.WATER, 2000), targetFluid)) {
+        try (var fixture = new Fixture(helper, bad, new EnergyStorage(10000), sourceFluid, targetFluid)) {
             fixture.bind(ENERGY);
             var initial = fixture.snapshot();
             helper.assertTrue(initial.runnable(), "readiness need not read the provider's storage total");
             fixture.bind(FLUID);
             FAILING_ENERGY_PROBES.add(fixture.source());
+            fixture.level().invalidateCapabilities(fixture.source());
             var partial = fixture.snapshot();
             helper.assertValueEqual(partial.lineId(), fixture.line().id, "graph snapshot delivered");
             helper.assertValueEqual(partial.edges().stream().map(EdgeView::type).toList(), List.of(ENERGY, FLUID),
@@ -355,7 +358,8 @@ public final class MediaTransportGameTests {
             fixture.start();
             fixture.cycle();
             helper.assertValueEqual(fixture.edge(0).state(), "unavailable", "provider exception is local to its edge");
-            helper.assertValueEqual(targetFluid.getFluidAmount(), 1000, "healthy fluid edge transfers");
+            helper.assertValueEqual(targetFluid.getFluidAmount(), 2000, "healthy fluid edge transfers");
+            helper.assertValueEqual(sourceFluid.getFluidAmount(), 0, "healthy transfer is conserved");
             helper.succeed();
         }
     }
@@ -445,7 +449,7 @@ public final class MediaTransportGameTests {
 
             var registries = helper.getLevel().registryAccess();
             var tag = fixture.data.save(new CompoundTag(), registries);
-            helper.assertValueEqual(tag.getInt("version"), 9, "saved port graph uses v9");
+            helper.assertValueEqual(tag.getInt("version"), 11, "saved port graph uses v11");
             var loaded = LiveLineData.load(tag, registries).find(fixture.player.getUUID());
             helper.assertValueEqual(loaded.dag.graph, fixture.line().dag.graph, "both ports and the exact filter persisted");
             helper.assertValueEqual(loaded.dag.devices, fixture.line().dag.devices, "world positions, block identity and faces persisted");
@@ -520,15 +524,15 @@ public final class MediaTransportGameTests {
                     "distant loaded device cannot be added");
             fixture.start();
             fixture.cycle();
-            helper.assertValueEqual(from.getEnergyStored(), 4904, "exact budget extracted");
-            helper.assertValueEqual(to.getEnergyStored(), 4096, "exact budget received");
+            helper.assertValueEqual(from.getEnergyStored(), 4904, "only the receiver's capacity was extracted");
+            helper.assertValueEqual(to.getEnergyStored(), 4096, "the receiver's capacity was filled");
             helper.assertValueEqual(fixture.edge(0).moved(), 4096, "actual delivery is visible on the edge");
             fixture.cycle();
             helper.assertValueEqual(fixture.edge(0).state(), "blocked", "full target");
             helper.assertValueEqual(from.getEnergyStored(), 4904, "simulated blocked write never extracts");
             var overview = fixture.owned().overview(fixture.level().getGameTime()).getFirst();
             helper.assertTrue(overview.running() && overview.hasFault(), "running energy fault reaches overview");
-            DEVICES.put(fixture.target(), new Ports(NORTH, to, null, null));
+            fixture.port(fixture.target(), NORTH, to, null, null);
             fixture.cycle();
             helper.assertValueEqual(fixture.edge(0).state(), "denied", "unsided storage cannot override the closed face");
             helper.assertValueEqual(fixture.snapshot().blockedNode(), 1, "closed target is located");
@@ -539,8 +543,8 @@ public final class MediaTransportGameTests {
 
     @GameTest(template = "line_test")
     public static void shortEnergyWriteStopsWholeGraphAndPersistsLossWithoutResuming(GameTestHelper helper) {
-        var from = new EnergyStorage(10000, 0, 10000, 8000);
-        var to = new EnergyStorage(10000) {
+        var from = new EnergyStorage(50_000, 0, 50_000, 40_000);
+        var to = new EnergyStorage(50_000) {
             @Override public int receiveEnergy(int amount, boolean simulate) {
                 return super.receiveEnergy(simulate ? amount : Math.min(amount, 100), simulate);
             }
@@ -556,10 +560,10 @@ public final class MediaTransportGameTests {
             fixture.owned().create();
             fixture.cycle();
             fixture.cycle();
-            helper.assertValueEqual(from.getEnergyStored(), 3904, "only one drain before shutdown");
+            helper.assertValueEqual(from.getEnergyStored(), 7232, "only one full allowance was drained before shutdown");
             helper.assertValueEqual(to.getEnergyStored(), 100, "only actual delivery is credited");
             helper.assertValueEqual(damaged.dag.edge(0).moved, 100, "last delivery survives shutdown");
-            helper.assertValueEqual(damaged.dag.edge(0).lost, 3996, "unrecoverable FE retained");
+            helper.assertValueEqual(damaged.dag.edge(0).lost, 32_668, "all unrecoverable FE was recorded");
             helper.assertValueEqual(fluid.getFluidAmount(), 0, "later healthy edge did not dispatch in the same turn");
             helper.assertFalse(damaged.running || damaged.desiredRunning, "damage cancels the whole graph intent");
             var overview = fixture.owned().overview(fixture.level().getGameTime()).getFirst();
@@ -577,7 +581,9 @@ public final class MediaTransportGameTests {
                 helper.assertTrue(line.autoResume && !line.running && !line.desiredRunning, "loss prevents offline auto-resume");
                 helper.assertValueEqual(snapshot.blockingReason(), BlockingReason.EDGE_FAULT, "manual start also fails closed");
                 helper.assertValueEqual(snapshot.blockedEdge(), 0, "loss identifies its edge");
-                helper.assertValueEqual(line.dag.edge(0).lost, 3996, "loss quantity survives saved data");
+                helper.assertValueEqual(line.dag.edge(0).lost, 32_668, "loss quantity survives saved data");
+                helper.assertValueEqual(from.getEnergyStored(), 7232, "the stopped drain was not retried after reload");
+                helper.assertValueEqual(to.getEnergyStored(), 100, "no additional write occurred after reload");
                 helper.assertValueEqual(fluid.getFluidAmount(), 0, "other media remains stopped after reload");
             } finally {
                 storage.set(LiveLineData.FILE_ID, fixture.data);
@@ -629,7 +635,7 @@ public final class MediaTransportGameTests {
     @GameTest(template = "line_test")
     public static void fluidCursorContinuesPastTheBoundedWindowAndResetsOnEdit(GameTestHelper helper) {
         var source = new TailTank(70, 67);
-        var target = new FluidTank(4000);
+        var target = new FluidTank(8000);
         try (var fixture = new Fixture(helper, null, null, source, target)) {
             fixture.bind(FLUID);
             fixture.start();
@@ -637,13 +643,16 @@ public final class MediaTransportGameTests {
             helper.assertValueEqual(source.reads, 64, "one transfer scans one window");
             helper.assertValueEqual(target.getFluidAmount(), 0, "tail tank is not in the first window");
             fixture.cycle();
-            helper.assertValueEqual(target.getFluidAmount(), 1000, "next attempt reaches the tail tank");
+            helper.assertValueEqual(target.getFluidAmount(), 3000, "next attempt reaches the tail tank");
+            helper.assertTrue(source.tank.isEmpty(), "first tail delivery accounts for the whole batch");
+            source.tank.setFluid(new FluidStack(Fluids.WATER, 3000));
             fixture.sample(0, new ItemStack(Items.WATER_BUCKET));
             fixture.start();
             fixture.cycle();
-            helper.assertValueEqual(target.getFluidAmount(), 1000, "filter edit restarts the scan at zero");
+            helper.assertValueEqual(target.getFluidAmount(), 3000, "filter edit restarts the scan at zero");
             fixture.cycle();
-            helper.assertValueEqual(target.getFluidAmount(), 2000, "second window can be reached again");
+            helper.assertValueEqual(target.getFluidAmount(), 6000, "second window can be reached again");
+            helper.assertTrue(source.tank.isEmpty(), "second tail delivery accounts for the new batch");
             helper.succeed();
         }
     }
@@ -657,7 +666,8 @@ public final class MediaTransportGameTests {
             fixture.start();
             fixture.cycle();
             fixture.snapshot();
-            helper.assertValueEqual(target.getFluidAmount(), 1000, "last tank still transfers");
+            helper.assertValueEqual(target.getFluidAmount(), 3000, "last tank still transfers");
+            helper.assertTrue(source.tank.isEmpty(), "last tank's stock is conserved");
             helper.assertValueEqual(source.reads, 64, "diagnostics do not extend the source query budget");
             helper.succeed();
         }
@@ -678,11 +688,10 @@ public final class MediaTransportGameTests {
                 helper.assertTrue(target.reads - targetReads <= 64, "refusal diagnostics have a fixed read bound");
                 helper.assertTrue(target.fills - targetFills <= 65, "all simulations share one receiver window");
             }
-            helper.assertValueEqual(source.tank.getFluidAmount(), 2000, "only the selected last source tank was drained");
-            helper.assertValueEqual(target.tank.getFluidAmount(), 1000, "only the selected last target tank was filled");
-            helper.assertValueEqual(fixture.edge(0).moved(), 1000, "actual delivery is credited");
+            helper.assertValueEqual(source.tank.getFluidAmount(), 0, "only the selected last source tank was drained");
+            helper.assertValueEqual(target.tank.getFluidAmount(), 3000, "only the selected last target tank was filled");
+            helper.assertValueEqual(fixture.edge(0).moved(), 3000, "actual delivery is credited");
 
-            source.tank.setFluid(FluidStack.EMPTY);
             for (int round = 1; round <= 128; round++) {
                 fixture.cycle();
                 helper.assertValueEqual(fixture.line().dag.edge(0).state, round % 64 == 0 ? "empty" : "waiting",
@@ -785,7 +794,7 @@ public final class MediaTransportGameTests {
             helper.assertValueEqual(failed.fills, 1, "no other tank was attempted after the exception");
             helper.assertValueEqual(source.tank.getFluidAmount(), 3000, "simulation failure never drains the source");
             helper.assertTrue(failed.tank.isEmpty(), "simulation never delivers fluid");
-            helper.assertValueEqual(energy.getEnergyStored(), 4096, "healthy sibling continues in the same turn");
+            helper.assertValueEqual(energy.getEnergyStored(), 9000, "healthy sibling continues in the same turn");
             helper.assertTrue(fixture.line().running, "a read-only failure is not a loss");
             helper.succeed();
         }
@@ -795,7 +804,8 @@ public final class MediaTransportGameTests {
     public static void eightMixedLineTurnsRotateByOwnerWithoutMultiplyingBudgets(GameTestHelper helper) {
         var from = new EnergyStorage(200000, 200000, 200000, 200000);
         var to = new EnergyStorage(200000);
-        try (var fixture = new Fixture(helper, from, to, null, null)) {
+        try (var budgets = GameTestBudgets.limit(helper, Map.of(ITEM, 8, ENERGY, 4096));
+             var fixture = new Fixture(helper, from, to, null, null)) {
             var input = new ItemStackHandler(4);
             input.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 64));
             input.setStackInSlot(1, new ItemStack(Items.IRON_INGOT, 64));
@@ -814,12 +824,15 @@ public final class MediaTransportGameTests {
             FactoryScheduler.runInterval(fixture.level().getServer(), players);
             helper.assertValueEqual(to.getEnergyStored(), 8 * 4096, "eight shared turns across all owners");
             helper.assertValueEqual(output.getStackInSlot(0).getCount(), 64, "FE transport did not consume the item budget");
+            helper.assertValueEqual(input.getStackInSlot(1).getCount(), 64, "deferred owners still have a full item batch");
             helper.assertTrue(extra.dag.transit.isEmpty() && last.dag.transit.isEmpty(), "ninth owner and extra line were deferred");
             FactoryScheduler.runInterval(fixture.level().getServer(), players);
             helper.assertValueEqual(extra.dag.transit.get(1).moved, 4096, "deferred second line received a turn");
             helper.assertValueEqual(last.dag.transit.get(1).moved, 4096, "last owner received a turn");
             helper.assertValueEqual(to.getEnergyStored(), 16 * 4096, "the second cycle respected the same cap");
             helper.assertValueEqual(output.getStackInSlot(1).getCount(), 64, "both cycles delivered eight items per line");
+            helper.assertTrue(input.getStackInSlot(0).isEmpty() && input.getStackInSlot(1).isEmpty(), "both item batches are conserved");
+            helper.assertValueEqual(from.getEnergyStored() + to.getEnergyStored(), 200_000, "both cycles conserve FE");
             helper.succeed();
         }
     }
@@ -898,7 +911,8 @@ public final class MediaTransportGameTests {
         var itemSource = new ItemStackHandler(1);
         var itemTarget = new ItemStackHandler(1);
         itemSource.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 20));
-        try (var fixture = new Fixture(helper, battery, energy, from, brineOut)) {
+        try (var budgets = GameTestBudgets.limit(helper, FLUID, 1000);
+             var fixture = new Fixture(helper, battery, energy, from, brineOut)) {
             fixture.port(fixture.source(), NORTH, battery, from, itemSource);
             fixture.port(fixture.target(), SOUTH, energy, brineOut, itemTarget);
             fixture.bind(FLUID);
@@ -920,10 +934,15 @@ public final class MediaTransportGameTests {
             helper.assertTrue(lavaOut.getFluid().is(Fluids.LAVA), "lava never enters either water destination");
             helper.assertTrue(fallback.getFluid().is(Fluids.WATER) && fallback.getFluid().isComponentsPatchEmpty(),
                     "the fallback never takes the component-filtered water");
-            helper.assertValueEqual(itemTarget.getStackInSlot(0).getCount(), 8, "item delivery runs in the same turn");
-            helper.assertValueEqual(energy.getEnergyStored(), 4096, "energy runs in the same turn");
+            helper.assertValueEqual(brineOut.getFluidAmount(), 333, "component-filtered delivery is conserved");
+            helper.assertValueEqual(lavaOut.getFluidAmount(), 333, "lava delivery is conserved");
+            helper.assertValueEqual(fallback.getFluidAmount(), 334, "fallback delivery is conserved");
+            helper.assertValueEqual(itemTarget.getStackInSlot(0).getCount(), 20, "item delivery runs in the same turn");
+            helper.assertTrue(itemSource.getStackInSlot(0).isEmpty(), "all seeded items are accounted for");
+            helper.assertValueEqual(energy.getEnergyStored(), 9000, "energy runs in the same turn");
+            helper.assertValueEqual(battery.getEnergyStored(), 0, "all seeded FE is accounted for");
             helper.assertValueEqual(fixture.line().timingSnapshot().samples(), 1L, "all media share one timing sample");
-            helper.assertValueEqual(fixture.snapshot().rates().outputPerMin(), 8.0, "item throughput never sums mB or FE");
+            helper.assertValueEqual(fixture.snapshot().rates().outputPerMin(), 20.0, "item throughput never sums mB or FE");
             helper.succeed();
         }
     }
@@ -948,9 +967,9 @@ public final class MediaTransportGameTests {
 
     @GameTest(template = "line_test")
     public static void legacyFluidCachesEqualPatchesAndRechecksChangesBeforeRouting(GameTestHelper helper) {
-        var source = tank(8000, Fluids.WATER, 5000);
-        var reserved = new FluidTank(8000);
-        var fallback = new FluidTank(8000);
+        var source = tank(36_000, Fluids.WATER, 36_000);
+        var reserved = new FluidTank(20_000);
+        var fallback = new FluidTank(20_000);
         var f = new Fixture(helper, null, null, source, reserved);
         // Exercise the cache's world clock independently of the server's global line quota.
         Runnable dispatch = () -> DagDispatch.run(ControllerAccess.graph(f.player, null), f.data, f.line());
@@ -962,12 +981,11 @@ public final class MediaTransportGameTests {
             legacyPatchEncodes = 0;
             f.start();
             dispatch.run();
-            int firstDelivery = reserved.getFluidAmount();
-            helper.assertTrue(firstDelivery > 0, "a non-empty legacy patch still routes after loading v9 data");
+            helper.assertValueEqual(reserved.getFluidAmount(), 4000, "a non-empty legacy filter patch still routes after reloading");
             helper.assertValueEqual(legacyPatchEncodes, 1, "each edge on the port shares the same resolution");
             dispatch.run();
-            int selected = reserved.getFluidAmount();
-            helper.assertTrue(selected > firstDelivery, "changing only the quantity still routes to the owner");
+            int selected = 8000;
+            helper.assertValueEqual(reserved.getFluidAmount(), selected, "changing only the quantity still routes to the owner");
             helper.assertValueEqual(legacyPatchEncodes, 1, "an unchanged patch is not encoded on later turns");
             var live = source.getFluid();
             live.set(LEGACY_PROBE, other);
@@ -983,17 +1001,17 @@ public final class MediaTransportGameTests {
                     dispatch.run();
                     helper.assertValueEqual(legacyPatchEncodes - encodes, 1, "the changed patch is resolved once");
                     helper.assertValueEqual(reserved.getFluidAmount(), selected, "the changed patch never entered the reserved tank");
-                    helper.assertTrue(fallback.getFluidAmount() > 0, "the confirmed mismatch reaches fallback");
+                    helper.assertValueEqual(fallback.getFluidAmount(), 8000, "the confirmed mismatch reaches fallback");
                     dispatch.run();
                     helper.assertValueEqual(legacyPatchEncodes - encodes, 1, "mismatches are also cached");
                     source.getFluid().set(LEGACY_PROBE, new LegacyProbe("selected"));
-                    int received = fallback.getFluidAmount();
+                    helper.assertValueEqual(fallback.getFluidAmount(), 16_000, "the cached mismatch still reaches fallback");
                     dispatch.run();
-                    helper.assertTrue(reserved.getFluidAmount() > selected, "the original patch matches even on a new component value");
-                    helper.assertValueEqual(fallback.getFluidAmount(), received, "the exact owner still reserves the original patch");
+                    helper.assertValueEqual(reserved.getFluidAmount(), 12_000, "the original patch matches even on a new component value");
+                    helper.assertValueEqual(fallback.getFluidAmount(), 16_000, "the exact owner still reserves the original patch");
                     helper.assertValueEqual(legacyPatchEncodes - encodes, 1, "cached matches survive intervening variants");
                     helper.assertValueEqual(source.getFluidAmount() + reserved.getFluidAmount() + fallback.getFluidAmount(),
-                            5000, "all fluid remains accounted for");
+                            36_000, "all fluid remains accounted for");
                     helper.succeed();
                 }
             });
@@ -1041,7 +1059,8 @@ public final class MediaTransportGameTests {
         var fallback = new FluidTank(4000);
         var energy = new EnergyStorage(12000);
         var energyFallback = new EnergyStorage(12000);
-        try (var fixture = new Fixture(helper, battery(14000), energy, from, exact)) {
+        try (var budgets = GameTestBudgets.limit(helper, ENERGY, 4096);
+             var fixture = new Fixture(helper, battery(14000), energy, from, exact)) {
             fixture.bind(FLUID);
             fixture.sample(0, new ItemStack(Items.WATER_BUCKET));
             fixture.bind(ENERGY);
@@ -1080,13 +1099,13 @@ public final class MediaTransportGameTests {
 
     @GameTest(template = "line_test")
     public static void fluidLossHaltsSiblingsAndSurvivesReload(GameTestHelper helper) {
-        var from = new FluidTank(4000) {
+        var from = new FluidTank(12_000) {
             @Override public int fill(FluidStack stack, FluidAction action) {
                 return action.execute() ? 0 : super.fill(stack, action);
             }
         };
-        from.setFluid(new FluidStack(Fluids.WATER, 3000));
-        var to = new FluidTank(4000) {
+        from.setFluid(new FluidStack(Fluids.WATER, 10_000));
+        var to = new FluidTank(12_000) {
             @Override public int fill(FluidStack stack, FluidAction action) {
                 return super.fill(action.execute() ? stack.copyWithAmount(300) : stack, action);
             }
@@ -1103,9 +1122,10 @@ public final class MediaTransportGameTests {
             helper.assertValueEqual(to.getFluidAmount(), 300, "only part of the drain arrived");
             helper.assertValueEqual(energy.getEnergyStored(), 0, "fluid loss stopped later energy in the same turn");
             helper.assertValueEqual(fixture.edge(0).state(), "lost", "edge reports unrecoverable fluid");
+            helper.assertValueEqual(fixture.line().dag.edge(0).lost, 7700, "all missing fluid is charged exactly once");
             var reloaded = fixture.reload().find(fixture.player.getUUID());
             helper.assertFalse(reloaded.running || reloaded.desiredRunning, "restart cannot reactivate the graph");
-            helper.assertValueEqual(reloaded.dag.edge(0).lost, 700, "the saved fault retains the exact mB count");
+            helper.assertValueEqual(reloaded.dag.edge(0).lost, 7700, "the saved fault retains the exact mB count");
             helper.succeed();
         }
     }
@@ -1114,7 +1134,9 @@ public final class MediaTransportGameTests {
     public static void offlineResumeWaitsForMediaPortsAndRestartsTheMixedGraph(GameTestHelper helper) {
         var energy = new EnergyStorage(10000);
         var fluid = new FluidTank(2000);
-        try (var fixture = new Fixture(helper, battery(9000), energy, tank(4000, Fluids.WATER, 2000), fluid)) {
+        var sourceEnergy = battery(9000);
+        var sourceFluid = tank(4000, Fluids.WATER, 2000);
+        try (var fixture = new Fixture(helper, sourceEnergy, energy, sourceFluid, fluid)) {
             fixture.anchor();
             fixture.bind(ENERGY);
             fixture.bind(FLUID);
@@ -1133,8 +1155,10 @@ public final class MediaTransportGameTests {
                 fixture.port(fixture.target(), SOUTH, energy, fluid, null);
                 FactoryScheduler.runInterval(fixture.level().getServer(), List.of());
                 helper.assertTrue(line.running, "restored capability allows an offline resume");
-                helper.assertValueEqual(energy.getEnergyStored(), 4096, "FE resumes within its budget");
-                helper.assertValueEqual(fluid.getFluidAmount(), 1000, "fluid resumes with the same intent");
+                helper.assertValueEqual(energy.getEnergyStored(), 9000, "FE resumes with the entire seeded charge");
+                helper.assertValueEqual(fluid.getFluidAmount(), 2000, "fluid resumes with the same intent");
+                helper.assertValueEqual(sourceEnergy.getEnergyStored(), 0, "the resumed charge is conserved");
+                helper.assertValueEqual(sourceFluid.getFluidAmount(), 0, "the resumed fluid is conserved");
                 helper.assertValueEqual(line.timingSnapshot().samples(), 1L, "blocked resume is not a transfer sample");
             } finally {
                 storage.set(LiveLineData.FILE_ID, fixture.data);
@@ -1344,7 +1368,11 @@ public final class MediaTransportGameTests {
         }
         void port(BlockPos pos, Direction side, IEnergyStorage energy, IFluidHandler fluid, ItemStackHandler items) {
             set(pos, Blocks.IRON_BLOCK);
-            DEVICES.put(pos, new Ports(side, energy, fluid, items));
+            var previous = DEVICES.put(pos, new Ports(side, energy, fluid, items));
+            if (previous == null || previous.side() != side || previous.energy() != energy
+                    || previous.fluid() != fluid || previous.items() != items) {
+                level().invalidateCapabilities(pos);
+            }
         }
         void anchor() {
             var pos = source().above(5).south();

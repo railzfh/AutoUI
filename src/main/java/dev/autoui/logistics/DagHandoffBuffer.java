@@ -126,8 +126,7 @@ final class DagHandoffBuffer {
         var device = dag.devices.get(node);
         var availability = physical(scope, dag, device);
         if (availability != BlockingReason.NONE) return availability;
-        for (var edge : dag.graph.edges()) {
-            if (edge.from() != node && edge.to() != node) continue;
+        for (var edge : dag.incidentEdges(node)) {
             boolean output = edge.from() == node;
             if (storageHandler(scope, dag, device, edge.type(), DagDeviceAccess.side(device, edge, output), output) != null) {
                 return BlockingReason.NONE;

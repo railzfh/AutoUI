@@ -1,6 +1,7 @@
 package dev.autoui.logistics;
 
 import dev.autoui.logistics.DagNetwork.EdgeView;
+import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.EdgeDiagnostic.Cause;
 import dev.autoui.logistics.EdgeDiagnostic.Handoff;
@@ -11,6 +12,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
 
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import static dev.autoui.logistics.EdgeDiagnostic.State.*;
@@ -19,75 +23,70 @@ import static dev.autoui.logistics.EdgeDiagnostic.State.*;
 final class DagXrayCodec {
     private static final State[] STATES = State.values();
     private static final long MAX_WINDOW_UNITS = (long) EdgeDiagnostic.WINDOW_TICKS * Integer.MAX_VALUE;
-    private static final int NODE_MASK = DagNetwork.MAX_NODES - 1, NO_LOCATION = 0x40, EXTRA_MEMBER = 0x80;
-
     private DagXrayCodec() {}
 
     static void write(FriendlyByteBuf buf, Map<Integer, EdgeDiagnostic> xray) {
-        buf.writeByte(xray.size());
-        xray.forEach((edge, sample) -> {
-            buf.writeByte(edge).writeByte(encodeState(sample.state()));
-            buf.writeVarLong(sample.windowUnits() + 1).writeByte(sample.backoffMultiplier()).writeBoolean(sample.cause() != null);
-            var cause = sample.cause();
-            if (cause == null) return;
-            int location = cause.member() < 0 ? NO_LOCATION : cause.member() > 0 ? EXTRA_MEMBER : 0;
-            buf.writeByte(encodeState(cause.state())).writeByte(cause.edge()).writeByte(cause.node() | location);
-            if (location == EXTRA_MEMBER) buf.writeByte(cause.member());
-            var handoff = cause.handoff();
-            buf.writeBoolean(handoff != null);
-            if (handoff != null) {
-                buf.writeByte(handoff.viaNode());
-                LiveLineNetwork.writeLineId(buf, handoff.lineId());
-                buf.writeByte(handoff.peerNode());
-                buf.writeBlockPos(handoff.pos());
-            }
-        });
+        buf.writeVarInt(xray.size());
+        xray.forEach((edge, sample) -> writeEntry(buf, edge, sample));
+    }
+
+    static void writeEntry(FriendlyByteBuf buf, int edge, EdgeDiagnostic sample) {
+        buf.writeVarInt(edge).writeByte(encodeState(sample.state()));
+        buf.writeVarLong(sample.windowUnits() + 1).writeByte(sample.backoffMultiplier()).writeBoolean(sample.cause() != null);
+        var cause = sample.cause();
+        if (cause == null) return;
+        buf.writeByte(encodeState(cause.state())).writeVarInt(cause.edge()).writeVarInt(cause.node())
+                .writeByte(cause.member() + 1);
+        var handoff = cause.handoff();
+        buf.writeBoolean(handoff != null);
+        if (handoff != null) {
+            buf.writeVarInt(handoff.viaNode());
+            LiveLineNetwork.writeLineId(buf, handoff.lineId());
+            buf.writeVarInt(handoff.peerNode());
+            buf.writeBlockPos(handoff.pos());
+        }
     }
 
     static Map<Integer, EdgeDiagnostic> read(FriendlyByteBuf buf, int edgeCount) {
-        int count = buf.readUnsignedByte();
-        if (count > edgeCount) throw new DecoderException("Too many DAG X-ray entries");
+        int count = DagNetwork.readRange(buf, 0, Math.min(edgeCount, buf.readableBytes()), "DAG X-ray entry count");
         var xray = new HashMap<Integer, EdgeDiagnostic>(count);
-        for (int i = 0; i < count; i++) {
-            int edge = buf.readUnsignedByte();
-            State state = decodeState(buf);
-            long encoded = buf.readVarLong();
-            if (encoded < 0 || encoded > MAX_WINDOW_UNITS + 1) throw new DecoderException("Invalid DAG X-ray volume");
-            int backoff = buf.readUnsignedByte();
-            if (!validBackoff(backoff)) throw new DecoderException("Invalid DAG X-ray backoff");
-            var cause = DagNetwork.readFlag(buf, "X-ray cause") ? readCause(buf) : null;
-            if (xray.put(edge, new EdgeDiagnostic(state, encoded - 1, cause, backoff)) != null) {
-                throw new DecoderException("Duplicate DAG X-ray edge");
-            }
-        }
+        for (int i = 0; i < count; i++) readEntry(buf, xray);
         return xray;
+    }
+
+    static void readEntry(FriendlyByteBuf buf, Map<Integer, EdgeDiagnostic> xray) {
+        int edge = DagNetwork.readStableId(buf, "DAG X-ray edge");
+        State state = decodeState(buf);
+        long encoded = buf.readVarLong();
+        if (encoded < 0 || encoded > MAX_WINDOW_UNITS + 1) throw new DecoderException("Invalid DAG X-ray volume");
+        int backoff = buf.readUnsignedByte();
+        if (!validBackoff(backoff)) throw new DecoderException("Invalid DAG X-ray backoff");
+        var cause = DagNetwork.readFlag(buf, "X-ray cause") ? readCause(buf) : null;
+        if (xray.putIfAbsent(edge, new EdgeDiagnostic(state, encoded - 1, cause, backoff)) != null) {
+            throw new DecoderException("Duplicate DAG X-ray edge");
+        }
     }
 
     private static Cause readCause(FriendlyByteBuf buf) {
         State state = decodeState(buf);
-        int edge = buf.readUnsignedByte(), location = buf.readUnsignedByte();
-        // Primary-member roots retain their original encoding.
-        int member = switch (location & ~NODE_MASK) {
-            case 0 -> 0;
-            case NO_LOCATION -> -1;
-            case EXTRA_MEMBER -> {
-                int id = buf.readUnsignedByte();
-                if (id < 1 || id > NodePolicy.MAX_MEMBER_ID) throw new DecoderException("Invalid DAG X-ray member");
-                yield id;
-            }
-            default -> throw new DecoderException("Invalid DAG X-ray location");
-        };
+        int edge = DagNetwork.readStableId(buf, "DAG X-ray root edge");
+        int node = DagNetwork.readStableId(buf, "DAG X-ray root node");
+        int member = buf.readUnsignedByte() - 1;
+        if (member > NodePolicy.MAX_MEMBER_ID) throw new DecoderException("Invalid DAG X-ray member");
         var handoff = DagNetwork.readFlag(buf, "X-ray handoff")
-                ? new Handoff(buf.readUnsignedByte(), LiveLineNetwork.readLineId(buf), buf.readUnsignedByte(), buf.readBlockPos())
+                ? new Handoff(DagNetwork.readStableId(buf, "DAG X-ray gateway"), LiveLineNetwork.readLineId(buf),
+                        DagNetwork.readStableId(buf, "DAG X-ray peer node"), buf.readBlockPos())
                 : null;
-        return new Cause(state, edge, location & NODE_MASK, handoff, member);
+        return new Cause(state, edge, node, handoff, member);
     }
 
     static void validate(Reply reply) {
+        if (reply.xray().isEmpty()) return;
         if (reply.xray().size() > reply.edges().size()) throw new IllegalArgumentException("Too many DAG X-ray entries");
+        var topology = new Evidence(reply);
         reply.xray().forEach((id, sample) -> {
-            var edge = reply.edges().stream().filter(view -> view.id() == id).findFirst().orElseThrow(
-                    () -> new IllegalArgumentException("Missing DAG X-ray edge"));
+            var edge = topology.edges.get(id);
+            if (edge == null) throw new IllegalArgumentException("Missing DAG X-ray edge");
             var state = sample.state();
             var cause = sample.cause();
             long units = sample.windowUnits();
@@ -101,8 +100,7 @@ final class DagXrayCodec {
                 throw new IllegalArgumentException("Invalid DAG X-ray sample");
             }
             if (cause == null) return;
-            if (cause.state() == null || cause.state() == FLOWING || cause.edge() < 0 || cause.edge() >= DagNetwork.MAX_EDGES
-                    || cause.node() < 0 || cause.node() >= DagNetwork.MAX_NODES
+            if (cause.state() == null || cause.state() == FLOWING || cause.edge() < 0 || cause.node() < 0
                     || cause.member() < -1 || cause.member() > NodePolicy.MAX_MEMBER_ID
                     || !compatibleRoot(state, cause.state())) {
                 throw new IllegalArgumentException("Invalid DAG X-ray root");
@@ -110,18 +108,22 @@ final class DagXrayCodec {
             var handoff = cause.handoff();
             if (handoff == null) {
                 var root = reply.xray().get(cause.edge());
-                DagNetwork.validateLocation(reply.nodes(), reply.edges(), cause.node(), cause.edge());
-                if (cause.member() >= 0 && reply.nodes().stream().noneMatch(node -> node.id() == cause.node()
-                        && node.members().stream().anyMatch(member -> member.id() == cause.member()))) {
+                var rootEdge = topology.edges.get(cause.edge());
+                var node = topology.nodes.get(cause.node());
+                if (node == null || rootEdge == null || rootEdge.from() != cause.node()
+                        && rootEdge.to() != cause.node() && rootEdge.relay() != cause.node()) {
+                    throw new IllegalArgumentException("Invalid DAG X-ray root location");
+                }
+                if (cause.member() >= 0 && node.members().stream().noneMatch(member -> member.id() == cause.member())) {
                     throw new IllegalArgumentException("Missing DAG X-ray root member");
                 }
                 if (root == null || root.state() != cause.state()
-                        || cause.edge() != id && !reachable(reply, edge, state, cause.edge(), -1)) {
+                        || cause.edge() != id && !topology.reachable(edge, state, cause.edge(), -1)) {
                     throw new IllegalArgumentException("DAG X-ray root lacks local evidence");
                 }
             } else {
                 if (cause.member() < 0) throw new IllegalArgumentException("Missing DAG X-ray peer location");
-                validateHandoff(reply, edge, state, handoff);
+                validateHandoff(reply.lineId(), topology, edge, state, handoff);
             }
         });
     }
@@ -135,41 +137,59 @@ final class DagXrayCodec {
                 && (root == FAULTED || root == THRESHOLD_IDLE || root == GATED_OFF);
     }
 
-    private static void validateHandoff(Reply reply, EdgeView source, State state, Handoff handoff) {
+    private static void validateHandoff(String ownLine, Evidence topology, EdgeView source, State state, Handoff handoff) {
         String direction = state == STARVED ? "UPSTREAM" : state == BACKPRESSURED ? "DOWNSTREAM" : null;
         var pos = handoff.pos();
+        var gateway = topology.nodes.get(handoff.viaNode());
         if (direction == null || pos == null || !pos.equals(BlockPos.of(pos.asLong()))
-                || !LiveLineNetwork.validLineId(handoff.lineId()) || handoff.lineId().equals(reply.lineId())
-                || !reachable(reply, source, state, -1, handoff.viaNode())
-                || reply.nodes().stream().filter(node -> node.id() == handoff.viaNode() && node.handoff())
-                .flatMap(node -> node.peers().stream()).noneMatch(peer -> handoff.lineId().equals(peer.lineId())
+                || !LiveLineNetwork.validLineId(handoff.lineId()) || handoff.lineId().equals(ownLine)
+                || gateway == null || !gateway.handoff() || !topology.reachable(source, state, -1, handoff.viaNode())
+                || gateway.peers().stream().noneMatch(peer -> handoff.lineId().equals(peer.lineId())
                         && handoff.peerNode() == peer.nodeId()
                         && (direction.equals(peer.direction()) || "BIDIRECTIONAL".equals(peer.direction())))) {
             throw new IllegalArgumentException("DAG X-ray root lacks a visible handoff");
         }
     }
 
-    /** The reply can prove direction and medium locally; only the server can prove shared backing. */
-    private static boolean reachable(Reply reply, EdgeView source, State state, int rootEdge, int gateway) {
-        if (state != STARVED && state != BACKPRESSURED) return false;
-        boolean upstream = state == STARVED;
-        long frontier = nodeBit(upstream ? source.from() : source.to()), seen = 0;
-        for (int hop = 0; frontier != 0 && hop < BottleneckAnalyzer.MAX_HOPS; hop++) {
-            // A gateway must still leave one hop for the corresponding edge in the peer.
-            if ((frontier & nodeBit(gateway)) != 0) return true;
-            long next = 0;
-            for (var edge : reply.edges()) {
-                if (edge.type() != source.type() || (frontier & nodeBit(upstream ? edge.to() : edge.from())) == 0) continue;
-                if (edge.id() == rootEdge) return true;
-                next |= nodeBit(upstream ? edge.from() : edge.to());
-            }
-            seen |= frontier;
-            frontier = next & ~seen;
-        }
-        return false;
-    }
+    private static final class Evidence {
+        final Map<Integer, NodeView> nodes = new HashMap<>();
+        final Map<Integer, EdgeView> edges = new HashMap<>();
+        final Map<Integer, List<EdgeView>> incoming = new HashMap<>(), outgoing = new HashMap<>();
 
-    private static long nodeBit(int node) { return node >= 0 && node < DagNetwork.MAX_NODES ? 1L << node : 0; }
+        Evidence(Reply reply) {
+            for (var node : reply.nodes()) nodes.put(node.id(), node);
+            for (var edge : reply.edges()) {
+                edges.put(edge.id(), edge);
+                incoming.computeIfAbsent(edge.to(), ignored -> new ArrayList<>()).add(edge);
+                outgoing.computeIfAbsent(edge.from(), ignored -> new ArrayList<>()).add(edge);
+            }
+        }
+
+        // Prove direction and medium locally, leaving one hop for the peer edge through a gateway.
+        boolean reachable(EdgeView source, State state, int rootEdge, int gateway) {
+            if (state != STARVED && state != BACKPRESSURED) return false;
+            boolean upstream = state == STARVED;
+            var adjacent = upstream ? incoming : outgoing;
+            var seen = new HashSet<Integer>();
+            int start = upstream ? source.from() : source.to();
+            seen.add(start);
+            List<Integer> frontier = List.of(start);
+            for (int hop = 0; !frontier.isEmpty() && hop < BottleneckAnalyzer.MAX_HOPS; hop++) {
+                var next = new ArrayList<Integer>();
+                for (int node : frontier) {
+                    if (node == gateway) return true;
+                    for (var edge : adjacent.getOrDefault(node, List.of())) {
+                        if (edge.type() != source.type()) continue;
+                        if (edge.id() == rootEdge) return true;
+                        int target = upstream ? edge.from() : edge.to();
+                        if (seen.add(target)) next.add(target);
+                    }
+                }
+                frontier = next;
+            }
+            return false;
+        }
+    }
 
     private static int encodeState(State state) { return state == null ? 0 : state.ordinal() + 1; }
 

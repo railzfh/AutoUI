@@ -31,7 +31,8 @@ final class DagViewport {
     }
 
     private void replace(Frame frame, Reply snapshot, int pan, int node, CanvasPosition position) {
-        layout = DagLayout.create(frame, snapshot, node, position).pan(pan);
+        double zoom = layout == null ? 1 : layout.zoom();
+        layout = DagLayout.create(frame, snapshot, node, position).withCamera(pan, zoom);
         scroll = Math.min(scroll, layout.maxScroll());
         source = snapshot;
         previewNode = node;
@@ -50,6 +51,22 @@ final class DagViewport {
         if (!layout.frame().graph().contains(x, y) || layout.maxScroll() == 0) return false;
         scroll = Math.clamp(scroll - (int) Math.round(vertical * 24), 0, layout.maxScroll());
         return true;
+    }
+
+    boolean zoomAt(double x, double y, double wheel) {
+        var area = layout.frame().graph();
+        if (wheel == 0 || !area.contains(x, y)) return false;
+        double zoom = Math.clamp(layout.zoom() * Math.pow(1.2, Math.signum(wheel)), .75, 2.5);
+        double ratio = zoom / layout.zoom();
+        int pan = (int)Math.round(x - area.x() - (x - area.x() - layout.panOffset()) * ratio);
+        layout = layout.withCamera(pan, zoom);
+        scroll = Math.clamp(Math.round((scroll + y - area.y()) * ratio - (y - area.y())), 0, layout.maxScroll());
+        return true;
+    }
+
+    void move(double dx, double dy) {
+        layout = layout.pan(layout.panOffset() + (int)Math.round(dx));
+        scroll = Math.clamp(Math.round(scroll - dy), 0, layout.maxScroll());
     }
 
     private static boolean sameGeometry(Reply old, Reply next) {

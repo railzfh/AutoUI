@@ -166,8 +166,8 @@ class DagXrayNetworkTest {
         checkBuffer(buf -> {
             for (int tier : new int[] {4, 0, 3, 16, 255}) {
                 writePrefix(buf);
-                buf.writeByte(1).writeByte(7).writeByte(2).writeVarLong(1).writeByte(tier)
-                        .writeBoolean(true).writeByte(2).writeByte(7).writeByte(0).writeBoolean(false);
+                buf.writeVarInt(1).writeVarInt(7).writeByte(2).writeVarLong(1).writeByte(tier)
+                        .writeBoolean(true).writeByte(2).writeVarInt(7).writeVarInt(0).writeByte(1).writeBoolean(false);
                 if (tier != 4) {
                     assertThrows(DecoderException.class, () -> Reply.CODEC.decode(buf));
                     continue;

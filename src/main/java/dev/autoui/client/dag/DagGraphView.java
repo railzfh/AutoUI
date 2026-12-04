@@ -21,7 +21,7 @@ record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout,
     static Hit hit(DagLayout layout, DagLayer layer, double x, double y, int scroll) {
         var port = layout.portAt(x, y, scroll, layer);
         if (port == null && layout.frame().graph().contains(x, y)) {
-            for (var node : layout.nodes()) {
+            for (var node : layout.visible(scroll).nodes()) {
                 if (!layer.includes(node.view())) continue;
                 for (var badge : node.badges()) {
                     if (badge.box().contains(x, y + scroll)) return new Hit(null, node.id(), -1, badge);
@@ -33,17 +33,22 @@ record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout,
         return new Hit(port, node, edge, null);
     }
 
-    void draw(Hit hit, int blockedNode, int blockedEdge, boolean fresh, int x, int y) {
+    void draw(Hit hit, int blockedNode, int blockedEdge, boolean fresh, String topologyNotice, int x, int y) {
         var board = layout.frame().board();
         var graph = layout.frame().graph();
         p.frame(board.x(), board.y(), board.width(), board.height(), 4, c(LINE), c(CANVAS));
-        if (layout.nodes().stream().noneMatch(node -> editor.layer().includes(node.view()))) {
+        if (topologyNotice != null) {
+            p.textLine(status(topologyNotice), graph.x() + 8, board.y() + 8, graph.width() - 16,
+                    c(statusColor(topologyNotice)), false);
+            return;
+        }
+        if (!layout.hasNodes(editor.layer())) {
             p.textLine(t(layout.layers() == 0 ? "empty" : "empty_layer"), graph.x() + 8, board.y() + 8,
                     graph.width() - 16, c(MUTED), false);
             return;
         }
         p.rect(graph.x(), graph.y() - 1, graph.width(), 1, c(LINE));
-        for (int layer = 0; layer < layout.layers(); layer++) {
+        for (int layer = layout.firstColumnAt(graph.x()), end = layout.firstColumnAt(graph.right()); layer < end; layer++) {
             int center = layout.columnX(layer);
             var title = t("layer", layer + 1);
             int labelWidth = p.width(title, false);
@@ -57,10 +62,10 @@ record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout,
             g.pose().pushPose();
             g.pose().translate(0, -scroll, 0);
             try {
-                for (var wire : layout.wires()) {
+                for (var wire : layout.visible(scroll).wires()) {
                     if (wire.id() != selectedEdge) drawWire(wire, false, hit.edge() == wire.id(), blockedEdge, fresh);
                 }
-                for (var wire : layout.wires()) {
+                for (var wire : layout.visible(scroll).wires()) {
                     if (wire.id() == selectedEdge) drawWire(wire, true, false, blockedEdge, fresh);
                 }
                 if (wiring.type() != null) {
@@ -68,7 +73,7 @@ record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout,
                     p.path(preview, 3.6, c(PANEL), false);
                     p.path(preview, 1.8, c(mediaColor(wiring.type())), false);
                 }
-                for (var node : layout.nodes()) {
+                for (var node : layout.visible(scroll).nodes()) {
                     if (editor.layer().includes(node.view())) drawNode(node, hit, node.id() == blockedNode);
                 }
             } finally {

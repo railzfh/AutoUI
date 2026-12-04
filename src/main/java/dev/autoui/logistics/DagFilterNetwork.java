@@ -1,7 +1,7 @@
 package dev.autoui.logistics;
 
-import dev.autoui.logistics.productivity.CanvasEditNetwork.Result;
 import dev.autoui.logistics.productivity.CanvasEditNetwork.Ticket;
+import dev.autoui.logistics.productivity.CanvasEditNetwork.Result;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeFilterCodec;
 import dev.autoui.logistics.dag.EdgeFilter.Selection;
@@ -15,7 +15,6 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
-import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 import java.io.IOException;
@@ -59,7 +58,7 @@ public final class DagFilterNetwork {
         }, buf -> DagNetwork.decodeBounded(buf, MAX_REQUEST_BYTES, "filter edit", input -> {
             var id = input.readUUID();
             var line = input.readUtf(LiveLineNetwork.MAX_LINE_ID_LENGTH);
-            int edge = DagNetwork.readRange(input, 0, DagGraph.MAX_EDGES - 1, "filter edge");
+            int edge = DagNetwork.readStableId(input, "filter edge");
             var media = MEDIA[DagNetwork.readRange(input, 0, MEDIA.length - 1, "filter medium")];
             var expected = input.readUUID();
             int source = input.readUnsignedByte();
@@ -84,7 +83,7 @@ public final class DagFilterNetwork {
         }
 
         boolean valid() {
-            if (id == null || !LiveLineNetwork.validLineId(line) || edge < 0 || edge >= DagGraph.MAX_EDGES
+            if (id == null || !LiveLineNetwork.validLineId(line) || edge < 0
                     || media == null || expected == null || selection == null) return false;
             if (sample != null && (captureHeld || !selection.isExact() || !sample.validFor(media))) return false;
             return switch (media) {
@@ -109,11 +108,11 @@ public final class DagFilterNetwork {
 
     static void register(PayloadRegistrar registrar) {
         registrar.playToServer(Request.ID, Request.CODEC, (request, context) -> {
-            if (context.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, Result.ID)) {
+            if (context.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, PagedWire.Page.ID)) {
                 var result = LineRequestLimits.admit(player, LineRequestLimits.Lane.GRAPH_WRITE) ? apply(player, request)
                         : CanvasEditService.failure(new Ticket(request.id(), request.line(), request.expected()), "throttled");
-                PacketDistributor.sendToPlayer(player, result);
-                if ("ok".equals(result.view().diagnostic())) LiveLineNetwork.syncActive(player);
+                PagedNetwork.sendEdit(player, result);
+                if (result.applied()) LiveLineNetwork.syncActive(player);
             }
         });
     }

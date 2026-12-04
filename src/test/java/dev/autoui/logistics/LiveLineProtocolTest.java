@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.IntStream;
 
 import static dev.autoui.logistics.dag.MediaType.FLUID;
@@ -34,11 +35,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LiveLineProtocolTest {
     @Test
-    void v25ReplacesEveryLiveLineChannelSoOldPeersCannotPartlyNegotiateIt() {
-        var channels = List.of(LiveLineNetwork.Request.ID, LiveLineNetwork.Snapshot.ID, LiveLineNetwork.OpenConsolePayload.ID,
+    void v27UsesTheSamePagedChannelForAllLiveViews() {
+        var channels = List.of(LiveLineNetwork.Request.ID, PagedWire.Page.ID, LiveLineNetwork.OpenConsolePayload.ID,
                 LiveLineNetwork.RenameLineRequest.ID, LiveLineNetwork.SelectLineRequest.ID);
-        assertEquals(List.of("autoui:line_request_v25", "autoui:line_snapshot_v25", "autoui:open_console_v25",
-                        "autoui:rename_line_v25", "autoui:select_line_v25"),
+        assertEquals(List.of("autoui:line_request_v27", "autoui:view_page_v27", "autoui:open_console_v27",
+                        "autoui:rename_line_v27", "autoui:select_line_v27"),
                 channels.stream().map(CustomPacketPayload.Type::id).map(Object::toString).toList());
     }
 
@@ -189,6 +190,34 @@ class LiveLineProtocolTest {
     }
 
     @Test
+    void compactControlFitsAllEightWideNamedLinesWithTimingAndPreservesResumeIntent() {
+        var timing = new LineTimingSnapshot(Long.MAX_VALUE, Long.MAX_VALUE, 0, Long.MAX_VALUE, Long.MAX_VALUE, 0);
+        var overview = IntStream.range(0, 8)
+                .mapToObj(i -> new LineOverview("line-" + (Long.MAX_VALUE - i), "\u0800".repeat(32), false, true, 0, timing))
+                .toList();
+        var first = overview.getFirst();
+        var revision = new UUID(0, 1);
+        var expected = new Snapshot(new LineSelection(first.id(), first.name(), 0, 8, true), false, false,
+                BlockingReason.MISSING, -1, -1, List.of(), List.of(), 18, RateSnapshot.EMPTY, overview,
+                DagNetworkTest.widestHandoffProfile(), BlockPos.ZERO, true, true, true, revision, PagedWire.GraphState.LIMIT);
+        var page = DagGraphPages.live(expected).page(PagedWire.Kind.LIVE, 1, "mod:" + "a".repeat(124),
+                first.id(), revision, null, 0);
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            PagedWire.Control.CODEC.encode(buf, new PagedWire.Control(page, expected.graphState()));
+            assertTrue(buf.readableBytes() <= PagedWire.MAX_CONTROL_BYTES);
+            var decoded = DagGraphPages.decodeControl(PagedWire.Control.CODEC.decode(buf),
+                    net.minecraft.core.RegistryAccess.EMPTY).live();
+            assertEquals(expected, decoded);
+            assertTrue(decoded.canStop());
+            assertFalse(decoded.running());
+            assertFalse(decoded.hasTopology());
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
     void rejectsForgedProfileBitsAndExpandedCapsBeforeReadingTheTopology() {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
@@ -196,9 +225,9 @@ class LiveLineProtocolTest {
             buf.writeBoolean(false).writeBoolean(false).writeBoolean(false);
             buf.writeEnum(BlockingReason.CONTROLLER_REQUIRED).writeVarInt(-1).writeVarInt(-1);
             int profile = buf.writerIndex();
-            DagNetwork.PROFILE_CODEC.encode(buf, ExecutionProfile.DEFAULT);
+            DagNetwork.PROFILE_CODEC.encode(buf, DagNetworkTest.widestHandoffProfile());
             int newLimits = buf.writerIndex() - profile - 5;
-            for (int[] forged : List.of(new int[] {0, 33}, new int[] {3, 16}, new int[] {4, 2}, new int[] {5, 2},
+            for (int[] forged : List.of(new int[] {3, 16}, new int[] {4, 2}, new int[] {5, 2},
                     new int[] {6, 9}, new int[] {newLimits, 17}, new int[] {newLimits + 1, 9})) {
                 buf.readerIndex(0);
                 int index = profile + forged[0];
@@ -217,7 +246,7 @@ class LiveLineProtocolTest {
     void sharedProfileCodecConsumesChemicalAndBackoffLimitsAndRejectsMalformedValues() {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
-            for (int[] limits : new int[][] {{321, 4}, {1001, 4}, {-1, 4}, {321, 0}, {321, 9}, {321, 16}}) {
+            for (int[] limits : new int[][] {{321, 4}, {8001, 4}, {-1, 4}, {321, 0}, {321, 9}, {321, 16}}) {
                 buf.clear();
                 buf.writeVarInt(32).writeVarInt(48).writeVarInt(8).writeVarInt(7)
                         .writeBoolean(true).writeBoolean(true)

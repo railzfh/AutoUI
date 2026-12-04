@@ -8,14 +8,13 @@ import net.minecraft.network.chat.Component;
 final class FactoryScreen extends LiveLineScreen {
     @Override
     protected void copyBlueprint(Snapshot state) {
-        WorkflowBlueprint blueprint;
+        String json;
         try {
-            blueprint = WorkflowBlueprint.fromSnapshot(state.selection().name(), state);
+            json = WorkflowBlueprint.fromSnapshot(state.selection().name(), state).toCompactJson();
         } catch (IllegalArgumentException invalidBinding) {
             hint(Component.translatable("autoui.blueprint.export_unavailable"));
             return;
         }
-        var json = blueprint.toCompactJson();
         var result = WorkflowBlueprint.decode(json, minecraft.level.registryAccess());
         if (!result.isSuccess()) {
             var error = result.errors().getFirst();

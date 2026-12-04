@@ -27,6 +27,8 @@ final class DagEditor {
 
     private String expectedLine;
     private Reply snapshot;
+    private final Map<Integer, NodeView> nodesById = new HashMap<>();
+    private final Map<Integer, EdgeView> edgesById = new HashMap<>();
     private String diagnostic = "connecting";
     private int selectedNode = -1, selectedEdge = -1;
     private Mode mode = Mode.SELECT;
@@ -36,7 +38,15 @@ final class DagEditor {
     DagEditor(String expectedLine) { this.expectedLine = expectedLine; }
 
     boolean focus(Reply reply) {
-        if (reply.lineId() == null || reply.focusedNode() < 0 || !"ok".equals(reply.diagnostic())) return false;
+        if (reply.lineId() == null || !"ok".equals(reply.diagnostic())) return false;
+        if (!reply.hasTopology()) {
+            // The jump selected this line; an omitted graph doesn't authorize picking any node.
+            deselect();
+            expectedLine = reply.lineId();
+            receive(reply);
+            return true;
+        }
+        if (reply.focusedNode() < 0) return false;
         var target = reply.nodes().stream().filter(node -> node.id() == reply.focusedNode()).findFirst().orElse(null);
         if (target == null) return false;
         deselect();
@@ -58,12 +68,18 @@ final class DagEditor {
             return;
         }
         snapshot = reply;
+        nodesById.clear();
+        edgesById.clear();
+        for (var node : reply.nodes()) nodesById.put(node.id(), node);
+        for (var edge : reply.edges()) edgesById.put(edge.id(), edge);
         diagnostic = reply.diagnostic();
         validateSelection();
     }
 
     void invalidate(String reason) {
         snapshot = null;
+        nodesById.clear();
+        edgesById.clear();
         diagnostic = reason;
         deselect();
     }
@@ -136,17 +152,14 @@ final class DagEditor {
     }
 
     NodeView node(int id) {
-        if (id < 0 || snapshot == null) return null;
-        for (var node : snapshot.nodes()) if (node.id() == id) return node;
-        return null;
+        return nodesById.get(id);
     }
 
     EdgeView edge() { return edge(selectedEdge); }
 
     EdgeView edge(int id) {
-        if (id < 0 || snapshot == null) return null;
-        for (var edge : snapshot.edges()) if (edge.id() == id && layer.includes(edge.type())) return edge;
-        return null;
+        var edge = edgesById.get(id);
+        return edge != null && layer.includes(edge.type()) ? edge : null;
     }
 
     boolean flowing(int id, boolean fresh) {
@@ -220,34 +233,41 @@ final class DagEditor {
     Map<Integer, List<Integer>> wireTargets(int from, MediaType media, int sourceFace, EdgeRole role) {
         if (!canWire(from, media, role) || !faces(node(from), media, true).contains(sourceFace)) return Map.of();
         var graph = snapshot.graph();
-        var edges = new ArrayList<>(graph.edges());
-        long used = 0;
-        for (var edge : edges) used |= 1L << edge.id();
-        int edgeId = Long.numberOfTrailingZeros(~used);
+        var outgoing = new HashMap<Integer, List<Integer>>();
+        var occupied = new HashMap<Integer, Integer>();
+        for (var edge : graph.edges()) {
+            if (edge.from() == from && edge.type() == media) {
+                if (edge.fromFace() == DagGraph.DEFAULT_FACE) return Map.of();
+                if (edge.fromFace() == sourceFace) occupied.merge(edge.to(), 1 << edge.toFace(), (a, b) -> a | b);
+            }
+            if (edge.role() != EdgeRole.FEEDBACK) outgoing.computeIfAbsent(edge.from(), k -> new ArrayList<>()).add(edge.to());
+        }
+        // One reverse topological pass finds both ancestors of the dragged output and
+        // the longest remaining path from each input. No candidate graph per socket.
+        var ancestors = new java.util.HashSet<Integer>();
+        var tail = new HashMap<Integer, Integer>();
+        int prefix = 0;
+        if (role != EdgeRole.FEEDBACK) {
+            ancestors.add(from);
+            var layers = graph.layers();
+            for (int i = layers.size() - 1; i >= 0; i--) for (int node : layers.get(i)) {
+                if (node == from) prefix = i + 1;
+                int height = 1;
+                for (int next : outgoing.getOrDefault(node, List.of())) {
+                    if (ancestors.contains(next)) ancestors.add(node);
+                    height = Math.max(height, 1 + tail.get(next));
+                }
+                tail.put(node, height);
+            }
+        }
         var targets = new HashMap<Integer, List<Integer>>();
         for (var target : snapshot.nodes()) {
             int to = target.id();
             if (to == from || !socketNode(to)) continue;
-            int occupied = 0;
-            for (var edge : graph.edges()) {
-                if (edge.from() == from && edge.to() == to && edge.type() == media && edge.fromFace() == sourceFace) {
-                    occupied |= 1 << edge.toFace();
-                }
-            }
-            int reserved = occupied;
+            if (role != EdgeRole.FEEDBACK && (ancestors.contains(to) || (long) prefix + tail.get(to) > snapshot.profile().maxDepth())) continue;
+            int reserved = occupied.getOrDefault(to, 0);
             var inputs = faces(target, media, false).stream().filter(face -> (reserved & (1 << face)) == 0).toList();
-            if (inputs.isEmpty()) continue;
-            // Exact declarations and duplicates are checked above. All remaining faces share this topology check.
-            edges.add(new DagGraph.Edge(edgeId, from, to, List.of(), true, DagGraph.NO_RELAY, media,
-                    sourceFace, inputs.getFirst(), role, 0, ThresholdRule.NONE));
-            try {
-                DagGraph.validateTopology(graph.nodes(), edges, graph.ports(), snapshot.profile());
-                targets.put(to, inputs);
-            } catch (IllegalArgumentException incompatible) {
-                // The server still checks live capabilities and ownership on release.
-            } finally {
-                edges.removeLast();
-            }
+            if (!inputs.isEmpty()) targets.put(to, inputs);
         }
         return Map.copyOf(targets);
     }
@@ -331,7 +351,7 @@ final class DagEditor {
         return allowed ? send(op, node.id(), argument) : null;
     }
 
-    private boolean editable() { return snapshot != null && !"throttled".equals(diagnostic); }
+    private boolean editable() { return snapshot != null && snapshot.hasTopology() && !"throttled".equals(diagnostic); }
 
     static boolean isRelay(NodeView node) { return node != null && STOCK_RELAY.equals(node.block()); }
     static boolean registered(NodeView node) { return node != null && node.members().stream().anyMatch(m -> m.deviceId() != null); }

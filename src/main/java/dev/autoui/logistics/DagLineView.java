@@ -9,6 +9,7 @@ import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.LiveLineService.Readiness;
+import dev.autoui.logistics.PagedWire.GraphState;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.model.Availability;
 import net.minecraft.server.level.ServerPlayer;
@@ -27,31 +28,48 @@ final class DagLineView {
         var error = target.targetError(expectedLine);
         if (error != null) return emptyReply(error);
         var line = target.line();
-        return reply(target.scope(), target.owner(), line, line.dag.valid() ? "ok" : "invalid",
-                LiveLineService.readiness(target.scope(), line), -1);
+        var guard = PagedNetwork.graphGuard(player, line.id, line.graphRevision);
+        Reply reply;
+        try {
+            reply = reply(target.scope(), target.owner(), line, line.dag.valid() ? "ok" : "invalid",
+                    LiveLineService.readiness(target.scope(), line), -1);
+        } catch (RuntimeException unavailable) {
+            reply = compactReply(line, "unavailable", GraphState.BUSY);
+        }
+        return guard.getAsBoolean() ? reply : emptyReply("stale");
     }
 
     static Snapshot snapshot(ServerPlayer player, PlayerLines owner) {
+        return snapshot(player, owner, GraphState.COMPLETE);
+    }
+
+    static Snapshot snapshot(ServerPlayer player, PlayerLines owner, GraphState state) {
         var line = owner.active();
         var level = player.serverLevel();
         var anchor = owner.controllerPos;
         var scope = ControllerAccess.graph(player, anchor);
+        if (scope == null) state = GraphState.DENIED;
+        else if (!fitsTransport(line)) state = GraphState.LIMIT;
+        boolean full = state == GraphState.COMPLETE;
         var ready = LiveLineService.readiness(scope, line);
         long now = level.getGameTime();
-        return new Snapshot(owner.selection(), line.running, ready.runnable(), ready.reason(), ready.node(), ready.edge(),
-                nodes(scope, owner, line), edges(line), line.pendingCount(),
+        return new Snapshot(owner.selection(), line.running, ready.runnable(), ready.reason(), full ? ready.node() : -1,
+                full ? ready.edge() : -1, full ? nodes(scope, owner, line) : List.of(),
+                full ? edges(line) : List.of(), line.pendingCount(),
                 line.telemetry.snapshot(now), owner.overview(now), line.profile, anchor,
                 ControllerAccess.available(level, player, anchor), line.autoResume,
-                line.autoResume && line.desiredRunning && !line.running, line.graphRevision);
-    }
-
-    static Reply editReply(ProbeScope scope, PlayerLines owner, Line line, String diagnostic) {
-        return reply(scope, owner, line, diagnostic, Readiness.READY, -1);
+                line.autoResume && line.desiredRunning && !line.running, line.graphRevision, state);
     }
 
     static Reply emptyReply(String diagnostic) { return new Reply(null, false, List.of(), List.of(), diagnostic); }
 
+    static Reply compactReply(Line line, String diagnostic, GraphState state) {
+        return new Reply(line.id, line.running, List.of(), List.of(), diagnostic, line.profile, -1, -1, -1, Map.of(),
+                line.graphRevision, state);
+    }
+
     static Reply reply(ProbeScope scope, PlayerLines owner, Line line, String diagnostic, Readiness readiness, int focusedNode) {
+        if (!fitsTransport(line)) return compactReply(line, diagnostic, GraphState.LIMIT);
         var links = new HashMap<Integer, List<DagHandoffIndex.Link>>();
         var nodes = nodes(scope, line, node -> links.computeIfAbsent(node, id -> DagHandoffView.links(scope, owner, line, id)));
         var xray = scope == null ? Map.<Integer, EdgeDiagnostic>of()
@@ -60,6 +78,11 @@ final class DagLineView {
                         (canvas, edge) -> visiblePeerEdge(scope, canvas.dag, edge));
         return new Reply(line.id, line.running, nodes, edges(line), diagnostic,
                 line.profile, readiness.node(), readiness.edge(), focusedNode, xray, line.graphRevision);
+    }
+
+    private static boolean fitsTransport(Line line) {
+        return 1L + line.dag.graph.nodes().size() + line.dag.graph.edges().size()
+                <= PagedWire.MAX_PAGE_ENTRIES * PagedWire.MAX_PAGES;
     }
 
     static List<NodeView> nodes(ProbeScope scope, PlayerLines owner, Line line) {

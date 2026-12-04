@@ -45,6 +45,7 @@ public final class DagHandoffGameTests {
     @GameTest(template = "line_test")
     public static void twoCanvasesMoveOnlyThroughTheSharedBarrelAndJumpToItsCurrentBinding(GameTestHelper helper) {
         try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            f.seedItems(576);
             moveOwner(f);
             var buffer = f.anchor.east();
             f.level.setBlockAndUpdate(buffer, Blocks.BARREL.defaultBlockState());
@@ -59,7 +60,7 @@ public final class DagHandoffGameTests {
 
                 f.start(upstream);
                 turn(f);
-                assertStocks(f, buffer, 24, 8, 0);
+                assertStocks(f, buffer, 320, 256, 0);
                 assertPeer(f, 0, upstream.id, "UPSTREAM", "RUNNING", "NONE");
                 var back = new JumpRequest(downstream.id, 0, upstream.id, 1);
                 var wrongNode = new JumpRequest(downstream.id, 0, upstream.id, 0);
@@ -73,12 +74,12 @@ public final class DagHandoffGameTests {
 
                 f.start(downstream);
                 turn(f);
-                assertStocks(f, buffer, 16, 8, 8);
+                assertStocks(f, buffer, 64, 256, 256);
                 assertPeer(f, 1, downstream.id, "DOWNSTREAM", "RUNNING", "NONE");
 
                 LiveLineService.stop(f.data, upstream);
                 turn(f);
-                assertStocks(f, buffer, 16, 0, 16);
+                assertStocks(f, buffer, 64, 0, 512);
                 LiveLineService.selectLine(f.data, f.owned, downstream.id);
                 assertPeer(f, 0, upstream.id, "UPSTREAM", "PAUSED", "NONE");
                 LiveLineService.selectLine(f.data, f.owned, upstream.id);
@@ -200,7 +201,7 @@ public final class DagHandoffGameTests {
     private static void assertStocks(FactoryControllerGameTests.Fixture f, BlockPos buffer, int source, int held, int target) {
         f.helper.assertValueEqual(List.of(container(f, f.source).countItem(Items.IRON_INGOT),
                 container(f, buffer).countItem(Items.IRON_INGOT), container(f, f.target).countItem(Items.IRON_INGOT)),
-                List.of(source, held, target), "source, shared barrel and target conserve all 32 items");
+                List.of(source, held, target), "source, shared barrel and target conserve the seeded stock");
     }
 
     private static void assertPeer(FactoryControllerGameTests.Fixture f, int node, String target, String direction,
