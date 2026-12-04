@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.stream.IntStream;
 
 import static dev.autoui.logistics.ParallelDispatch.Outcome.*;
+import static dev.autoui.logistics.dag.MediaType.ITEM;
 import static dev.autoui.logistics.dag.ParallelDispatchMode.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -170,15 +171,23 @@ class DagParallelDispatchTest {
 
     @Test
     void aCapabilityFaultStaysOnItsMemberUntilThatMemberIsProbedSuccessfully() {
-        var line = new DagLineState(arrayGraph(), Map.of(0, device(0, "barrel"), 1, device(5, "barrel")),
+        var graph = new DagGraph(List.of(0, 1), List.of(
+                new DagGraph.Edge(1, 0, 1, List.of(), true, -1, ITEM, 0, 0),
+                new DagGraph.Edge(65, 0, 1, List.of(), true, -1, ITEM, 1, 1)),
+                List.of(new DagGraph.Port(0, ITEM, 0), new DagGraph.Port(1, ITEM, 0),
+                        new DagGraph.Port(0, ITEM, 1), new DagGraph.Port(1, ITEM, 1)),
+                arrayGraph().policies(), ExecutionProfile.DEFAULT);
+        var line = new DagLineState(graph, Map.of(0, device(0, "barrel"), 1, device(5, "barrel")),
                 Map.of(0, Map.of(4, device(1, "barrel"))));
-        line.memberFault(0, 4, 0, true);
+        line.memberFault(0, 4, 65, true);
         line.observeMember(0, 4, Availability.AVAILABLE); // A readable handle does not prove the operation succeeded.
         line.memberFault(0, 4, 1, false);
         assertEquals("fault", line.memberStatus(0, 4));
+        assertFalse(line.edgeMemberFault(graph.scheduleIndex(1)));
+        assertTrue(line.edgeMemberFault(graph.scheduleIndex(65)));
         assertEquals("healthy", line.memberStatus(0, 0));
         assertEquals("healthy", line.memberStatus(1, 0));
-        line.memberFault(0, 4, 0, false);
+        line.memberFault(0, 4, 65, false);
         assertEquals("healthy", line.memberStatus(0, 4));
     }
 

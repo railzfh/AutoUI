@@ -4,6 +4,8 @@ import dev.autoui.AutoUi;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
+import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.DagGraphCodec;
 import dev.autoui.logistics.model.Availability;
 import dev.autoui.logistics.registry.RegistrarClick;
 import dev.autoui.logistics.registry.RegistrarConfig;
@@ -76,7 +78,7 @@ final class RegistrarService {
         if (kind == RegistrarClick.Kind.UNREGISTER) {
             require(found != null, "unavailable");
             batch.unregister(found);
-            batch.commit();
+            batch.commit(ctx.access());
             ctx.library().remove(found.id());
             ctx.dirty();
             return "unregistered";
@@ -94,7 +96,7 @@ final class RegistrarService {
             var replacement = lost.withBinding(pos, face, false);
             batch.update(lost, replacement);
             batch.validatePlacement(ctx.access(), lost.id());
-            batch.commit();
+            batch.commit(ctx.access());
             ctx.config().rebind(null);
             ctx.dirty();
             return "rebound";
@@ -126,7 +128,7 @@ final class RegistrarService {
         else batch.update(found, next);
         if (destination != null) batch.attach(line, array, next, true);
         if (destination != null || found != null && found.front() != next.front()) batch.validatePlacement(ctx.access(), next.id());
-        if (batch.commit()) ctx.dirty();
+        if (batch.commit(ctx.access())) ctx.dirty();
         if (destination != null) return "array_joined";
         if (found == null) return "registered";
         return sneak ? "front_updated" : "tags_updated";
@@ -282,7 +284,7 @@ final class RegistrarService {
             }
             default -> throw new RegistrarGraphEdits.Rejected("invalid");
         }
-        if (batch.commit()) {
+        if (batch.commit(ctx.access())) {
             if (removed != null && removed.lost()) RegistrarGraphEdits.dropUnreferencedLosses(ctx.owner());
             ctx.dirty();
         }
@@ -374,6 +376,8 @@ final class RegistrarService {
     }
 
     private static String diagnostic(IllegalArgumentException error) {
+        if (error instanceof DagGraph.CompileLimitExceeded) return "compile_budget";
+        if (error instanceof DagGraphCodec.StorageLimitExceeded) return "limit";
         var reason = error.getMessage();
         if (reason == null) return "invalid";
         if (error instanceof RegistrarGraphEdits.Rejected) return reason;

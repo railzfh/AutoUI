@@ -7,6 +7,7 @@ import dev.autoui.logistics.chemical.ChemicalStack;
 import dev.autoui.logistics.chemical.ChemicalTransfer;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
+import dev.autoui.logistics.dag.DagGraph.RouteOwners;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.media.FluidTransfer;
 import dev.autoui.logistics.media.IndexedFluidHandler;
@@ -22,7 +23,6 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.IntSupplier;
-import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /** One line's lazy source sweeps. No observation or capability escapes the dispatch turn. */
@@ -65,14 +65,12 @@ final class DagSourceRound {
     }
 
     static final class Source {
-        static final long UNCLASSIFIED = Long.MIN_VALUE;
-
         record ItemOffer(ItemStack stack, boolean reused) {}
 
         private static final class Sample {
             final Object stock;
             final int request;
-            long routes = UNCLASSIFIED;
+            RouteOwners routes;
 
             Sample(Object stock, int request) {
                 this.stock = stock;
@@ -140,9 +138,10 @@ final class DagSourceRound {
             return sample;
         }
 
-        long routes(Object stock, LongSupplier classify) {
-            if (last == null || !sameVariant(last.stock, stock)) return classify.getAsLong();
-            if (last.routes == UNCLASSIFIED) last.routes = classify.getAsLong();
+        RouteOwners routes(Object stock, Supplier<RouteOwners> classify) {
+            if (last == null || !sameVariant(last.stock, stock)) return classify.get();
+            // Null is provisional; legacy fluid classification may need a later fingerprint budget.
+            if (last.routes == null) last.routes = classify.get();
             return last.routes;
         }
 

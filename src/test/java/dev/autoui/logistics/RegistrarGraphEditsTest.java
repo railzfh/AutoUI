@@ -68,6 +68,23 @@ class RegistrarGraphEditsTest {
     }
 
     @Test
+    void aRevisionChangeOnTheSecondLineRefusesTheWholeStagedBatch() {
+        var fixture = new Fixture();
+        var first = fixture.first.dag;
+        var second = fixture.second.dag;
+        var device = fixture.owner.registrar.device(ID);
+        var batch = new RegistrarGraphEdits.Batch(fixture.owner);
+        batch.update(device, device.withBinding(START.north(), Direction.WEST, false));
+
+        fixture.second.installGraph(second);
+        assertThrows(RegistrarGraphEdits.Rejected.class, batch::commit);
+        assertSame(first, fixture.first.dag);
+        assertSame(second, fixture.second.dag);
+        assertSame(device, fixture.owner.registrar.device(ID));
+        assertEquals(3, fixture.second.pendingCount());
+    }
+
+    @Test
     void lossAndRebindKeepLogicalRouteEscrowAndRunningIntentInBothCanvases() {
         var fixture = new Fixture();
         var current = fixture.owner.registrar.device(ID);

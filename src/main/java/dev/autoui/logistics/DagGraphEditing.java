@@ -45,9 +45,9 @@ final class DagGraphEditing {
         switch (request.op()) {
             case ADD_NODE -> {
                 requireMedia(profile, request.mediaType());
-                int id = addDevice(scope, player, nodes, ports, devices, members, request.mediaType());
+                int id = addDevice(scope, player, nodes, ports, devices, members, request.mediaType(), profile.maxNodes());
                 if (id < 0) return current;
-                DagNodeEditing.refreshMembers(scope, id, devices, members, ports, edges);
+                DagNodeEditing.refreshMembers(scope, id, devices, members, ports, current.incidentEdges(id));
             }
             case REMOVE_NODE -> {
                 if (devices.remove(a) == null) throw new Refused("invalid");
@@ -67,7 +67,8 @@ final class DagGraphEditing {
                 requireMedia(profile, request.mediaType());
                 requireRole(profile, request.role());
                 if (a == b && devices.containsKey(a)) throw new Refused("cycle");
-                int id = freeId(DagGraph.MAX_EDGES, next -> current.graph.edgeById(next) != null);
+                if (edges.size() >= profile.maxEdges()) throw new Refused("limit");
+                int id = freeId(0, edges.size(), next -> current.graph.edgeById(next) != null);
                 edges.add(checkedEdge(ports, new Edge(id, a, b, List.of(), true, DagGraph.NO_RELAY,
                         request.mediaType(), request.fromFace(), request.toFace(), request.role(), request.priority(),
                         request.threshold())));
@@ -89,9 +90,12 @@ final class DagGraphEditing {
                 }
             }
         }
-        var next = new DagLineState(new DagGraph(nodes, edges, ports, policies, layout, profile), devices, members);
+        var next = new DagLineState(DagGraph.compileCandidate(nodes, edges, ports, policies, layout, profile), devices, members);
         if (request.op() == Op.ADD_EDGE) requireRoute(scope, next, profile, edges.getLast());
-        retainFaults(current, next, acknowledge);
+        if (request.op() == Op.SET_HELD || request.op() == Op.CLEAR_FILTER) {
+            requireFilterAccess(scope, current, current.graph.edgeById(a));
+        }
+        CanvasGraphEdits.retainFaults(current, next, acknowledge);
         return next;
     }
 
@@ -128,9 +132,12 @@ final class DagGraphEditing {
         if (after.equals(edge)) return current;
         var edges = new ArrayList<>(current.graph.edges());
         edges.set(edges.indexOf(edge), after);
-        var next = new DagLineState(new DagGraph(current.graph.nodes(), edges, current.graph.ports(), current.graph.policies(),
+        var next = new DagLineState(DagGraph.compileCandidate(current.graph.nodes(), edges, current.graph.ports(), current.graph.policies(),
                 current.graph.layout(), profile), current.devices, current.members);
-        retainFaults(current, next, -1);
+        requireFilterAccess(scope, current, edge);
+        if (sample != null && sample.resolve(edge.type(), scope.player().getInventory()::getItem,
+                scope.level().registryAccess()).isEmpty()) throw new Refused("filter_sample_changed");
+        CanvasGraphEdits.retainFaults(current, next, -1);
         return next;
     }
 
@@ -150,21 +157,6 @@ final class DagGraphEditing {
         var sample = MediaCapabilityAdapter.heldFluid(held);
         if (sample.isEmpty()) throw new Refused("hold_fluid");
         return sample.getComponentsPatch();
-    }
-
-    private static void retainFaults(DagLineState current, DagLineState next, int acknowledge) {
-        for (var edge : next.graph.edges()) {
-            var before = current.transit.get(edge.id());
-            if (before == null || before.fault == null || edge.id() == acknowledge) continue;
-            var retained = next.edge(edge.id());
-            retained.fault = before.fault;
-            retained.lost = before.lost;
-            int node = before.telemetryFaultNode, member = before.telemetryFaultMember;
-            if (node == edge.from() || node == edge.to() || node == edge.relay()) {
-                var binding = current.device(node, member);
-                if (binding != null && binding.equals(next.device(node, member))) retained.faultLocation(node, member);
-            }
-        }
     }
 
     private static void requireHandoffFace(ProbeScope scope, DagLineState dag, Edge edge, boolean output) {
@@ -206,14 +198,16 @@ final class DagGraphEditing {
     }
 
     private static int addDevice(ProbeScope scope, ServerPlayer player, List<Integer> nodes, List<Port> ports,
-                                 Map<Integer, Device> devices, Map<Integer, Map<Integer, Device>> members, MediaType type) {
+                                 Map<Integer, Device> devices, Map<Integer, Map<Integer, Device>> members, MediaType type,
+                                 int maxNodes) {
         var hit = DagDeviceAccess.pick(player);
         if (hit == null) throw new Refused("unavailable");
         var pos = hit.getBlockPos();
         requireAvailable(DagDeviceAccess.access(scope, pos, devices));
         DagNodeEditing.requireNoMemberAt(scope, pos, members);
         var existing = devices.entrySet().stream().filter(entry -> entry.getValue().pos().equals(pos)).findFirst().orElse(null);
-        int id = existing == null ? freeId(DagGraph.MAX_NODES, devices::containsKey) : existing.getKey();
+        if (existing == null && nodes.size() >= maxNodes) throw new Refused("limit");
+        int id = existing == null ? freeId(0, nodes.size(), devices::containsKey) : existing.getKey();
         var block = BuiltInRegistries.BLOCK.getKey(scope.level().getBlockState(pos).getBlock());
         var face = hit.getDirection();
         var previous = existing == null ? null : existing.getValue();
@@ -312,8 +306,14 @@ final class DagGraphEditing {
         if (role == EdgeRole.FEEDBACK && !profile.allowFeedbackEdges()) throw new Refused("limit");
     }
 
-    private static int freeId(int max, IntPredicate used) {
-        for (int id = 0; id < max; id++) if (!used.test(id)) return id;
+    static int freeId(int first, int occupied, IntPredicate used) {
+        // A hole must occur within occupied + 1 probes, regardless of the largest stable ID.
+        int id = first;
+        for (int probesLeft = occupied; probesLeft >= 0; probesLeft--) {
+            if (!used.test(id)) return id;
+            if (id == Integer.MAX_VALUE) break;
+            id++;
+        }
         throw new Refused("limit");
     }
 

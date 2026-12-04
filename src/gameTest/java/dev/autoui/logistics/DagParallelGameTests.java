@@ -48,8 +48,8 @@ import static net.minecraft.core.Direction.NORTH;
 @GameTestHolder(AutoUi.ID)
 @PrefixGameTestTemplate(false)
 public final class DagParallelGameTests {
-    private static final ExecutionProfile SMALL_TURN = new ExecutionProfile(DagGraph.MAX_NODES, DagGraph.MAX_EDGES,
-            DagGraph.MAX_DEPTH, ExecutionProfile.DEFAULT.allowedMedia(), true, true, 8, 8, 1000, 4096, 20, 64, 128);
+    private static final ExecutionProfile SMALL_TURN = new ExecutionProfile(32, 48, 8,
+            ExecutionProfile.DEFAULT.allowedMedia(), true, true, 8, 8, 1000, 4096, 20, 64, 128);
 
     private record Ports(IItemHandler items, FluidTank fluid, EnergyStorage energy) {}
     private static final Map<BlockPos, Ports> PORTS = new HashMap<>();

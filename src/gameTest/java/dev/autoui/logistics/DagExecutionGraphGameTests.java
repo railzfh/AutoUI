@@ -262,7 +262,7 @@ public final class DagExecutionGraphGameTests {
 
     @GameTest(template = "line_test")
     public static void rejectedCycleDepthAndStaleWritesLeaveRunningGraphUnchanged(GameTestHelper helper) {
-        try (var fixture = new Fixture(helper)) {
+        try (var limit = GameTestBudgets.depth(helper, 8); var fixture = new Fixture(helper)) {
             fixture.add(fixture.base.source, Direction.NORTH);
             fixture.add(fixture.base.target, Direction.NORTH);
             for (int i = 0; i < 7; i++) fixture.add(fixture.put(fixture.base.anchor.above(i + 2), Blocks.BARREL), Direction.NORTH);

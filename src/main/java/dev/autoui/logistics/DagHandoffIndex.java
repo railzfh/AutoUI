@@ -13,8 +13,10 @@ import net.minecraft.core.Direction;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 
 /** Private buckets of explicitly marked primary bindings, scoped to an owner and dimension. */
@@ -23,18 +25,22 @@ final class DagHandoffIndex {
 
     record PortUse(MediaType type, Direction face, boolean output) {}
 
-    record Endpoint(Line line, int node, Device device, List<Edge> edges, Map<PortUse, Long> ports, int reads, int writes) {}
+    record Endpoint(Line line, int node, Device device, List<Edge> edges, Map<PortUse, List<Edge>> ports,
+                    int reads, int writes) {}
 
-    record Link(Endpoint endpoint, long downstream, long upstream, Map<PortUse, Long> matchesBySource) {
-        Link { matchesBySource = Map.copyOf(matchesBySource); }
-
-        PeerDirection direction() {
-            if (downstream != 0 && upstream != 0) return PeerDirection.BIDIRECTIONAL;
-            return downstream != 0 ? PeerDirection.DOWNSTREAM : PeerDirection.UPSTREAM;
+    record Link(Endpoint endpoint, PeerDirection direction, Map<PortUse, List<Edge>> matchesBySource, Set<Integer> edgeIds) {
+        Link(Endpoint endpoint, PeerDirection direction, Map<PortUse, List<Edge>> matches) {
+            this(endpoint, direction, Map.copyOf(matches), matchedIds(matches));
         }
 
-        boolean uses(Edge edge) {
-            return ((downstream | upstream) & (1L << edge.id())) != 0;
+        List<Edge> matches(PortUse use) { return matchesBySource.getOrDefault(use, List.of()); }
+
+        boolean uses(Edge edge) { return edgeIds.contains(edge.id()); }
+
+        private static Set<Integer> matchedIds(Map<PortUse, List<Edge>> matches) {
+            var ids = new HashSet<Integer>();
+            for (var group : matches.values()) for (var edge : group) ids.add(edge.id());
+            return Set.copyOf(ids);
         }
     }
 
@@ -44,17 +50,18 @@ final class DagHandoffIndex {
             if (!graph.graph.policy(node).handoff()) continue;
             var device = graph.devices.get(node);
             if (device.lost() || device.deviceId() != null && !device.shared()) continue;
-            var edges = graph.graph.edges().stream().filter(edge -> edge.from() == node || edge.to() == node).toList();
-            var ports = new HashMap<PortUse, Long>();
+            var edges = graph.incidentEdges(node);
+            var ports = new HashMap<PortUse, List<Edge>>();
             int reads = 0, writes = 0;
             for (var edge : edges) {
                 boolean output = edge.from() == node;
                 if (output) reads |= medium(edge.type());
                 else writes |= medium(edge.type());
                 var port = new PortUse(edge.type(), DagDeviceAccess.side(device, edge, output), output);
-                ports.merge(port, 1L << edge.id(), (left, right) -> left | right);
+                ports.computeIfAbsent(port, ignored -> new ArrayList<>()).add(edge);
             }
             if (reads == 0 && writes == 0) continue;
+            ports.replaceAll((use, group) -> List.copyOf(group));
             positions.computeIfAbsent(device.pos(), at -> new HashMap<>())
                     .put(line, new Endpoint(line, node, device, edges, Map.copyOf(ports), reads, writes));
         }
@@ -80,35 +87,37 @@ final class DagHandoffIndex {
         Storage written = null;
         int checkedFaces = 1 << face.ordinal(), sharedFaces = checkedFaces;
         boolean checkedWriter = false;
-        for (var reader : bucket.values()) {
+        for (var reader : List.copyOf(bucket.values())) {
             var line = reader.line();
-            if (line == writer || !line.running || line.dag.devices.get(reader.node()).lost()
+            var dag = line.dag;
+            var binding = dag.devices.get(reader.node());
+            if (line == writer || !line.running || binding == null || binding.lost()
                     || !device.block().equals(reader.device().block())
                     || !sameIdentity(device, reader.device())
                     || (reader.reads() & medium(edge.type())) == 0) continue;
-            long deferred = line.dag.waitingEdgeIds();
-            if (deferred == 0) continue;
-            long wake = 0;
             for (var entry : reader.ports().entrySet()) {
                 var use = entry.getKey();
-                long edges = entry.getValue() & deferred;
-                if (!use.output() || use.type() != edge.type() || edges == 0) continue;
-                int faceBit = 1 << use.face().ordinal();
-                if ((checkedFaces & faceBit) == 0) {
-                    checkedFaces |= faceBit;
-                    // Different sides may expose independent stores. Prove each face only once per real write.
-                    if (!checkedWriter) {
-                        written = DagHandoffBuffer.backing(scope, writer.dag, edge, false);
-                        checkedWriter = true;
+                if (!use.output() || use.type() != edge.type()) continue;
+                for (var consumer : entry.getValue()) {
+                    if (dag.graph.edgeById(consumer.id()) != consumer) continue;
+                    int index = dag.graph.scheduleIndex(consumer.id());
+                    if (!dag.waitingFor(index)) continue;
+                    int faceBit = 1 << use.face().ordinal();
+                    if ((checkedFaces & faceBit) == 0) {
+                        checkedFaces |= faceBit;
+                        // Different sides can have independent stores. Prove each face once per real write.
+                        if (!checkedWriter) {
+                            written = DagHandoffBuffer.backing(scope, writer.dag, edge, false);
+                            checkedWriter = true;
+                        }
+                        if (written != null) {
+                            var backing = DagHandoffBuffer.backing(scope, writer.dag, device, edge.type(), use.face());
+                            if (backing != null && written.sharesBacking(backing)) sharedFaces |= faceBit;
+                        }
                     }
-                    if (written != null) {
-                        var backing = DagHandoffBuffer.backing(scope, writer.dag, device, edge.type(), use.face());
-                        if (backing != null && written.sharesBacking(backing)) sharedFaces |= faceBit;
-                    }
+                    if ((sharedFaces & faceBit) != 0 && line.dag == dag) dag.backoff.wakeNext(index, tick);
                 }
-                if ((sharedFaces & faceBit) != 0) wake |= edges;
             }
-            if (wake != 0) line.dag.backoff.wakeNext(wake, tick);
         }
     }
 
@@ -121,7 +130,7 @@ final class DagHandoffIndex {
         var peers = new ArrayList<Link>();
         Map<PortUse, Storage> sourcePorts = null;
         // Buckets are limited to the owner's canvases; each endpoint has at most two uses per declared port.
-        for (var target : bucket.values()) {
+        for (var target : List.copyOf(bucket.values())) {
             if (target.line() == line || !sameIdentity(source.device(), target.device())
                     || ((source.writes() & target.reads()) | (source.reads() & target.writes())) == 0) continue;
             if (sourcePorts == null) {
@@ -129,21 +138,29 @@ final class DagHandoffIndex {
                 if (sourcePorts.isEmpty()) return List.of();
             }
             var targetPorts = probe.apply(target);
-            long downstream = 0, upstream = 0;
-            var matches = new HashMap<PortUse, Long>();
+            boolean downstream = false, upstream = false;
+            var matches = new HashMap<PortUse, List<Edge>>();
             for (var entry : targetPorts.entrySet()) {
                 var use = entry.getKey();
-                long matchingEdges = target.ports().get(use);
+                var matchingEdges = target.ports().get(use);
                 for (var local : sourcePorts.entrySet()) {
                     var localUse = local.getKey();
                     if (localUse.type() != use.type() || localUse.output() == use.output()
                             || localUse.face() != use.face() && !entry.getValue().sharesBacking(local.getValue())) continue;
-                    matches.merge(localUse, matchingEdges, (left, right) -> left | right);
-                    if (use.output()) downstream |= matchingEdges;
-                    else upstream |= matchingEdges;
+                    matches.computeIfAbsent(localUse, ignored -> new ArrayList<>()).addAll(matchingEdges);
+                    if (use.output()) downstream = true;
+                    else upstream = true;
                 }
             }
-            if (downstream != 0 || upstream != 0) peers.add(new Link(target, downstream, upstream, matches));
+            if (!downstream && !upstream || positions.get(device.pos()) != bucket
+                    || bucket.get(line) != source || bucket.get(target.line()) != target) continue;
+            matches.replaceAll((use, group) -> {
+                group.sort(Comparator.comparingInt(edge -> target.line().dag.graph.edgeIndex(edge.id())));
+                return List.copyOf(group);
+            });
+            var direction = downstream && upstream ? PeerDirection.BIDIRECTIONAL
+                    : downstream ? PeerDirection.DOWNSTREAM : PeerDirection.UPSTREAM;
+            peers.add(new Link(target, direction, matches));
         }
         peers.sort(Comparator.comparing(peer -> peer.endpoint().line().id));
         return List.copyOf(peers.subList(0, Math.min(peers.size(), line.profile.maxHandoffPeersPerBuffer())));

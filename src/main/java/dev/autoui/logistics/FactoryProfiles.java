@@ -45,7 +45,7 @@ public final class FactoryProfiles {
                         else if (severity(state) > severity(worst)) worst = state;
                     }
                     lines.add(new LineView(dimension, owner, owned.controllerPos, line.id, line.name, online, line.running,
-                            active, Long.bitCount(line.dag.backoff.deferred()), worst, line.timingSnapshot()));
+                            active, line.dag.backoff.deferredCount(), worst, line.timingSnapshot()));
                 }
             });
         }

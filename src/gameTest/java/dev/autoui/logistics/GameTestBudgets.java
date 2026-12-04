@@ -7,14 +7,14 @@ import net.minecraft.server.level.ServerLevel;
 
 import java.util.Map;
 
-/** Limits only the requested media budgets for one synchronous GameTest. */
+/** Supplies an explicitly restricted profile for one synchronous GameTest. */
 final class GameTestBudgets implements AutoCloseable {
     private final ServerLevel level;
     private final LiveLineData original;
 
-    private GameTestBudgets(GameTestHelper helper, Map<MediaType, Integer> limits) {
+    private GameTestBudgets(GameTestHelper helper, Map<MediaType, Integer> limits, int depth) {
         var defaults = ExecutionProfile.DEFAULT;
-        var profile = new ExecutionProfile(defaults.maxNodes(), defaults.maxEdges(), defaults.maxDepth(),
+        var profile = new ExecutionProfile(defaults.maxNodes(), defaults.maxEdges(), depth,
                 defaults.allowedMedia(), defaults.allowFeedbackEdges(), defaults.allowCrossCanvasHandoff(),
                 defaults.maxEdgeAttempts(),
                 limits.getOrDefault(MediaType.ITEM, defaults.maxItems()),
@@ -33,7 +33,11 @@ final class GameTestBudgets implements AutoCloseable {
     }
 
     static GameTestBudgets limit(GameTestHelper helper, Map<MediaType, Integer> limits) {
-        return new GameTestBudgets(helper, limits);
+        return new GameTestBudgets(helper, limits, ExecutionProfile.DEFAULT.maxDepth());
+    }
+
+    static GameTestBudgets depth(GameTestHelper helper, int depth) {
+        return new GameTestBudgets(helper, Map.of(), depth);
     }
 
     @Override public void close() {

@@ -5,7 +5,9 @@ import dev.autoui.logistics.DagGraphEditing.Refused;
 import dev.autoui.logistics.CanvasGraphEdits.Configuration;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
+import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
+import dev.autoui.logistics.dag.DagGraphCodec;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.productivity.CanvasEditNetwork.*;
 import net.minecraft.resources.ResourceKey;
@@ -98,6 +100,7 @@ final class CanvasEditService {
         session.observe(line, target.scope().level().dimension());
         var tx = new Transaction(ticket, target.scope(), target.data(), target.owner(), line, session);
         try {
+            if (line.dag.dispatching) throw new Refused("edit_conflict");
             return operation.apply(tx);
         } catch (RuntimeException rejected) {
             return tx.reply(editFailure(rejected), null, null);
@@ -119,16 +122,17 @@ final class CanvasEditService {
 
     private static Step commit(Transaction tx, int checkpoint, Mutation mutation) {
         var line = tx.line();
-        if (line.hasPendingItems()) throw new Refused("held");
         var current = line.dag;
+        if (current.invalidTransit != null) throw new Refused("held");
         if (!current.valid()) throw new Refused("invalid");
         var next = mutation.build(tx.scope(), current, line.profile);
-        if (next == current || checkpoint == -1 && next.valid() && next.pendingCount() == 0
+        requireCurrent(tx, current);
+        if (next == current || checkpoint == -1 && next.valid() && next.invalidTransit == null && next.pendingCount() == 0
                 && current.graph.equals(next.graph) && current.devices.equals(next.devices) && current.members.equals(next.members)) {
             return null;
         }
         validateRegisteredBindings(tx.data(), current, next);
-        LiveLineService.replaceGraph(tx.data(), line, next);
+        LiveLineService.editGraph(tx.data(), line, current, next);
         var session = tx.session();
         session.revision = line.graphRevision;
         if (checkpoint != -1) {
@@ -136,6 +140,16 @@ final class CanvasEditService {
             return null;
         }
         return session.remember(current, next);
+    }
+
+    private static void requireCurrent(Transaction tx, DagLineState expected) {
+        // Material and capability checks can run callbacks. Reacquire authority and compare the base after them.
+        var target = ControllerAccess.activeGraph(tx.scope().player());
+        if (!tx.scope().sameAuthority(target.scope())) throw new Refused("denied");
+        if (target.data() != tx.data() || target.owner() != tx.owner() || target.line() != tx.line()
+                || tx.line().dag != expected || !tx.line().graphRevision.equals(tx.ticket().expectedRevision())) {
+            throw new Refused("edit_conflict");
+        }
     }
 
     // Only registrar operations can change registered slots or claim their world positions.
@@ -153,6 +167,8 @@ final class CanvasEditService {
 
     private static String editFailure(RuntimeException failure) {
         if (failure instanceof Refused) return failure.getMessage();
+        if (failure instanceof DagGraph.CompileLimitExceeded) return "compile_budget";
+        if (failure instanceof DagGraphCodec.StorageLimitExceeded) return "limit";
         if (!(failure instanceof IllegalArgumentException)) return "unavailable";
         String reason = failure.getMessage();
         return reason != null && reason.startsWith("Cycle rejected") ? "cycle"

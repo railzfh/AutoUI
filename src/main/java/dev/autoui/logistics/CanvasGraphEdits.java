@@ -40,11 +40,13 @@ final class CanvasGraphEdits {
         if (target.type() != source.type()) throw new Refused("clipboard_medium");
         var changed = withRules(target, source);
         if (changed.equals(target)) return current;
-        if (filterChanged(target, changed)) DagGraphEditing.requireFilterAccess(scope, current, target);
+        boolean checkFilter = filterChanged(target, changed);
+        if (checkFilter) DagGraphEditing.requireFilterAccess(scope, current, target);
         var edges = new ArrayList<>(current.graph.edges());
         edges.set(edges.indexOf(target), changed);
         var next = rebuild(current, profile, edges, current.graph.layout());
         if (changed.role() == EdgeRole.FEEDBACK) DagGraphEditing.requireReady(scope, next.devices, changed);
+        if (checkFilter) DagGraphEditing.requireFilterAccess(scope, current, target);
         return next;
     }
 
@@ -79,7 +81,7 @@ final class CanvasGraphEdits {
                 DagGraphEditing.requireRoute(scope, next, profile, after);
             }
         }
-        retainFaults(current, next);
+        retainFaults(current, next, -1);
         return next;
     }
 
@@ -91,9 +93,9 @@ final class CanvasGraphEdits {
     private static DagLineState rebuild(DagLineState current, ExecutionProfile profile, List<Edge> edges,
                                         Map<Integer, CanvasPosition> layout) {
         var graph = current.graph;
-        var next = new DagLineState(new DagGraph(graph.nodes(), edges, graph.ports(), graph.policies(), layout, profile),
+        var next = new DagLineState(DagGraph.compileCandidate(graph.nodes(), edges, graph.ports(), graph.policies(), layout, profile),
                 current.devices, current.members);
-        retainFaults(current, next);
+        retainFaults(current, next, -1);
         return next;
     }
 
@@ -110,17 +112,35 @@ final class CanvasGraphEdits {
                 && Objects.equals(current.members.get(node), next.members.get(node));
     }
 
-    private static void retainFaults(DagLineState current, DagLineState next) {
-        for (var edge : next.graph.edges()) {
-            var transit = current.transit.get(edge.id());
-            if (transit == null || transit.fault == null
-                    || !sameRoute(current, current.graph.edgeById(edge.id()), next, edge)) continue;
-            var restored = next.edge(edge.id());
+    static void retainEscrow(DagLineState current, DagLineState next) {
+        for (var entry : current.transit.entrySet()) {
+            if (entry.getValue().pending.isEmpty()) continue;
+            int id = entry.getKey();
+            var before = current.graph.edgeById(id);
+            var after = next.graph.edgeById(id);
+            if (after == null || !sameRoute(current, before, next, after)
+                    || before.role() != after.role() || filterChanged(before, after)) {
+                throw new Refused("held");
+            }
+            // Never hand a candidate a mutable stock object owned by the active graph.
+            next.edge(id).pending = entry.getValue().pending.copy();
+        }
+    }
+
+    static void retainFaults(DagLineState current, DagLineState next, int acknowledged) {
+        for (var entry : current.transit.entrySet()) {
+            int id = entry.getKey();
+            var transit = entry.getValue();
+            if (transit.fault == null || id == acknowledged) continue;
+            var edge = next.graph.edgeById(id);
+            if (edge == null || !sameRoute(current, current.graph.edgeById(id), next, edge)) continue;
+            var restored = next.edge(id);
             restored.fault = transit.fault;
             restored.lost = transit.lost;
             int node = transit.telemetryFaultNode, member = transit.telemetryFaultMember;
-            if (node >= 0 && member >= 0 && Objects.equals(current.device(node, member), next.device(node, member))) {
-                restored.faultLocation(node, member);
+            if (node == edge.from() || node == edge.to() || node >= 0 && node == edge.relay()) {
+                var binding = current.device(node, member);
+                if (binding != null && binding.equals(next.device(node, member))) restored.faultLocation(node, member);
             }
         }
     }

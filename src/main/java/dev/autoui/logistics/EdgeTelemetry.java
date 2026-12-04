@@ -6,9 +6,9 @@ import dev.autoui.logistics.telemetry.ThroughputTracker;
 import static dev.autoui.logistics.EdgeDiagnostic.WINDOW_TICKS;
 import static dev.autoui.logistics.EdgeDiagnostic.State.*;
 
-/** Prepared with the graph; recording only touches the primitive ring and the last attempt. */
+/** A fixed trailing window, allocated only for edges that actually move material. */
 final class EdgeTelemetry {
-    private final ThroughputTracker tracker = new ThroughputTracker(WINDOW_TICKS);
+    private ThroughputTracker tracker;
     private long clock, lastAttempt;
     private boolean observed;
     private State state;
@@ -20,7 +20,8 @@ final class EdgeTelemetry {
 
     void record(long tick, State state, int delivered, int node, int member) {
         advanceClock(tick);
-        tracker.record(tick, delivered);
+        if (tracker == null && delivered > 0) tracker = new ThroughputTracker(WINDOW_TICKS);
+        if (tracker != null) tracker.record(tick, delivered);
         observed = true;
         lastAttempt = tick;
         this.state = state;
@@ -37,14 +38,16 @@ final class EdgeTelemetry {
         if (!observed) return new Sample(null, -1, -1);
         long age = tick - lastAttempt;
         boolean current = age >= 0 && (age < WINDOW_TICKS || preserveIdleState);
-        return new Sample(current ? state : null, tracker.totalMovedInWindow(tick), current ? node : -1,
+        long units = tracker == null ? 0 : tracker.totalMovedInWindow(tick);
+        if (units == 0) tracker = null;
+        return new Sample(current ? state : null, units, current ? node : -1,
                 current ? member : 0);
     }
 
     private void advanceClock(long tick) {
         if (observed && tick < clock) {
             observed = false;
-            tracker.reset();
+            tracker = null;
         }
         clock = tick;
     }

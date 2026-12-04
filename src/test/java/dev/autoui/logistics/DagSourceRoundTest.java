@@ -3,6 +3,7 @@ package dev.autoui.logistics;
 import dev.autoui.logistics.chemical.ChemicalPort;
 import dev.autoui.logistics.chemical.ChemicalStack;
 import dev.autoui.logistics.chemical.ChemicalTransfer;
+import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ThresholdRule;
 import dev.autoui.logistics.media.MediaTransferStatus;
@@ -11,7 +12,10 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class DagSourceRoundTest {
     @Test
@@ -22,7 +26,10 @@ final class DagSourceRoundTest {
         var source = new DagSourceRound.Source(null, port, MediaType.CHEMICAL);
         assertEquals(ChemicalStack.EMPTY, source.chemical().contents(0));
 
-        assertEquals(4L, source.routes(oxygen, () -> 4L));
+        var edge = new DagGraph.Edge(Integer.MAX_VALUE, 0, 1, List.of(), true, DagGraph.NO_RELAY, MediaType.CHEMICAL, 0, 0);
+        var graph = new DagGraph(List.of(0, 1), List.of(edge), List.of(
+                new DagGraph.Port(0, MediaType.CHEMICAL, 0), new DagGraph.Port(1, MediaType.CHEMICAL, 0)));
+        assertTrue(source.routes(oxygen, () -> graph.routeOwners(edge, oxygen)).contains(Integer.MAX_VALUE));
     }
 
     @Test

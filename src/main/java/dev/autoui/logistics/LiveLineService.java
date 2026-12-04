@@ -9,6 +9,7 @@ import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
+import dev.autoui.logistics.dag.DagGraphCodec;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.model.Availability;
@@ -270,10 +271,31 @@ final class LiveLineService {
 
     static void replaceGraph(LiveLineData data, Line line, DagLineState candidate) {
         Objects.requireNonNull(candidate);
-        if (!candidate.valid() || candidate.pendingCount() > 0 || line.hasPendingItems()) {
+        if (!candidate.valid() || candidate.invalidTransit != null || candidate.pendingCount() > 0
+                || line.hasPendingItems() || line.dag.dispatching) {
             throw new IllegalArgumentException("Graph replacement would discard invalid or held state");
         }
+        validateCandidate(line, candidate);
+        installEditedGraph(data, line, candidate);
+    }
+
+    static void editGraph(LiveLineData data, Line line, DagLineState expected, DagLineState candidate) {
+        if (line.dag != expected || expected.dispatching) throw new DagGraphEditing.Refused("edit_conflict");
+        if (!candidate.valid()) throw new DagGraphEditing.Refused("invalid");
+        if (expected.invalidTransit != null || candidate.invalidTransit != null || candidate.pendingCount() > 0) {
+            throw new DagGraphEditing.Refused("held");
+        }
+        validateCandidate(line, candidate);
+        CanvasGraphEdits.retainEscrow(expected, candidate);
+        installEditedGraph(data, line, candidate);
+    }
+
+    private static void validateCandidate(Line line, DagLineState candidate) {
         candidate.graph.validate(line.profile);
+        DagGraphCodec.checkBudget(candidate.graph);
+    }
+
+    private static void installEditedGraph(LiveLineData data, Line line, DagLineState candidate) {
         stop(data, line);
         line.installGraph(candidate);
         line.telemetry.reset();
@@ -283,7 +305,8 @@ final class LiveLineService {
 
     static boolean recover(ServerPlayer player, LiveLineData data, Line line) {
         var owned = data.findLines(player.getUUID());
-        if (line.running || owned == null || owned.active() != line || ControllerAccess.graph(player, owned.controllerPos) == null) {
+        if (line.running || line.dag.dispatching || owned == null || owned.active() != line
+                || ControllerAccess.graph(player, owned.controllerPos) == null) {
             return false;
         }
         boolean recovered = false;

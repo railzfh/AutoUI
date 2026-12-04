@@ -7,7 +7,6 @@ import dev.autoui.logistics.EdgeDiagnostic.Handoff;
 import dev.autoui.logistics.EdgeDiagnostic.State;
 import dev.autoui.logistics.EdgeTelemetry.Sample;
 import dev.autoui.logistics.LiveLineData.Line;
-import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -30,7 +29,7 @@ final class BottleneckAnalyzer {
     private final long tick;
     private final BiFunction<Line, Integer, List<DagHandoffIndex.Link>> peers;
     private final BiPredicate<Line, Edge> canViewPeerEdge;
-    private final Map<Line, Sample[]> samples = new HashMap<>();
+    private final Map<DagLineState, Sample[]> samples = new HashMap<>();
     private final Map<Visit, Boolean> visible = new HashMap<>();
     private final Map<Binding, Boolean> locatable = new HashMap<>();
     private final Map<BufferFace, DagHandoffBuffer.Storage> backing = new HashMap<>();
@@ -70,10 +69,13 @@ final class BottleneckAnalyzer {
     }
 
     private Sample sample(Line line, Edge edge) {
-        var cached = samples.computeIfAbsent(line, unused -> new Sample[DagGraph.MAX_EDGES]);
-        if (cached[edge.id()] != null) return cached[edge.id()];
-        var sample = line.dag.edgeTelemetry(edge.id()).sample(tick, line.dag.backoffMultiplier(edge.id()) > 1);
-        var transit = line.dag.transit.get(edge.id());
+        var dag = line.dag;
+        int index = dag.graph.edgeIndex(edge.id());
+        if (index < 0 || dag.graph.edges().get(index) != edge) return new Sample(null, -1, -1);
+        var cached = samples.computeIfAbsent(dag, state -> new Sample[state.ordered.size()]);
+        if (cached[index] != null) return cached[index];
+        var sample = dag.edgeTelemetry(edge.id()).sample(tick, dag.backoffMultiplier(edge.id()) > 1);
+        var transit = dag.transit.get(edge.id());
         if (transit != null && transit.fault != null) {
             sample = new Sample(FAULTED, sample.windowUnits(),
                     transit.telemetryFaultNode >= 0 ? transit.telemetryFaultNode : edge.to(), transit.telemetryFaultMember);
@@ -84,7 +86,7 @@ final class BottleneckAnalyzer {
             // Starting the line resets its live observation, but not deliveries still in the window.
             sample = new Sample(null, sample.windowUnits(), -1);
         }
-        return cached[edge.id()] = sample;
+        return cached[index] = sample;
     }
 
     private Cause root(Step start) {
@@ -107,7 +109,7 @@ final class BottleneckAnalyzer {
                 if (!line.dag.members.containsKey(node) && visibleBuffer(line, node)) {
                     var device = line.dag.devices.get(node);
                     var port = new PortUse(step.edge().type(), DagDeviceAccess.side(device, step.edge(), upstream), upstream);
-                    for (var edge : line.dag.graph.edges()) {
+                    for (var edge : line.dag.incidentEdges(node)) {
                         if ((upstream ? edge.to() : edge.from()) != node || edge.type() != port.type()) continue;
                         var other = new PortUse(edge.type(), DagDeviceAccess.side(device, edge, !upstream), !upstream);
                         if (sharesBuffer(line, node, step.edge(), port, edge, other)) {
@@ -117,14 +119,11 @@ final class BottleneckAnalyzer {
                     // Only directly advertised peers and the matching port can supply remote evidence.
                     if (step.gateway() == null) {
                         for (var link : peers.apply(line, node)) {
-                            long mask = link.matchesBySource().getOrDefault(port, 0L);
                             var endpoint = link.endpoint();
-                            if (mask == 0 || endpoint.line().dag.members.containsKey(endpoint.node())) continue;
+                            if (endpoint.line().dag.members.containsKey(endpoint.node())) continue;
                             var gateway = new Gateway(node, endpoint.node());
-                            for (var edge : endpoint.edges()) {
-                                if ((mask & (1L << edge.id())) != 0) {
-                                    continued |= consider(step, endpoint.line(), edge, gateway, direction, queue, seen);
-                                }
+                            for (var edge : link.matches(port)) {
+                                continued |= consider(step, endpoint.line(), edge, gateway, direction, queue, seen);
                             }
                         }
                     }
