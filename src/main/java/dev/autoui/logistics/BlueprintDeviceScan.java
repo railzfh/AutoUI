@@ -13,6 +13,7 @@ import dev.autoui.logistics.chemical.ChemicalStorage;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.model.Availability;
 import dev.autoui.logistics.registry.RelativeFace;
+import dev.autoui.logistics.registry.RegistrarPorts;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.SectionPos;
@@ -50,7 +51,8 @@ final class BlueprintDeviceScan {
 
     private BlueprintDeviceScan() {}
 
-    static Result collect(ServerPlayer player, BlockPos anchor, int radius, String line, List<Requirement> requirements) {
+    static Result collect(ServerPlayer player, BlockPos anchor, int radius, String line, List<Requirement> requirements,
+                          Map<RegistrarPorts, Integer> nodesByDraft) {
         var registryScope = ControllerAccess.graph(player, anchor);
         if (requirements.isEmpty() || registryScope == null) return new Result(List.of(), Map.of(), false);
         var wanted = new EnumMap<MediaType, EnumSet<Direction>>(MediaType.class);
@@ -80,6 +82,8 @@ final class BlueprintDeviceScan {
             if (!WorkflowBlueprint.validBlockId(block)) continue;
             var binding = RegistrarService.blueprintCandidate(registryScope, line, pos, block);
             if (binding == null) continue;
+            int eligibleNodes = binding.draft() == null ? -1 : nodesByDraft.getOrDefault(binding.draft(), 0);
+            if (eligibleNodes == 0) continue;
             var partner = UniversalDeviceAdapter.connectedChestPartner(level, pos);
             var pairedEntity = partner == null ? null : level.getBlockEntity(partner);
             if (partner != null && (pairedEntity == null || pairedEntity.isRemoved()
@@ -96,7 +100,7 @@ final class BlueprintDeviceScan {
                 truncated = true;
                 break;
             }
-            candidates.add(new Candidate(pos, block, (long) anchor.distSqr(pos), ports, binding.front()));
+            candidates.add(new Candidate(pos, block, (long) anchor.distSqr(pos), ports, binding.front(), eligibleNodes));
             identities.put(pos, new Identity(new WeakReference<>(entity), partner, new WeakReference<>(pairedEntity),
                     binding.id() == null ? UUID.randomUUID() : binding.id(), binding.shared()));
             // Only one half of a double chest enters the matcher as a physical device.

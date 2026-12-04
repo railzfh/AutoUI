@@ -44,11 +44,11 @@ final class RegistrarBlueprint {
         var partner = UniversalDeviceAdapter.connectedChestPartner(scope.level(), pos);
         if (partner != null && (data.registrar.at(partner) != null || data.nativeBound(partner, line))) return null;
         var at = data.registrar.at(pos);
-        if (at == null) return data.nativeBound(pos, line) ? null : new BlueprintBinding(null, null, false);
+        if (at == null) return data.nativeBound(pos, line) ? null : new BlueprintBinding(null, null, false, null);
         var device = at.device();
         return at.library() == owner.registrar && !device.lost() && device.block().equals(block)
                 && RegistrarGraphEdits.usableIn(device, line)
-                ? new BlueprintBinding(device.id(), device.front(), device.shared()) : null;
+                ? new BlueprintBinding(device.id(), device.front(), device.shared(), device.ports(expectedLine)) : null;
     }
 
     static Requirement pin(Requirement requirement, DagLineState current) {

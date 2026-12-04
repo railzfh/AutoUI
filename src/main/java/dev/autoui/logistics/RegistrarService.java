@@ -445,7 +445,7 @@ public final class RegistrarService {
         RegistrarBlueprint.validateEdit(LiveLineData.get(scope.level()), current, next);
     }
 
-    record BlueprintBinding(UUID id, Direction front, boolean shared) {}
+    record BlueprintBinding(UUID id, Direction front, boolean shared, RegistrarPorts draft) {}
 
     static BlueprintBinding blueprintCandidate(ProbeScope scope, String line, BlockPos pos, ResourceLocation block) {
         return RegistrarBlueprint.candidate(scope, line, pos, block);

@@ -169,6 +169,22 @@ public final class BlueprintScanGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void blueprintSkipsRegisteredDraftThatDoesNotFitTheSlot(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var near = f.put(f.anchor.east(), Blocks.BARREL);
+            var far = f.put(f.anchor.east(3), Blocks.BARREL);
+            var device = new dev.autoui.logistics.registry.RegistrarRegistry.Device(UUID.randomUUID(),
+                    f.line.id, near, NORTH, id(Blocks.BARREL), false, Map.of());
+            f.owned.registrar.put(device);
+            var preview = f.scan(itemBlueprint(node(0, Blocks.BARREL, new DagGraph.Port(0, ITEM, 0, DagGraph.Port.OUTPUT))));
+            helper.assertValueEqual(preview.status(), Status.READY, "a farther device fits without changing the nearer draft");
+            helper.assertValueEqual(preview.slots().getFirst().placement().pos(), far, "skipped incompatible registered device");
+            helper.assertValueEqual(f.confirm(preview), Status.APPLIED, "proposed binding is committable");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void blueprintTreatsJoinedChestsAsOneDeviceAndChecksBothHalves(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var first = fixture.put(fixture.anchor.west(), Blocks.CHEST);
@@ -179,6 +195,10 @@ public final class BlueprintScanGameTests {
                     .setValue(ChestBlock.FACING, Direction.SOUTH).setValue(ChestBlock.TYPE, ChestType.RIGHT));
             helper.assertValueEqual(dev.autoui.logistics.adapter.UniversalDeviceAdapter.connectedChestPartner(fixture.level, first),
                     second, "fixture chest halves are joined");
+            var scope = ControllerAccess.graph(fixture.owner, fixture.anchor);
+            var lost = new DagLineState.Device(second, id(Blocks.CHEST), UUID.randomUUID(), NORTH, true, false);
+            helper.assertValueEqual(DagDeviceAccess.access(scope, first, Map.of(1, lost)),
+                    dev.autoui.logistics.model.Availability.AVAILABLE, "a lost reference does not reserve the adjacent live half");
             var preview = fixture.scan(itemBlueprint(node(0, Blocks.CHEST), node(1, Blocks.CHEST)));
             helper.assertValueEqual(preview.status(), Status.INCOMPLETE, "a joined inventory cannot fill two logical device IDs");
             helper.assertTrue(preview.slots().getFirst().placement() != null && preview.slots().getLast().placement() == null,

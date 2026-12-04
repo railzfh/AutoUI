@@ -88,7 +88,11 @@ public final class BlueprintWorldMatcher {
         public boolean relay() { return WorkflowBlueprint.RELAY_BLOCK.equals(block); }
     }
 
-    public record Candidate(BlockPos pos, ResourceLocation block, long distanceSqr, List<Need> ports, Direction frontFace) {
+    public record Candidate(BlockPos pos, ResourceLocation block, long distanceSqr, List<Need> ports, Direction frontFace,
+                            int eligibleNodes) {
+        public Candidate(BlockPos pos, ResourceLocation block, long distanceSqr, List<Need> ports, Direction frontFace) {
+            this(pos, block, distanceSqr, ports, frontFace, -1);
+        }
         public Candidate(BlockPos pos, ResourceLocation block, long distanceSqr, List<Need> ports) {
             this(pos, block, distanceSqr, ports, null);
         }
@@ -383,6 +387,7 @@ public final class BlueprintWorldMatcher {
     }
 
     private static Placement compatiblePlacement(Requirement requirement, Candidate device) {
+        if ((device.eligibleNodes() & (1 << requirement.id())) == 0) return null;
         if (requirement.relay() != WorkflowBlueprint.RELAY_BLOCK.equals(device.block())) return null;
         if (requirement.ports().isEmpty() && !Objects.equals(requirement.block(), device.block())) return null;
         if (device.frontFace() != null) return placement(requirement, device, device.frontFace());

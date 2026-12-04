@@ -72,7 +72,11 @@ final class DagDeviceAccess {
     }
 
     static Availability access(ProbeScope scope, BlockPos pos, Map<Integer, Device> devices) {
-        return access(scope, pos, partner -> devices.values().stream().anyMatch(device -> partner.equals(device.pos())));
+        return access(scope, pos, partner -> activelyBound(devices, partner));
+    }
+
+    private static boolean activelyBound(Map<Integer, Device> devices, BlockPos pos) {
+        return devices.values().stream().anyMatch(device -> !device.lost() && pos.equals(device.pos()));
     }
 
     static Availability access(ProbeScope scope, BlockPos pos, DagLineState dag) {
@@ -160,7 +164,7 @@ final class DagDeviceAccess {
 
     static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output, Map<Integer, Device> devices) {
         return port(scope, device, type, face, output,
-                access(scope, device, partner -> devices.values().stream().anyMatch(binding -> partner.equals(binding.pos()))));
+                access(scope, device, partner -> activelyBound(devices, partner)));
     }
 
     static Port port(ProbeScope scope, Device device, MediaType type, Direction face, boolean output, DagLineState dag) {
