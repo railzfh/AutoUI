@@ -309,7 +309,6 @@ public final class RegistrarService {
                 int index = request.number() / RegistrarPorts.MODE_COUNT, mode = request.number() % RegistrarPorts.MODE_COUNT;
                 var media = RegistrarPorts.media(index);
                 require(line.profile.allowedMedia().contains(media), "limit");
-                require((mode & ~RegistrarPorts.allowedModes(device.block(), media, RegistrarPorts.face(index))) == 0, "unavailable");
                 var slot = RegistrarGraphEdits.find(line.dag, device.id());
                 if (slot != null) {
                     for (int member : line.dag.memberIds(slot.node())) {

@@ -3,7 +3,6 @@ package dev.autoui.logistics.registry;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Port;
 import dev.autoui.logistics.dag.MediaType;
-import net.minecraft.resources.ResourceLocation;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -65,17 +64,4 @@ public record RegistrarPorts(long modes) {
     public static RelativeFace face(int index) { return RelativeFace.fromCode(index % DagGraph.FACE_COUNT); }
     private static int index(MediaType media, int face) { return media.ordinal() * DagGraph.FACE_COUNT + face; }
 
-    /** Vanilla cooking adapters expose the ingredient inlet and result outlet; fuel inventory is isolated. */
-    public static int allowedModes(ResourceLocation block, MediaType media, RelativeFace face) {
-        if (block == null || "autoui".equals(block.getNamespace()) && "stock_relay".equals(block.getPath())) return 0;
-        if (media != MediaType.ITEM || !"minecraft".equals(block.getNamespace())) return Port.BOTH;
-        return switch (block.getPath()) {
-            case "furnace", "blast_furnace", "smoker" -> switch (face) {
-                case UP -> Port.INPUT;
-                case DOWN -> Port.OUTPUT;
-                default -> 0;
-            };
-            default -> Port.BOTH;
-        };
-    }
 }

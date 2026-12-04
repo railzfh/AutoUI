@@ -62,7 +62,7 @@ public final class DeviceRegistrarGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void furnaceDraftRejectsUsingTheResultSlotAsAnInput(GameTestHelper helper) {
+    public static void furnaceDraftRoundTripsEveryItemFaceAndModeBeforeItIsConnected(GameTestHelper helper) {
         try (var f = new FactoryControllerGameTests.Fixture(helper)) {
             f.level.setBlockAndUpdate(f.target, Blocks.FURNACE.defaultBlockState());
             hold(f);
@@ -70,10 +70,13 @@ public final class DeviceRegistrarGameTests {
             apply(f, "SELECT_SCOPE", line, "", 0);
             click(f, f.target, NORTH, false);
             var id = deviceAt(f, f.target).getString("id");
-            helper.assertTrue("unavailable".equals(RegistrarService.apply(f.owner, "PORT", line, id, 21)),
-                    "the bottom result slot cannot be configured as an input");
-            apply(f, "PORT", line, id, 22);
-            helper.assertValueEqual((int) device(f, id).getByteArray("ports")[5], 2, "bottom output accepted");
+            for (int face = 0; face < 6; face++) {
+                for (int mode : new int[] {1, 2, 3, 0}) {
+                    apply(f, "PORT", line, id, face * 4 + mode);
+                    helper.assertValueEqual((int) device(f, id).getByteArray("ports")[face], mode,
+                            "server retains the requested direction on face " + face);
+                }
+            }
             helper.succeed();
         }
     }

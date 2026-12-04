@@ -41,7 +41,7 @@ class DagEditorTest {
     }
 
     @Test
-    void registeredDevicesCannotUseGraphRemovalAndFurnaceTopCannotStartAnOutputLink() {
+    void registeredDevicesDetachInTheLibraryAndDeclaredFurnacePortsExposeBothSockets() {
         var editor = new DagEditor("line-2");
         var furnace = new NodeView(0, "Furnace", new BlockPos(0, 64, 0), ResourceLocation.withDefaultNamespace("furnace"),
                 Direction.UP, Direction.DOWN, List.of(new Port(0, MediaType.ITEM, RelativeFace.UP.code())), false,
@@ -52,7 +52,7 @@ class DagEditorTest {
         editor.layer(DagLayer.ITEM);
         editor.pickNode(0);
         assertNull(editor.request(Op.REMOVE_NODE));
-        assertEquals(List.of(), DagEditor.faces(furnace, MediaType.ITEM, true));
+        assertEquals(List.of(RelativeFace.UP.code()), DagEditor.faces(furnace, MediaType.ITEM, true));
         assertEquals(List.of(RelativeFace.UP.code()), DagEditor.faces(furnace, MediaType.ITEM, false));
         editor.layer(DagLayer.ALL);
         assertNull(editor.request(Op.REMOVE_NODE), "bound devices detach through registrar, not generic graph removal");

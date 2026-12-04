@@ -16,16 +16,6 @@ class RegistrarCommandTest {
     }
 
     @Test
-    void furnacePortPickerOnlyOffersUsableDirectionsAndOff() {
-        var furnace = net.minecraft.resources.ResourceLocation.withDefaultNamespace("furnace");
-        assertEquals(PortMode.OUTPUT, PortMode.OFF.next(furnace, MediaType.ITEM, RelativeFace.DOWN));
-        assertEquals(PortMode.OFF, PortMode.OUTPUT.next(furnace, MediaType.ITEM, RelativeFace.DOWN));
-        assertEquals(PortMode.INPUT, PortMode.OFF.next(furnace, MediaType.ITEM, RelativeFace.UP));
-        assertEquals(PortMode.OFF, PortMode.INPUT.next(furnace, MediaType.ITEM, RelativeFace.UP));
-        assertEquals(PortMode.OFF, PortMode.OFF.next(furnace, MediaType.ITEM, RelativeFace.LEFT));
-    }
-
-    @Test
     void cyclingAPortSendsTheDesiredModeForTheDeviceIdentityAndRelativeFace() {
         String id = "4d7399a0-8c9a-49f2-91ce-45be52ee3589";
         var mode = PortMode.OFF;

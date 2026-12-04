@@ -12,8 +12,6 @@ import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
-import dev.autoui.logistics.registry.RelativeFace;
-import dev.autoui.logistics.registry.RegistrarPorts;
 import net.minecraft.resources.ResourceLocation;
 
 import java.util.ArrayList;
@@ -292,10 +290,8 @@ final class DagEditor {
 
     static List<Integer> faces(NodeView node, MediaType type, boolean output) {
         if (node == null || isRelay(node)) return List.of();
-        int direction = output ? Port.OUTPUT : Port.INPUT;
         return node.ports().stream().filter(port -> port.type() == type && port.allows(output))
-                .filter(port -> node.block() == null || (RegistrarPorts.allowedModes(node.block(), type,
-                        RelativeFace.fromCode(port.face())) & direction) != 0).map(Port::face).sorted().toList();
+                .map(Port::face).sorted().toList();
     }
 
     Request request(Op op) {
