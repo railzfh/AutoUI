@@ -14,6 +14,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.HexFormat;
+import java.util.Map;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -23,6 +25,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ZeroMixinArchitectureTest {
+    // ADR-030: reviewed path -> SHA-256 of its normalized text. Any new injection needs a new ADR entry.
+    private static final Map<String, String> AUDITED_MIXIN_FILES = Map.of();
+    private static final Pattern HARD_OPTIONAL_API = Pattern.compile(
+            "\\b(?:implementation|api|runtimeOnly|jarJar)\\s*[( ]\\s*['\"](?:mezz\\.jei:|maven\\.modrinth:jade:)");
     private static final String CONTAINER_LOCK_AT_PATH = "src/main/resources/META-INF/accesstransformer.cfg";
     private static final String CONTAINER_LOCK_RULE =
             "public net.minecraft.world.level.block.entity.BaseContainerBlockEntity lockKey";
@@ -94,6 +100,10 @@ class ZeroMixinArchitectureTest {
 
     private static Stream<Arguments> prohibitedDeclarations() {
         return Stream.of(
+                Arguments.of("src/main/java/dev/autoui/client/DagScreen.java", "import mezz.jei.api.IModPlugin;"),
+                Arguments.of("src/main/java/dev/autoui/client/RegistrarClient.java", "import snownee.jade.api.ITooltip;"),
+                Arguments.of("src/main/resources/META-INF/neoforge.mods.toml", "[[dependencies.autoui]]\nmodId='jade'\ntype='required'"),
+                Arguments.of("build.gradle", "dependencies { implementation 'mezz.jei:jei-1.21.1-neoforge-api:19.76.1.481' }"),
                 Arguments.of("src/main/java/a/Read.java", "class Read { Object f = PatchedDataComponentMap.class.getDeclaredField(\"patch\"); }"),
                 Arguments.of("src/main/java/a/Read.java", "class Read { Object l = MethodHandles.privateLookupIn(PatchedDataComponentMap.class, lookup); }"),
                 Arguments.of("src/main/java/a/Read.java", "class Read { void load() { field.setAccessible(true); } }"),
@@ -252,6 +262,7 @@ class ZeroMixinArchitectureTest {
             violations.add(CONTAINER_LOCK_AT_PATH + ": missing audited container lock rule");
         }
         var build = withoutComments(Files.readString(project.resolve("build.gradle")));
+        if (HARD_OPTIONAL_API.matcher(build).find()) violations.add("build.gradle: Jade and JEI APIs must be compileOnly");
         if (declaresGradleTransform(build)) {
             violations.add("build.gradle: bytecode transform dependency, plugin, or registration");
         }
@@ -267,6 +278,18 @@ class ZeroMixinArchitectureTest {
             }
         }
         return violations;
+    }
+
+    private static boolean auditedMixinFile(String path, Path file) throws IOException {
+        var expected = AUDITED_MIXIN_FILES.get(path);
+        if (expected == null) return false;
+        try {
+            var text = Files.readString(file).replace("\r\n", "\n");
+            var hash = java.security.MessageDigest.getInstance("SHA-256").digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return expected.equals(HexFormat.of().formatHex(hash));
+        } catch (java.security.NoSuchAlgorithmException missingSha256) {
+            throw new AssertionError(missingSha256);
+        }
     }
 
     private static boolean declaresGradleTransform(String script) {
@@ -288,10 +311,16 @@ class ZeroMixinArchitectureTest {
                 return "only the single approved BaseContainerBlockEntity lockKey rule is permitted";
             }
         } else if (SOURCE_FILE.matcher(name).find()) {
-            if (TRANSFORM_PACKAGE.matcher(lowerPath).find()) return "bytecode transform source package";
             var code = withoutComments(Files.readString(file));
-            if (TRANSFORM_API.matcher(code).find()) return "bytecode transform API";
             if (PRIVATE_ACCESS.matcher(code).find()) return "private field access";
+            if (code.contains("@Overwrite") || code.contains(".Overwrite") || code.contains("org.objectweb.asm"))
+                return "forbidden overwrite or ASM";
+            if ((TRANSFORM_PACKAGE.matcher(lowerPath).find() || TRANSFORM_API.matcher(code).find())
+                    && !auditedMixinFile(path, file)) return "unaudited bytecode transform";
+            if (code.contains("snownee.jade.") && !path.startsWith("src/main/java/dev/autoui/compat/jade/"))
+                return "Jade type outside optional plugin";
+            if (code.contains("mezz.jei.") && !path.startsWith("src/main/java/dev/autoui/compat/jei/"))
+                return "JEI type outside optional plugin";
             if (OPTIONAL_MOD_CLASS.matcher(code).find()) {
                 if (!path.startsWith("src/main/java/dev/autoui/compat/mekanism/")) return "Mekanism type outside optional bridge";
                 if (OPTIONAL_MOD_CLASS.matcher(COMMENT_OR_LITERAL.matcher(code).replaceAll(" ")).find())
@@ -302,7 +331,7 @@ class ZeroMixinArchitectureTest {
         } else if (name.endsWith(".cfg") && accessRules(file).stream().anyMatch(ACCESS_RULE.asMatchPredicate())) {
             return "access transformer rule outside the approved location";
         } else if (MIXIN_CONFIG.matcher(name).matches()) {
-            return "Mixin configuration or refmap";
+            if (!auditedMixinFile(path, file)) return "unaudited Mixin configuration or refmap";
         } else if (lowerPath.endsWith("/meta-inf/coremods.json")) {
             return "coremod configuration";
         } else if (lowerPath.contains("/meta-inf/services/")) {
@@ -312,14 +341,17 @@ class ZeroMixinArchitectureTest {
         } else if (name.matches("(?:neoforge\\.)?mods\\.toml(?:\\.template)?")) {
             // Match loader keys without requiring placeholders in metadata templates to be expanded.
             var metadata = TOML_MULTILINE_LITERAL.matcher(Files.readString(file)).replaceAll(" ");
-            if (TRANSFORM_MOD_METADATA.matcher(metadata).find()) return "bytecode transform mod metadata";
+            if (TRANSFORM_MOD_METADATA.matcher(metadata).find()
+                    && (!auditedMixinFile(path, file) || metadata.contains("accessTransformers") || metadata.contains("coreMods")))
+                return "unaudited bytecode transform mod metadata";
             var parsed = new TomlParser().parse(Files.readString(file).replace("${mod_id}", "autoui"));
             if (parsed.get("dependencies") instanceof UnmodifiableConfig dependencies) {
                 for (var group : dependencies.entrySet()) {
                     if (!(group.getValue() instanceof List<?> entries)) continue;
                     for (var entry : entries) {
-                        if (entry instanceof UnmodifiableConfig dep && "mekanism".equals(dep.get("modId"))
-                                && !"optional".equals(dep.get("type"))) return "Mekanism must be optional";
+                        if (entry instanceof UnmodifiableConfig dep
+                                && List.of("mekanism", "jade", "jei").contains(String.valueOf((Object) dep.get("modId")))
+                                && !"optional".equals(dep.get("type"))) return "integration dependency must be optional";
                     }
                 }
             }
