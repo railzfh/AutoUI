@@ -70,6 +70,14 @@ class HighlightGeometryTest {
     }
 
     @Test
+    void frameIncludesTheFarCornerWhenViewedDiagonallyThroughAWall() {
+        var camera = CENTER.add(3, 3, 3);
+        var vertices = geometry(mark(Direction.NORTH, OWNER_RGB, true), INSPECTION, camera, 1_000);
+        assertTrue(vertices.stream().anyMatch(v -> v.x() < -3.52 && v.y() < -3.52 && v.z() < -3.52),
+                "all three back edges meet at the far corner");
+    }
+
+    @Test
     void inspectionHasAStableTranslucentFaceAndPinBreathes() {
         var global = mark(Direction.NORTH, 0xFFFFFF, false);
         var steady = geometry(global, INSPECTION, NORTH_CAMERA, 1_000);

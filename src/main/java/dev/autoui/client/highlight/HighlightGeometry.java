@@ -57,15 +57,19 @@ final class HighlightGeometry {
         int frameColor = argb(rgb, pinned ? 132 + (int) (121 * pulse) : 228);
         int faceColor = argb(rgb, pinned ? 24 + (int) (29 * pulse) : 35);
         boolean inside = Math.abs(center.x) <= edge && Math.abs(center.y) <= edge && Math.abs(center.z) <= edge;
-        for (var face : FACES) {
-            // Use only the near faces so the translucent fill does not stack with the back of the box.
-            if (!inside && !facesCamera(center, face, edge)) continue;
-            var plane = Plane.at(center, face, edge);
-            if (fill) plane.rect(output, -inner, -inner, inner, inner, faceColor);
-            plane.rect(output, -edge, -edge, edge, -inner, frameColor);
-            plane.rect(output, -edge, inner, edge, edge, frameColor);
-            plane.rect(output, -edge, -inner, -inner, inner, frameColor);
-            plane.rect(output, inner, -inner, edge, inner, frameColor);
+        for (int pass = 0; pass < 2; pass++) {
+            boolean near = pass == 1;
+            int color = near ? frameColor : argb(rgb, (frameColor >>> 24) / 2 + 2);
+            for (var face : FACES) {
+                if ((inside || facesCamera(center, face, edge)) != near) continue;
+                var plane = Plane.at(center, face, edge);
+                // Back edges establish the volume through walls; only near faces contribute fill.
+                if (near && fill) plane.rect(output, -inner, -inner, inner, inner, faceColor);
+                plane.rect(output, -edge, -edge, edge, -inner, color);
+                plane.rect(output, -edge, inner, edge, edge, color);
+                plane.rect(output, -edge, -inner, -inner, inner, color);
+                plane.rect(output, inner, -inner, edge, inner, color);
+            }
         }
     }
 
