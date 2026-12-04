@@ -54,6 +54,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.entity.BarrelBlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.level.storage.loot.BuiltInLootTables;
@@ -91,7 +92,9 @@ import static net.minecraft.world.level.material.Fluids.WATER;
 @GameTestHolder(AutoUi.ID)
 @PrefixGameTestTemplate(false)
 public final class BlueprintScanGameTests {
-    private record ItemPort(Direction face, ItemStackHandler handler) {}
+    private record ItemPort(Direction face, ItemStackHandler handler, Runnable onProbe) {
+        ItemPort(Direction face, ItemStackHandler handler) { this(face, handler, () -> {}); }
+    }
     private record EnergyPort(Direction face, EnergyStorage handler) {}
     private static final Map<BlockPos, ItemPort> ITEMS = new HashMap<>();
     private static final Map<BlockPos, EnergyPort> ENERGY_PORTS = new HashMap<>();
@@ -101,7 +104,9 @@ public final class BlueprintScanGameTests {
     public static void capabilities(RegisterCapabilitiesEvent event) {
         event.registerBlock(Capabilities.ItemHandler.BLOCK, (level, pos, state, entity, side) -> {
             var port = ITEMS.get(pos);
-            return port != null && side == port.face() ? port.handler() : null;
+            if (port == null || side != port.face()) return null;
+            port.onProbe().run();
+            return port.handler();
         }, Blocks.BEACON, Blocks.ENCHANTING_TABLE);
         event.registerBlock(Capabilities.EnergyStorage.BLOCK, (level, pos, state, entity, side) -> {
             var port = ENERGY_PORTS.get(pos);
@@ -569,6 +574,48 @@ public final class BlueprintScanGameTests {
                     "a same-type replacement is not the previewed device");
             helper.assertTrue(fixture.line.dag == old && fixture.line.running && fixture.line.desiredRunning,
                     "failed confirm preserved the old binding and running state");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void blueprintConfirmRejectsEarlierDeviceReplacedByLaterCapabilityProvider(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper)) {
+            var previousGraph = fixture.bindRunningPair();
+            var first = fixture.put(fixture.anchor.west(4), Blocks.BARREL);
+            var later = fixture.put(fixture.anchor.east(4), Blocks.BEACON);
+            var draft = RegistrarPorts.EMPTY.with(0, 3);
+            var registered = new RegistrarRegistry.Device(UUID.randomUUID(), fixture.line.id, first, NORTH,
+                    id(Blocks.BARREL), false, Map.of()).withPorts(fixture.line.id, draft);
+            fixture.owned.registrar.put(registered);
+            var handler = new ItemStackHandler(1);
+            ITEMS.put(later, new ItemPort(NORTH, handler));
+            var preview = fixture.scan(itemBlueprint(node(0, Blocks.BARREL), handoffNode(1, Blocks.BEACON)));
+            helper.assertValueEqual(preview.status(), Status.READY, "both devices are ready before the swap");
+            helper.assertValueEqual(preview.slots().getFirst().placement().pos(), first, "the first slot uses the registered barrel");
+
+            var state = fixture.level.getBlockState(first);
+            var original = fixture.level.getBlockEntity(first);
+            var replacement = new BarrelBlockEntity(first, state);
+            var probes = new AtomicInteger();
+            ITEMS.put(later, new ItemPort(NORTH, handler, () -> {
+                // The second lookup is the handoff check after the candidate has been prepared.
+                if (probes.incrementAndGet() == 2) {
+                    fixture.level.removeBlockEntity(first);
+                    fixture.level.setBlockEntity(replacement);
+                }
+            }));
+            fixture.level.invalidateCapabilities(later);
+            var before = fixture.data.save(new CompoundTag(), fixture.level.registryAccess());
+            var result = fixture.confirm(preview);
+            helper.assertTrue(original != replacement && original.isRemoved()
+                    && fixture.level.getBlockEntity(first) == replacement && fixture.level.getBlockState(first) == state,
+                    "the later capability provider replaced the earlier entity without changing its block state");
+            helper.assertValueEqual(result, Status.DEVICE_CHANGED, "a replaced entity cannot be published");
+            helper.assertTrue(fixture.line.dag == previousGraph && fixture.line.running && fixture.line.desiredRunning,
+                    "the previously active graph stays unchanged and running");
+            helper.assertValueEqual(fixture.data.save(new CompoundTag(), fixture.level.registryAccess()), before,
+                    "the failed confirmation adds no registry rows or graph edits");
             helper.succeed();
         }
     }

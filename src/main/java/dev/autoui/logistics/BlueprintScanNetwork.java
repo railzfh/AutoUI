@@ -20,11 +20,14 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload.Type;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
+import net.neoforged.neoforge.network.handling.IPayloadContext;
+import net.neoforged.neoforge.network.registration.HandlerThread;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -352,14 +355,31 @@ public final class BlueprintScanNetwork {
         }
     }
 
+    private static void enqueueUpload(ScanPage page, IPayloadContext ctx) {
+        var listener = ctx.listener();
+        if (!listener.hasChannel(PagedWire.Page.ID.id())
+                || !(listener.getMainThreadEventLoop() instanceof MinecraftServer server)) return;
+        var channel = ctx.connection().channel();
+        var queue = BlueprintUploads.queuedFragments(server, channel);
+        if (queue == null) return;
+        queue.enqueue(channel, page, ctx::enqueueWork, fragment -> {
+            var player = uploadPlayer(ctx);
+            if (player != null) BlueprintUploads.receive(player, fragment);
+        }, request -> {
+            var player = uploadPlayer(ctx);
+            if (player != null) BlueprintUploads.refuse(player, request);
+        });
+    }
+
+    private static ServerPlayer uploadPlayer(IPayloadContext ctx) {
+        return ctx.player() instanceof ServerPlayer player && player.connection == ctx.listener()
+                && LiveLineNetwork.supports(player, PagedWire.Page.ID) ? player : null;
+    }
+
     @SubscribeEvent
     public static void register(RegisterPayloadHandlersEvent event) {
         var registrar = event.registrar(LiveLineNetwork.PROTOCOL).optional();
-        registrar.playToServer(ScanPage.ID, ScanPage.CODEC, (request, ctx) -> {
-            if (ctx.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, PagedWire.Page.ID)) {
-                BlueprintUploads.receive(player, request);
-            }
-        });
+        registrar.executesOn(HandlerThread.NETWORK).playToServer(ScanPage.ID, ScanPage.CODEC, BlueprintScanNetwork::enqueueUpload);
         registrar.playToServer(ConfirmRequest.ID, ConfirmRequest.CODEC, (request, ctx) -> {
             if (ctx.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, PagedWire.Page.ID)) {
                 BlueprintUploads.drop(player);

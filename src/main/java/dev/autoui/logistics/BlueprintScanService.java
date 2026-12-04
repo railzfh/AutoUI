@@ -190,7 +190,8 @@ public final class BlueprintScanService {
 
         try {
             // Revalidate registry identities and publish the bindings and paused graph together.
-            RegistrarBlueprint.apply(ControllerAccess.graph(player, anchor), data, line, candidate, controller, preview.revision());
+            RegistrarBlueprint.apply(ControllerAccess.graph(player, anchor), data, line, candidate, controller,
+                    preview.revision(), preview.identities());
         } catch (DagGraphCodec.StorageLimitExceeded limit) {
             return new Reply(id, Status.INCOMPLETE, null, true, List.of());
         } catch (IllegalArgumentException | DagGraphEditing.Refused changed) {

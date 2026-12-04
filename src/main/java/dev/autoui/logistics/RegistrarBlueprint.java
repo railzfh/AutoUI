@@ -1,21 +1,27 @@
 package dev.autoui.logistics;
 
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Requirement;
+import dev.autoui.logistics.BlueprintDeviceScan.Identity;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
 import dev.autoui.logistics.model.Availability;
-import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Requirement;
 import dev.autoui.logistics.registry.RegistrarPorts;
 import dev.autoui.logistics.registry.RegistrarRegistry;
 import dev.autoui.logistics.registry.RegistrarRegistry.Device;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.SectionPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.chunk.LevelChunk;
 
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 import static dev.autoui.logistics.RegistrarService.require;
@@ -96,7 +102,7 @@ final class RegistrarBlueprint {
     }
 
     static void apply(ProbeScope scope, LiveLineData data, Line line, DagLineState graph,
-                      FactoryController.Entity controller, UUID expectedRevision) {
+                      FactoryController.Entity controller, UUID expectedRevision, Map<BlockPos, Identity> identities) {
         var ctx = context(scope, data, line);
         require(ownsController(ctx, controller) && line.graphRevision.equals(expectedRevision), "stale");
         long libraryRevision = ctx.library().revision();
@@ -105,9 +111,34 @@ final class RegistrarBlueprint {
         var current = context(scope, data, line);
         require(current.owner() == ctx.owner() && ownsController(current, controller)
                 && line.graphRevision.equals(expectedRevision) && current.library().revision() == libraryRevision, "stale");
+        // Check every previewed instance after the last callback, without lazy BE lookups or capability probes.
+        var level = current.access().level();
+        RegistrarGraphEdits.forEach(graph, (slot, binding) ->
+                require(sameInstance(level, binding, identities.get(binding.pos())), "stale"));
         LiveLineService.replaceGraph(data, line, graph);
         additions.forEach(current.library()::put);
         current.dirty();
+    }
+
+    private static boolean sameInstance(ServerLevel level, DagLineState.Device binding, Identity identity) {
+        if (identity == null) return false;
+        var pos = binding.pos();
+        var entity = identity.entity().get();
+        var chunk = loadedChunk(level, pos);
+        if (entity == null || chunk == null || chunk.getBlockEntities().get(pos) != entity
+                || !binding.block().equals(BuiltInRegistries.BLOCK.getKey(chunk.getBlockState(pos).getBlock()))) return false;
+        var partner = identity.partner();
+        if (!Objects.equals(partner, UniversalDeviceAdapter.connectedChestPartner(level, pos))) return false;
+        if (partner == null) return true;
+        var paired = identity.pairedEntity().get();
+        var pairedChunk = loadedChunk(level, partner);
+        return paired != null && pairedChunk != null && pairedChunk.getBlockEntities().get(partner) == paired
+                && pos.equals(UniversalDeviceAdapter.connectedChestPartner(level, partner));
+    }
+
+    private static LevelChunk loadedChunk(ServerLevel level, BlockPos pos) {
+        return level.getChunkSource().getChunkNow(SectionPos.blockToSectionCoord(pos.getX()),
+                SectionPos.blockToSectionCoord(pos.getZ()));
     }
 
     private static boolean ownsController(RegistrarService.Context ctx, FactoryController.Entity controller) {
