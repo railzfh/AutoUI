@@ -52,6 +52,8 @@ final class RegistrarWorldEvents {
     public static void tick(ServerTickEvent.Post event) {
         var server = event.getServer();
         boolean verify = server.getTickCount() % VERIFY_EVERY == 0;
+        var governor = FactoryScheduler.workBudget(server);
+        governor.beginTick(server.getTickCount());
         for (var level : server.getAllLevels()) {
             var pending = BREAKS.remove(level);
             var data = LiveLineData.existing(level);
@@ -63,19 +65,22 @@ final class RegistrarWorldEvents {
                     if (at != null && at.device().id().equals(check.deviceId())) observe(level, data, at, check.oldEntity());
                 });
             }
-            if (verify) {
+            if (verify && data.registrar.activeCount() > 0) {
                 int attempts = Math.min(VERIFY_BUDGET, data.registrar.activeCount());
-                for (int i = 0; i < attempts; i++) {
-                    var at = data.registrar.nextActive();
-                    if (at == null) break;
-                    var id = at.library().owner();
-                    var owner = data.findLines(id);
-                    var player = server.getPlayerList().getPlayer(id);
-                    if (owner == null) continue;
-                    var scope = player != null && player.serverLevel() == level
-                            ? ControllerAccess.graph(player, owner.controllerPos) : ControllerAccess.world(level, id, owner.controllerPos);
-                    if (scope != null && RegistrarService.access(scope, at.device().pos()) == Availability.AVAILABLE) {
-                        observe(level, data, at, null);
+                try (var work = governor.work(new WorkBudgetGovernor.Context(null, level.dimension().location().toString(), null))) {
+                    for (int i = 0; i < attempts && work.maintenance(1); i++) {
+                        // Claim the maintenance slot before advancing the library's stable round-robin cursor.
+                        var at = data.registrar.nextActive();
+                        if (at == null) break;
+                        var id = at.library().owner();
+                        var owner = data.findLines(id);
+                        var player = server.getPlayerList().getPlayer(id);
+                        if (owner == null) continue;
+                        var scope = player != null && player.serverLevel() == level
+                                ? ControllerAccess.graph(player, owner.controllerPos) : ControllerAccess.world(level, id, owner.controllerPos);
+                        if (scope != null && RegistrarService.access(scope, at.device().pos()) == Availability.AVAILABLE) {
+                            observe(level, data, at, null);
+                        }
                     }
                 }
             }
