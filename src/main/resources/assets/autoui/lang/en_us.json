@@ -1,4 +1,5 @@
 {
+  "itemGroup.autoui.main": "AutoUI",
   "autoui.dag.advanced_filter.open": "Filter",
   "autoui.dag.advanced_filter.replace_legacy": "Replace old rules",
   "autoui.dag.advanced_filter.legacy_warning": "These rules contain fluid fingerprints. Replacing them applies one component setting to every selector. Cancel to keep the original rules.",
