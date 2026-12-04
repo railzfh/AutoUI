@@ -7,6 +7,7 @@ import dev.autoui.logistics.LiveLineNetwork.LineSelection;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.profiling.LineTimingSnapshot;
+import dev.autoui.logistics.registry.RegistrarRegistry;
 import dev.autoui.logistics.telemetry.LineTelemetry;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
@@ -31,12 +32,13 @@ import java.util.function.Predicate;
 public final class LiveLineData extends SavedData {
     static final String FILE_ID = "autoui_item_lines";
     static final int MAX_LINES = 8;
-    private static final int VERSION = 7;
+    private static final int VERSION = 8;
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Factory<LiveLineData> FACTORY = new Factory<>(LiveLineData::new, LiveLineData::load);
     // The diagnostics path must never load (and therefore migrate) a dormant dimension's table.
     private static final Map<ServerLevel, LiveLineData> ACTIVE = new WeakHashMap<>();
     private final Map<UUID, PlayerLines> players = new HashMap<>();
+    final RegistrarRegistry registrar = new RegistrarRegistry();
     final ExecutionProfile profile;
 
     public LiveLineData() { this(ExecutionProfile.DEFAULT); }
@@ -58,7 +60,7 @@ public final class LiveLineData extends SavedData {
     PlayerLines editLines(UUID player) {
         return players.computeIfAbsent(player, id -> {
             setDirty();
-            return new PlayerLines(profile);
+            return new PlayerLines(profile, registrar.library(id));
         });
     }
 
@@ -81,13 +83,15 @@ public final class LiveLineData extends SavedData {
         private final ExecutionProfile profile;
         private final ArrayList<Line> lines = new ArrayList<>();
         final DagHandoffIndex handoffs = new DagHandoffIndex();
+        final RegistrarRegistry.Library registrar;
         BlockPos controllerPos;
         private int activeIndex;
         private long nextId = 1;
         private int cursor;
 
-        PlayerLines(ExecutionProfile profile) {
+        PlayerLines(ExecutionProfile profile, RegistrarRegistry.Library registrar) {
             this.profile = profile;
+            this.registrar = registrar;
             create();
         }
 
@@ -131,6 +135,7 @@ public final class LiveLineData extends SavedData {
 
         void deleteActive() {
             var removed = lines.remove(activeIndex);
+            registrar.removeLine(removed.id);
             handoffs.remove(removed, removed.dag);
             removed.releaseTiming();
             if (activeIndex < cursor) cursor--;
@@ -224,7 +229,9 @@ public final class LiveLineData extends SavedData {
         for (var element : tag.getList("players", Tag.TAG_COMPOUND)) {
             var playerTag = (CompoundTag) element;
             if (!playerTag.hasUUID("owner")) continue;
-            var owned = new PlayerLines(data.profile);
+            var owner = playerTag.getUUID("owner");
+            if (data.players.containsKey(owner)) continue;
+            var owned = new PlayerLines(data.profile, data.registrar.library(owner));
             if (playerTag.contains("controller_pos", Tag.TAG_LONG)) {
                 owned.controllerPos = BlockPos.of(playerTag.getLong("controller_pos"));
             }
@@ -254,7 +261,9 @@ public final class LiveLineData extends SavedData {
                 }
                 owned.activeIndex = Math.clamp(playerTag.getInt("active_index"), 0, owned.size() - 1);
             }
-            data.players.put(playerTag.getUUID("owner"), owned);
+            owned.registrar.load(playerTag.getCompound("registrar"),
+                    owned.lines.stream().map(line -> line.id).collect(java.util.stream.Collectors.toUnmodifiableSet()));
+            data.players.put(owner, owned);
         }
         return data;
     }
@@ -279,6 +288,7 @@ public final class LiveLineData extends SavedData {
             if (lines.controllerPos != null) playerTag.putLong("controller_pos", lines.controllerPos.asLong());
             playerTag.putInt("active_index", lines.activeIndex);
             playerTag.putLong("next_id", lines.nextId);
+            playerTag.put("registrar", lines.registrar.save());
             var saved = new ListTag();
             lines.lines.forEach(line -> saved.add(writeLine(line, registries)));
             playerTag.put("lines", saved);
