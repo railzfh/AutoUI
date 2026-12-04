@@ -256,6 +256,29 @@ class WorkflowBlueprintTest {
     }
 
     @Test
+    void rejectsExtremeNumberScalesAndNonHexadecimalUnicodeEscapes() {
+        assertError(ErrorCode.INVALID_JSON, envelope("100000000000000000000e2147483640", "[]", "[]"));
+        assertError(ErrorCode.INVALID_JSON, envelope("[]", "[]").replace("\"nodes\"", "\"nod\\u+065s\""));
+    }
+
+    @Test
+    void exportDoesNotReturnOversizedBlueprintText() {
+        var nodes = java.util.stream.IntStream.range(0, 60)
+                .mapToObj(i -> new WorkflowBlueprint.NodeSpec(i, id("test:tank"), List.of(new DagGraph.Port(i, MediaType.FLUID, 0))))
+                .toList();
+        var edgeFilters = Collections.nCopies(16, "m:" + "a".repeat(126) + "#" + "f".repeat(64));
+        var edges = new ArrayList<DagGraph.Edge>();
+        for (int from = 0; from < 40; from++) {
+            for (int to = 40; to < 60; to++) {
+                edges.add(new DagGraph.Edge(edges.size(), from, to, edgeFilters, true, -1, MediaType.FLUID, 0, 0));
+            }
+        }
+        var blueprint = new WorkflowBlueprint(11, "Wide filters", nodes, edges);
+        var error = assertThrows(IllegalArgumentException.class, blueprint::toCompactJson);
+        assertTrue(error.getMessage().contains("2 MiB"));
+    }
+
+    @Test
     void rejectsWorldRuntimeAndSidecarFieldsAtAnyObjectLevel() {
         assertError(ErrorCode.SENSITIVE_FIELD_FORBIDDEN, BRANCH.replace("\"name\":", "\"World_Pos\":[],\"name\":"));
         assertError(ErrorCode.SENSITIVE_FIELD_FORBIDDEN, BRANCH.replace("\"block\":\"test:machine\"",

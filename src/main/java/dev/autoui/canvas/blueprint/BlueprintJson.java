@@ -35,7 +35,11 @@ final class BlueprintJson {
     static BigDecimal exactNumber(String token) {
         if (token.length() > MAX_NUMBER_LENGTH) throw new JsonSyntaxException("JSON number exceeds length limit");
         try {
-            return new BigDecimal(token);
+            var number = new BigDecimal(token);
+            if (Math.abs((long) number.scale()) > MAX_NUMBER_LENGTH) {
+                throw new JsonSyntaxException("JSON number exponent exceeds limit");
+            }
+            return number;
         } catch (NumberFormatException ex) {
             throw new JsonSyntaxException("Invalid number in JSON");
         }
@@ -153,13 +157,15 @@ final class BlueprintJson {
                         case 't' -> sb.append('\t');
                         case 'u' -> {
                             if (pos + 4 > src.length()) throw new JsonSyntaxException("Truncated unicode escape");
-                            String hex = src.substring(pos, pos + 4);
-                            try {
-                                sb.append((char) Integer.parseInt(hex, 16));
-                            } catch (NumberFormatException ex) {
-                                throw new JsonSyntaxException("Invalid unicode escape: \\u" + hex);
+                            int code = 0;
+                            for (int i = 0; i < 4; i++) {
+                                char hex = src.charAt(pos++);
+                                int value = isDigit(hex) ? hex - '0' : hex >= 'a' && hex <= 'f' ? hex - 'a' + 10
+                                        : hex >= 'A' && hex <= 'F' ? hex - 'A' + 10 : -1;
+                                if (value < 0) throw new JsonSyntaxException("Invalid unicode escape at index " + (pos - 1));
+                                code = (code << 4) | value;
                             }
-                            pos += 4;
+                            sb.append((char) code);
                         }
                         default -> throw new JsonSyntaxException("Invalid escape '\\" + esc + "'");
                     }

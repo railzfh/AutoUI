@@ -84,6 +84,22 @@ class DagGraphCodecTest {
     }
 
     @Test
+    void storagePreflightAndEncodingRejectTheSameOversizedGraph() {
+        var filters = Collections.nCopies(16, "m:" + "a".repeat(126) + "#" + "f".repeat(64));
+        var nodes = IntStream.range(0, 112).boxed().toList();
+        var ports = nodes.stream().map(id -> new DagGraph.Port(id, FLUID, 0)).toList();
+        var edges = new ArrayList<DagGraph.Edge>();
+        for (int from = 0; from < 64; from++) {
+            for (int to = 64; to < 112; to++) {
+                edges.add(new DagGraph.Edge(edges.size(), from, to, filters, true, -1, FLUID, 0, 0));
+            }
+        }
+        var graph = new DagGraph(nodes, edges, ports);
+        assertThrows(DagGraphCodec.StorageLimitExceeded.class, () -> DagGraphCodec.checkBudget(graph));
+        assertThrows(DagGraphCodec.StorageLimitExceeded.class, () -> DagGraphCodec.encode(graph));
+    }
+
+    @Test
     void roundTripsHandoffAndSparseDispatchOrder() {
         byte[] encoded = hex("""
                 0b 00000002 00000007 00000005
