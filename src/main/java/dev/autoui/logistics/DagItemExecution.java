@@ -218,7 +218,8 @@ final class DagItemExecution {
                         } catch (RuntimeException unknownCommit) {
                             extracted = null;
                         }
-                        if (extracted == null) {
+                        if (extracted == null || extracted.getCount() > room) {
+                            // A provider reporting more than authorized gives no trustworthy recoverable stack.
                             destination.failed();
                             spent += room;
                             fault(data, transit, "lost", room);

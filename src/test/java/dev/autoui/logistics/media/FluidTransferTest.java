@@ -468,16 +468,17 @@ class FluidTransferTest {
     }
 
     @Test
-    void anExcessiveActualDrainIsReturnedWithoutWritingTheReceiver() {
+    void anOverreportedDrainCannotCreateFluidThroughARefund() {
         Tanks from = new Tanks(1, 100) {
             @Override public Fluid drain(Fluid request, boolean simulate) {
-                return super.drain(simulate ? request : request.withAmount(request.amount() + 7), simulate);
+                var actual = super.drain(request, simulate);
+                return simulate ? actual : actual.withAmount(actual.amount() + 7);
             }
         };
         from.put(0, WATER);
         var to = new Tanks(1, 100);
-        assertEquals(new FluidTransfer.Result(UNAVAILABLE, 0, 57, 0, 0), transfer(from, to, 50));
-        assertEquals(WATER, from.contents.getFirst());
+        assertEquals(new FluidTransfer.Result(UNAVAILABLE, 0, 0, 50, 0), transfer(from, to, 50));
+        assertEquals(WATER.withAmount(50), from.contents.getFirst());
         assertEquals(EMPTY_STACK, to.contents.getFirst());
     }
 

@@ -290,11 +290,12 @@ public final class FluidTransfer {
         } catch (RuntimeException uncertainDrain) {
             return new Result(UNAVAILABLE, 0, 0, fit, next);
         }
+        if (extracted > fit) return new Result(UNAVAILABLE, 0, 0, fit, next);
         if (extracted == 0) return new Result(EMPTY, 0, 0, 0, next);
         F delivery = null;
         int deliverable = 0;
         try {
-            if (extracted <= fit && stacks.sameFluid(identity, actual)) {
+            if (stacks.sameFluid(identity, actual)) {
                 int allowed = extracted;
                 if (targetRule.mode() == ThresholdRule.Mode.TARGET_BELOW) {
                     allowed = 0;

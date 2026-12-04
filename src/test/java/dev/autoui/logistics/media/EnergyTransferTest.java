@@ -208,15 +208,15 @@ class EnergyTransferTest {
     }
 
     @Test
-    void refundsAnOverExtractionWithoutSendingAboveTheApprovedAmount() {
+    void anOverreportedExtractionCannotCreateEnergyAtEitherEnd() {
         var source = new Battery(100, 100);
         var target = new Battery(0, 100);
 
-        assertEquals(new EnergyTransfer.Result(MOVED, 20, 80, 0), EnergyTransfer.step(
-                20, true, true, (amount, simulate) -> source.extract(simulate ? amount : 100, simulate),
+        assertEquals(new EnergyTransfer.Result(UNAVAILABLE, 0, 0, 20), EnergyTransfer.step(
+                20, true, true, (amount, simulate) -> source.extract(amount, simulate) + (simulate ? 0 : 80),
                 target::receive, source::receive));
         assertEquals(80, source.stored);
-        assertEquals(20, target.stored);
+        assertEquals(0, target.stored);
     }
 
     @Test

@@ -72,9 +72,9 @@ public final class EnergyTransfer {
         } catch (RuntimeException uncertainExtract) {
             return new Result(UNAVAILABLE, 0, 0, fit);
         }
-        if (extracted < 0) return new Result(UNAVAILABLE, 0, 0, fit);
+        if (extracted < 0 || extracted > fit) return new Result(UNAVAILABLE, 0, 0, fit);
         if (extracted == 0) return new Result(EMPTY, 0, 0, 0);
-        int deliverable = Math.min(extracted, fit);
+        int deliverable = extracted;
         boolean targetCurrent = true;
         if (deliveryLimit != null) {
             targetCurrent = access.current(false);

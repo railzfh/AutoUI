@@ -414,6 +414,23 @@ class ItemHandlerAcceptanceTest {
         return transit;
     }
 
+    @Test
+    void overreportedExtractionDoesNotMintARecoverableStack() {
+        var from = new ItemStackHandler(1) {
+            @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                var debited = super.extractItem(slot, amount, simulate);
+                return simulate ? debited : debited.copyWithCount(debited.getCount() + 3);
+            }
+        };
+        from.setStackInSlot(0, new ItemStack(Items.COBBLESTONE, 10));
+        var to = new ItemStackHandler();
+        var transit = transfer(from, to);
+        assertEquals(6, from.getStackInSlot(0).getCount());
+        assertTrue(to.getStackInSlot(0).isEmpty() && transit.pending.isEmpty());
+        assertEquals("lost", transit.fault);
+        assertEquals(4, transit.lost);
+    }
+
     private static void step(LiveLineData data, DagLineState.Transit transit, IItemHandler from, IItemHandler to, int budget) {
         transfer(data, transit, from, to, budget, ThresholdRule.NONE);
     }
