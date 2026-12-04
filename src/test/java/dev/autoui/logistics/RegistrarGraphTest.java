@@ -4,9 +4,11 @@ import dev.autoui.logistics.dag.CanvasPosition;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ThresholdRule;
+import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -97,6 +99,30 @@ class RegistrarGraphTest {
         assertSame(before, line.dag);
         assertEquals(revision, line.graphRevision);
         assertEquals(4, line.pendingCount());
+    }
+
+    @Test
+    void graphSnapshotCarriesLostAndRotatedMembersSeparately() {
+        var line = line();
+        RegistrarGraph.sync(line, 1, 5, MEMBER, TO.east(), BARREL, WEST, false, true);
+        RegistrarGraph.sync(line, 1, 0, TARGET, TO, BARREL, NORTH, true, false);
+        var reply = DagLineView.reply(null, null, line, "ok", new LiveLineService.Readiness(
+                LiveLineNetwork.BlockingReason.NONE), -1);
+        var buffer = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            DagNetwork.Reply.CODEC.encode(buffer, reply);
+            var target = DagNetwork.Reply.CODEC.decode(buffer).nodes().getLast();
+            assertEquals(TARGET, target.deviceId());
+            assertTrue(target.lost());
+            assertEquals(NORTH, target.frontFace());
+            var member = target.members().getLast();
+            assertEquals(MEMBER, member.deviceId());
+            assertTrue(member.shared());
+            assertFalse(member.lost());
+            assertEquals(WEST, member.frontFace());
+        } finally {
+            buffer.release();
+        }
     }
 
     private static LiveLineData.Line line() {

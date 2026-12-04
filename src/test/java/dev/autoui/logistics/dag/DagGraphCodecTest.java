@@ -28,11 +28,12 @@ class DagGraphCodecTest {
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] { 4, 0, 0, 0, 0 }));
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] { 5, 0, 0, 0, 0, 0 }));
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] { 6, 0, 0, 0, 0, 0, 0 }));
+        assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] { 7, 0, 0, 0, 0, 0, 0 }));
     }
 
     @Test
     void roundTripsTheTypedFormatAndRetainsListOrder() {
-        byte[] encoded = { 7, 3, 5, 31, 8, 0, 2, 8, 1, 4, 31, 1, 5,
+        byte[] encoded = { 8, 3, 5, 31, 8, 0, 2, 8, 1, 4, 31, 1, 5,
                 1, 47, 31, 8, 1, 5, 4, 0, 5, 1, 0, 3, 'a', ':', 'x', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
         var graph = new DagGraph(List.of(5, 31, 8),
                 List.of(new DagGraph.Edge(47, 31, 8, List.of("a:x"), false, 5, FLUID, 5, 4)),
@@ -74,7 +75,7 @@ class DagGraphCodecTest {
 
     @Test
     void roundTripsHandoffAndSparseDispatchOrder() {
-        byte[] encoded = {7, 2, 7, 5, 0, 2, 7, 0, 2, 5, 0, 2, 0, 2, 7, 1, 0, 0, 5, 0, 1, 2, 15, 3, 0};
+        byte[] encoded = {8, 2, 7, 5, 0, 2, 7, 0, 2, 5, 0, 2, 0, 2, 7, 1, 0, 0, 5, 0, 1, 2, 15, 3, 0};
         var handoff = new NodePolicy(true, ParallelDispatchMode.ROUND_ROBIN, List.of());
         var array = new NodePolicy(false, ParallelDispatchMode.PRIORITY_FILL, List.of(15, 3));
         var graph = new DagGraph(List.of(7, 5), List.of(),
@@ -88,7 +89,7 @@ class DagGraphCodecTest {
 
     @Test
     void refusesMalformedNodePolicies() {
-        byte[] lonePort = {7, 1, 5, 0, 1, 5, 0, 2, 0};
+        byte[] lonePort = {8, 1, 5, 0, 1, 5, 0, 2, 0};
         for (byte[] suffix : new byte[][]{
                 {1, 4, 1, 0, 0}, {1, 5, 2, 0, 0}, {1, 5, 0, -1, 0},
                 {1, 5, 0, 0, 16}, {1, 5, 0, 0, 1, 0}, {1, 5, 0, 0, 1, 16},
@@ -101,7 +102,7 @@ class DagGraphCodecTest {
 
     @Test
     void rejectsDuplicateForeignAndOutOfRangeCanvasCoordinates() {
-        byte[] accepted = {7, 2, 1, 5, 0, 0, 0, 0, 2, 1, 16, 0, 0, 0, 5, 0, 0, 16, 0};
+        byte[] accepted = {8, 2, 1, 5, 0, 0, 0, 0, 2, 1, 16, 0, 0, 0, 5, 0, 0, 16, 0};
         assertEquals(Map.of(1, new CanvasPosition(4096, 0), 5, new CanvasPosition(0, 4096)),
                 DagGraphCodec.decode(accepted).layout());
         for (var entry : new int[][] {{14, 1}, {14, 6}, {10, 17}}) {
@@ -119,9 +120,9 @@ class DagGraphCodecTest {
             assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(truncated));
         }
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(Arrays.copyOf(encoded, encoded.length + 1)));
-        assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] { 8, 0, 0, 0, 0, 0, 0 }));
+        assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] { 9, 0, 0, 0, 0, 0, 0 }));
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(null));
-        assertEquals(new DagGraph(List.of(), List.of()), DagGraphCodec.decode(new byte[] { 7, 0, 0, 0, 0, 0, 0 }));
+        assertEquals(new DagGraph(List.of(), List.of()), DagGraphCodec.decode(new byte[] { 8, 0, 0, 0, 0, 0, 0 }));
     }
 
     @Test
@@ -135,17 +136,17 @@ class DagGraphCodecTest {
 
     @Test
     void rejectsOversizedCountsBeforeTryingToReadTheirEntries() {
-        assertLimitRejected(new byte[] { 7, 33 });
-        assertLimitRejected(new byte[] { 7, 1, 0, 0, 25 });
-        assertLimitRejected(new byte[] { 7, 0, 0, 0, 49 });
-        assertLimitRejected(new byte[] { 7, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 1, 0, 0, 1, 0, 2, 3, 1, -1, 17 });
-        assertLimitRejected(new byte[] { 7, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 1, 0, 0, 1, 0, 2, 3, 1, -1, 1, 0, (byte) 129 });
+        assertLimitRejected(new byte[] { 8, 33 });
+        assertLimitRejected(new byte[] { 8, 1, 0, 0, 25 });
+        assertLimitRejected(new byte[] { 8, 0, 0, 0, 49 });
+        assertLimitRejected(new byte[] { 8, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 1, 0, 0, 1, 0, 2, 3, 1, -1, 17 });
+        assertLimitRejected(new byte[] { 8, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 1, 0, 0, 1, 0, 2, 3, 1, -1, 1, 0, (byte) 129 });
         assertLimitRejected(new byte[153_688]);
     }
 
     @Test
     void rejectsMalformedStringsOverlongIdsAndNonBooleanFlagBytes() throws IOException {
-        byte[] allowOne = { 7, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 1, 0, 0, 1, 0, 2, 3, 1, -1, 1, 0, 1, (byte) 0xe0,
+        byte[] allowOne = { 8, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 1, 0, 0, 1, 0, 2, 3, 1, -1, 1, 0, 1, (byte) 0xe0,
                 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(allowOne));
         try (var buffer = new ByteArrayOutputStream(); var output = new DataOutputStream(buffer)) {
@@ -160,7 +161,7 @@ class DagGraphCodecTest {
 
     @Test
     void validatesTheDecodedGraphEvenWhenTheBytesAreWellFormed() {
-        byte[] cycle = { 7, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 2,
+        byte[] cycle = { 8, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 2,
                 0, 0, 1, 0, 2, 3, 1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                 1, 1, 0, 0, 3, 2, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
         var error = assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(cycle));
@@ -175,7 +176,7 @@ class DagGraphCodecTest {
     void implicitAndUndeclaredPortsCannotEnterThePersistentFormat() {
         var internal = new DagGraph(List.of(0, 1), List.of(new DagGraph.Edge(0, 0, 1, List.of(), true, -1)));
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.encode(internal));
-        byte[] implicit = { 7, 2, 0, 1, 0, 0, 1, 0, 0, 1, 0, -1, -1, 1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+        byte[] implicit = { 8, 2, 0, 1, 0, 0, 1, 0, 0, 1, 0, -1, -1, 1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(implicit));
         byte[] wrongMedia = singleItemEdge();
         wrongMedia[16] = 1;
@@ -188,7 +189,7 @@ class DagGraphCodecTest {
     }
 
     private static byte[] singleItemEdge() {
-        return new byte[] { 7, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 1,
+        return new byte[] { 8, 2, 0, 1, 0, 2, 0, 0, 2, 1, 0, 3, 1,
                 0, 0, 1, 0, 2, 3, 1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     }
 }

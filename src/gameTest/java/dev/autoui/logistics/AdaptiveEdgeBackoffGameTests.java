@@ -84,8 +84,7 @@ public final class AdaptiveEdgeBackoffGameTests {
             var lines = new ArrayList<Line>();
             var block = Blocks.GOLD_BLOCK.builtInRegistryHolder().key().location();
             var graph = new DagGraph(List.of(0, 1), List.of(new DagGraph.Edge(47, 0, 1, List.of(), true, -1, ITEM,
-                    NORTH.ordinal(), NORTH.ordinal())), List.of(new DagGraph.Port(0, ITEM, NORTH.ordinal()),
-                    new DagGraph.Port(1, ITEM, NORTH.ordinal())));
+                    0, 0)), List.of(new DagGraph.Port(0, ITEM, 0), new DagGraph.Port(1, ITEM, 0)));
             try {
                 for (int i = 0; i < 64; i++) {
                     var from = f.anchor.above(i + 2);

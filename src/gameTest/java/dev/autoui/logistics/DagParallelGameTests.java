@@ -113,7 +113,7 @@ public final class DagParallelGameTests {
             var first = f.port(2, new Ports(refusesCommit, null, null));
             var second = f.port(3, new Ports(good, null, null));
             f.box(f.base.source).setItem(0, new ItemStack(Items.IRON_INGOT, 4));
-            var explicit = new DagGraph.Edge(0, 0, 1, List.of("minecraft:iron_ingot"), true, -1, ITEM, NORTH.ordinal(), NORTH.ordinal());
+            var explicit = new DagGraph.Edge(0, 0, 1, List.of("minecraft:iron_ingot"), true, -1, ITEM, 0, 0);
             f.install(ITEM, List.of(explicit, edge(1, 0, 2, ITEM)),
                     Map.of(0, f.base.source, 1, first, 2, f.base.target), Map.of(1, Map.of(1, second)));
             f.start();
@@ -217,7 +217,7 @@ public final class DagParallelGameTests {
             var t1 = f.port(5, new Ports(null, needsTopUp, null));
             var rule = new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.PERCENT, 50);
             var edge = new DagGraph.Edge(0, 0, 1, List.of("minecraft:water"), true, -1,
-                    FLUID, NORTH.ordinal(), NORTH.ordinal(), EdgeRole.NORMAL, 0, rule);
+                    FLUID, 0, 0, EdgeRole.NORMAL, 0, rule);
             f.install(FLUID, List.of(edge), Map.of(0, s0, 1, t0), Map.of(0, Map.of(1, s1), 1, Map.of(1, t1)));
             f.start();
             f.turn();
@@ -392,7 +392,7 @@ public final class DagParallelGameTests {
     }
 
     private static DagGraph.Edge edge(int id, int from, int to, MediaType type) {
-        return new DagGraph.Edge(id, from, to, List.of(), true, -1, type, NORTH.ordinal(), NORTH.ordinal());
+        return new DagGraph.Edge(id, from, to, List.of(), true, -1, type, 0, 0);
     }
 
     private static final class Fixture implements AutoCloseable {
@@ -424,7 +424,7 @@ public final class DagParallelGameTests {
         void install(MediaType type, List<DagGraph.Edge> edges, Map<Integer, BlockPos> primary,
                      Map<Integer, Map<Integer, BlockPos>> extra, ParallelDispatchMode mode) {
             var nodes = primary.keySet().stream().sorted().toList();
-            var ports = nodes.stream().map(id -> new DagGraph.Port(id, type, NORTH.ordinal())).toList();
+            var ports = nodes.stream().map(id -> new DagGraph.Port(id, type, 0)).toList();
             var policies = new HashMap<Integer, NodePolicy>();
             var devices = new HashMap<Integer, DagLineState.Device>();
             var members = new HashMap<Integer, Map<Integer, DagLineState.Device>>();

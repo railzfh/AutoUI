@@ -41,10 +41,10 @@ final class DagLineView {
             var device = dag.devices.get(id);
             var policy = dag.graph.policy(id);
             var members = new ArrayList<MemberView>(1 + policy.members().size());
-            members.add(new MemberView(0, device.pos(), dag.memberStatus(id, 0)));
-            var bindings = dag.members.getOrDefault(id, Map.of());
-            for (int member : policy.members()) {
-                members.add(new MemberView(member, bindings.get(member).pos(), dag.memberStatus(id, member)));
+            for (int member : dag.memberIds(id)) {
+                var binding = dag.device(id, member);
+                members.add(new MemberView(member, binding.pos(), dag.memberStatus(id, member),
+                        binding.deviceId(), binding.frontFace(), binding.shared()));
             }
             var peers = policy.handoff()
                     ? links.apply(id).stream().map(link -> DagHandoffView.peer(scope, link)).toList()

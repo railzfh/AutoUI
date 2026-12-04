@@ -73,8 +73,7 @@ public final class DagExecutionGraphGameTests {
             f.add(f.base.source, Direction.SOUTH);
             f.add(f.base.target, Direction.NORTH);
             f.connect(0, 1, Direction.NORTH, Direction.NORTH);
-            var feedback = new Request(f.line.id, ADD_EDGE, 1, 0, ITEM, Direction.NORTH.ordinal(),
-                    Direction.SOUTH.ordinal(), EdgeRole.FEEDBACK, 0, ThresholdRule.NONE);
+            var feedback = new Request(f.line.id, ADD_EDGE, 1, 0, ITEM, 0, 1, EdgeRole.FEEDBACK, 0, ThresholdRule.NONE);
             helper.assertValueEqual(LiveLineService.applyGraph(f.base.owner, feedback).diagnostic(), "ok", "close explicit loop");
             f.edit(TOGGLE_LINE, 0, 0);
             f.turn();
@@ -105,8 +104,7 @@ public final class DagExecutionGraphGameTests {
             f.add(f.base.source, Direction.NORTH);
             f.add(target, Direction.NORTH);
             var rule = new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.ABSOLUTE, 4);
-            var request = new Request(f.line.id, ADD_EDGE, 0, 1, ITEM, Direction.NORTH.ordinal(),
-                    Direction.NORTH.ordinal(), EdgeRole.NORMAL, 0, rule);
+            var request = new Request(f.line.id, ADD_EDGE, 0, 1, ITEM, 0, 0, EdgeRole.NORMAL, 0, rule);
             helper.assertValueEqual(LiveLineService.applyGraph(f.base.owner, request).diagnostic(), "ok", "add limited edge");
             f.edit(TOGGLE_LINE, 0, 0);
             f.turn();
@@ -131,8 +129,7 @@ public final class DagExecutionGraphGameTests {
             f.add(fallback, Direction.NORTH);
             f.connect(0, 2, Direction.NORTH, Direction.NORTH);
             var rule = new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.ABSOLUTE, 16);
-            var request = new Request(f.line.id, ADD_EDGE, 0, 1, ITEM, Direction.NORTH.ordinal(),
-                    Direction.NORTH.ordinal(), EdgeRole.NORMAL, 0, rule);
+            var request = new Request(f.line.id, ADD_EDGE, 0, 1, ITEM, 0, 0, EdgeRole.NORMAL, 0, rule);
             helper.assertValueEqual(LiveLineService.applyGraph(f.base.owner, request).diagnostic(), "ok", "add catalyst rule");
             f.base.owner.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.IRON_INGOT));
             f.edit(SET_HELD, 1, 0);

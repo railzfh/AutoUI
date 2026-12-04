@@ -2,6 +2,7 @@ package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Need;
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.RelativeNeed;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Requirement;
 import dev.autoui.compat.mekanism.ChemicalCapabilities;
 import dev.autoui.logistics.DagNetwork.Op;
@@ -11,6 +12,7 @@ import dev.autoui.logistics.chemical.ChemicalStack;
 import dev.autoui.logistics.dag.EdgeFilter.Selection;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ThresholdRule;
+import dev.autoui.logistics.registry.RelativeFace;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
@@ -212,7 +214,7 @@ public final class ChemicalTransportGameTests {
                 var line = f.owned.active();
                 f.bindMedia(line, CHEMICAL);
                 expect(f, LiveLineService.applyGraph(f.owner, new Request(line.id, Op.ADD_EDGE, 1, 0, CHEMICAL,
-                        NORTH.ordinal(), NORTH.ordinal(), EdgeRole.FEEDBACK, 0, new ThresholdRule(SOURCE_ABOVE, ABSOLUTE, 1000))));
+                        0, 0, EdgeRole.FEEDBACK, 0, new ThresholdRule(SOURCE_ABOVE, ABSOLUTE, 1000))));
                 f.start(line);
                 turn(f);
                 helper.assertValueEqual(upstream.stack.amount(), 600L, "feedback reaches upstream storage");
@@ -265,7 +267,8 @@ public final class ChemicalTransportGameTests {
             ChemicalCapabilities.withBridge(bridge, () -> {
                 var block = ResourceLocation.withDefaultNamespace("chest");
                 var need = new Need(CHEMICAL, NORTH, true, false, true);
-                var scan = BlueprintDeviceScan.collect(f.owner, f.anchor, 10, List.of(new Requirement(0, block, List.of(need))));
+                var requirement = new RelativeNeed(CHEMICAL, RelativeFace.FRONT, true, false, true);
+                var scan = BlueprintDeviceScan.collect(f.owner, f.anchor, 10, List.of(new Requirement(0, block, List.of(requirement))));
                 helper.assertTrue(scan.candidates().stream().anyMatch(candidate -> candidate.pos().equals(f.target)
                                 && candidate.ports().stream().anyMatch(port -> port.supports(need))),
                         "loaded sided tank proves the blueprint's buffer need");

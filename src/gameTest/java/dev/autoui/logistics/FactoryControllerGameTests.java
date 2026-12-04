@@ -8,6 +8,7 @@ import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.media.MediaCapabilityAdapter;
 import dev.autoui.logistics.model.Availability;
+import dev.autoui.logistics.registry.RelativeFace;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -373,7 +374,7 @@ public final class FactoryControllerGameTests {
     static DagNetwork.Reply connect(ServerPlayer player, LiveLineData.Line line, int a, int b,
                                     MediaType type, Direction from, Direction to) {
         return LiveLineService.applyGraph(player, new DagNetwork.Request(line.id, DagNetwork.Op.ADD_EDGE, a, b,
-                type, from.ordinal(), to.ordinal()));
+                type, RelativeFace.fromPhysical(Direction.NORTH, from).code(), RelativeFace.fromPhysical(Direction.NORTH, to).code()));
     }
 
     static boolean startItems(Owner owner, LiveLineData data, LiveLineData.Line line) {

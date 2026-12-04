@@ -16,6 +16,7 @@ import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
+import dev.autoui.logistics.registry.RelativeFace;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
@@ -135,7 +136,7 @@ class BlueprintScanTest {
                     new Slot(0, false, new Placement(BlockPos.ZERO, CHEST, List.of(port, port)), null),
                     new Slot(WorkflowBlueprint.MAX_NODES, false, new Placement(BlockPos.ZERO, CHEST, List.of(port)), null),
                     new Slot(0, true, new Placement(BlockPos.ZERO, WorkflowBlueprint.RELAY_BLOCK, List.of(port)), null),
-                    new Slot(0, false, new Placement(BlockPos.ZERO, CHEST, List.of()), null))) {
+                    new Slot(0, false, new Placement(BlockPos.ZERO, WorkflowBlueprint.RELAY_BLOCK, List.of()), null))) {
                 buf.clear();
                 assertThrows(IllegalArgumentException.class, () ->
                         Reply.CODEC.encode(buf, new Reply(REQUEST, Status.READY, TOKEN, false, List.of(slot))));
@@ -144,6 +145,16 @@ class BlueprintScanTest {
         } finally {
             buf.release();
         }
+    }
+
+    @Test
+    void previewRoundTripsAnArrayWhoseMembersHaveDifferentPhysicalFaces() {
+        var primary = new Placement(BlockPos.ZERO, CHEST, List.of(new Need(ITEM, EAST, false, true)), NORTH);
+        var member = new Placement(BlockPos.ZERO.east(), CHEST, List.of(new Need(ITEM, NORTH, false, true)), WEST);
+        var unconfigured = new Placement(BlockPos.ZERO.west(), CHEST, List.of(), SOUTH);
+        roundTrip(Reply.CODEC, new Reply(REQUEST, Status.READY, TOKEN, false, List.of(
+                new Slot(0, false, primary, null), new Slot(0, 4, false, member, null),
+                new Slot(1, false, unconfigured, null))));
     }
 
     @Test
@@ -181,7 +192,7 @@ class BlueprintScanTest {
         for (int i = 0; i < DagGraph.MAX_NODES; i++) {
             var ports = new ArrayList<DagGraph.Port>();
             for (var type : MediaType.values()) {
-                for (var side : Direction.values()) ports.add(new DagGraph.Port(i, type, side.ordinal()));
+                for (var side : RelativeFace.values()) ports.add(new DagGraph.Port(i, type, side.code()));
             }
             nodes.add(new NodeSpec(i, ResourceLocation.parse("test:" + "a".repeat(251)), ports, false,
                     ParallelDispatchMode.PRIORITY_FILL, members));

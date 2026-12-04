@@ -345,7 +345,7 @@ public final class DagHandoffStorageGameTests {
 
     private static DagLineState savedItemEdge(BlockPos from, BlockPos to, int handoff) {
         var barrel = ResourceLocation.withDefaultNamespace("barrel");
-        int face = NORTH.ordinal();
+        int face = 0;
         var graph = new DagGraph(List.of(0, 1), List.of(new DagGraph.Edge(0, 0, 1, List.of(), true, -1, ITEM, face, face)),
                 List.of(new DagGraph.Port(0, ITEM, face), new DagGraph.Port(1, ITEM, face)),
                 Map.of(handoff, new NodePolicy(true, ParallelDispatchMode.ROUND_ROBIN, List.of())), ExecutionProfile.DEFAULT);

@@ -365,7 +365,8 @@ class DagNetworkTest {
             var node = node(0, "source");
             writeNodeHeader(buf, node);
             buf.writeVarInt(0).writeBoolean(true).writeVarInt(0).writeVarInt(1);
-            buf.writeVarInt(0).writeBlockPos(node.pos()).writeUtf("available").writeVarInt(9);
+            writeMember(buf, new MemberView(0, node.pos(), "available"));
+            buf.writeVarInt(9);
             var failure = assertThrows(DecoderException.class, () -> Reply.CODEC.decode(buf));
             assertTrue(failure.getMessage().contains("peer count"));
         });
@@ -484,7 +485,7 @@ class DagNetworkTest {
                 buf.writeVarInt(node.ports().size());
                 for (var port : node.ports()) buf.writeEnum(port.type()).writeVarInt(port.face());
                 buf.writeBoolean(node.handoff()).writeEnum(node.mode()).writeVarInt(node.members().size());
-                for (var member : node.members()) buf.writeVarInt(member.id()).writeBlockPos(member.pos()).writeUtf(member.status());
+                for (var member : node.members()) writeMember(buf, member);
                 buf.writeVarInt(node.peers().size());
                 for (var peer : node.peers()) {
                     buf.writeUtf(peer.lineId()).writeUtf(peer.name()).writeVarInt(peer.nodeId())
@@ -533,6 +534,12 @@ class DagNetworkTest {
     private static void writeNodeHeader(FriendlyByteBuf buf, NodeView node) {
         buf.writeVarInt(node.id()).writeUtf(node.name());
         buf.writeBlockPos(node.pos()).writeUtf(node.block().toString()).writeEnum(node.input()).writeEnum(node.output());
+    }
+
+    private static void writeMember(FriendlyByteBuf buf, MemberView member) {
+        buf.writeVarInt(member.id()).writeBlockPos(member.pos()).writeUtf(member.status());
+        buf.writeEnum(member.frontFace()).writeBoolean(member.deviceId() != null);
+        if (member.deviceId() != null) buf.writeUUID(member.deviceId()).writeBoolean(member.shared());
     }
 
     private static void withBuffer(Consumer<FriendlyByteBuf> action) {
