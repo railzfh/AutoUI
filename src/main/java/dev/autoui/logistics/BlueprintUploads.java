@@ -27,7 +27,7 @@ import java.util.function.Function;
 /** The one opaque document on this protocol has a separate upload limit and one lease per connection. */
 final class BlueprintUploads {
     static final int MAX_BYTES = 2 * 1024 * 1024, PAGE_BYTES = 24 * 1024, FRAGMENT_BYTES = PAGE_BYTES - 128;
-    private static final int ASSEMBLY_BYTES = 16 * 1024 * 1024, IDLE_TICKS = 40, BURST = 8;
+    private static final int ASSEMBLY_BYTES = 16 * 1024 * 1024, IDLE_TICKS = 40, HARD_TICKS = 320, BURST = 8;
     private static final Map<MinecraftServer, QueuedFragments> fragmentQueues = new HashMap<>();
     private static final Map<ServerPlayer, Incoming> incoming = new HashMap<>();
     private static int reserved;
@@ -308,7 +308,7 @@ final class BlueprintUploads {
             return true;
         }
 
-        boolean expired(int now) { return now - last >= IDLE_TICKS || now - created >= PagedWire.TTL_TICKS; }
+        boolean expired(int now) { return now - last >= IDLE_TICKS || now - created >= HARD_TICKS; }
         boolean done() { return index == pages(bytes.length); }
 
         String json() throws CharacterCodingException {

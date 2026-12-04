@@ -33,10 +33,15 @@ record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout,
         return new Hit(port, node, edge, null);
     }
 
-    void draw(Hit hit, int blockedNode, int blockedEdge, boolean fresh, int x, int y) {
+    void draw(Hit hit, int blockedNode, int blockedEdge, boolean fresh, String topologyNotice, int x, int y) {
         var board = layout.frame().board();
         var graph = layout.frame().graph();
         p.frame(board.x(), board.y(), board.width(), board.height(), 4, c(LINE), c(CANVAS));
+        if (topologyNotice != null) {
+            p.textLine(status(topologyNotice), graph.x() + 8, board.y() + 8, graph.width() - 16,
+                    c(statusColor(topologyNotice)), false);
+            return;
+        }
         if (!layout.hasNodes(editor.layer())) {
             p.textLine(t(layout.layers() == 0 ? "empty" : "empty_layer"), graph.x() + 8, board.y() + 8,
                     graph.width() - 16, c(MUTED), false);

@@ -343,7 +343,7 @@ final class DagEditor {
         return allowed ? send(op, node.id(), argument) : null;
     }
 
-    private boolean editable() { return snapshot != null && !"throttled".equals(diagnostic); }
+    private boolean editable() { return snapshot != null && snapshot.hasTopology() && !"throttled".equals(diagnostic); }
 
     static boolean isRelay(NodeView node) { return node != null && STOCK_RELAY.equals(node.block()); }
     static boolean registered(NodeView node) { return node != null && node.members().stream().anyMatch(m -> m.deviceId() != null); }

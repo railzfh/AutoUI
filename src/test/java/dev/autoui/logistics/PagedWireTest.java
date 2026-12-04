@@ -60,10 +60,10 @@ class PagedWireTest {
         assertNull(inbox.accept(page(READ, 2, R1, 1, 3), 4));
         assertFalse(inbox.pending(READ));
         assertNull(inbox.accept(page(READ, 3, R1, 0, 2), 5));
-        inbox.expire(5 + PagedWire.TTL_TICKS);
+        inbox.expire(5 + PagedWire.IDLE_TICKS);
         assertFalse(inbox.pending(READ));
-        assertNull(inbox.accept(page(READ, 3, R1, 1, 2), 5 + PagedWire.TTL_TICKS));
-        assertNotNull(inbox.accept(page(READ, 4, R1, 0, 1), 6 + PagedWire.TTL_TICKS));
+        assertNull(inbox.accept(page(READ, 3, R1, 1, 2), 5 + PagedWire.IDLE_TICKS));
+        assertNotNull(inbox.accept(page(READ, 4, R1, 0, 1), 6 + PagedWire.IDLE_TICKS));
     }
 
     @Test
@@ -112,6 +112,49 @@ class PagedWireTest {
         inbox.cancel(READ);
         assertNull(inbox.accept(new PagedWire.Page(READ, 3, WORLD, "line-2", R2, TICKET, 1, 2, 1, new byte[]{2}), 4));
         assertFalse(inbox.pending(READ));
+    }
+
+    @Test
+    void compactLiveStatusAllowsOnlyTheMatchingGraphAndCannotReopenAnExpiredBatch() {
+        var inbox = new PagedWire.Inbox();
+        var pending = new PagedWire.Control(page(LIVE, 11, R1, 0, 1), PagedWire.GraphState.PENDING);
+        assertEquals(PagedWire.Inbox.ControlAcceptance.ACCEPT, inbox.acceptControl(pending, 1));
+        assertNull(inbox.accept(page(LIVE, 11, R1, 1, 2), 2));
+        var complete = inbox.accept(page(LIVE, 11, R1, 0, 2), 3);
+        assertNotNull(complete);
+        assertEquals(PagedWire.Inbox.ControlAcceptance.IGNORE, inbox.acceptControl(pending, 4));
+
+        var later = new PagedWire.Control(page(LIVE, 12, R2, 0, 1), PagedWire.GraphState.PENDING);
+        assertEquals(PagedWire.Inbox.ControlAcceptance.ACCEPT, inbox.acceptControl(later, 5));
+        inbox.expire(53);
+        assertFalse(inbox.pending(LIVE));
+        assertEquals(PagedWire.Inbox.ControlAcceptance.IGNORE, inbox.acceptControl(later, 53));
+        assertNull(inbox.accept(page(LIVE, 12, R2, 0, 2), 54));
+    }
+
+    @Test
+    void compactDenialClosesTheOldAuthorityEvenWhenItAbortsTheSameLiveSequence() {
+        var inbox = new PagedWire.Inbox();
+        var pending = new PagedWire.Control(page(LIVE, 5, R1, 0, 1), PagedWire.GraphState.PENDING);
+        assertEquals(PagedWire.Inbox.ControlAcceptance.ACCEPT, inbox.acceptControl(pending, 1));
+        var denied = new PagedWire.Page(LIVE, 5, WORLD, null, null, null, 0, 1, 1, new byte[]{0});
+        assertEquals(PagedWire.Inbox.ControlAcceptance.ACCEPT,
+                inbox.acceptControl(new PagedWire.Control(denied, PagedWire.GraphState.COMPLETE), 2));
+        assertNull(inbox.accept(page(READ, 4, R1, 0, 1), 3));
+        assertEquals(PagedWire.Inbox.ControlAcceptance.STALE,
+                inbox.acceptControl(new PagedWire.Control(page(EDIT, 3, R1, 0, 1), PagedWire.GraphState.PENDING), 3));
+    }
+
+    @Test
+    void trickleProgressCannotKeepAnIncompleteBatchForever() {
+        var inbox = new PagedWire.Inbox();
+        for (int i = 0; i < 4; i++) {
+            assertNull(inbox.accept(page(READ, 1, R1, i, 10), 40L * i));
+            assertTrue(inbox.pending(READ));
+        }
+        inbox.expire(159);
+        assertFalse(inbox.pending(READ));
+        assertNull(inbox.accept(page(READ, 1, R1, 4, 10), 160));
     }
 
     @Test

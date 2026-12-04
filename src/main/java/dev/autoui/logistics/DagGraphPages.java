@@ -5,6 +5,8 @@ import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.PagedWire.Batch;
+import dev.autoui.logistics.PagedWire.Control;
+import dev.autoui.logistics.PagedWire.GraphState;
 import dev.autoui.logistics.PagedWire.Kind;
 import dev.autoui.logistics.PagedWire.Page;
 import dev.autoui.logistics.dag.ExecutionProfile;
@@ -27,8 +29,16 @@ final class DagGraphPages {
     private DagGraphPages() {}
 
     static Batch reply(Reply reply, Result receipt) {
+        return reply(reply, receipt, PagedWire.MAX_PAGES);
+    }
+
+    static Batch singleReply(Reply reply, Result receipt) {
+        return reply(reply, receipt, 1);
+    }
+
+    private static Batch reply(Reply reply, Result receipt, int maxPages) {
         reply.validateEnvelope();
-        try (var pages = new PagedWire.Builder()) {
+        try (var pages = new PagedWire.Builder(maxPages)) {
             pages.add(buf -> {
                 buf.writeByte(HEADER).writeBoolean(reply.running());
                 DagNetwork.PROFILE_CODEC.encode(buf, reply.profile());
@@ -57,6 +67,21 @@ final class DagGraphPages {
         }
     }
 
+    record LiveDelivery(Snapshot control, Batch bulk) {}
+
+    static LiveDelivery prepareLive(Snapshot snap) {
+        if (!snap.hasTopology() || snap.selection() == null) return new LiveDelivery(snap, null);
+        try {
+            return new LiveDelivery(snap.withoutTopology(GraphState.PENDING), live(snap));
+        } catch (PagedWire.LimitExceeded limit) {
+            return new LiveDelivery(snap.withoutTopology(GraphState.LIMIT), null);
+        }
+    }
+
+    static Result compactReceipt(Result result, GraphState state) {
+        return new Result(result.id(), result.view().withoutTopology(state), result.step(), result.clipboard());
+    }
+
     private static void topology(PagedWire.Builder pages, List<NodeView> nodes, List<EdgeView> edges) {
         for (var node : nodes) pages.add(buf -> { buf.writeByte(NODE); DagNetwork.writeNode(buf, node); });
         for (var edge : edges) pages.add(buf -> { buf.writeByte(EDGE); DagNetwork.writeEdge(buf, edge); });
@@ -71,7 +96,15 @@ final class DagGraphPages {
     }
 
     static Decoded decode(List<Page> pages, RegistryAccess registries) {
-        var input = new Reader(pages.getFirst());
+        return decode(pages, registries, GraphState.COMPLETE);
+    }
+
+    static Decoded decodeControl(Control control, RegistryAccess registries) {
+        return decode(List.of(control.page()), registries, control.graphState());
+    }
+
+    private static Decoded decode(List<Page> pages, RegistryAccess registries, GraphState state) {
+        var input = new Reader(pages.getFirst(), state);
         PagedWire.readRecords(pages, registries, input::read);
         return input.complete();
     }
@@ -80,6 +113,7 @@ final class DagGraphPages {
 
     private static final class Reader {
         private final Page key;
+        private final GraphState state;
         private final ArrayList<NodeView> nodes = new ArrayList<>();
         private final ArrayList<EdgeView> edges = new ArrayList<>();
         private final HashMap<Integer, EdgeDiagnostic> xray = new HashMap<>();
@@ -92,7 +126,10 @@ final class DagGraphPages {
         private UUID clipboard;
         private int lastTag = HEADER;
 
-        Reader(Page key) { this.key = key; }
+        Reader(Page key, GraphState state) {
+            this.key = key;
+            this.state = state;
+        }
 
         void read(FriendlyByteBuf buf) {
             int tag = buf.readUnsignedByte();
@@ -140,12 +177,17 @@ final class DagGraphPages {
         Decoded complete() {
             DagNetwork.validateTopology(nodes, edges, profile);
             if (live != null) {
+                // Validate the unclipped header before constructing a compact view.
                 var snap = live.withTopology(nodes, edges);
                 snap.validate();
+                if (state != GraphState.COMPLETE) {
+                    snap = snap.withoutTopology(state);
+                    snap.validate();
+                }
                 return new Decoded(null, snap, null);
             }
             var reply = new Reply(key.line(), running, nodes, edges, diagnostic, profile,
-                    blockedNode, blockedEdge, focusedNode, xray, key.revision());
+                    blockedNode, blockedEdge, focusedNode, xray, key.revision(), state);
             reply.validateEnvelope();
             var receipt = key.kind() == Kind.EDIT ? new Result(key.request(), reply, step, clipboard) : null;
             return new Decoded(reply, null, receipt);

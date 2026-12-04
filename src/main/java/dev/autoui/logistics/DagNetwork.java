@@ -2,6 +2,7 @@ package dev.autoui.logistics;
 
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection;
+import dev.autoui.logistics.PagedWire.GraphState;
 import dev.autoui.logistics.dag.CanvasPosition;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeFilter;
@@ -262,7 +263,7 @@ public final class DagNetwork {
 
     public record Reply(String lineId, boolean running, List<NodeView> nodes, List<EdgeView> edges,
                         String diagnostic, ExecutionProfile profile, int blockedNode, int blockedEdge, int focusedNode,
-                        Map<Integer, EdgeDiagnostic> xray, UUID revision) {
+                        Map<Integer, EdgeDiagnostic> xray, UUID revision, GraphState graphState) {
         public static final StreamCodec<FriendlyByteBuf, Reply> CODEC = StreamCodec.of(Reply::write,
                 buf -> decodeBounded(buf, MAX_GRAPH_PACKET_BYTES, "DAG reply", Reply::read));
 
@@ -270,6 +271,13 @@ public final class DagNetwork {
             nodes = List.copyOf(nodes);
             edges = List.copyOf(edges);
             xray = Map.copyOf(xray);
+        }
+
+        public Reply(String lineId, boolean running, List<NodeView> nodes, List<EdgeView> edges, String diagnostic,
+                     ExecutionProfile profile, int blockedNode, int blockedEdge, int focusedNode,
+                     Map<Integer, EdgeDiagnostic> xray, UUID revision) {
+            this(lineId, running, nodes, edges, diagnostic, profile, blockedNode, blockedEdge, focusedNode, xray, revision,
+                    GraphState.COMPLETE);
         }
 
         public Reply(String lineId, boolean running, List<NodeView> nodes, List<EdgeView> edges, String diagnostic,
@@ -303,6 +311,7 @@ public final class DagNetwork {
 
         private static void write(FriendlyByteBuf buf, Reply reply) {
             reply.validateEnvelope();
+            if (!reply.hasTopology()) throw new IllegalArgumentException("Compact reply requires its own envelope");
             LiveLineNetwork.writeLineId(buf, reply.lineId());
             buf.writeBoolean(reply.running());
             PROFILE_CODEC.encode(buf, reply.profile());
@@ -331,6 +340,10 @@ public final class DagNetwork {
             if (lineId == null ? running || !nodes.isEmpty() || !edges.isEmpty() || revision != null
                     : !LiveLineNetwork.validLineId(lineId)) throw new IllegalArgumentException("Invalid DAG line id");
             if (!validKey(diagnostic)) throw new IllegalArgumentException("Invalid DAG diagnostic");
+            if (graphState == null || !hasTopology() && (lineId == null || revision == null
+                    || !nodes.isEmpty() || !edges.isEmpty() || !xray.isEmpty())) {
+                throw new IllegalArgumentException("Invalid compact graph reply");
+            }
             validateLocation(nodes, edges, blockedNode, blockedEdge);
             if (focusedNode != -1 && (!"ok".equals(diagnostic) || nodes.stream().noneMatch(node -> node.id() == focusedNode))) {
                 throw new IllegalArgumentException("Invalid DAG focused node");
@@ -339,7 +352,15 @@ public final class DagNetwork {
             DagXrayCodec.validate(this);
         }
 
+        public boolean hasTopology() { return graphState == GraphState.COMPLETE; }
+
+        Reply withoutTopology(GraphState state) {
+            if (lineId == null) return this;
+            return new Reply(lineId, running, List.of(), List.of(), diagnostic, profile, -1, -1, -1, Map.of(), revision, state);
+        }
+
         public DagGraph graph() {
+            if (!hasTopology()) throw new IllegalStateException("Graph topology is not available");
             var logical = logicalTopology(nodes, edges);
             var layout = new HashMap<Integer, CanvasPosition>();
             for (var node : nodes) if (node.layout() != null) layout.put(node.id(), node.layout());
@@ -756,16 +777,16 @@ public final class DagNetwork {
     static void register(PayloadRegistrar registrar) {
         DagFilterNetwork.register(registrar);
         registrar.playToServer(ReadRequest.ID, ReadRequest.CODEC, (request, context) -> {
-            if (context.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, PagedWire.Page.ID)
-                    && LineRequestLimits.admit(player, LineRequestLimits.Lane.DAG_READ)) {
-                PagedNetwork.sendReply(player, PagedWire.Kind.READ, request.requestId(), DagLineView.read(player, request.line()));
+            if (context.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, PagedWire.Page.ID)) {
+                var read = new Request(request.line(), Op.READ, -1, -1);
+                PagedNetwork.sendReply(player, PagedWire.Kind.READ, request.requestId(), handleRead(player, read));
             }
         });
         registrar.playToServer(JumpRequest.ID, JumpRequest.CODEC, (jump, context) -> {
             if (context.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, PagedWire.Page.ID)) {
                 var reply = handleJump(player, jump);
                 PagedNetwork.sendReply(player, PagedWire.Kind.JUMP, jump.requestId(), reply);
-                if (reply.focusedNode() >= 0) LiveLineNetwork.syncActive(player);
+                if (reply.lineId() != null && "ok".equals(reply.diagnostic())) LiveLineNetwork.syncActive(player);
             }
         });
     }

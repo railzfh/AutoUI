@@ -126,6 +126,8 @@ public final class CanvasEditNetwork {
                 throw new IllegalArgumentException("Invalid canvas edit result");
             }
         }
+
+        public boolean applied() { return "ok".equals(view.diagnostic()) || "edit_applied_refresh".equals(view.diagnostic()); }
     }
 
     private static void id(int id) {
@@ -162,7 +164,7 @@ public final class CanvasEditNetwork {
     }
 
     public static void receive(Result result) {
-        if (expects(result.id(), result.view().lineId())) latest = result;
+        if (latest == null && expects(result.id(), result.view().lineId())) latest = result;
     }
 
     public static void register(PayloadRegistrar registrar, BiFunction<ServerPlayer, Request, Result> edit,
@@ -171,7 +173,7 @@ public final class CanvasEditNetwork {
             if (context.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, PagedWire.Page.ID)) {
                 var result = edit.apply(player, request);
                 PagedNetwork.sendEdit(player, result);
-                if ("ok".equals(result.view().diagnostic()) && !(request.change() instanceof Copy)) sync.accept(player);
+                if (result.applied() && !(request.change() instanceof Copy)) sync.accept(player);
             }
         });
     }

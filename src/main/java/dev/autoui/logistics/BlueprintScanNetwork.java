@@ -53,7 +53,7 @@ public final class BlueprintScanNetwork {
 
     public enum Status {
         READY, INCOMPLETE, APPLIED, UNAUTHORIZED, CONTROLLER_REQUIRED, STALE_LINE, INVALID_REQUIREMENTS, LEGACY_VERSION,
-        PENDING_ITEMS, STALE_PREVIEW, DEVICE_CHANGED, THROTTLED
+        PENDING_ITEMS, STALE_PREVIEW, DEVICE_CHANGED, THROTTLED, TRANSFER_BUSY, TRANSFER_LIMIT
     }
 
     public record ScanRequest(UUID requestId, String expectedLine, String blueprintJson) {
@@ -336,22 +336,34 @@ public final class BlueprintScanNetwork {
     }
 
     static void sendStatus(ServerPlayer player, UUID request, Status status) {
+        if (!LiveLineNetwork.supports(player, PagedWire.Control.ID)) {
+            if (status == Status.TRANSFER_BUSY) status = Status.THROTTLED;
+            else if (status == Status.TRANSFER_LIMIT) status = Status.INVALID_REQUIREMENTS;
+        }
         sendPreview(player, null, new Reply(request, status, null, false, List.of()));
     }
 
     static void sendPreview(ServerPlayer player, String line, Reply reply) {
         if (reply.slots().isEmpty() && reply.status() != Status.READY) {
-            PagedNetwork.send(player, PagedWire.Kind.BLUEPRINT, null, null, reply.requestId(), () -> true, pages(reply));
+            PagedNetwork.sendCompact(player, PagedWire.Kind.BLUEPRINT, reply.requestId(), pages(reply));
             return;
         }
         var graph = ControllerAccess.activeGraph(player);
-        if (graph.targetError(line) != null) return;
+        var error = graph.targetError(line);
+        if (error != null) {
+            sendStatus(player, reply.requestId(), "denied".equals(error) ? Status.UNAUTHORIZED : Status.STALE_LINE);
+            return;
+        }
         var revision = graph.line().graphRevision;
+        var allowed = PagedNetwork.graphGuard(player, line, revision);
         try {
-            PagedNetwork.send(player, PagedWire.Kind.BLUEPRINT, line, revision, reply.requestId(),
-                    PagedNetwork.graphGuard(player, line, revision), pages(reply));
-        } catch (IllegalArgumentException exceeded) {
-            sendStatus(player, reply.requestId(), Status.INVALID_REQUIREMENTS);
+            if (!PagedNetwork.send(player, PagedWire.Kind.BLUEPRINT, line, revision, reply.requestId(), allowed, pages(reply),
+                    failure -> sendStatus(player, reply.requestId(), failure == PagedNetwork.Failure.BUSY
+                            ? Status.TRANSFER_BUSY : Status.STALE_LINE))) {
+                sendStatus(player, reply.requestId(), allowed.getAsBoolean() ? Status.TRANSFER_BUSY : Status.STALE_LINE);
+            }
+        } catch (PagedWire.LimitExceeded exceeded) {
+            sendStatus(player, reply.requestId(), allowed.getAsBoolean() ? Status.TRANSFER_LIMIT : Status.STALE_LINE);
         }
     }
 

@@ -409,15 +409,15 @@ public final class AdvancedFilterScreen extends Screen {
                 waiting = null;
                 parent.finishExternalEdit(result);
                 notice = result.view().diagnostic();
-                if ("ok".equals(notice)) {
+                if (result.applied()) {
                     onClose();
                     return;
                 }
                 conflicted = "edit_conflict".equals(notice) || "filter_conflict".equals(notice) || "stale".equals(notice);
-            } else if (--timeout == 0) {
+            } else if (--timeout <= 0 && !CanvasEditNetwork.inProgress()) {
                 abandon();
                 conflicted = true;
-                notice = "timeout";
+                notice = "edit_reply_unknown";
             }
         }
         refreshControls();

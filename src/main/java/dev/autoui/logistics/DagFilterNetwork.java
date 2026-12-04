@@ -112,7 +112,7 @@ public final class DagFilterNetwork {
                 var result = LineRequestLimits.admit(player, LineRequestLimits.Lane.GRAPH_WRITE) ? apply(player, request)
                         : CanvasEditService.failure(new Ticket(request.id(), request.line(), request.expected()), "throttled");
                 PagedNetwork.sendEdit(player, result);
-                if ("ok".equals(result.view().diagnostic())) LiveLineNetwork.syncActive(player);
+                if (result.applied()) LiveLineNetwork.syncActive(player);
             }
         });
     }

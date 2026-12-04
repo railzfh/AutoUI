@@ -66,7 +66,7 @@ abstract class LiveLineScreen extends Screen {
                 () -> AutoUiClient.openDag(this, selection()));
         copy = button(Component.translatable("autoui.blueprint.export_short"), x + actionWidth + 4, 46,
                 actionWidth, () -> {
-                    if (state != null && state.selection() != null) copyBlueprint(state);
+                    if (state != null && state.selection() != null && state.hasTopology()) copyBlueprint(state);
                 });
         copy.setTooltip(Tooltip.create(Component.translatable("autoui.blueprint.copy")));
         scan = button(t("scan_short"), x + 2 * (actionWidth + 4), 46, actionWidth, () -> openPreview(selection()));
@@ -176,7 +176,9 @@ abstract class LiveLineScreen extends Screen {
         lineCounter.setTooltip(Tooltip.create(line == null ? t("overview.title")
                 : t("line.current", line.name()).copy().append("\n").append(t("overview.title"))));
         dag.active = line != null && AutoUiClient.hasDag();
-        copy.active = line != null && !state.nodes().isEmpty();
+        copy.active = line != null && state.hasTopology() && !state.nodes().isEmpty();
+        var graphNotice = graphNotice();
+        copy.setTooltip(Tooltip.create(graphNotice == null ? Component.translatable("autoui.blueprint.copy") : graphNotice));
         scan.active = BlueprintPreviewScreen.canOpen(line);
         autoResume.active = ControllerUi.canToggle(state);
         autoResume.setMessage(ControllerUi.resume(state));
@@ -197,8 +199,14 @@ abstract class LiveLineScreen extends Screen {
             var type = entry.getKey();
             var button = entry.getValue();
             button.active = dag.active;
+            if (state == null || !state.hasTopology()) {
+                button.setMessage(DagText.media(type));
+                var notice = graphNotice();
+                button.setTooltip(notice == null ? null : Tooltip.create(notice));
+                continue;
+            }
             int total = 0, enabled = 0;
-            if (state != null) for (var edge : state.edges()) {
+            for (var edge : state.edges()) {
                 if (edge.type() == type) {
                     total++;
                     if (edge.enabled()) enabled++;
@@ -215,6 +223,10 @@ abstract class LiveLineScreen extends Screen {
     }
 
     private boolean hasBlocker() { return state != null && state.blockingReason() != BlockingReason.NONE; }
+
+    private Component graphNotice() {
+        return state == null || state.hasTopology() ? null : DagText.status(state.graphState().diagnostic());
+    }
 
     private Component blockingMessage() {
         var message = AutoUiClient.blockingText(state.blockingReason()).copy();
@@ -267,7 +279,9 @@ abstract class LiveLineScreen extends Screen {
         p.textLine(ControllerUi.position(state), x, top + 86, controllerWidth, c(TEXT), false);
         Component tip = drawGraphSummary(p, x, room, mouseX, mouseY);
         p.rect(x, top + 164, room, 1, c(LINE));
-        p.textLine(t("graph_layers"), x, top + 168, room, c(MUTED), true);
+        var graphNotice = graphNotice();
+        p.textLine(graphNotice == null ? t("graph_layers") : graphNotice, x, top + 168, room,
+                c(graphNotice == null ? MUTED : ALERT), true);
         for (var entry : layerButtons.entrySet()) {
             var button = entry.getValue();
             p.rect(button.getX() + 2, top + 198, button.getWidth() - 4, 1,
@@ -292,7 +306,7 @@ abstract class LiveLineScreen extends Screen {
         p.textLine(status, x, top + 101, room / 2, c(state != null && state.running() ? ACCENT : MUTED), true);
         if (state != null) {
             Component count = state.pending() > 0 ? t("pending", state.pending())
-                    : t("graph_counts", state.nodes().size(), state.edges().size());
+                    : state.hasTopology() ? t("graph_counts", state.nodes().size(), state.edges().size()) : Component.empty();
             p.textLine(count, x + room / 2, top + 101, room - room / 2, c(state.pending() > 0 ? ALERT : TEXT), false);
         }
         var blocker = hasBlocker() ? blockingMessage() : null;

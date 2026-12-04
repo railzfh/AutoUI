@@ -4,6 +4,7 @@ import dev.autoui.AutoUi;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
+import dev.autoui.logistics.PagedWire.GraphState;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.productivity.CanvasEditNetwork;
 import dev.autoui.logistics.profiling.LineTimingSnapshot;
@@ -26,7 +27,9 @@ import net.neoforged.neoforge.network.registration.NetworkRegistry;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.WeakHashMap;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -41,8 +44,13 @@ public final class LiveLineNetwork {
     public static final int MAX_LINE_ID_LENGTH = 24;
     private static final int MAX_LINE_ID_BYTES = 2 + MAX_LINE_ID_LENGTH;
     private static final Pattern LINE_ID = Pattern.compile("line-[1-9][0-9]{0,18}");
+    private static final Map<ServerPlayer, LastLimit> OVERSIZED = new WeakHashMap<>();
 
     private LiveLineNetwork() {}
+
+    private record LastLimit(UUID revision, int tick) {
+        boolean recent(UUID revision, int now) { return this.revision.equals(revision) && now - tick < 100; }
+    }
 
     public static ResourceLocation channel(String name) {
         return ResourceLocation.fromNamespaceAndPath(AutoUi.ID, name + "_v" + PROTOCOL);
@@ -168,7 +176,8 @@ public final class LiveLineNetwork {
     public record Snapshot(LineSelection selection, boolean running, boolean runnable, BlockingReason blockingReason,
                            int blockedNode, int blockedEdge, List<NodeView> nodes, List<EdgeView> edges, int pending,
                            RateSnapshot rates, List<LineOverview> overview, ExecutionProfile profile, BlockPos controllerPos,
-                           boolean controllerAvailable, boolean autoResume, boolean resumePending, UUID graphRevision) {
+                           boolean controllerAvailable, boolean autoResume, boolean resumePending, UUID graphRevision,
+                           GraphState graphState) {
         static final StreamCodec<FriendlyByteBuf, Snapshot> CODEC = StreamCodec.of(Snapshot::encode,
                 buf -> DagNetwork.decodeBounded(buf, DagNetwork.MAX_GRAPH_PACKET_BYTES, "line snapshot", Snapshot::decode));
 
@@ -181,9 +190,18 @@ public final class LiveLineNetwork {
         public Snapshot(LineSelection selection, boolean running, boolean runnable, BlockingReason blockingReason,
                         int blockedNode, int blockedEdge, List<NodeView> nodes, List<EdgeView> edges, int pending,
                         RateSnapshot rates, List<LineOverview> overview, ExecutionProfile profile, BlockPos controllerPos,
+                        boolean controllerAvailable, boolean autoResume, boolean resumePending, UUID graphRevision) {
+            this(selection, running, runnable, blockingReason, blockedNode, blockedEdge, nodes, edges, pending,
+                    rates, overview, profile, controllerPos, controllerAvailable, autoResume, resumePending, graphRevision,
+                    GraphState.COMPLETE);
+        }
+
+        public Snapshot(LineSelection selection, boolean running, boolean runnable, BlockingReason blockingReason,
+                        int blockedNode, int blockedEdge, List<NodeView> nodes, List<EdgeView> edges, int pending,
+                        RateSnapshot rates, List<LineOverview> overview, ExecutionProfile profile, BlockPos controllerPos,
                         boolean controllerAvailable, boolean autoResume, boolean resumePending) {
             this(selection, running, runnable, blockingReason, blockedNode, blockedEdge, nodes, edges, pending,
-                    rates, overview, profile, controllerPos, controllerAvailable, autoResume, resumePending, null);
+                    rates, overview, profile, controllerPos, controllerAvailable, autoResume, resumePending, null, GraphState.COMPLETE);
         }
 
         static Snapshot empty(BlockingReason reason, BlockPos controllerPos) {
@@ -193,12 +211,14 @@ public final class LiveLineNetwork {
 
         public String lineId() { return selection == null ? null : selection.id(); }
         public boolean canStop() { return running || resumePending; }
+        public boolean hasTopology() { return graphState == GraphState.COMPLETE; }
         public LineTimingSnapshot timing() {
             return selection == null ? LineTimingSnapshot.EMPTY : overview.get(selection.index()).timing();
         }
 
         private static void encode(FriendlyByteBuf buf, Snapshot snap) {
             snap.validate();
+            if (!snap.hasTopology()) throw new IllegalArgumentException("Compact snapshot requires its own envelope");
             writeMetadata(buf, snap, input -> DagNetwork.writeTopology(input, snap.nodes, snap.edges, snap.profile));
         }
 
@@ -262,10 +282,22 @@ public final class LiveLineNetwork {
                     pending, rates, overview, profile, controllerPos, controllerAvailable, autoResume, resumePending, graphRevision);
         }
 
+        Snapshot withoutTopology(GraphState state) {
+            return new Snapshot(selection, running, runnable, blockingReason, -1, -1, List.of(), List.of(),
+                    pending, rates, overview, profile, controllerPos, controllerAvailable, autoResume, resumePending, graphRevision, state);
+        }
+
+        Snapshot withoutGraphAuthority() {
+            return new Snapshot(selection, running, false, BlockingReason.CONTROLLER_REQUIRED, -1, -1, List.of(), List.of(),
+                    pending, rates, overview, profile, controllerPos, false, autoResume, resumePending, graphRevision, GraphState.DENIED);
+        }
+
         void validate() {
             DagNetwork.validateLocation(nodes, edges, blockedNode, blockedEdge);
             DagNetwork.validatePeerLines(nodes, lineId());
-            if (profile == null || blockingReason == null || runnable != (blockingReason == BlockingReason.NONE)
+            if (profile == null || graphState == null || !hasTopology()
+                    && (selection == null || graphRevision == null || !nodes.isEmpty() || !edges.isEmpty())
+                    || blockingReason == null || runnable != (blockingReason == BlockingReason.NONE)
                     || runnable && (blockedNode != -1 || blockedEdge != -1)
                     || pending < 0 || !validRate(rates.feedPerMin()) || !validRate(rates.outputPerMin()) || rates.idleTicks() < -1
                     || controllerAvailable && controllerPos == null || resumePending && (!autoResume || running)) {
@@ -344,27 +376,43 @@ public final class LiveLineNetwork {
     }
 
     static void sendSnapshot(ServerPlayer player, PlayerLines owned) {
+        sendSnapshot(player, owned, true);
+    }
+
+    private static void sendSnapshot(ServerPlayer player, PlayerLines owned, boolean refreshControl) {
         if (!supports(player, PagedWire.Page.ID)) return;
         var line = owned.active();
-        if (PagedNetwork.queued(player, PagedWire.Kind.LIVE, line.id, line.graphRevision)) return;
-        var allowed = PagedNetwork.liveGuard(player, line.id, line.graphRevision);
-        if (!allowed.getAsBoolean()) {
+        var statusGuard = PagedNetwork.liveGuard(player, line.id, line.graphRevision);
+        if (!statusGuard.getAsBoolean()) {
             sendEmpty(player, ControllerAccess.canAct(player) ? BlockingReason.CONTROLLER_REQUIRED : BlockingReason.UNAUTHORIZED,
-                    owned.controllerPos);
+                    ControllerAccess.canAct(player) ? owned.controllerPos : null);
             return;
         }
-        var snapshot = DagLineView.snapshot(player, owned);
+        var graphGuard = PagedNetwork.graphGuard(player, line.id, line.graphRevision);
+        boolean pending = PagedNetwork.queued(player, PagedWire.Kind.LIVE, line.id, line.graphRevision);
+        if (pending && !refreshControl) return;
+
+        int now = player.serverLevel().getServer().getTickCount();
+        var last = OVERSIZED.get(player);
+        var state = last != null && last.recent(line.graphRevision, now) ? GraphState.LIMIT : GraphState.COMPLETE;
         try {
-            PagedNetwork.send(player, PagedWire.Kind.LIVE, snapshot.lineId(), snapshot.graphRevision(), null,
-                    allowed, DagGraphPages.live(snapshot));
-        } catch (IllegalArgumentException exceeded) {
-            sendEmpty(player, BlockingReason.INVALID_GRAPH, owned.controllerPos);
+            var snapshot = DagLineView.snapshot(player, owned, state);
+            var delivery = DagGraphPages.prepareLive(snapshot);
+            if (state == GraphState.COMPLETE && delivery.control().graphState() == GraphState.LIMIT) {
+                OVERSIZED.put(player, new LastLimit(line.graphRevision, now));
+            }
+            if (delivery.bulk() == null) PagedNetwork.cancelServer(player, PagedWire.Kind.LIVE);
+            PagedNetwork.sendLive(player, delivery, statusGuard, graphGuard);
+        } catch (IllegalArgumentException unavailable) {
+            PagedNetwork.cancelServer(player, PagedWire.Kind.LIVE);
+            var control = DagLineView.snapshot(player, owned, GraphState.UNAVAILABLE);
+            PagedNetwork.sendLive(player, DagGraphPages.prepareLive(control), statusGuard, graphGuard);
         }
     }
 
     private static void sendEmpty(ServerPlayer player, BlockingReason reason, BlockPos anchor) {
-        PagedNetwork.send(player, PagedWire.Kind.LIVE, null, null, null, () -> true,
-                DagGraphPages.live(Snapshot.empty(reason, anchor)));
+        PagedNetwork.cancelServer(player, PagedWire.Kind.LIVE);
+        PagedNetwork.sendLive(player, DagGraphPages.prepareLive(Snapshot.empty(reason, anchor)), () -> true, () -> true);
     }
 
     static void syncActive(ServerPlayer player) {
@@ -410,7 +458,7 @@ public final class LiveLineNetwork {
                 }
             }
         }
-        sendSnapshot(player, owned);
+        sendSnapshot(player, owned, action != Action.SYNC);
     }
 
     private static void editSelection(ServerPlayer player, BiFunction<LiveLineData, PlayerLines, String> edit) {

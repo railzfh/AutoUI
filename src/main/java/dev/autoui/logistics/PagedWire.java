@@ -24,20 +24,61 @@ public final class PagedWire {
     static final int MAX_PAGE_ENTRIES = 128;
     static final int MAX_PAGES = 512;
     static final int MAX_BATCH_COST = 8 * 1024 * 1024;
+    static final int MAX_CONTROL_BYTES = 2048;
+    private static final int MAX_CONTROL_BODY_BYTES = MAX_CONTROL_BYTES - 224; // Compact header fits in 203 bytes.
+    static final int MAX_PENDING = 128, PER_PLAYER_TICK = 2, PER_SERVER_TICK = 16;
+    static final int IDLE_TICKS = 48;
     private static final int MAX_CLIENT_COST = 12 * 1024 * 1024;
     private static final int MAX_DIMENSION = 128;
     private static final int MAX_BODY_BYTES = MAX_PAGE_BYTES - 512;
     private static final int MAX_REVISIONS = 2 * LiveLineData.MAX_LINES;
-    static final int TTL_TICKS = 320;
-    private static final int IDLE_TICKS = 48;
-
     private PagedWire() {}
+
+    static int hardTicks(int pages) {
+        // A round-robin page can wait behind the capped global queue and its player's other lanes.
+        int round = Math.ceilDiv(MAX_PENDING, PER_SERVER_TICK) + Math.ceilDiv(Kind.values().length, PER_PLAYER_TICK);
+        return IDLE_TICKS + pages * round;
+    }
 
     public enum Kind {
         LIVE(false), READ(true), EDIT(true), JUMP(true), REGISTRAR(false), BLUEPRINT(true);
 
         private final boolean correlated;
         Kind(boolean correlated) { this.correlated = correlated; }
+    }
+
+    public enum GraphState {
+        COMPLETE(""), PENDING("graph_pending"), LIMIT("graph_limit"), BUSY("graph_busy"), DENIED("denied"),
+        UNAVAILABLE("unavailable");
+
+        private final String diagnostic;
+        GraphState(String diagnostic) { this.diagnostic = diagnostic; }
+        public String diagnostic() { return diagnostic; }
+    }
+
+    /** A strictly small, single-record publication on its own negotiated channel. */
+    public record Control(Page page, GraphState graphState) implements CustomPacketPayload {
+        public static final Type<Control> ID = new Type<>(LiveLineNetwork.channel("view_control"));
+        static final StreamCodec<FriendlyByteBuf, Control> CODEC = StreamCodec.of((buf, control) -> {
+            buf.writeEnum(control.graphState);
+            Page.write(buf, control.page);
+        }, buf -> DagNetwork.decodeBounded(buf, MAX_CONTROL_BYTES, "view control", in -> {
+            var state = GraphState.values()[DagNetwork.readRange(in, 0, GraphState.values().length - 1, "graph view state")];
+            return new Control(Page.read(in), state);
+        }));
+
+        public Control {
+            if (page == null || graphState == null || page.total != 1 || page.entries != 1
+                    || page.body.length > MAX_CONTROL_BODY_BYTES
+                    || graphState != GraphState.COMPLETE && (page.line == null
+                        || page.kind == Kind.REGISTRAR || page.kind == Kind.BLUEPRINT)) {
+                throw new IllegalArgumentException("Invalid compact view");
+            }
+        }
+
+        boolean provisional() { return page.kind == Kind.LIVE && graphState == GraphState.PENDING; }
+
+        @Override public Type<Control> type() { return ID; }
     }
 
     public record Page(Kind kind, long sequence, String dimension, String line, UUID revision, UUID request,
@@ -92,7 +133,11 @@ public final class PagedWire {
         @Override public Type<Page> type() { return ID; }
 
         private boolean sameBatch(Page other) {
-            return kind == other.kind && sequence == other.sequence && total == other.total
+            return total == other.total && samePublication(other);
+        }
+
+        private boolean samePublication(Page other) {
+            return kind == other.kind && sequence == other.sequence
                     && dimension.equals(other.dimension) && Objects.equals(line, other.line)
                     && Objects.equals(revision, other.revision) && Objects.equals(request, other.request);
         }
@@ -112,11 +157,20 @@ public final class PagedWire {
 
     private record Part(List<Consumer<FriendlyByteBuf>> writers, int bytes) {}
 
+    static final class LimitExceeded extends IllegalArgumentException {
+        LimitExceeded(String message) { super(message); }
+        LimitExceeded(String message, Throwable cause) { super(message, cause); }
+    }
+
     public static final class Builder implements AutoCloseable {
         private final FriendlyByteBuf scratch = new FriendlyByteBuf(Unpooled.buffer(256, MAX_BODY_BYTES));
         private final List<Part> parts = new ArrayList<>();
         private final List<Consumer<FriendlyByteBuf>> current = new ArrayList<>(MAX_PAGE_ENTRIES);
+        private final int maxPages;
         private int bytes, cost;
+
+        public Builder() { this(MAX_PAGES); }
+        Builder(int maxPages) { this.maxPages = maxPages; }
 
         public void add(Consumer<FriendlyByteBuf> writer) {
             scratch.clear();
@@ -125,12 +179,12 @@ public final class PagedWire {
                 writer.accept(scratch);
                 size = scratch.writerIndex();
             } catch (IndexOutOfBoundsException tooLarge) {
-                throw new IllegalArgumentException("View record exceeds page limit", tooLarge);
+                throw new LimitExceeded("View record exceeds page limit", tooLarge);
             }
             if (size < 1) throw new IllegalArgumentException("Empty view record");
             if (current.size() == MAX_PAGE_ENTRIES || size > MAX_BODY_BYTES - bytes) flush();
-            if (parts.size() >= MAX_PAGES || cost + Page.cost(bytes + size, current.size() + 1) > MAX_BATCH_COST) {
-                throw new IllegalArgumentException("View batch exceeds transfer budget");
+            if (parts.size() >= maxPages || cost + Page.cost(bytes + size, current.size() + 1) > MAX_BATCH_COST) {
+                throw new LimitExceeded("View batch exceeds transfer budget");
             }
             current.add(writer);
             bytes += size;
@@ -189,6 +243,8 @@ public final class PagedWire {
     }
 
     static final class Inbox {
+        enum ControlAcceptance { ACCEPT, STALE, IGNORE }
+
         private final EnumMap<Kind, Lane> lanes = new EnumMap<>(Kind.class);
         private final LinkedHashMap<String, Stamp> revisions = new LinkedHashMap<>(16, 0.75f, true);
         private long evictedSequence, selectionSequence;
@@ -198,28 +254,17 @@ public final class PagedWire {
         List<Page> accept(Page page, long tick) {
             expire(tick);
             var lane = lanes.computeIfAbsent(page.kind, ignored -> new Lane());
-            if (page.sequence < lane.sequence || page.sequence == lane.sequence && lane.pending == null) return null;
-            if (page.sequence == lane.sequence && !lane.pending.first.sameBatch(page)) {
-                cancel(page.kind);
-                return null;
-            }
-            if (page.line != null && page.sequence < selectionSequence && !page.line.equals(selectedLine)) return null;
-            if (!observeRevision(page)) return null;
-            if (page.kind == Kind.LIVE && page.sequence > selectionSequence) {
-                selectionSequence = page.sequence;
-                selectedLine = page.line;
-                for (var other : lanes.values()) {
-                    if (other.pending != null && other.sequence < selectionSequence
-                            && other.pending.first.line != null && !Objects.equals(other.pending.first.line, selectedLine)) {
-                        discard(other);
-                    }
+            if (page.sequence < lane.sequence) return null;
+            if (page.sequence == lane.sequence) {
+                if (lane.pending == null && lane.provisional == null) return null;
+                if (lane.pending != null ? !lane.pending.first.sameBatch(page) : !lane.provisional.samePublication(page)) {
+                    discard(lane);
+                    return null;
                 }
             }
-            if (lane.sequence != page.sequence) {
-                discard(lane);
-                lane.sequence = page.sequence;
-                lane.pending = new Partial(page, tick);
-            }
+            if (!observeAuthority(page)) return null;
+            if (lane.sequence != page.sequence) begin(lane, page.sequence);
+            if (lane.pending == null) lane.pending = new Partial(page, tick);
             var pending = lane.pending;
             int charge = page.cost();
             if (pending.pages[page.index] != null || charge > MAX_BATCH_COST - pending.cost
@@ -233,7 +278,56 @@ public final class PagedWire {
             cost += charge;
             if (++pending.received != page.total) return null;
             discard(lane);
+            lane.published = true;
             return Arrays.asList(pending.pages);
+        }
+
+        ControlAcceptance acceptControl(Control packet, long tick) {
+            return acceptPublication(packet.page, packet.provisional(), tick);
+        }
+
+        ControlAcceptance acceptPublication(Page page, boolean provisional, long tick) {
+            expire(tick);
+            var lane = lanes.computeIfAbsent(page.kind, ignored -> new Lane());
+            if (page.sequence < lane.sequence || page.sequence == lane.sequence && (lane.published
+                    || provisional && (lane.provisional != null || lane.closed))) return ControlAcceptance.IGNORE;
+            if (page.line != null && page.sequence == lane.sequence && (lane.pending != null && !lane.pending.first.samePublication(page)
+                    || lane.provisional != null && !lane.provisional.samePublication(page))) {
+                return ControlAcceptance.IGNORE;
+            }
+            boolean current = observeAuthority(page);
+            if (lane.sequence != page.sequence) begin(lane, page.sequence);
+            if (current && provisional) {
+                lane.provisional = page;
+                lane.provisionalAt = tick;
+            } else {
+                discard(lane);
+                lane.published = true;
+            }
+            return current ? ControlAcceptance.ACCEPT : ControlAcceptance.STALE;
+        }
+
+        private void begin(Lane lane, long sequence) {
+            discard(lane);
+            lane.sequence = sequence;
+            lane.published = false;
+            lane.closed = false;
+        }
+
+        private boolean observeAuthority(Page page) {
+            if (page.line != null && page.sequence < selectionSequence && !page.line.equals(selectedLine)) return false;
+            if (!observeRevision(page)) return false;
+            if (page.kind == Kind.LIVE && (page.sequence > selectionSequence
+                    || page.sequence == selectionSequence && page.line == null && selectedLine != null)) {
+                selectionSequence = page.sequence;
+                selectedLine = page.line;
+                for (var other : lanes.values()) {
+                    var first = other.first();
+                    if (first != null && other.sequence < selectionSequence
+                            && first.line != null && !Objects.equals(first.line, selectedLine)) discard(other);
+                }
+            }
+            return true;
         }
 
         private boolean observeRevision(Page page) {
@@ -254,30 +348,38 @@ public final class PagedWire {
             if (page.sequence <= stamp.sequence) return false;
             revisions.put(page.line, new Stamp(page.revision, page.sequence));
             for (var lane : lanes.values()) {
-                if (lane.pending != null && page.line.equals(lane.pending.first.line)
-                        && !page.revision.equals(lane.pending.first.revision)) discard(lane);
+                var first = lane.first();
+                if (first != null && page.line.equals(first.line) && !page.revision.equals(first.revision)
+                        && lane.sequence < page.sequence) discard(lane);
             }
             return true;
         }
 
         boolean pending(Kind kind) {
             var lane = lanes.get(kind);
-            return lane != null && lane.pending != null;
+            return lane != null && lane.first() != null;
         }
 
         void cancel(Kind kind) {
             var lane = lanes.get(kind);
-            if (lane != null) discard(lane);
+            if (lane != null) {
+                discard(lane);
+                lane.published = true;
+            }
         }
 
         void expire(long tick) {
             for (var lane : lanes.values()) {
-                if (lane.pending != null && (tick - lane.pending.created >= TTL_TICKS
-                        || tick - lane.pending.last >= IDLE_TICKS)) discard(lane);
+                var pending = lane.pending;
+                if (pending != null ? tick - pending.created >= hardTicks(pending.pages.length)
+                        || tick - pending.last >= IDLE_TICKS
+                        : lane.provisional != null && tick - lane.provisionalAt >= IDLE_TICKS) discard(lane);
             }
         }
 
         private void discard(Lane lane) {
+            lane.closed = true;
+            lane.provisional = null;
             if (lane.pending != null) {
                 cost -= lane.pending.cost;
                 lane.pending = null;
@@ -286,8 +388,12 @@ public final class PagedWire {
 
         private record Stamp(UUID revision, long sequence) {}
         private static final class Lane {
-            long sequence;
+            long sequence, provisionalAt;
+            boolean published, closed;
+            Page provisional;
             Partial pending;
+
+            Page first() { return pending == null ? provisional : pending.first; }
         }
 
         private static final class Partial {

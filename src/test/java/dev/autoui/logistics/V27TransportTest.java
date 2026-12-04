@@ -12,10 +12,14 @@ import dev.autoui.logistics.LiveLineNetwork.LineOverview;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.PagedWire.Batch;
+import dev.autoui.logistics.PagedWire.Control;
+import dev.autoui.logistics.PagedWire.GraphState;
 import dev.autoui.logistics.PagedWire.Kind;
 import dev.autoui.logistics.PagedWire.Page;
 import dev.autoui.logistics.dag.CanvasPosition;
+import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Port;
+import dev.autoui.logistics.dag.DagGraphCodec;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.productivity.CanvasEditNetwork.Result;
@@ -41,6 +45,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import static dev.autoui.logistics.EdgeDiagnostic.State.*;
@@ -140,6 +145,165 @@ class V27TransportTest {
         outbox.pump(4);
         assertEquals(4, sent.size());
         assertFalse(outbox.current("owner", READ, LINE, REV));
+    }
+
+    @Test
+    void healthyThreeHundredPageBatchesFinishWithTwentyPlayersUnderTheServerCap() {
+        var outbox = new PagedNetwork.Outbox<Integer>();
+        var batch = transfer(38_400, 32);
+        assertEquals(300, batch.size());
+        var inboxes = IntStream.range(0, 20).mapToObj(i -> new PagedWire.Inbox()).toList();
+        int[] tick = {1};
+        int[] perTick = {0};
+        int[] received = new int[20];
+        var complete = new ArrayList<Integer>();
+        for (int i = 0; i < 20; i++) {
+            int player = i;
+            long sequence = outbox.nextSequence();
+            assertTrue(outbox.offer(player, READ, LINE, REV, batch, tick[0], () -> true, () -> true, index -> {
+                perTick[0]++;
+                received[player]++;
+                var pages = inboxes.get(player).accept(batch.page(READ, sequence, WORLD, LINE, REV, REQUEST, index), tick[0]);
+                if (pages != null) {
+                    assertEquals(300, pages.size());
+                    complete.add(player);
+                }
+            }));
+        }
+        for (; tick[0] < 400 && complete.size() < 20; tick[0]++) {
+            if (tick[0] != 1) perTick[0] = 0;
+            outbox.pump(tick[0]);
+            assertTrue(perTick[0] <= 16);
+            inboxes.forEach(inbox -> inbox.expire(tick[0]));
+        }
+        assertEquals(20, complete.size(), java.util.Arrays.toString(received));
+        assertTrue(tick[0] > 320);
+    }
+
+    @Test
+    void theSecondSixPointFourMegabyteTransferGetsATinyReplyEvenWithTheBulkBudgetSpent() {
+        var outbox = new PagedNetwork.Outbox<String>();
+        var batch = transfer(300, 21_320);
+        assertEquals(6_444_000, batch.cost());
+        var pages = new ArrayList<Integer>();
+        assertTrue(outbox.offer("owner", LIVE, LINE, REV, batch, 1, () -> true, () -> true, pages::add));
+        outbox.pump(1);
+        assertEquals(List.of(0, 1), pages);
+        assertFalse(outbox.offer("owner", READ, LINE, REV, batch, 1, () -> true, () -> true, index -> fail("over quota")));
+        var replies = new AtomicInteger();
+        assertTrue(outbox.offerControl("owner", READ, REQUEST, 2, 1, () -> true, () -> true, replies::incrementAndGet));
+        assertEquals(1, replies.get(), "bulk traffic must not delay a compact retry");
+        for (int tick = 2; tick <= 160; tick++) outbox.pump(tick);
+        assertEquals(300, pages.size());
+        assertTrue(outbox.offer("owner", READ, LINE, REV, batch, 161, () -> true, () -> true, index -> {}));
+    }
+
+    @Test
+    void unwritableControlReceiptsAreBoundedAndExpireWithoutBeingSentLater() {
+        var outbox = new PagedNetwork.Outbox<String>();
+        var written = new ArrayList<Integer>();
+        var writable = new AtomicBoolean();
+        for (int index = 0; index < 8; index++) {
+            int receipt = index;
+            assertTrue(outbox.offerControl("owner", EDIT, new UUID(0, index), index + 1, 1, () -> true,
+                    writable::get, () -> written.add(receipt)));
+        }
+        assertFalse(outbox.offerControl("owner", EDIT, REQUEST, 9, 1, () -> true, writable::get, () -> fail()));
+        assertTrue(outbox.offerControl("owner", LIVE, null, 10, 1, () -> true, writable::get, () -> fail()));
+        outbox.pump(49);
+        writable.set(true);
+        outbox.pump(50);
+        assertTrue(written.isEmpty());
+        assertTrue(outbox.offerControl("owner", EDIT, REQUEST, 11, 50, () -> true, writable::get, () -> written.add(9)));
+        assertEquals(List.of(9), written);
+    }
+
+    @Test
+    void anAppliedEditCanBeAcknowledgedWithoutDisclosingAnOlderViewOrItsTokens() {
+        var before = new Reply(LINE, true, List.of(node(1)), List.of(), "ok", ExecutionProfile.DEFAULT,
+                -1, -1, -1, Map.of(), REV);
+        var result = new Result(REQUEST, before, new Step(new UUID(0, 8), new UUID(0, 9)), null);
+        var redacted = PagedNetwork.redacted(result);
+        assertTrue(redacted.applied());
+        assertEquals(REQUEST, redacted.id());
+        assertEquals("edit_applied_refresh", redacted.view().diagnostic());
+        assertNull(redacted.view().lineId());
+        assertNull(redacted.view().revision());
+        assertNull(redacted.step());
+        assertTrue(redacted.view().nodes().isEmpty());
+        assertFalse(PagedNetwork.redacted(new Result(REQUEST, new Reply(LINE, true, List.of(), List.of(),
+                "edit_conflict", ExecutionProfile.DEFAULT, -1, -1, -1, REV), null, null)).applied());
+    }
+
+    @Test
+    void aRepresentableV11GraphKeepsItsControlStateWhenItExceedsTheV27BulkBudget() {
+        var ids = IntStream.range(0, 100).boxed().toList();
+        var logicalPorts = ids.stream().map(id -> new Port(id, ITEM, 0, Port.INPUT | Port.OUTPUT)).toList();
+        var filters = IntStream.range(0, 16).mapToObj(id -> "minecraft:" + "a".repeat(114) + (10 + id)).toList();
+        var logicalEdges = new ArrayList<DagGraph.Edge>();
+        for (int from : ids) for (int to = from + 1; to < ids.size() && logicalEdges.size() < 4020; to++) {
+            logicalEdges.add(new DagGraph.Edge(logicalEdges.size(), from, to, filters, true, -1, ITEM, 0, 0));
+        }
+        var graph = new DagGraph(ids, logicalEdges, logicalPorts, Map.of(), Map.of(), ExecutionProfile.DEFAULT);
+        var saved = DagGraphCodec.encode(graph);
+        assertEquals(8_350_661, saved.length);
+        assertEquals(11, saved[0]);
+        assertEquals(graph, DagGraphCodec.decode(saved));
+        var nodes = ids.stream().map(id -> new NodeView(id, "Barrel", new BlockPos(id, 64, 0), BARREL,
+                Direction.DOWN, Direction.DOWN, List.of(logicalPorts.get(id)))).toList();
+        var edges = logicalEdges.stream().map(e -> new EdgeView(e.id(), e.from(), e.to(), e.allow(), true,
+                -1, "held", 0, ITEM, 0, 0)).toList();
+        var live = new Snapshot(new LineSelection(LINE, "Main", 0, 2, false), true, false, BlockingReason.EDGE_FAULT,
+                0, 0, nodes, edges, 17, RateSnapshot.EMPTY,
+                List.of(new LineOverview(LINE, "Main", true, true, 0, LineTimingSnapshot.EMPTY),
+                        new LineOverview("line-2", "Backup", false, false, 0, LineTimingSnapshot.EMPTY)),
+                ExecutionProfile.DEFAULT, BlockPos.ZERO, true, true, false, REV);
+        assertThrows(IllegalArgumentException.class, () -> DagGraphPages.live(live));
+        var delivery = DagGraphPages.prepareLive(live);
+        assertNull(delivery.bulk());
+        var snap = DagGraphPages.decodeControl(control(DagGraphPages.live(delivery.control()), LIVE, GraphState.LIMIT),
+                RegistryAccess.EMPTY).live();
+        assertFalse(snap.hasTopology());
+        assertEquals(GraphState.LIMIT, snap.graphState());
+        assertTrue(snap.canStop());
+        assertEquals(17, snap.pending());
+        assertEquals(live.selection(), snap.selection());
+        assertEquals(live.overview(), snap.overview());
+        assertEquals(REV, snap.graphRevision());
+        assertEquals(BlockingReason.EDGE_FAULT, snap.blockingReason());
+        assertThrows(IllegalArgumentException.class, () ->
+                dev.autoui.canvas.blueprint.WorkflowBlueprint.fromSnapshot("Not an empty canvas", snap));
+
+        var view = new Reply(LINE, true, nodes, edges, "ok", ExecutionProfile.DEFAULT, -1, -1, -1, Map.of(), REV);
+        var step = new Step(new UUID(0, 8), new UUID(0, 9));
+        var result = new Result(REQUEST, view, step, null);
+        var compact = DagGraphPages.compactReceipt(result, GraphState.PENDING);
+        var received = DagGraphPages.decodeControl(control(DagGraphPages.reply(compact.view(), compact), EDIT, GraphState.PENDING),
+                RegistryAccess.EMPTY).receipt();
+        assertEquals(REQUEST, received.id());
+        assertEquals("ok", received.view().diagnostic());
+        assertEquals(REV, received.view().revision());
+        assertEquals(step, received.step());
+        assertFalse(received.view().hasTopology());
+    }
+
+    private static Control control(Batch batch, Kind kind, GraphState state) {
+        var packed = new Control(batch.page(kind, 2, WORLD, LINE, REV, kind == LIVE ? null : REQUEST, 0), state);
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            Control.CODEC.encode(buf, packed);
+            assertTrue(buf.readableBytes() <= PagedWire.MAX_CONTROL_BYTES);
+            return Control.CODEC.decode(buf);
+        } finally {
+            buf.release();
+        }
+    }
+
+    private static Batch transfer(int entries, int bytesPerEntry) {
+        try (var builder = new PagedWire.Builder()) {
+            for (int i = 0; i < entries; i++) builder.add(buf -> buf.writeZero(bytesPerEntry));
+            return builder.finish();
+        }
     }
 
     @Test

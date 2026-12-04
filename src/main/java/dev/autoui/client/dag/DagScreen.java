@@ -18,6 +18,7 @@ import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
+import dev.autoui.logistics.PagedWire.GraphState;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.productivity.CanvasEditNetwork;
 import dev.autoui.logistics.productivity.CanvasEditNetwork.*;
@@ -36,6 +37,7 @@ import net.neoforged.neoforge.network.PacketDistributor;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Function;
 
@@ -128,12 +130,32 @@ public final class DagScreen extends Screen {
     }
 
     private Snapshot liveState() {
-        return level == minecraft.level ? DagRefresh.currentLive(editor.snapshot(), LiveLineNetwork.snapshot()) : null;
+        var live = LiveLineNetwork.snapshot();
+        return level == minecraft.level && live != null && lineId().equals(live.lineId()) ? live : null;
     }
 
     private boolean canRequest() { return history.pending() == null && jump == null && AutoUiClient.hasDag() && currentLine(); }
 
-    boolean ready() { return refresh.ready() && canRequest(); }
+    boolean ready() { return refresh.ready() && canRequest() && !graphChanged(liveState()); }
+
+    private boolean graphChanged(Snapshot live) {
+        return live != null && editor.snapshot() != null && !Objects.equals(editor.snapshot().revision(), live.graphRevision());
+    }
+
+    boolean canToggleLine(Snapshot live) {
+        return canRequest() && live != null && live.graphRevision() != null && (live.canStop() || live.runnable());
+    }
+
+    void toggleLine() {
+        var live = liveState();
+        if (!canToggleLine(live)) return;
+        if (live.graphState() == GraphState.DENIED && live.canStop()) {
+            AutoUiClient.send(Action.STOP);
+            return;
+        }
+        history.observe(live.lineId(), live.graphRevision());
+        submit(history.begin(new Run(!live.canStop())));
+    }
 
     void send(Request operation) {
         if (operation == null) return;
@@ -141,13 +163,8 @@ public final class DagScreen extends Screen {
             xray.beginRead();
             refresh.waitForReply(true);
             DagNetwork.requestRead(operation.expectedLine());
-        } else if (ready()) {
-            var live = liveState();
-            if (operation.op() == Op.TOGGLE_LINE) {
-                boolean canStop = DagRefresh.lineWasActive(editor.snapshot(), live);
-                if (canStop || live != null && live.runnable()) submit(history.begin(new Run(!canStop)));
-            } else submit(history.begin(new Apply(operation)));
-        }
+        } else if (operation.op() == Op.TOGGLE_LINE) toggleLine();
+        else if (ready()) submit(history.begin(new Apply(operation)));
     }
 
     void submit(Change change) { if (ready()) submit(history.begin(change)); }
@@ -178,6 +195,7 @@ public final class DagScreen extends Screen {
     }
 
     private void sendEdit(Ticket ticket, CustomPacketPayload packet) {
+        DagNetwork.clearRead();
         refresh.beginEdit(history.pending().change(), liveState());
         CanvasEditNetwork.send(ticket, packet);
         updateControls();
@@ -229,7 +247,8 @@ public final class DagScreen extends Screen {
 
     private void timeout() {
         xray.cancelLocate();
-        refresh.showNotice("timeout");
+        refresh.showNotice(history.pending() == null ? "timeout" : "edit_reply_unknown");
+        DagNetwork.clearRead();
         abandonEdit();
         refresh.postponeRead();
     }
@@ -305,10 +324,10 @@ public final class DagScreen extends Screen {
 
     void updateControls() {
         var live = liveState();
-        boolean allowed = canRequest(), ready = allowed && refresh.ready(), fresh = freshSnapshot();
+        boolean allowed = canRequest(), ready = ready(), fresh = freshSnapshot();
         controls.update(ready, allowed, ready && editor.canLocate(fresh, jump != null), live, canvas.searching());
         canvas.update(ready);
-        xray.update(fresh, live != null && ready);
+        xray.update(fresh, DagRefresh.currentLive(editor.snapshot(), live) != null && ready);
     }
 
     private boolean canLocate() { return editor.canLocate(ready() && freshSnapshot(), jump != null); }
@@ -396,6 +415,7 @@ public final class DagScreen extends Screen {
             return true;
         }
         if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && layout.frame().graph().contains(x, y)) {
+            if (graphNotice(liveState()) != null) return true;
             setFocused(null);
             int scroll = viewport.scroll();
             var hit = DagGraphView.hit(layout, editor.layer(), x, y, scroll);
@@ -462,8 +482,9 @@ public final class DagScreen extends Screen {
         boolean fresh = freshSnapshot();
         var live = liveState();
         int blockedNode = blockedNode(live), blockedEdge = blockedEdge(live);
-        graph.draw(hit, blockedNode, blockedEdge, fresh, x, y);
-        var tip = new CanvasInspector(p, font, theme, layout.frame().inspector(), editor, controls.nodes)
+        var topologyNotice = graphNotice(live);
+        graph.draw(hit, blockedNode, blockedEdge, fresh, topologyNotice, x, y);
+        var tip = topologyNotice != null ? null : new CanvasInspector(p, font, theme, layout.frame().inspector(), editor, controls.nodes)
                 .draw(x, y, blockedNode, blockedEdge);
         var footer = layout.frame().footer();
         var phase = phase(live);
@@ -479,7 +500,7 @@ public final class DagScreen extends Screen {
         if (tip == null && footer.contains(x, y)) tip = footerTip;
         if (tip != null) {
             g.renderTooltip(font, font.split(tip, Math.min(width - 20, 220)), x, y);
-        } else if ((tip = graph.tooltip(hit, fresh)) != null) {
+        } else if (topologyNotice == null && (tip = graph.tooltip(hit, fresh)) != null) {
             if (xray.active() && hit.edge() >= 0 && hit.node() < 0) {
                 DagXrayTooltip.draw(g, p, font, theme, tip, x, y, width, height);
                 return;
@@ -492,7 +513,15 @@ public final class DagScreen extends Screen {
     }
 
     private boolean freshSnapshot() {
-        return refresh.fresh() && jump == null && currentLine();
+        return refresh.fresh() && jump == null && currentLine() && !graphChanged(liveState());
+    }
+
+    private String graphNotice(Snapshot live) {
+        var view = editor.snapshot();
+        if (!currentLine()) return "stale";
+        if (view != null && !graphChanged(live)) return view.hasTopology() ? null : view.graphState().diagnostic();
+        if (live != null && !live.hasTopology()) return live.graphState().diagnostic();
+        return DagNetwork.readInProgress() ? GraphState.PENDING.diagnostic() : "connecting";
     }
 
     private String phase(Snapshot live) {

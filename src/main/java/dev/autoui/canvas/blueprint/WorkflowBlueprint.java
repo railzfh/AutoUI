@@ -228,6 +228,7 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
 
     /** Export the actual execution topology, never a projection of the visual canvas. */
     public static WorkflowBlueprint fromSnapshot(String name, Snapshot snapshot) {
+        if (!snapshot.hasTopology()) throw new IllegalArgumentException("Canvas topology was not transmitted");
         return fromViews(name, snapshot.nodes(), snapshot.edges());
     }
 
