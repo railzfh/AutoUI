@@ -21,7 +21,6 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
@@ -348,12 +347,11 @@ public final class DeviceRegistrarScreen extends Screen {
     }
 
     private Row deviceRow(Device device, Runnable action, boolean selected, Extra extra) {
-        var id = ResourceLocation.tryParse(device.block());
-        Component label = id == null ? Component.literal(device.block()) : BuiltInRegistries.BLOCK.getOptional(id)
-                .<Component>map(block -> block.getName()).orElseGet(() -> Component.literal(device.block()));
+        Component label = BuiltInRegistries.BLOCK.getOptional(device.block())
+                .<Component>map(block -> block.getName()).orElseGet(() -> Component.literal(device.block().toString()));
         if (device.lost()) label = t("device_lost", label);
         var pos = device.pos();
-        var location = pos == null ? label : t("device_location", label, pos.getX(), pos.getY(), pos.getZ());
+        var location = t("device_location", label, pos.getX(), pos.getY(), pos.getZ());
         var owner = view.scope(device.scope());
         var tip = t("bound_scope", location, scopeName(owner));
         return new Row(location, tip, action, selected, owner == null ? -1 : owner.color(), device.lost(), extra);
