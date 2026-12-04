@@ -3,11 +3,15 @@ package dev.autoui.logistics;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.media.FluidTransfer;
 import dev.autoui.logistics.model.Status;
+import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.fluids.FluidStack;
+import net.neoforged.neoforge.items.IItemHandler;
 
 /** A bounded range of slot indices with room for one productive slot outside it. */
 record TransferSlots(int start, int width, int extra) {
     static final int PER_STEP = 8;
+
+    record HintScope(long tick, Object generation) {}
 
     static TransferSlots contiguous(int slots, int start) {
         return new TransferSlots(start, Math.min(PER_STEP, slots - start), -1);
@@ -66,6 +70,7 @@ record TransferSlots(int start, int width, int extra) {
         private boolean retry, restartSource;
         private Status outcome = Status.EMPTY, rangeOutcome = Status.EMPTY;
         private FluidTransfer.TargetCursor<FluidStack> fluid;
+        private NegativeItemSlotHints negativeHints;
 
         FluidTransfer.TargetCursor<FluidStack> fluid() {
             if (fluid == null) fluid = new FluidTransfer.TargetCursor<>();
@@ -75,8 +80,36 @@ record TransferSlots(int start, int width, int extra) {
         void prepareSource(int sources) {
             if (sources == sourceSlots) return;
             sourceSlots = sources;
+            negativeHints = null;
             productiveSource = -1;
             resetSearch();
+        }
+
+        void prepareHints(IItemHandler source, int slots, HintScope hint) {
+            if (hint == null || !NegativeItemSlotHints.eligible(source, slots, true, hint.generation())) {
+                negativeHints = null;
+            } else if (negativeHints == null) {
+                negativeHints = new NegativeItemSlotHints();
+            }
+        }
+
+        boolean skipRejected(int slot, IItemHandler source, HintScope hint) {
+            if (negativeHints == null) return false;
+            try {
+                return negativeHints.skip(slot, source, hint.tick(), hint.generation());
+            } catch (RuntimeException unusableHint) {
+                negativeHints = null;
+                return false;
+            }
+        }
+
+        void rememberRejected(int slot, IItemHandler source, ItemStack offer) {
+            if (negativeHints == null) return;
+            try {
+                negativeHints.rememberRejected(slot, source, offer);
+            } catch (RuntimeException unusableHint) {
+                negativeHints = null;
+            }
         }
 
         void prepareTarget(int targets) {

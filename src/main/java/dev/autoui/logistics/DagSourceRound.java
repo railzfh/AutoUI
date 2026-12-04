@@ -36,13 +36,14 @@ final class DagSourceRound {
                 edge.fromFace() == DagGraph.DEFAULT_FACE);
         var previous = sources.get(key);
         if (previous != null && previous.binding == binding
-                && DagDeviceAccess.access(scope, binding, dag) == Availability.AVAILABLE) {
+                && DagDeviceAccess.access(scope, binding, dag) == Availability.AVAILABLE
+                && DagDeviceAccess.generationCurrent(previous.port)) {
             dag.observeMember(edge.from(), member, Availability.AVAILABLE);
             return previous;
         }
         var port = DagDeviceAccess.probeMember(scope, dag, edge, true, member);
         var source = new Source(binding, port, edge.type());
-        if (port.status() == Availability.AVAILABLE) sources.put(key, source);
+        if (DagDeviceAccess.generationCurrent(port)) sources.put(key, source);
         else sources.remove(key);
         return source;
     }

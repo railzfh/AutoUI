@@ -19,6 +19,7 @@ final class DagItemExecution {
         TransferSlots.TargetCursor slots();
         void accessing(boolean source);
         void failed();
+        default boolean portCurrent(boolean source) { return true; }
     }
 
     static int deliverPending(LiveLineData data, Transit transit, Destination destination, int budget, ThresholdRule rule) {
@@ -57,20 +58,24 @@ final class DagItemExecution {
 
     static int transfer(LiveLineData data, Transit transit, IItemHandler source, Destination destination,
                         Predicate<ItemStack> routed, int budget, ThresholdRule rule, TransferSlots.Cursor cursor) {
-        return transfer(data, transit, source, destination, routed, budget, rule, cursor, null);
+        return transfer(data, transit, source, destination, routed, budget, rule, cursor, null, null);
     }
 
     static int transfer(LiveLineData data, Transit transit, IItemHandler source, Destination destination,
                         Predicate<ItemStack> routed, int budget, ThresholdRule rule, TransferSlots.Cursor cursor,
-                        DagSourceRound.Source observations) {
+                        DagSourceRound.Source observations, TransferSlots.HintScope hint) {
         transit.moved = 0;
         transit.partialScan = false;
         if (budget <= 0) return 0;
         destination.accessing(true);
         try {
             int slots = observations == null ? source.getSlots() : observations.itemSlots(source);
-            if (slots <= 0) return waitForThreshold(transit, -1);
+            if (slots <= 0) {
+                cursor.prepareHints(source, slots, null);
+                return waitForThreshold(transit, -1);
+            }
             cursor.prepareSource(slots);
+            cursor.prepareHints(source, slots, hint);
         } catch (RuntimeException unusableProbe) {
             destination.failed();
             transit.state = "unavailable";
@@ -92,18 +97,28 @@ final class DagItemExecution {
                 if (offset + attempt < inputs.width()) inspected++;
                 int slot = inputs.sourceSlot(attempt, offset);
                 testedProductive |= slot == productive;
-                boolean repeat;
+                boolean repeat = false;
                 do {
                     int remaining = budget - spent;
                     int request = Math.min(PACKET_LIMIT, remaining);
                     destination.accessing(true);
+                    if (!destination.portCurrent(true)) throw new IllegalStateException("Source capability invalidated");
+                    if (!repeat && cursor.skipRejected(slot, source, hint)) continue scan;
                     var observed = observations == null ? null : observations.item(slot, request, false);
                     var offer = observed == null ? simulate(source, slot, request) : observed.stack();
-                    if (offer.isEmpty() || !routed.test(offer)) continue scan;
+                    if (offer.isEmpty()) continue scan;
+                    if (!routed.test(offer)) {
+                        if (observed == null || !observed.reused()) cursor.rememberRejected(slot, source, offer);
+                        continue scan;
+                    }
                     if (observed != null && observed.reused()) {
                         // A sibling may have committed after the sweep. Cached stock only selects candidates.
                         offer = observations.item(slot, request, true).stack();
-                        if (offer.isEmpty() || !routed.test(offer)) continue scan;
+                        if (offer.isEmpty()) continue scan;
+                        if (!routed.test(offer)) {
+                            cursor.rememberRejected(slot, source, offer);
+                            continue scan;
+                        }
                     }
                     if (target == null) {
                         destination.accessing(false);
@@ -137,10 +152,12 @@ final class DagItemExecution {
                         else if (outcome == Status.EMPTY) outcome = Status.REJECTED;
                         continue scan;
                     }
+                    if (!destination.portCurrent(false)) throw new IllegalStateException("Destination capability invalidated");
+                    destination.accessing(true);
+                    if (!destination.portCurrent(true)) throw new IllegalStateException("Source capability invalidated");
                     var expected = offer.copy();
                     ItemStack extracted;
                     try {
-                        destination.accessing(true);
                         if (observations != null) observations.writeSlot(slot);
                         extracted = source.extractItem(slot, room, false);
                     } catch (RuntimeException unknownCommit) {
@@ -249,6 +266,7 @@ final class DagItemExecution {
         for (int attempt = 0; remaining > 0 && attempt < outputs.size(); attempt++) {
             int slot = outputs.targetSlot(attempt);
             try {
+                if (!destination.portCurrent(false)) throw new IllegalStateException("Destination capability invalidated");
                 if (!target.isItemValid(slot, stack)) continue;
             } catch (RuntimeException unavailableSlot) {
                 if (simulate) throw unavailableSlot;

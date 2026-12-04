@@ -9,6 +9,7 @@ import dev.autoui.logistics.chemical.ChemicalStack;
 import dev.autoui.logistics.chemical.ChemicalTransfer;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
+import dev.autoui.logistics.dag.EdgeFilter;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
@@ -294,7 +295,7 @@ final class DagDispatch {
         private DagSourceRound round;
         private DagSourceRound.Source sourceGroup;
         private int fromMember, toMember, cachedFrom, cachedTo, budget, spent, accessed, faults;
-        private boolean lastAccessSource, array, fluidHashPending, foundPartial;
+        private boolean lastAccessSource, array, fluidHashPending, foundPartial, negativeFilter;
         private LegacyFluidFingerprints fluidHashes;
         private String gate, bestState;
         private int bestFaultNode, bestFaultMember;
@@ -316,6 +317,10 @@ final class DagDispatch {
             bestFaultNode = bestFaultMember = -1;
             cachedFrom = cachedTo = -1;
             array = dag.members.containsKey(edge.from()) || dag.members.containsKey(edge.to());
+            var selection = edge.filter().selection();
+            negativeFilter = edge.type() == MediaType.ITEM && !selection.isEmpty()
+                    && (selection.mode() == EdgeFilter.Mode.DENYLIST
+                    || selection.selectors().stream().anyMatch(selector -> selector.startsWith("!@")));
             try {
                 if ((edge.type() == MediaType.ENERGY || edge.type() == MediaType.CHEMICAL) && !relayOpen()) return 0;
                 var inputs = observation.pending.isEmpty() ? dag.memberIds(edge.from()) : ESCROW;
@@ -351,7 +356,7 @@ final class DagDispatch {
             targetFailure = null;
             lastAccessSource = from >= 0;
             if (from >= 0) {
-                if (cachedFrom != from) {
+                if (cachedFrom != from || !current(source)) {
                     cachedFrom = from;
                     sourceGroup = round != null && (dag.sharedSourceEdges & 1L << edge.id()) != 0
                             ? round.open(scope, dag, edge, from) : null;
@@ -371,7 +376,7 @@ final class DagDispatch {
                 spent = switch (edge.type()) {
                     case ITEM -> from < 0 ? DagItemExecution.deliverPending(data, observation, this, budget, edge.threshold())
                             : DagItemExecution.transfer(data, observation, (IItemHandler) source.handler(), this,
-                                    itemRoute, budget, edge.threshold(), observation.target(to).pair(from), reuse);
+                                    itemRoute, budget, edge.threshold(), observation.target(to).pair(from), reuse, hintScope());
                     case FLUID -> {
                         fluidHashPending = false;
                         var cursor = observation.target(to).pair(from).fluid();
@@ -500,6 +505,16 @@ final class DagDispatch {
         @Override public IItemHandler open() { return (IItemHandler) destination(); }
         @Override public boolean accepts(ItemStack stack) { return target.accepts(scope, stack); }
         @Override public TransferSlots.TargetCursor slots() { return observation.target(toMember); }
+        @Override public boolean portCurrent(boolean sourcePort) { return current(sourcePort ? source : target); }
+
+        private TransferSlots.HintScope hintScope() {
+            return negativeFilter && DagDeviceAccess.generationCurrent(source)
+                    ? new TransferSlots.HintScope(scope.level().getGameTime(), source.capabilityGeneration()) : null;
+        }
+
+        private static boolean current(DagDeviceAccess.Port port) {
+            return port == null || port.capabilityGeneration() == null || DagDeviceAccess.generationCurrent(port);
+        }
 
         @Override
         public void accessing(boolean source) {
@@ -539,7 +554,7 @@ final class DagDispatch {
                 targetFailure = STOP;
                 return null;
             }
-            if (cachedTo != toMember) {
+            if (cachedTo != toMember || !current(target)) {
                 cachedTo = toMember;
                 target = DagDeviceAccess.probeMember(scope, dag, edge, false, toMember);
             }
