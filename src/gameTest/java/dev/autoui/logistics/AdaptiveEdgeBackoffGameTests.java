@@ -37,7 +37,7 @@ import static net.minecraft.core.Direction.NORTH;
 @PrefixGameTestTemplate(false)
 public final class AdaptiveEdgeBackoffGameTests {
     private static final Map<BlockPos, ItemStackHandler> STORAGE = new HashMap<>();
-    private static int lookups;
+    private static int lookups, stockProbes;
 
     @SubscribeEvent
     public static void registerCountedStorage(RegisterCapabilitiesEvent event) {
@@ -91,7 +91,12 @@ public final class AdaptiveEdgeBackoffGameTests {
                     var to = from.east();
                     f.level.setBlockAndUpdate(from, Blocks.GOLD_BLOCK.defaultBlockState());
                     f.level.setBlockAndUpdate(to, Blocks.GOLD_BLOCK.defaultBlockState());
-                    STORAGE.put(from, new ItemStackHandler(1));
+                    STORAGE.put(from, new ItemStackHandler(1) {
+                        @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                            if (simulate) stockProbes++;
+                            return super.extractItem(slot, amount, simulate);
+                        }
+                    });
                     STORAGE.put(to, new ItemStackHandler(1));
                     var line = new Line(i + 1, "");
                     line.installGraph(new DagLineState(graph, Map.of(0, new DagLineState.Device(from, block, NORTH, NORTH),
@@ -101,21 +106,24 @@ public final class AdaptiveEdgeBackoffGameTests {
                 }
 
                 lookups = 0;
+                stockProbes = 0;
                 runLoadRound(f, scope, lines, 20);
-                int noBackoff = lookups;
-                helper.assertValueEqual(noBackoff, 68, "all 64 source capabilities and four busy targets are queried initially");
+                helper.assertValueEqual(lookups, 68, "all 64 source capabilities and four busy targets are queried initially");
+                helper.assertValueEqual(stockProbes, 64, "every cold line actually probes its source inventory");
                 for (int i = 2; i <= 8; i++) runLoadRound(f, scope, lines, 20L * i);
                 lookups = 0;
+                stockProbes = 0;
                 for (int i = 0; i < 64; i++) {
-                    int before = lookups;
+                    int before = stockProbes;
                     runLoadRound(f, scope, lines, 20L * (i + 9));
-                    helper.assertTrue(lookups - before <= noBackoff, "no round exceeds the cold capability lookup bound");
+                    helper.assertTrue(stockProbes - before <= 64, "no round exceeds the cold source-probe bound");
                 }
-                int baseline = noBackoff * 64;
-                LogUtils.getLogger().info("AutoUI 64-line backoff: {} vs {} capability lookups (60 idle, 4 busy, 64 rounds)",
-                        lookups, baseline);
-                helper.assertTrue(lookups * 10 <= baseline * 3, "actual capability lookups fall by at least 70%");
-                helper.assertValueEqual(lookups, 992, "each steady idle line probes once every eight turns");
+                int baseline = 64 * 64;
+                LogUtils.getLogger().info("AutoUI 64-line backoff: {} vs {} source inventory probes, {} warm capability lookups",
+                        stockProbes, baseline, lookups);
+                helper.assertTrue(stockProbes * 10 <= baseline * 3, "actual inventory probes fall by at least 70%");
+                helper.assertValueEqual(stockProbes, 4 * 64 + 60 * 8, "busy lines probe every turn and idle lines once every eight");
+                helper.assertValueEqual(lookups, 0, "warm bindings do not need new capability lookups");
                 assertServerBudget(f, lines);
                 helper.succeed();
             } finally {
@@ -145,7 +153,8 @@ public final class AdaptiveEdgeBackoffGameTests {
                 helper.assertValueEqual(count(f, f.target), 0, "an idle gated edge did not move stock");
                 f.level.setBlockAndUpdate(power, Blocks.REDSTONE_BLOCK.defaultBlockState());
                 turn(f);
-                helper.assertValueEqual(count(f, f.target), 8, "rising power reopens a resting gate on the next turn");
+                helper.assertValueEqual(count(f, f.target), 32, "rising power reopens a resting gate on the next turn");
+                helper.assertValueEqual(count(f, f.source), 0, "all initial stock reached the powered target");
 
                 container(f, f.source).setItem(0, ItemStack.EMPTY);
                 warmToMax(f, line, 0);
@@ -153,14 +162,15 @@ public final class AdaptiveEdgeBackoffGameTests {
                 container(f, f.source).setItem(0, new ItemStack(Items.IRON_INGOT, 2));
                 turn(f);
                 helper.assertValueEqual(line.dag.edge(0).state, "gated", "falling power wakes the starved edge without delivering");
-                helper.assertValueEqual(count(f, f.target), 8, "depowered edge never transfers the fresh stock");
+                helper.assertValueEqual(count(f, f.target), 32, "depowered edge never transfers the fresh stock");
 
                 warmToMax(f, line, 0);
                 f.level.setBlockAndUpdate(power, Blocks.REDSTONE_BLOCK.defaultBlockState());
                 f.level.removeBlock(power, false);
                 turn(f);
                 helper.assertValueEqual(line.dag.backoffMultiplier(0), 1, "a power pulse between rounds is not missed");
-                helper.assertValueEqual(count(f, f.target), 8, "a past pulse does not authorize a transfer while off");
+                helper.assertValueEqual(count(f, f.target), 32, "a past pulse does not authorize a transfer while off");
+                helper.assertValueEqual(count(f, f.source), 2, "the fresh stock remains available at the source");
                 helper.succeed();
             } finally {
                 f.level.removeBlock(power, false);
@@ -310,10 +320,16 @@ public final class AdaptiveEdgeBackoffGameTests {
                     STORAGE.get(line.dag.devices.get(1).pos()).setStackInSlot(0, ItemStack.EMPTY);
                 }
                 int before = lookups;
+                int beforeProbes = stockProbes;
                 long start = System.nanoTime();
                 FactoryScheduler.runInterval(server, players);
                 long elapsed = System.nanoTime() - start;
-                f.helper.assertValueEqual(lookups - before, 16, "eight busy lines query exactly eight source/receiver pairs");
+                f.helper.assertValueEqual(stockProbes - beforeProbes, 8, "eight busy lines probe exactly eight source inventories");
+                int delivered = running.stream().mapToInt(line ->
+                        STORAGE.get(line.dag.devices.get(1).pos()).getStackInSlot(0).getCount()).sum();
+                f.helper.assertValueEqual(delivered, 8 * 16, "eight busy lines deliver their full seeded load");
+                if (round >= 8) f.helper.assertValueEqual(lookups - before, 0, "warm busy lines reuse their source and receiver handles");
+                else f.helper.assertTrue(lookups - before <= 16, "cold busy lines resolve at most one source and receiver each");
                 if (round >= 8) cost.recordNanos(elapsed);
             }
             var measured = cost.snapshot();
@@ -339,8 +355,8 @@ public final class AdaptiveEdgeBackoffGameTests {
             }
             DagDispatch.run(scope, f.data, line, tick);
             if (i < 4) {
-                f.helper.assertValueEqual(from.getStackInSlot(0).getCount(), 8, "busy source uses exactly its item budget");
-                f.helper.assertValueEqual(to.getStackInSlot(0).getCount(), 8, "busy destination receives every turn");
+                f.helper.assertValueEqual(from.getStackInSlot(0).getCount(), 0, "busy source delivers its whole seeded stack");
+                f.helper.assertValueEqual(to.getStackInSlot(0).getCount(), 16, "busy destination receives every turn");
             }
         }
     }

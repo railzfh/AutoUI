@@ -140,12 +140,12 @@ public final class ChemicalTransportGameTests {
                 f.start(line);
                 turn(f);
                 helper.assertTrue(!line.running && !line.desiredRunning, "unaccounted write immediately stops the line");
-                helper.assertValueEqual(line.dag.edge(0).lost, 1000, "only this turn's chemical budget is at risk");
+                helper.assertValueEqual(line.dag.edge(0).lost, 8000, "only this turn's chemical budget is at risk");
                 helper.assertValueEqual(line.dag.edge(0).telemetryFaultNode, 1, "fault points to the uncertain receiver");
-                helper.assertValueEqual(source.stack.amount(), 5_999_999_000L, "source is not blindly refunded");
-                helper.assertValueEqual(target.stack.amount(), 1000L, "third-party write happened exactly once");
+                helper.assertValueEqual(source.stack.amount(), 5_999_992_000L, "source is not blindly refunded");
+                helper.assertValueEqual(target.stack.amount(), 8000L, "third-party write happened exactly once");
                 turn(f);
-                helper.assertValueEqual(target.stack.amount(), 1000L, "a stopped line does not retry the write");
+                helper.assertValueEqual(target.stack.amount(), 8000L, "a stopped line does not retry the write");
             });
             helper.succeed();
         }
@@ -153,7 +153,7 @@ public final class ChemicalTransportGameTests {
 
     @GameTest(template = "line_test")
     public static void parallelChemicalSourcesRotateWithinTheSameLogicalBudget(GameTestHelper helper) {
-        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+        try (var budgets = GameTestBudgets.limit(helper, CHEMICAL, 1000); var f = new FactoryControllerGameTests.Fixture(helper)) {
             var extra = f.anchor.west(2);
             f.level.setBlockAndUpdate(extra, Blocks.CHEST.defaultBlockState());
             var first = new Tank(5000);
@@ -168,7 +168,8 @@ public final class ChemicalTransportGameTests {
                 expect(f, FactoryControllerGameTests.edit(f.owner, line, Op.ADD_MEMBER, 0, -1));
                 f.start(line);
                 turn(f);
-                helper.assertValueEqual(target.stack.amount(), 1000L, "the array shares one budget");
+                helper.assertValueEqual(List.of(first.stack.amount(), second.stack.amount(), target.stack.amount()),
+                        List.of(1500L, 2500L, 1000L), "the primary spent the shared budget once");
                 turn(f);
                 helper.assertValueEqual(List.of(first.stack.amount(), second.stack.amount(), target.stack.amount()),
                         List.of(1500L, 1500L, 2000L), "both physical sources participate");
@@ -230,10 +231,10 @@ public final class ChemicalTransportGameTests {
         try (var f = new FactoryControllerGameTests.Fixture(helper)) {
             var bufferPos = f.anchor.east();
             f.level.setBlockAndUpdate(bufferPos, Blocks.BARREL.defaultBlockState());
-            var from = new Tank(5000);
-            var buffer = new Tank(5000);
-            var to = new Tank(5000);
-            from.stack = oxygen(2500);
+            var from = new Tank(10_000);
+            var buffer = new Tank(10_000);
+            var to = new Tank(10_000);
+            from.stack = oxygen(10_000);
             ChemicalCapabilities.withBridge(new Bridge(Map.of(f.source, from, bufferPos, buffer, f.target, to), null), () -> {
                 var first = f.owned.active();
                 add(f, first, f.source);
@@ -242,6 +243,8 @@ public final class ChemicalTransportGameTests {
                 expect(f, FactoryControllerGameTests.edit(f.owner, first, Op.TOGGLE_HANDOFF, 1, -1));
                 f.start(first);
                 turn(f);
+                helper.assertValueEqual(List.of(from.stack.amount(), buffer.stack.amount(), to.stack.amount()),
+                        List.of(2000L, 8000L, 0L), "producer delivers only to the physical buffer");
                 LiveLineService.stop(f.data, first);
                 helper.assertTrue(f.owned.create(), "second canvas");
                 var second = f.owned.active();
@@ -254,7 +257,7 @@ public final class ChemicalTransportGameTests {
                 f.start(second);
                 turn(f);
                 helper.assertValueEqual(List.of(from.stack.amount(), buffer.stack.amount(), to.stack.amount()),
-                        List.of(1500L, 0L, 1000L), "only the shared storage carries stock between canvases");
+                        List.of(2000L, 0L, 8000L), "only the shared storage carries stock between canvases");
             });
             helper.succeed();
         }

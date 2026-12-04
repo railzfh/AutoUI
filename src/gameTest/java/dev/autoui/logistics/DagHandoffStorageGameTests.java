@@ -116,7 +116,10 @@ public final class DagHandoffStorageGameTests {
                         .diagnostic(), "ok", "second edge");
                 f.start(line);
                 for (boolean shared : List.of(false, true)) {
-                    if (shared) STORAGE.put(buffer, Map.of(NORTH, north, SOUTH, north));
+                    if (shared) {
+                        STORAGE.put(buffer, Map.of(NORTH, north, SOUTH, north));
+                        f.level.invalidateCapabilities(buffer);
+                    }
                     for (var tank : List.of(f.from.fluid(), north.fluid(), south.fluid(), f.to.fluid())) {
                         tank.setFluid(new FluidStack(Fluids.WATER, tank.getCapacity()));
                     }
@@ -198,6 +201,7 @@ public final class DagHandoffStorageGameTests {
                 assertJump(f, f.owner, downstream, 0, upstream, 1);
 
                 STORAGE.put(buffer, Map.of(NORTH, shared, SOUTH, new Compartments()));
+                f.level.invalidateCapabilities(buffer);
                 assertHidden(f, f.owner, upstream, 1, downstream, 0);
                 helper.succeed();
             } finally {
@@ -226,7 +230,9 @@ public final class DagHandoffStorageGameTests {
                 f.start(downstream);
                 FactoryScheduler.runInterval(f.level.getServer(), List.of(f.owner));
                 var target = (BaseContainerBlockEntity) f.level.getBlockEntity(f.target);
-                helper.assertValueEqual(target.countItem(Items.IRON_INGOT), 8, "consumer reads items stored through the other face");
+                helper.assertValueEqual(target.countItem(Items.IRON_INGOT), 32, "consumer reads items stored through the other face");
+                var shared = (BaseContainerBlockEntity) f.level.getBlockEntity(buffer);
+                helper.assertValueEqual(shared.countItem(Items.IRON_INGOT), 0, "the whole delivery came out of the barrel");
                 helper.succeed();
             } finally {
                 f.level.removeBlock(buffer, false);

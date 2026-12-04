@@ -187,8 +187,8 @@ public final class ConfiguredDeviceFacesGameTests {
                 expose(f, machine, NORTH, selected);
                 f.start(line);
                 DagDispatch.run(ControllerAccess.graph(f.owner, f.anchor), f.data, line);
-                helper.assertValueEqual(selected.getStackInSlot(0).getCount(), 8, "the original wire works when the face opens");
-                helper.assertValueEqual(container(f, f.source).countItem(Items.IRON_INGOT), 24, "only delivered stock was extracted");
+                helper.assertValueEqual(selected.getStackInSlot(0).getCount(), 32, "the original wire works when the face opens");
+                helper.assertValueEqual(container(f, f.source).countItem(Items.IRON_INGOT), 0, "only delivered stock was extracted");
                 helper.assertTrue(alternate.getStackInSlot(0).isEmpty() && unsided.getStackInSlot(0).isEmpty(),
                         "only the selected face received");
                 helper.succeed();

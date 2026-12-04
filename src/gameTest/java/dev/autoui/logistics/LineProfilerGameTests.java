@@ -28,6 +28,7 @@ public final class LineProfilerGameTests {
     @GameTest(template = "line_test")
     public static void offlineItemTurnProfilesOnlyTheDispatchedLineAndDropsTimingOnUnbindAndDelete(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
+            fixture.seedItems(576);
             var line = fixture.owned.active();
             fixture.bindItems(line, fixture.source, fixture.target);
             fixture.enableResume(line);
@@ -41,7 +42,7 @@ public final class LineProfilerGameTests {
             var server = fixture.level.getServer();
             var now = fixture.level.getGameTime();
             FactoryScheduler.runInterval(server, List.of());
-            fixture.assertStock(24, 0);
+            fixture.assertDelivery(320, 0);
             var sampled = line.timingSnapshot();
             helper.assertValueEqual(sampled.samples(), 1L, "only one actual item dispatch was sampled");
             helper.assertTrue(sampled.avgMicros() > 0, "time was measured around real item transfer");
@@ -71,13 +72,13 @@ public final class LineProfilerGameTests {
                     "ok", "unbind the item edge");
             helper.assertValueEqual(line.timingSnapshot().samples(), 0L, "edge removal immediately drops the timing");
             FactoryScheduler.runInterval(server, List.of());
-            fixture.assertStock(24, 0);
+            fixture.assertDelivery(320, 0);
 
             helper.assertValueEqual(FactoryControllerGameTests.edit(fixture.owner, line, DagNetwork.Op.ADD_EDGE, 0, 1).diagnostic(),
                     "ok", "reconnect the edge");
             helper.assertTrue(FactoryControllerGameTests.startItems(fixture.owner, fixture.data, line), "new edge is runnable");
             FactoryScheduler.runInterval(server, List.of());
-            fixture.assertStock(16, 0);
+            fixture.assertDelivery(64, 0);
             LiveLineService.stop(fixture.data, line);
             helper.assertValueEqual(line.timingSnapshot().samples(), 1L, "reconnect starts fresh; manual stop preserves timing");
             helper.assertValueEqual(LiveLineService.manageLine(fixture.data, fixture.owned, Action.DELETE_LINE),
@@ -89,22 +90,23 @@ public final class LineProfilerGameTests {
 
     @GameTest(template = "line_test")
     public static void offlineEnergyAndFluidAreSampledAndUnbindingEitherDropsTheOldWindow(GameTestHelper helper) {
-        try (var fixture = new Fixture(helper)) {
+        try (var fixture = new Fixture(helper, 80_000, 12_000)) {
             var line = fixture.owned.active();
             fixture.bindMedia(line, ENERGY);
             fixture.enableResume(line);
             var server = fixture.level.getServer();
             fixture.start(line);
             FactoryScheduler.runInterval(server, List.of());
-            fixture.assertStock(32, 4096);
+            fixture.assertStock(32, 32_768);
             helper.assertValueEqual(line.timingSnapshot().samples(), 1L, "actual FE-only turn is sampled");
 
             fixture.bindMedia(line, FLUID);
             fixture.start(line);
             fixture.owned.create();
             FactoryScheduler.runInterval(server, List.of());
-            fixture.assertStock(32, 8192);
-            helper.assertValueEqual(fixture.to.fluid().getFluidAmount(), 1000, "the nonselected fluid link actually transferred");
+            fixture.assertStock(32, 65_536);
+            helper.assertValueEqual(fixture.to.fluid().getFluidAmount(), 8000, "the nonselected fluid link actually transferred");
+            helper.assertValueEqual(fixture.from.fluid().getFluidAmount(), 4000, "the first fluid turn is conserved");
             helper.assertValueEqual(line.timingSnapshot().samples(), 1L, "FE and fluid share one sample after graph edit");
             helper.assertValueEqual(fixture.owned.active().timingSnapshot().samples(), 0L, "the selected line is untouched");
 
@@ -114,8 +116,9 @@ public final class LineProfilerGameTests {
             helper.assertValueEqual(line.timingSnapshot().samples(), 0L, "unbinding FE invalidates the old combined window");
             fixture.start(line);
             FactoryScheduler.runInterval(server, List.of());
-            fixture.assertStock(32, 8192);
-            helper.assertValueEqual(fixture.to.fluid().getFluidAmount(), 2000, "fluid continues without FE");
+            fixture.assertStock(32, 65_536);
+            helper.assertValueEqual(fixture.to.fluid().getFluidAmount(), 12_000, "fluid continues without FE");
+            helper.assertValueEqual(fixture.from.fluid().getFluidAmount(), 0, "the final fluid turn is conserved");
             helper.assertValueEqual(line.timingSnapshot().samples(), 1L, "fluid alone creates a fresh sample");
 
             helper.assertValueEqual(FactoryControllerGameTests.edit(fixture.owner, line, DagNetwork.Op.REMOVE_EDGE, 1, -1).diagnostic(),

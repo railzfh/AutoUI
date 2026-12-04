@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static dev.autoui.logistics.DagNetwork.Op.*;
+import static dev.autoui.logistics.dag.MediaType.ITEM;
 import static dev.autoui.logistics.FactoryControllerGameTests.add;
 import static dev.autoui.logistics.FactoryControllerGameTests.edit;
 import static dev.autoui.logistics.FactoryControllerGameTests.startItems;
@@ -87,10 +88,11 @@ public final class LiveLineGameTests {
             target.clearContent();
             turn(fixture);
             var flowing = DagLineView.snapshot(fixture.owner, fixture.owned);
-            helper.assertValueEqual(flowing.edges().getFirst().moved(), 8, "the same edge delivers within one turn when unblocked");
-            helper.assertValueEqual(target.countItem(Items.IRON_INGOT), 8, "real inventory contains the counted delivery");
-            helper.assertValueEqual(source.countItem(Items.IRON_INGOT), 24, "conservation after backpressure");
-            helper.assertTrue(flowing.rates().outputPerMin() > 0 && flowing.rates().idleTicks() == 0, "actual output is reflected");
+            helper.assertValueEqual(flowing.edges().getFirst().moved(), 32, "the same edge delivers within one turn when unblocked");
+            helper.assertValueEqual(target.countItem(Items.IRON_INGOT), 32, "real inventory contains the counted delivery");
+            helper.assertValueEqual(source.countItem(Items.IRON_INGOT), 0, "conservation after backpressure");
+            helper.assertValueEqual(flowing.rates().outputPerMin(), 32.0, "only actual output is reflected");
+            helper.assertValueEqual(flowing.rates().idleTicks(), 0, "the last real delivery was this tick");
             var aged = line.telemetry.snapshot(fixture.level.getGameTime() + 1201);
             helper.assertValueEqual(aged.outputPerMin(), 0.0, "old deliveries age out of the rate window");
             helper.assertValueEqual(aged.idleTicks(), 1201, "idle age tracks the last delivery");
@@ -100,7 +102,7 @@ public final class LiveLineGameTests {
 
     @GameTest(template = "line_test")
     public static void itemBudgetRotatesAcrossOwnersBeforeReturningToTheirOtherLines(GameTestHelper helper) {
-        try (var fixture = new Fixture(helper)) {
+        try (var budgets = GameTestBudgets.limit(helper, ITEM, 8); var fixture = new Fixture(helper)) {
             var source = container(fixture, fixture.source);
             source.setItem(0, new ItemStack(Items.IRON_INGOT, 64));
             source.setItem(1, new ItemStack(Items.IRON_INGOT, 64));
@@ -118,12 +120,14 @@ public final class LiveLineGameTests {
             try {
                 FactoryScheduler.runInterval(fixture.level.getServer(), List.copyOf(players));
                 helper.assertValueEqual(container(fixture, fixture.target).countItem(Items.IRON_INGOT), 64, "eight global item turns");
+                helper.assertValueEqual(source.countItem(Items.IRON_INGOT), 64, "stock remains for deferred owners");
                 helper.assertValueEqual(lines.getLast().timingSnapshot().samples(), 0L, "ninth owner waits for the next interval");
                 helper.assertValueEqual(extra.timingSnapshot().samples(), 0L, "first owner's extra line waits too");
                 FactoryScheduler.runInterval(fixture.level.getServer(), List.copyOf(players));
                 helper.assertValueEqual(lines.getLast().timingSnapshot().samples(), 1L, "deferred owner receives a turn");
                 helper.assertValueEqual(extra.timingSnapshot().samples(), 1L, "owner resumes from their next line");
                 helper.assertValueEqual(container(fixture, fixture.target).countItem(Items.IRON_INGOT), 128, "both intervals conserve stock");
+                helper.assertValueEqual(source.countItem(Items.IRON_INGOT), 0, "the two intervals accounted for all items");
             } finally {
                 lines.forEach(line -> LiveLineService.stop(fixture.data, line));
                 LiveLineService.stop(fixture.data, extra);
@@ -134,7 +138,7 @@ public final class LiveLineGameTests {
 
     @GameTest(template = "line_test")
     public static void ninthEdgeGetsANewWindowWithoutIncreasingTheLineBudget(GameTestHelper helper) {
-        try (var fixture = new Fixture(helper)) {
+        try (var budgets = GameTestBudgets.limit(helper, ITEM, 8); var fixture = new Fixture(helper)) {
             var line = fixture.owned.active();
             var sources = new ArrayList<BlockPos>();
             try {
@@ -259,10 +263,13 @@ public final class LiveLineGameTests {
                 helper.assertTrue(startItems(fixture.owner, fixture.data, line), "valid face-bound graph starts");
                 turn(fixture);
                 helper.assertTrue(furnace.getItem(0).is(Items.RAW_IRON), "only the blasting recipe is fed");
+                helper.assertValueEqual(furnace.getItem(0).getCount(), 16, "all seeded raw iron reached the recipe slot");
+                helper.assertTrue(source.getItem(1).isEmpty(), "feed is conserved");
                 helper.assertValueEqual(source.getItem(0).getCount(), 8, "sand is not extracted");
                 helper.assertValueEqual(furnace.getItem(1).getCount(), 5, "fuel was not extracted");
                 helper.assertValueEqual(container(fixture, fixture.target).countItem(Items.IRON_INGOT)
-                        + container(fixture, otherHalf).countItem(Items.IRON_INGOT), 4, "output uses the bound joint inventory");
+                        + container(fixture, otherHalf).countItem(Items.IRON_INGOT), 8, "output uses the bound joint inventory");
+                helper.assertTrue(furnace.getItem(2).isEmpty(), "all result stock is accounted for");
                 helper.succeed();
             } finally {
                 fixture.level.removeBlock(machine, false);

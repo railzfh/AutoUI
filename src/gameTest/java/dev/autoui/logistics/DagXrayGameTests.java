@@ -62,27 +62,27 @@ public final class DagXrayGameTests {
             f.start(line);
             helper.assertTrue(view(f, line).xray().isEmpty(), "running with no attempts does not claim a measured zero");
             turn(f, line);
-            f.assertStock(24, 4096);
-            helper.assertValueEqual(f.to.fluid().getFluidAmount(), 1000, "actual fluid in the receiver");
+            f.assertDelivery(0, 18_000);
+            helper.assertValueEqual(f.to.fluid().getFluidAmount(), 4000, "actual fluid in the receiver");
             var flowing = view(f, line).xray();
-            helper.assertValueEqual(flowing.get(0), new EdgeDiagnostic(FLOWING, 8, null), "item sample");
-            helper.assertValueEqual(flowing.get(1), new EdgeDiagnostic(FLOWING, 4096, null), "FE sample");
-            helper.assertValueEqual(flowing.get(2), new EdgeDiagnostic(FLOWING, 1000, null), "fluid sample");
+            helper.assertValueEqual(flowing.get(0), new EdgeDiagnostic(FLOWING, 32, null), "item sample");
+            helper.assertValueEqual(flowing.get(1), new EdgeDiagnostic(FLOWING, 18_000, null), "FE sample");
+            helper.assertValueEqual(flowing.get(2), new EdgeDiagnostic(FLOWING, 4000, null), "fluid sample");
             LiveLineService.stop(f.data, line);
             var stopped = view(f, line).xray().get(0);
             helper.assertValueEqual(stopped.state(), GATED_OFF, "stop is reflected before the next turn");
-            helper.assertValueEqual(stopped.windowUnits(), 8L, "window still describes past deliveries");
+            helper.assertValueEqual(stopped.windowUnits(), 32L, "window still describes past deliveries");
             f.start(line);
             var restarted = view(f, line).xray().get(0);
             helper.assertTrue(restarted.state() == null, "restart does not reuse pre-stop evidence as a current state");
-            helper.assertValueEqual(restarted.windowUnits(), 8L, "restart does not falsify the measured history");
+            helper.assertValueEqual(restarted.windowUnits(), 32L, "restart does not falsify the measured history");
             LiveLineService.stop(f.data, line);
             helper.runAfterDelay(EdgeDiagnostic.WINDOW_TICKS + 1, () -> {
                 try (f) {
                     var expired = view(f, line).xray().get(0);
                     helper.assertValueEqual(expired.state(), GATED_OFF, "still stopped");
                     helper.assertValueEqual(expired.windowUnits(), 0L, "world time expires unrefreshed stock");
-                    f.assertStock(24, 4096);
+                    f.assertDelivery(0, 18_000);
                     helper.succeed();
                 }
             });
@@ -112,7 +112,7 @@ public final class DagXrayGameTests {
                 helper.assertValueEqual(connect(f.owner, line, 0, 1, MediaType.ENERGY, NORTH, NORTH).diagnostic(), "ok", "FE edge");
                 f.start(line);
                 turn(f, line);
-                helper.assertValueEqual(view(f, line).xray().get(0).windowUnits(), 20L, "the first 4076-unit refund is not delivery");
+                helper.assertValueEqual(view(f, line).xray().get(0).windowUnits(), 20L, "refunded stock is not counted as delivery");
                 turn(f, line);
                 int calls = receives[0];
                 var after = view(f, line).xray().get(0);
@@ -265,7 +265,9 @@ public final class DagXrayGameTests {
                 f.to.energy().receiveEnergy(20_000, false);
                 turn(f, downstream);
                 helper.assertFalse(downstream.running || downstream.desiredRunning, "uncertain write stops the line");
-                helper.assertValueEqual(downstream.dag.edge(0).lost, 4096, "only the known extraction was charged");
+                helper.assertValueEqual(downstream.dag.edge(0).lost, 8000, "only the receiver's simulated acceptance was charged");
+                helper.assertValueEqual(f.to.energy().getEnergyStored(), 12_000, "the uncertain write was not blindly refunded");
+                helper.assertValueEqual(downstream.dag.edge(0).moved, 0, "unknown delivery is not counted as throughput");
                 var local = view(f, downstream).xray().get(0).cause();
                 helper.assertValueEqual(local.node(), 1, "receiver's logical node");
                 helper.assertValueEqual(local.member(), 7, "the local locator uses the extra receiver");
