@@ -234,22 +234,26 @@ final class DagDeviceAccess {
         if (meter != null) meter.ready();
         var lookup = new DagCapabilityCache.Probe(scope, dag, device, face);
         if (type == MediaType.FLUID) {
-            if (meter != null) {
+            if (work != null && work.budgeted()) {
                 var value = lookup.get(Capabilities.FluidHandler.BLOCK, meter);
                 return value == null ? new Port(Availability.MISSING, null, null, null)
                         : new Port(Availability.AVAILABLE, meter.fluids(value), null, pos, null, lookup.generation(), meter);
             }
-            var probe = MediaCapabilityAdapter.probeFluid(scope, pos, face, () -> lookup.get(Capabilities.FluidHandler.BLOCK));
-            return new Port(probe.status(), probe.value(), null, pos, null, lookup.generation());
+            var probe = MediaCapabilityAdapter.probeFluid(scope, pos, face, () -> lookup.get(Capabilities.FluidHandler.BLOCK, meter));
+            var value = probe.value();
+            return new Port(probe.status(), meter == null || value == null ? value : meter.fluids(value),
+                    null, pos, null, lookup.generation(), meter);
         }
         if (type == MediaType.ENERGY) {
-            if (meter != null) {
+            if (work != null && work.budgeted()) {
                 var value = lookup.get(Capabilities.EnergyStorage.BLOCK, meter);
                 return value == null ? new Port(Availability.MISSING, null, null, null)
                         : new Port(Availability.AVAILABLE, meter.energy(value), null, pos, null, lookup.generation(), meter);
             }
-            var probe = MediaCapabilityAdapter.probeEnergy(scope, pos, face, () -> lookup.get(Capabilities.EnergyStorage.BLOCK));
-            return new Port(probe.status(), probe.value(), null, pos, null, lookup.generation());
+            var probe = MediaCapabilityAdapter.probeEnergy(scope, pos, face, () -> lookup.get(Capabilities.EnergyStorage.BLOCK, meter));
+            var value = probe.value();
+            return new Port(probe.status(), meter == null || value == null ? value : meter.energy(value),
+                    null, pos, null, lookup.generation(), meter);
         }
         if (type == MediaType.CHEMICAL) {
             var handler = meter == null ? ChemicalCapabilities.block(level, pos, face, lookup::get)

@@ -56,7 +56,7 @@ public final class FluidTransfer {
         }
 
         private void beginTarget(F variant, StackOps<F> stacks) {
-            if (remaining > 0 && stacks.sameFluid(targetVariant, variant)) return;
+            if (targetVariant != null && stacks.sameFluid(targetVariant, variant)) return;
             targetVariant = variant;
             remaining = tanks;
             rejected = false;
@@ -170,12 +170,14 @@ public final class FluidTransfer {
             int sampledAmount = amount(stacks, sample);
             if (sampledAmount == 0) {
                 cursor.completeSource(next, EMPTY);
+                access.beginProbeSequence();
                 continue;
             }
             // Keep this routed identity private, even if a provider reuses its simulated reply on execute.
             F identity = stacks.withAmount(sample, sampledAmount);
             if (filter != null && !filter.test(identity)) {
                 cursor.completeSource(next, EMPTY);
+                access.beginProbeSequence();
                 continue;
             }
             if (to == null) {
@@ -198,6 +200,7 @@ public final class FluidTransfer {
             int offered = amount(stacks, drained);
             if (offered == 0) {
                 cursor.completeSource(next, EMPTY);
+                access.beginProbeSequence();
                 if (aggregateSource) break;
                 continue;
             }
@@ -237,7 +240,9 @@ public final class FluidTransfer {
                     cursor.restartSource(next);
                     return result;
                 }
+                access.endProbeSequence();
                 if (aggregateTarget) {
+                    cursor.remaining = 0;
                     // This typed simulation covered the whole face. Do not repeat it for each tank.
                     for (int i = 0; !access.budgeted() && i < cursor.tanks; i++) {
                         if (amount(stacks, to.fluidInTank(i)) == 0 && to.tankCapacity(i) > 0) {
@@ -245,11 +250,13 @@ public final class FluidTransfer {
                             break;
                         }
                     }
-                    cursor.remaining = 0;
-                } else if (amount(stacks, to.fluidInTank(target)) == 0 && to.tankCapacity(target) > 0) {
-                    cursor.rejected = true;
+                } else {
+                    cursor.completeTarget();
+                    if (amount(stacks, to.fluidInTank(target)) == 0 && to.tankCapacity(target) > 0) {
+                        cursor.rejected = true;
+                    }
                 }
-                if (!aggregateTarget) cursor.completeTarget();
+                access.beginProbeSequence();
             }
             var refusal = cursor.rejected ? REJECTED : BLOCKED;
             // Keep the candidate pinned until its receiver sweep is complete.

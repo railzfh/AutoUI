@@ -72,6 +72,65 @@ class WorkBudgetGovernorTest {
     }
 
     @Test
+    void endpointOverrunStillUsesDistinctHardReadAndWriteLanes() {
+        var clock = new AtomicLong();
+        var limits = new Limits(2, 1, 3, 0, 0, 100, 100, 100, 0, 0, 50, 2, 2, 2);
+        var governor = new WorkBudgetGovernor(limits, clock::get);
+        governor.beginTick(1);
+        try (var work = governor.work(FIRST)) {
+            work.rechecking(true);
+            work.endpointSequence(true);
+            assertTrue(work.endpointProbe(), "first recheck admits the candidate");
+            clock.addAndGet(100);
+            assertTrue(work.endpointProbe(), "ordinary probe fallback still precedes any exception");
+            clock.addAndGet(100);
+            assertFalse(work.reserveEndpointCommit(3, 2), "two settlement reads exceed the hard ceiling");
+            assertFalse(work.reserveEndpointCommit(4, 1), "the write ceiling cannot overrun");
+            assertTrue(work.reserveEndpointCommit(3, 1), "one settlement read fits the saved headroom");
+            work.finishCommit(2, 1);
+            work.endpointSequence(false);
+        }
+        var current = governor.snapshot().current();
+        assertEquals(new WorkBudgetGovernor.Usage(2, 100, 0), current.probe());
+        assertEquals(new WorkBudgetGovernor.Usage(1, 100, 1), current.recheck());
+        assertEquals(new WorkBudgetGovernor.Usage(2, 0, 1), current.commit());
+    }
+
+    @Test
+    void endpointOverrunIsFiniteAndDoesNotFollowWorkIntoAnotherCandidate() {
+        var clock = new AtomicLong();
+        var limits = new Limits(2048, 16, 3, 0, 0, 100, 100, 100, 0, 0, 50, 2, 2, 2);
+        var governor = new WorkBudgetGovernor(limits, clock::get);
+        governor.beginTick(1);
+        try (var work = governor.work(FIRST)) {
+            work.endpointSequence(true);
+            assertTrue(work.endpointProbe());
+            clock.addAndGet(100);
+            for (int i = 0; i < 512; i++) assertTrue(work.endpointProbe());
+            assertFalse(work.endpointProbe(), "the single overrun has a finite independent count");
+            work.endpointSequence(true);
+            assertFalse(work.endpointProbe(), "a new candidate cannot inherit the preceding sequence");
+        }
+        try (var work = governor.work(SECOND)) {
+            work.rechecking(true);
+            work.endpointSequence(true);
+            assertTrue(work.endpointProbe(), "the still-open recheck lane remains usable");
+            clock.addAndGet(100);
+            assertFalse(work.endpointProbe(), "there is no second overrun on a different lane or owner");
+        }
+        assertEquals(513, governor.snapshot().current().probe().units());
+        assertEquals(1, governor.snapshot().current().recheck().units());
+        governor.beginTick(2);
+        try (var work = governor.work(SECOND)) {
+            work.endpointSequence(true);
+            assertTrue(work.endpointProbe());
+            clock.addAndGet(100);
+            assertTrue(work.endpointProbe(), "the allowance is available to another owner on the next tick");
+        }
+        assertEquals(2, governor.ownerSnapshot(SECOND.owner()).current().probe().units());
+    }
+
+    @Test
     void oneSlowPhysicalFaceDoesNotCoolSiblingsAndCanBeRecheckedAtDeadline() {
         var clock = new AtomicLong();
         var governor = governor(clock);

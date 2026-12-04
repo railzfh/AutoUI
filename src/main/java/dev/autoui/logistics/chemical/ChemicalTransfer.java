@@ -109,6 +109,7 @@ public final class ChemicalTransfer {
             var stock = sourceSnapshot == null ? ChemicalStorage.contents(from, tank) : sourceSnapshot.stacks()[tank];
             if (stock.isEmpty() || !route.test(stock)) {
                 cursor.completeSource(EMPTY);
+                access.beginProbeSequence();
                 continue;
             }
             long requested = Math.min(stock.amount(), budget);
@@ -116,6 +117,7 @@ public final class ChemicalTransfer {
             if (!validReply(stock, requested, offered)) throw new IllegalStateException("Invalid simulated chemical extract");
             if (offered.isEmpty()) {
                 cursor.completeSource(EMPTY);
+                access.beginProbeSequence();
                 continue;
             }
             var result = offerToDestination(from, tank, destination.get(), offered, cursor, rule, accessingSource, access);
@@ -159,7 +161,8 @@ public final class ChemicalTransfer {
         if (sourceIdentity == null) return idle(UNAVAILABLE, false);
         accessingSource.accept(false);
         cursor.beginTarget(offer.id(), tanks);
-        for (int checked = 0; checked < TANKS_PER_STEP && cursor.remaining > 0; checked++, cursor.completeTarget()) {
+        for (int checked = 0; checked < TANKS_PER_STEP && cursor.remaining > 0;
+             checked++, cursor.completeTarget(), access.beginProbeSequence()) {
             int tank = cursor.target;
             var targetIdentity = to.tankIdentity(tank);
             if (targetIdentity == null || targetIdentity == sourceIdentity) {

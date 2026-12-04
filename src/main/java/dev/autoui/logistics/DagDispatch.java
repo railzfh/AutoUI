@@ -492,6 +492,8 @@ final class DagDispatch {
             }
             @Override public void attemptedWrite(boolean sourcePort) { WorldStep.this.attemptedWrite(sourcePort); }
             @Override public boolean budgeted() { return WorldStep.this.budgeted(); }
+            @Override public void beginProbeSequence() { WorldStep.this.beginProbeSequence(); }
+            @Override public void endProbeSequence() { WorldStep.this.endProbeSequence(); }
             @Override public boolean reserve(int writes, int probes) { return WorldStep.this.reserve(writes, probes); }
             @Override public void settle() { WorldStep.this.settle(); }
         };
@@ -592,6 +594,7 @@ final class DagDispatch {
             targetFailure = null;
             lastAccessSource = from >= 0;
             long returned = 0;
+            beginProbeSequence();
             try {
                 if (from >= 0) {
                     if (cachedFrom != from || !current(source)) {
@@ -659,6 +662,8 @@ final class DagDispatch {
             } catch (RuntimeException unusableCapability) {
                 failed();
                 observation.state = "unavailable";
+            } finally {
+                endProbeSequence();
             }
             if ((accessed & SOURCE & ~faults) != 0) dag.memberFault(edge.from(), from, edge.id(), false);
             if ((accessed & TARGET & ~faults) != 0) dag.memberFault(edge.to(), to, edge.id(), false);
@@ -753,6 +758,8 @@ final class DagDispatch {
         @Override public boolean accepts(ItemStack stack) { return target.accepts(scope, stack); }
         @Override public TransferSlots.TargetCursor slots() { return observation.target(toMember); }
         @Override public boolean budgeted() { return endpointWork.budgeted(); }
+        @Override public void beginProbeSequence() { endpointWork.probeSequence(true); }
+        @Override public void endProbeSequence() { endpointWork.probeSequence(false); }
 
         @Override public boolean reserve(int writes, int probes) {
             if (budgeted()) {

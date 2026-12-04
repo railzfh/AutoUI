@@ -95,7 +95,7 @@ public final class DagCapabilityCache {
 
         T get(long tick, DagEndpointWork.Meter meter) {
             // NeoForge only calls the capability provider on an initial lookup or after invalidation.
-            var value = meter == null || generation != null || missing ? cache.getCapability() : meter.probe(cache::getCapability);
+            var value = meter == null || generation != null || missing ? cache.getCapability() : meter.resolve(cache::getCapability);
             if (value != null) {
                 if (generation == null) generation = new Generation();
                 missing = false;
@@ -146,12 +146,13 @@ public final class DagCapabilityCache {
             // Blueprint/editor probes can use unpublished bindings; do not retain their handles.
             if (dag == null || scope.replacedLine != null) {
                 return meter == null ? level.getCapability(capability, binding.pos(), side)
-                        : meter.probe(() -> level.getCapability(capability, binding.pos(), side));
+                        : meter.resolve(() -> level.getCapability(capability, binding.pos(), side));
             }
             long tick = level.getGameTime();
             var entry = level.getData(TYPE).entry(scope, dag, binding, side, capability, tick);
             var value = entry.get(tick, meter);
             generation = entry.generation;
+            if (meter != null) meter.track(generation);
             return value;
         }
 

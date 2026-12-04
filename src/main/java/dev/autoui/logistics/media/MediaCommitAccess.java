@@ -1,6 +1,6 @@
 package dev.autoui.logistics.media;
 
-/** Commit-time access to the two already selected ports; a veto never calls a provider's mutating operation. */
+/** Access and admission for the selected ports; a write veto never calls the provider. */
 public interface MediaCommitAccess {
     MediaCommitAccess UNGUARDED = new MediaCommitAccess() {
         @Override public boolean portCurrent(boolean source) { return true; }
@@ -11,6 +11,8 @@ public interface MediaCommitAccess {
     void attemptedWrite(boolean source);
 
     default boolean budgeted() { return false; }
+    default void beginProbeSequence() {}
+    default void endProbeSequence() {}
     default boolean reserve(int writes, int settlementProbes) { return true; }
     default void settle() {}
 

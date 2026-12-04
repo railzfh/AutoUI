@@ -35,6 +35,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.function.Function;
 
 import static dev.autoui.logistics.dag.MediaType.*;
@@ -187,6 +188,177 @@ public final class DagEndpointBudgetGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void cumulativeEnergyProbeTimeCannotPreventSettlement(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var first = f.pair(ENERGY, 10, 3);
+            var second = f.pair(ENERGY, 10, 3);
+            f.start();
+            f.warm(first);
+            f.warm(second);
+            first.source.probeNanos = first.target.probeNanos = 350_000;
+            second.source.probeNanos = second.target.probeNanos = 350_000;
+            var governor = f.governor(12, 6, 1_250_000, 750_000);
+            var sibling = new WorkBudgetGovernor.Context(UUID.randomUUID(), f.context.dimension(), "other-line");
+            for (int tick = 1; tick <= 2; tick++) {
+                var before = f.counts();
+                governor.beginTick(tick);
+                if (tick == 1) {
+                    f.step(governor, 0);
+                    f.step(governor, 1, sibling);
+                } else {
+                    f.step(governor, 1, sibling);
+                    f.step(governor, 0);
+                }
+                f.assertAccounting(governor, before, 12, 6);
+                var lanes = governor.snapshot().current();
+                helper.assertValueEqual(lanes.probe().units(), 5L, "four preflight calls and one refund probe");
+                helper.assertValueEqual(lanes.commit().units(), 3L, "one transfer and refund may finish");
+                helper.assertValueEqual(governor.ownerSnapshot(sibling.owner()).current().probe().units(),
+                        tick == 1 ? 0L : 5L, "the next owner can take the admitted sequence");
+                helper.assertTrue(lanes.probe().nanos() >= 1_400_000, "preflight exceeded the soft probe lane");
+                helper.assertTrue(governor.slowEndpoints().isEmpty(), "every individual call is below the slow limit");
+                helper.assertValueEqual(first.target.amount(), 3, "first line keeps its admitted transaction");
+                helper.assertValueEqual(second.target.amount(), tick == 1 ? 0 : 3, "the next line can lead the next tick");
+                helper.assertValueEqual(first.source.amount() + first.target.amount(), 10, "first line conserves energy");
+                helper.assertValueEqual(second.source.amount() + second.target.amount(), 10, "second line conserves energy");
+            }
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void rejectedItemSlotCannotRestartAfterOptionalDiagnostics(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var pair = f.add(ITEM, 0, NORTH, 1, 10, Integer.MAX_VALUE, 2, 0, 1);
+            f.start();
+            f.warm(pair);
+            pair.target.deferItemValidation = true;
+            var governor = f.governor(8, 2);
+            for (int tick = 1; tick <= 3 && pair.target.amount() == 0; tick++) {
+                var before = f.counts();
+                governor.beginTick(tick);
+                f.step(governor, 0);
+                f.assertAccounting(governor, before, 8, 2);
+            }
+            helper.assertValueEqual(pair.target.stock[1], 10, "the accepting second slot is reached");
+            helper.assertValueEqual(pair.target.stock[0], 0, "the refused slot stays unchanged");
+            helper.assertValueEqual(pair.source.amount(), 0, "the source only commits the accepted stack");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void rejectedFluidTankCannotRestartAfterOptionalDiagnostics(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var pair = f.add(FLUID, 0, NORTH, 1, 10, Integer.MAX_VALUE, 2, 0, 1);
+            f.start();
+            f.warm(pair);
+            var governor = f.governor(5, 3);
+            for (int tick = 1; tick <= 3 && pair.target.amount() == 0; tick++) {
+                var before = f.counts();
+                governor.beginTick(tick);
+                f.step(governor, 0);
+                f.assertAccounting(governor, before, 5, 3);
+            }
+            helper.assertValueEqual(pair.target.stock[1], 10, "the accepting second tank is reached");
+            helper.assertValueEqual(pair.source.amount(), 0, "the drain was accounted once");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void invalidatingItemEligibilityCannotCallTheRevokedInsertSimulation(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var pair = f.pair(ITEM, 10, Integer.MAX_VALUE);
+            f.start();
+            pair.target.afterItemValidity = () -> {
+                pair.target.afterItemValidity = null;
+                f.base.level.invalidateCapabilities(f.devices.get(pair.edge.to()).pos());
+            };
+            var governor = f.governor(24, 2);
+            var before = f.counts();
+            governor.beginTick(1);
+            f.step(governor, 0);
+            f.assertAccounting(governor, before, 24, 2);
+            helper.assertValueEqual(pair.target.simulatedInserts, 0, "no simulation on an item handle revoked by isItemValid");
+            helper.assertValueEqual(pair.source.extracts, 0, "revocation precedes any mutating extraction");
+            helper.assertTrue(f.line.dag.edge(pair.edge.id()).fault == null, "skipping the call is not unknown mutation");
+            before = f.counts();
+            governor.beginTick(2);
+            f.step(governor, 0);
+            f.assertAccounting(governor, before, 24, 2);
+            helper.assertValueEqual(pair.target.amount(), 10, "the fresh handle can accept on the next visit");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void invalidatingEnergyEligibilityCannotCallTheRevokedExtractSimulation(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var pair = f.pair(ENERGY, 10, Integer.MAX_VALUE);
+            f.start();
+            pair.target.afterEnergyReceiveCheck =
+                    () -> f.base.level.invalidateCapabilities(f.devices.get(pair.edge.from()).pos());
+            var governor = f.governor(16, 3);
+            var before = f.counts();
+            governor.beginTick(1);
+            f.step(governor, 0);
+            f.assertAccounting(governor, before, 16, 3);
+            helper.assertValueEqual(pair.source.simulatedExtracts, 0, "receiver eligibility revoked the sampled source handle");
+            helper.assertValueEqual(pair.source.amount(), 10, "no stock was consumed");
+            helper.assertTrue(f.line.dag.edge(pair.edge.id()).fault == null, "no uncertain extraction occurred");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void invalidatingEnergyStockReadCannotCallTheRevokedCapacityGetter(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var rule = new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.PERCENT, 75);
+            var pair = f.add(ENERGY, 0, NORTH, 1, 10, Integer.MAX_VALUE, 1, 0, 0, rule);
+            f.start();
+            int capacities = pair.target.energyCapacityReads;
+            pair.target.afterEnergyStockRead =
+                    () -> f.base.level.invalidateCapabilities(f.devices.get(pair.edge.to()).pos());
+            var governor = f.governor(24, 3);
+            var before = f.counts();
+            governor.beginTick(1);
+            f.step(governor, 0);
+            f.assertAccounting(governor, before, 24, 3);
+            helper.assertValueEqual(pair.target.energyCapacityReads, capacities, "the threshold never rereads a revoked handle");
+            helper.assertValueEqual(pair.source.extracts, 0, "a partial threshold snapshot cannot authorize extraction");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void invalidatingAnEnergySettlementReadPreservesTheKnownRefund(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var rule = new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.PERCENT, 75);
+            var pair = f.add(ENERGY, 0, NORTH, 1, 10, Integer.MAX_VALUE, 1, 0, 0, rule);
+            f.start();
+            var capacities = new int[1];
+            pair.source.afterExtract = () -> {
+                capacities[0] = pair.target.energyCapacityReads;
+                pair.target.afterEnergyStockRead =
+                        () -> f.base.level.invalidateCapabilities(f.devices.get(pair.edge.to()).pos());
+            };
+            var governor = f.governor(24, 3);
+            var before = f.counts();
+            governor.beginTick(1);
+            f.step(governor, 0);
+            f.assertAccounting(governor, before, 24, 3);
+            helper.assertValueEqual(pair.target.energyCapacityReads, capacities[0], "no revoked post-extract capacity read");
+            helper.assertValueEqual(pair.source.extracts, 1, "the extraction already happened");
+            helper.assertValueEqual(pair.source.inserts, 1, "the exact known extraction was refunded");
+            helper.assertValueEqual(pair.source.amount(), 10, "the refund restored all extracted stock");
+            helper.assertValueEqual(pair.target.inserts, 0, "no uncertain target write occurred");
+            helper.assertTrue(f.line.dag.edge(pair.edge.id()).fault == null, "a veto before delivery is not a loss");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void recreatedBlackboxViewsRetainBothScanCursors(GameTestHelper helper) {
         withChemicalCapability(() -> {
             try (var f = new Fixture(helper)) {
@@ -257,10 +429,10 @@ public final class DagEndpointBudgetGameTests {
         final long[] clock;
         final int[] stock;
         final int insertSlot, commitLimit;
-        int probes, extracts, inserts;
-        long resolutionNanos, commitNanos;
-        boolean zeroExtract, unknownInsert;
-        Runnable afterExtract;
+        int probes, extracts, inserts, simulatedExtracts, simulatedInserts, energyCapacityReads;
+        long resolutionNanos, probeNanos, commitNanos;
+        boolean zeroExtract, unknownInsert, deferItemValidation;
+        Runnable afterExtract, afterItemValidity, afterEnergyReceiveCheck, afterEnergyStockRead;
 
         Storage(long[] clock, int slots, int insertSlot, int commitLimit) {
             this.clock = clock;
@@ -269,12 +441,15 @@ public final class DagEndpointBudgetGameTests {
             this.commitLimit = commitLimit;
         }
 
-        void probe() { probes++; }
+        void probe() { probes++; clock[0] += probeNanos; }
         int amount() { return java.util.Arrays.stream(stock).sum(); }
 
         int extract(int slot, int amount, boolean simulate) {
             int taken = Math.min(amount, stock[slot]);
-            if (simulate) probe();
+            if (simulate) {
+                probe();
+                simulatedExtracts++;
+            }
             else {
                 extracts++;
                 clock[0] += commitNanos;
@@ -287,7 +462,10 @@ public final class DagEndpointBudgetGameTests {
 
         int insert(int slot, int amount, boolean simulate) {
             int accepted = slot == insertSlot ? Math.min(64 - stock[slot], amount) : 0;
-            if (simulate) probe();
+            if (simulate) {
+                probe();
+                simulatedInserts++;
+            }
             else {
                 inserts++;
                 clock[0] += commitNanos;
@@ -303,7 +481,11 @@ public final class DagEndpointBudgetGameTests {
                 @Override public int getSlots() { probe(); return stock.length; }
                 @Override public ItemStack getStackInSlot(int slot) { probe(); return item(stock[slot]); }
                 @Override public int getSlotLimit(int slot) { probe(); return 64; }
-                @Override public boolean isItemValid(int slot, ItemStack stack) { probe(); return slot == insertSlot; }
+                @Override public boolean isItemValid(int slot, ItemStack stack) {
+                    probe();
+                    if (afterItemValidity != null) afterItemValidity.run();
+                    return deferItemValidation || slot == insertSlot;
+                }
                 @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
                     return item(stack.getCount() - insert(slot, stack.getCount(), simulate));
                 }
@@ -313,9 +495,17 @@ public final class DagEndpointBudgetGameTests {
 
         IEnergyStorage energy() {
             return new IEnergyStorage() {
-                @Override public int getEnergyStored() { probe(); return stock[0]; }
-                @Override public int getMaxEnergyStored() { probe(); return 64; }
-                @Override public boolean canReceive() { probe(); return true; }
+                @Override public int getEnergyStored() {
+                    probe();
+                    if (afterEnergyStockRead != null) afterEnergyStockRead.run();
+                    return stock[0];
+                }
+                @Override public int getMaxEnergyStored() { probe(); energyCapacityReads++; return 64; }
+                @Override public boolean canReceive() {
+                    probe();
+                    if (afterEnergyReceiveCheck != null) afterEnergyReceiveCheck.run();
+                    return true;
+                }
                 @Override public boolean canExtract() { probe(); return true; }
                 @Override public int receiveEnergy(int amount, boolean simulate) { return insert(0, amount, simulate); }
                 @Override public int extractEnergy(int amount, boolean simulate) { return extract(0, amount, simulate); }
@@ -426,12 +616,25 @@ public final class DagEndpointBudgetGameTests {
             base.helper.assertTrue(LiveLineService.start(scope, base.data, line).runnable(), "the test graph is authorized and runnable");
         }
 
+        void warm(Pair pair) {
+            DagDeviceAccess.port(scope, line.dag, pair.edge, true);
+            DagDeviceAccess.port(scope, line.dag, pair.edge, false);
+        }
+
         WorkBudgetGovernor governor(int probes, int commits) {
+            return governor(probes, commits, 1_000_000, 10);
+        }
+
+        WorkBudgetGovernor governor(int probes, int commits, long probeNanos, long slowCallNanos) {
             return new WorkBudgetGovernor(new WorkBudgetGovernor.Limits(probes, 0, commits, 0, 0,
-                    1_000_000, 0, 1_000_000, 0, 0, 10, 8, 8, 16), () -> clock[0]);
+                    probeNanos, 0, 1_000_000, 0, 0, slowCallNanos, 8, 8, 16), () -> clock[0]);
         }
 
         boolean step(WorkBudgetGovernor governor, int which) {
+            return step(governor, which, context);
+        }
+
+        boolean step(WorkBudgetGovernor governor, int which, WorkBudgetGovernor.Context context) {
             var edge = pairs.get(which).edge;
             var dag = line.dag;
             var transit = dag.edge(edge.id());
@@ -455,7 +658,7 @@ public final class DagEndpointBudgetGameTests {
             var after = counts();
             long probes = after.probes - before.probes;
             long commits = after.commits - before.commits;
-            var snapshot = governor.snapshot(context).current();
+            var snapshot = governor.snapshot().current();
             base.helper.assertValueEqual(snapshot.probe().units(), probes, "every physical probe counted once");
             base.helper.assertValueEqual(snapshot.commit().units(), commits, "every physical write counted once");
             base.helper.assertTrue(probes <= maximumProbes && commits <= maximumCommits, "strict per-tick physical ceilings");

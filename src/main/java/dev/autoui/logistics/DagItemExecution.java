@@ -138,20 +138,36 @@ final class DagItemExecution {
                     int request = Math.min(PACKET_LIMIT, remaining);
                     destination.accessing(true);
                     if (!destination.portCurrent(true)) throw new IllegalStateException("Source capability invalidated");
-                    if (!repeat && cursor.skipRejected(slot, source, hint)) continue scan;
+                    if (!repeat && cursor.skipRejected(slot, source, hint)) {
+                        destination.beginProbeSequence();
+                        continue scan;
+                    }
                     var observed = observations == null ? null : observations.item(slot, request, false);
                     var offer = observed == null ? simulate(source, slot, request) : observed.stack();
-                    if (offer.isEmpty()) continue scan;
+                    if (offer.isEmpty()) {
+                        destination.beginProbeSequence();
+                        continue scan;
+                    }
                     if (!routed.test(offer)) {
+                        // This slot is known not to route, even if recording an optional hint must pause.
+                        fairCandidate = false;
+                        destination.endProbeSequence();
                         if (observed == null || !observed.reused()) cursor.rememberRejected(slot, source, offer);
+                        destination.beginProbeSequence();
                         continue scan;
                     }
                     if (observed != null && observed.reused()) {
                         // A sibling may have committed after the sweep. Cached stock only selects candidates.
                         offer = observations.item(slot, request, true).stack();
-                        if (offer.isEmpty()) continue scan;
+                        if (offer.isEmpty()) {
+                            destination.beginProbeSequence();
+                            continue scan;
+                        }
                         if (!routed.test(offer)) {
+                            fairCandidate = false;
+                            destination.endProbeSequence();
                             cursor.rememberRejected(slot, source, offer);
+                            destination.beginProbeSequence();
                             continue scan;
                         }
                     }
@@ -176,6 +192,7 @@ final class DagItemExecution {
                     destination.accessing(false);
                     if (!destination.accepts(offer)) {
                         if (outcome == Status.EMPTY) outcome = Status.REJECTED;
+                        destination.beginProbeSequence();
                         continue scan;
                     }
                     probedTarget = true;
@@ -187,6 +204,7 @@ final class DagItemExecution {
                         retryTarget = true;
                         if (simulation.valid()) outcome = Status.BLOCKED;
                         else if (outcome == Status.EMPTY) outcome = Status.REJECTED;
+                        destination.beginProbeSequence();
                         continue scan;
                     }
                     // Other slots can change inside a provider callback, even with the same sided handle.
@@ -251,6 +269,7 @@ final class DagItemExecution {
                         }
                     } finally {
                         destination.settle();
+                        destination.beginProbeSequence();
                     }
                     if (!transit.pending.isEmpty() || transit.fault != null) break scan;
                     repeat = spent < budget && extraPackets > 0 && amount == Math.min(request, expected.getMaxStackSize());
@@ -349,7 +368,10 @@ final class DagItemExecution {
             try {
                 if (!destination.portCurrent(false)) throw new IllegalStateException("Destination capability invalidated");
                 if (!target.isItemValid(slot, stack)) {
-                    if (probe != null) probe.next = attempt + 1;
+                    if (probe != null) {
+                        probe.next = attempt + 1;
+                        destination.beginProbeSequence();
+                    }
                     continue;
                 }
                 if (!simulate && rule.mode() == ThresholdRule.Mode.TARGET_BELOW) {
@@ -381,11 +403,16 @@ final class DagItemExecution {
             }
             // Some sided wrappers defer recipe validation to insertion even for an empty slot.
             int inserted = request - leftover;
-            valid |= !simulate || inserted > 0 || !target.getStackInSlot(slot).isEmpty() || target.getSlotLimit(slot) <= 0;
             if (probe != null) {
                 if (inserted > 0) return new Delivery(inserted, 0, true, slot);
+                // Refusal is already known. Optional blocked-vs-rejected reads cannot restart this slot.
                 probe.next = attempt + 1;
+                destination.endProbeSequence();
+            }
+            valid |= !simulate || inserted > 0 || !target.getStackInSlot(slot).isEmpty() || target.getSlotLimit(slot) <= 0;
+            if (probe != null) {
                 probe.valid = valid;
+                destination.beginProbeSequence();
             }
             if (!simulate && inserted > bestCount) {
                 bestCount = inserted;

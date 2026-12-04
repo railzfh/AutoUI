@@ -9,6 +9,9 @@ import java.util.function.LongSupplier;
 
 /** Server-thread admission. Time limits are cooperative and only measure active AutoUI work. */
 public final class WorkBudgetGovernor {
+    // One candidate can include a feedback capacity scan and three bounded, two-read-per-entry threshold scans.
+    private static final int MAX_ENDPOINT_OVERRUN_PROBES = 512;
+
     public record Limits(int probes, int rechecks, int commits, int compile, int maintenance,
                          long probeNanos, long recheckNanos, long commitNanos, long compileNanos, long maintenanceNanos,
                          long slowCallNanos, int ownerProfiles, int contextProfiles, int slowEndpoints) {
@@ -47,6 +50,7 @@ public final class WorkBudgetGovernor {
     private final LinkedHashMap<Endpoint, SlowEndpoint> slow = new LinkedHashMap<>(16, .75f, true);
     private long tick = Long.MIN_VALUE, since;
     private Work active;
+    private boolean endpointOverrunUsed;
 
     public WorkBudgetGovernor() { this(Limits.DEFAULT, System::nanoTime); }
 
@@ -61,6 +65,7 @@ public final class WorkBudgetGovernor {
         if (now == tick) return;
         checkpoint();
         tick = now;
+        endpointOverrunUsed = false;
     }
 
     /** Always close a metered scope before returning to the host; nested scopes do not double-charge time. */
@@ -100,6 +105,10 @@ public final class WorkBudgetGovernor {
     }
 
     private int available(Lane lane) {
+        return available(lane, false);
+    }
+
+    private int available(Lane lane, boolean countOnly) {
         int units = switch (lane) {
             case PROBE -> limits.probes();
             case RECHECK -> limits.rechecks();
@@ -115,7 +124,8 @@ public final class WorkBudgetGovernor {
             case MAINTENANCE -> limits.maintenanceNanos();
         };
         var current = server.current(tick);
-        return current.nanos[lane.ordinal()] >= nanos ? 0 : (int) Math.max(0, units - current.units[lane.ordinal()]);
+        return nanos == 0 || !countOnly && current.nanos[lane.ordinal()] >= nanos
+                ? 0 : (int) Math.max(0, units - current.units[lane.ordinal()]);
     }
 
     public static final class Work implements AutoCloseable {
@@ -127,6 +137,8 @@ public final class WorkBudgetGovernor {
         private Counter owner, profile;
         private Lane lane;
         private int heldWrites, heldProbe, heldRecheck, heldCompile;
+        private int endpointOverrunProbes;
+        private boolean endpointSequence, endpointAdmitted;
         private boolean rechecking, paused, closed;
 
         private Work(WorkBudgetGovernor governor, Context context, Work outer) {
@@ -142,31 +154,71 @@ public final class WorkBudgetGovernor {
         public boolean probe(int units) { return rechecking ? recheck(units) : admit(Lane.PROBE, units); }
 
         public boolean recheck(int units) {
+            return admitProbes(units, true, false);
+        }
+
+        /** A single physical candidate, not the enclosing pair or member sweep. */
+        void endpointSequence(boolean active) {
+            if (governor == null) return;
+            endpointSequence = active;
+            endpointAdmitted = false;
+            endpointOverrunProbes = 0;
+        }
+
+        boolean endpointProbe() { return admitProbes(1, rechecking, true); }
+
+        private boolean admitProbes(int units, boolean useRechecks, boolean endpoint) {
             if (governor == null) return true;
             requirePositive(units);
             governor.checkpoint();
-            int reserved = Math.min(units, governor.available(Lane.RECHECK));
-            if (units - reserved > governor.available(Lane.PROBE)) return defer(Lane.RECHECK);
+            int reserved = rechecksFor(units, useRechecks, endpoint);
+            if (reserved < 0) return defer(useRechecks ? Lane.RECHECK : Lane.PROBE);
             charge(Lane.RECHECK, reserved, 0);
             charge(Lane.PROBE, units - reserved, 0);
             lane = reserved == units ? Lane.RECHECK : Lane.PROBE;
+            if (endpoint && endpointSequence) endpointAdmitted = true;
             return true;
+        }
+
+        private int rechecksFor(int units, boolean useRechecks, boolean endpoint) {
+            int rechecks = useRechecks ? Math.min(units, governor.available(Lane.RECHECK)) : 0;
+            if (units - rechecks <= governor.available(Lane.PROBE)) return rechecks;
+            if (!endpoint || !endpointAdmitted || endpointOverrunProbes == 0 && governor.endpointOverrunUsed
+                    || units > MAX_ENDPOINT_OVERRUN_PROBES - endpointOverrunProbes) return -1;
+            rechecks = useRechecks ? Math.min(units, governor.available(Lane.RECHECK, true)) : 0;
+            if (units - rechecks > governor.available(Lane.PROBE, true)) return -1;
+            // Only a sequence that started on ordinary admission may overrun. Counts and disabled lanes stay hard.
+            governor.endpointOverrunUsed = true;
+            endpointOverrunProbes += units;
+            return rechecks;
         }
 
         public boolean reserveCommit(int worstCaseWrites) { return admit(Lane.COMMIT, worstCaseWrites); }
 
         /** Reserve an entire indivisible transaction before it starts, including post-write probes. */
         public boolean reserveCommit(int worstCaseWrites, int worstCaseSettlementProbes) {
+            return reserveCommit(worstCaseWrites, worstCaseSettlementProbes, false);
+        }
+
+        /**
+         * A fresh tick must fit the required preflight plus worst-case settlement reads and writes
+         * (one write for item escrow, two for fresh items, three when a refund can be needed).
+         * A lower hard count or a disabled lane cannot be fixed by resuming or overrunning time.
+         */
+        boolean reserveEndpointCommit(int writes, int settlementProbes) {
+            return reserveCommit(writes, settlementProbes, true);
+        }
+
+        private boolean reserveCommit(int worstCaseWrites, int worstCaseSettlementProbes, boolean endpoint) {
             if (governor == null) return true;
             requirePositive(worstCaseWrites);
             if (worstCaseSettlementProbes < 0 || heldWrites != 0) throw new IllegalStateException("Invalid commit reservation");
             governor.checkpoint();
-            int rechecks = rechecking ? Math.min(worstCaseSettlementProbes, governor.available(Lane.RECHECK)) : 0;
-            int probes = worstCaseSettlementProbes - rechecks;
             if (worstCaseWrites > governor.available(Lane.COMMIT)) return defer(Lane.COMMIT);
-            if (probes > governor.available(Lane.PROBE)) return defer(rechecking ? Lane.RECHECK : Lane.PROBE);
+            int rechecks = rechecksFor(worstCaseSettlementProbes, rechecking, endpoint);
+            if (rechecks < 0) return defer(rechecking ? Lane.RECHECK : Lane.PROBE);
             heldWrites = worstCaseWrites;
-            heldProbe = probes;
+            heldProbe = worstCaseSettlementProbes - rechecks;
             heldRecheck = rechecks;
             charge(Lane.COMMIT, heldWrites, 0);
             charge(Lane.PROBE, heldProbe, 0);

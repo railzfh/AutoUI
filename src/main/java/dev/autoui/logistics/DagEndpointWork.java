@@ -15,7 +15,7 @@ import net.neoforged.neoforge.items.IItemHandler;
 
 import java.util.function.Supplier;
 
-/** Charges only calls that reach the provider, below turn-local observations and above the external handle. */
+/** Checks native lifetime and charges only calls that reach the external handle. */
 final class DagEndpointWork {
     private WorkBudgetGovernor.Work work = WorkBudgetGovernor.Work.UNLIMITED;
     private String dimension;
@@ -37,13 +37,16 @@ final class DagEndpointWork {
     boolean wrote() { return wrote; }
 
     Meter meter(BlockPos pos, Direction face, MediaType type) {
-        return budgeted() ? new Meter(new WorkBudgetGovernor.Endpoint(dimension, pos.asLong(), face.get3DDataValue(), type.name())) : null;
+        return new Meter(budgeted()
+                ? new WorkBudgetGovernor.Endpoint(dimension, pos.asLong(), face.get3DDataValue(), type.name()) : null);
     }
+
+    void probeSequence(boolean active) { work.endpointSequence(active); }
 
     boolean reserve(int writes, int probes) {
         if (!budgeted()) return true;
         if (reservedWrites != 0) throw new IllegalStateException("Nested endpoint settlement");
-        if (!work.reserveCommit(writes, probes)) return false;
+        if (!work.reserveEndpointCommit(writes, probes)) return false;
         reservedWrites = writes;
         reservedProbes = probes;
         return true;
@@ -60,17 +63,27 @@ final class DagEndpointWork {
 
     final class Meter {
         private final WorkBudgetGovernor.Endpoint endpoint;
+        private DagCapabilityCache.Generation generation;
 
         Meter(WorkBudgetGovernor.Endpoint endpoint) { this.endpoint = endpoint; }
 
+        void track(DagCapabilityCache.Generation generation) { this.generation = generation; }
+
         void ready() {
-            if (reservedWrites == 0 && !work.endpointReady(endpoint)) throw Deferred.COOLDOWN;
+            if (endpoint != null && reservedWrites == 0 && !work.endpointReady(endpoint)) throw Deferred.COOLDOWN;
         }
 
         <T> T probe(Supplier<T> call) {
+            // Getter and simulation callbacks may revoke this handle or another selected face.
+            if (generation != null && !generation.current) throw new IllegalStateException("Capability invalidated");
+            return resolve(call);
+        }
+
+        <T> T resolve(Supplier<T> call) {
+            if (endpoint == null) return call.get();
             if (reservedWrites == 0) {
                 ready();
-                if (!work.probe(1)) throw Deferred.BUDGET;
+                if (!work.endpointProbe()) throw Deferred.BUDGET;
             } else {
                 if (probes == reservedProbes) throw new IllegalStateException("Unreserved settlement probe");
                 probes++;
@@ -80,6 +93,7 @@ final class DagEndpointWork {
 
         <T> T simulateOrWrite(boolean simulate, Supplier<T> call) {
             if (simulate) return probe(call);
+            if (endpoint == null) return call.get();
             if (writes == reservedWrites) throw new IllegalStateException("Unreserved capability write");
             writes++;
             wrote = true;
