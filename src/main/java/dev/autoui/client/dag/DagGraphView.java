@@ -4,6 +4,7 @@ import dev.autoui.canvas.CanvasCable;
 import dev.autoui.client.UiPainter;
 import dev.autoui.client.UiTheme;
 import dev.autoui.client.dag.DagLayout.PortGroup;
+import dev.autoui.client.registrar.RegistrarClient;
 import net.minecraft.Util;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -122,7 +123,7 @@ record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout,
             default -> false;
         };
         p.frame(box.x(), box.y(), box.width(), box.height(), 4,
-                c(blocked ? ALERT : chosen ? ACCENT : hover || candidate ? NUMBER : LINE),
+                c(blocked || DagBadge.primaryLost(view) ? ALERT : chosen ? ACCENT : hover || candidate ? NUMBER : LINE),
                 c(chosen || hover ? HOVER : SURFACE));
         drawNodeLabel(node);
         for (var port : node.ports()) {
@@ -148,14 +149,16 @@ record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout,
     private void drawNodeLabel(DagLayout.Node node) {
         var view = node.view();
         var box = node.box();
-        var id = Component.literal((box.width() < 23 ? "" : "#") + node.id());
-        int idColor = c(DagEditor.isRelay(view) ? SIGNAL : NUMBER);
+        boolean lost = DagBadge.primaryLost(view);
+        var id = Component.literal((box.width() < 23 ? "" : "#") + node.id() + (lost ? "!" : ""));
+        int idColor = c(lost ? ALERT : DagEditor.isRelay(view) ? SIGNAL : NUMBER);
         var block = view.block();
         var item = block != null && BuiltInRegistries.BLOCK.containsKey(block)
                 ? BuiltInRegistries.BLOCK.get(block).asItem().getDefaultInstance() : ItemStack.EMPTY;
         int inset = box.width() >= 62 && !item.isEmpty() ? 23 : 5;
         var name = nodeName(view);
-        if (box.width() < 43 || !item.isEmpty() && p.width(name, false) > box.width() - inset - 4) {
+        if (box.width() < 43 || RegistrarClient.arrayName(node.id()) == null
+                && !item.isEmpty() && p.width(name, false) > box.width() - inset - 4) {
             if (!item.isEmpty()) {
                 g.pose().pushPose();
                 g.pose().translate(box.x() + box.width() / 2 - 5, box.y() + 2, 0);
@@ -196,6 +199,7 @@ record DagGraphView(GuiGraphics g, UiPainter p, UiTheme theme, DagLayout layout,
                 return visible;
             }
             var label = t("node_tooltip", node.id(), nodeName(node));
+            if (DagBadge.primaryLost(node)) label.append("\n").append(t("array.member.lost"));
             var port = hit.port();
             return port == null ? label : label.append("\n").append(t(port.output() ? "port_out" : "port_in",
                     media(port.type()), sides(port.faces())));

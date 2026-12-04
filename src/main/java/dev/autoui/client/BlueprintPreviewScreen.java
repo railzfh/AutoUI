@@ -1,6 +1,6 @@
 package dev.autoui.client;
 
-import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Need;
+import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.RelativeNeed;
 import dev.autoui.canvas.blueprint.BlueprintWorldMatcher.Slot;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint;
 import dev.autoui.client.dag.DagText;
@@ -18,7 +18,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
@@ -262,9 +261,8 @@ final class BlueprintPreviewScreen extends Screen {
         var threshold = rule.mode() == ThresholdRule.Mode.NONE ? Component.translatable("autoui.dag.policy.mode_tip.none")
                 : Component.translatable("autoui.dag.policy.threshold_summary", mode, rule.value(), unit);
         return List.of(endpoint, DagText.media(edge.type()), policy, threshold,
-                portLabel(new Need(edge.type(), Direction.from3DDataValue(edge.fromFace()), false, true)),
-                portLabel(new Need(edge.type(), Direction.from3DDataValue(edge.toFace()), true, false,
-                        edge.role() == EdgeRole.FEEDBACK)));
+                portLabel(DagText.media(edge.type()), DagText.side(edge.fromFace()), false, true, false),
+                portLabel(DagText.media(edge.type()), DagText.side(edge.toFace()), true, false, edge.role() == EdgeRole.FEEDBACK));
     }
 
     private List<Component> drawSlot(UiPainter p, Slot slot, int x, int y, int width) {
@@ -282,7 +280,7 @@ final class BlueprintPreviewScreen extends Screen {
         }
         var pos = placement.pos();
         var coords = t("coordinates", pos.getX(), pos.getY(), pos.getZ());
-        var sides = placement.ports().stream().map(BlueprintPreviewScreen::portLabel).toList();
+        var sides = placement.relativePorts().stream().map(BlueprintPreviewScreen::portLabel).toList();
         p.textLine(coords, x + split, y + 3, width - split - 6, theme.get(TEXT), false);
         if (!sides.isEmpty()) p.textLine(sides.getFirst(), x + split, y + 14, width - split - 6, theme.get(MUTED), false);
         var details = new ArrayList<>(List.of(id, kind, Component.literal(placement.block().toString()), coords));
@@ -290,11 +288,15 @@ final class BlueprintPreviewScreen extends Screen {
         return details;
     }
 
-    static Component portLabel(Need port) {
-        var role = port.input() ? port.output() ? "port_both" : "port_input" : port.output() ? "port_output" : "port_unused";
-        var label = Component.translatable("autoui.blueprint.scan." + role, DagText.media(port.type()),
-                Component.translatable("autoui.live.side." + port.side().getName()));
-        if (port.buffer()) label.append(" · ").append(Component.translatable("autoui.dag.policy.role.feedback"));
+    static Component portLabel(RelativeNeed port) {
+        return portLabel(DagText.media(port.type()), DagText.side(port.face().code()),
+                port.input(), port.output(), port.buffer());
+    }
+
+    private static Component portLabel(Component medium, Component face, boolean input, boolean output, boolean buffer) {
+        var role = input ? output ? "port_both" : "port_input" : output ? "port_output" : "port_unused";
+        var label = t(role, medium, face).copy();
+        if (buffer) label.append(" · ").append(Component.translatable("autoui.dag.policy.role.feedback"));
         return label;
     }
 

@@ -293,7 +293,7 @@ final class AdvancedFilterScreen extends Screen {
         var result = waiting == null ? null : CanvasEditNetwork.take(waiting);
         if (waiting != null && result != null && waiting.equals(result.id())) {
             waiting = null;
-            parent.finishCapture(result);
+            parent.finishExternalEdit(result);
             notice = result.view().diagnostic();
             if ("ok".equals(notice)) {
                 onClose();
@@ -301,7 +301,7 @@ final class AdvancedFilterScreen extends Screen {
             }
             conflicted = "edit_conflict".equals(notice) || "filter_conflict".equals(notice) || "stale".equals(notice);
         } else if (waiting != null && --timeout == 0) {
-            parent.finishCapture(null);
+            parent.finishExternalEdit(null);
             CanvasEditNetwork.clear();
             waiting = null;
             conflicted = true;

@@ -7,15 +7,14 @@ import net.minecraft.nbt.Tag;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 
 /** Read-only, authorized server data. No client action changes this view optimistically. */
-record RegistrarView(String scope, Set<String> selectedTags, int array, String rebind, boolean delete, boolean highlight,
-                     String filter, String filterValue, List<Scope> scopes, List<Device> devices) {
+record RegistrarView(String scope, String line, String dimension, Set<String> selectedTags, int array, String rebind,
+                     boolean delete, boolean highlight, String filter, String filterValue, List<Scope> scopes, List<Device> devices) {
     static final String GLOBAL = "GLOBAL";
     private static final int WHITE = 0xFFFFFF;
 
@@ -32,7 +31,8 @@ record RegistrarView(String scope, Set<String> selectedTags, int array, String r
 
     static RegistrarView read(CompoundTag tag) {
         if (tag == null || !tag.contains("scopes", Tag.TAG_LIST)) return null;
-        return new RegistrarView(tag.getString("scope"), Set.copyOf(strings(tag, "selectedTags")),
+        return new RegistrarView(tag.getString("scope"), tag.getString("line"), tag.getString("dimension"),
+                Set.copyOf(strings(tag, "selectedTags")),
                 tag.contains("array", Tag.TAG_INT) ? tag.getInt("array") : -1, tag.getString("rebind"),
                 tag.getBoolean("delete"), tag.getBoolean("highlight"), tag.getString("filter"), tag.getString("filterValue"),
                 compounds(tag, "scopes", RegistrarView::readScope), compounds(tag, "devices", RegistrarView::readDevice));
@@ -47,8 +47,7 @@ record RegistrarView(String scope, Set<String> selectedTags, int array, String r
     private static Device readDevice(CompoundTag tag) {
         var byScope = tag.getCompound("tags");
         var tags = new HashMap<String, Set<String>>();
-        byScope.getAllKeys().forEach(id -> tags.put(id, new HashSet<>(strings(byScope, id))));
-        tags.replaceAll((id, labels) -> Set.copyOf(labels));
+        byScope.getAllKeys().forEach(id -> tags.put(id, Set.copyOf(strings(byScope, id))));
         return new Device(tag.getString("id"), tag.getString("scope"), tag.getString("dimension"),
                 tag.contains("pos", Tag.TAG_LONG) ? BlockPos.of(tag.getLong("pos")) : null,
                 tag.getString("front"), tag.getString("block"), tag.getString("status"), Map.copyOf(tags),
@@ -83,6 +82,21 @@ record RegistrarView(String scope, Set<String> selectedTags, int array, String r
         return devices.stream().filter(device -> device.refs().stream()
                 .anyMatch(ref -> ref.line().equals(line) && ref.node() == node && ref.member() == member))
                 .findFirst().orElse(null);
+    }
+
+    Map<Integer, String> arrayNames(String line) {
+        var canvas = scope(line);
+        if (canvas == null || canvas.arrays().isEmpty()) return Map.of();
+        var names = new HashMap<Integer, String>();
+        for (var array : canvas.arrays()) names.put(array.id(), array.name());
+        var nodes = new HashMap<Integer, String>();
+        for (var device : devices) {
+            for (var ref : device.refs()) {
+                var name = names.get(ref.array());
+                if (name != null && line.equals(ref.line())) nodes.put(ref.node(), name);
+            }
+        }
+        return Map.copyOf(nodes);
     }
 
     List<HighlightTarget> highlightTargets(String dimension, String currentLine) {

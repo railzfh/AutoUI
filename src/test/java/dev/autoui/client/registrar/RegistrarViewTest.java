@@ -61,6 +61,8 @@ class RegistrarViewTest {
         assertEquals(0xFF5010, snapshot.highlightTargets(WORLD, LINE).getFirst().rgb());
         assertEquals(0xFFFFFF, snapshot.highlightTargets(WORLD, LINE).getLast().rgb());
         assertEquals("Input lanes", snapshot.scope(LINE).arrays().getFirst().name());
+        assertEquals("Input lanes", snapshot.arrayNames(LINE).get(0));
+        assertEquals("Other lanes", snapshot.arrayNames(OTHER).get(1));
     }
 
     private static List<Integer> targets(String filter, String value, String scope) {
@@ -71,6 +73,8 @@ class RegistrarViewTest {
     static CompoundTag snapshot(String filter, String value, String scope) {
         var result = new CompoundTag();
         result.putString("scope", scope);
+        result.putString("line", LINE);
+        result.putString("dimension", WORLD);
         result.putString("rebind", "");
         result.putInt("array", -1);
         result.putBoolean("delete", false);

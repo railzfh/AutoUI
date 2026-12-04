@@ -11,6 +11,7 @@ import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
+import dev.autoui.logistics.registry.RelativeFace;
 import net.minecraft.resources.ResourceLocation;
 
 import java.util.Arrays;
@@ -18,7 +19,7 @@ import java.util.List;
 import java.util.Objects;
 
 final class DagEditor {
-    private static final ResourceLocation STOCK_RELAY = ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "stock_relay");
+    static final ResourceLocation STOCK_RELAY = ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "stock_relay");
     enum Mode { SELECT, EDGE_TARGET, EDGE_CONFIRM, EDGE_POLICY, RELAY_TARGET }
 
     private String expectedLine;
@@ -88,7 +89,7 @@ final class DagEditor {
 
     boolean canLocate(boolean currentLine, boolean switching, int id) {
         var target = node(id);
-        return currentLine && !switching && target != null && target.pos() != null;
+        return currentLine && !switching && target != null && target.pos() != null && !DagBadge.primaryLost(target);
     }
 
     String expectedLine() { return expectedLine; }
@@ -210,7 +211,7 @@ final class DagEditor {
         if (!editable()) return false;
         return switch (pick) {
             case SELECT, EDGE_CONFIRM -> false;
-            case EDGE_TARGET -> sourceFace >= 0 && allows(activeMedia())
+            case EDGE_TARGET -> sourceFace >= 0 && !DagBadge.primaryLost(node()) && allows(activeMedia())
                     && !policyRoles().isEmpty()
                     && snapshot.edges().size() < snapshot.profile().maxEdges()
                     && snapshot.nodes().stream().anyMatch(this::canTarget);
@@ -240,7 +241,8 @@ final class DagEditor {
     }
 
     boolean canTarget(NodeView node) {
-        return layer.includes(node) && node.id() != selectedNode && !faces(node, activeMedia(), false).isEmpty();
+        return layer.includes(node) && node.id() != selectedNode && !DagBadge.primaryLost(node)
+                && !faces(node, activeMedia(), false).isEmpty();
     }
 
     Request pickPort(DagLayout.PortGroup port) {
@@ -313,18 +315,17 @@ final class DagEditor {
 
     private static int preferredFace(NodeView node, MediaType type, boolean output) {
         var faces = faces(node, type, output);
-        if (faces.isEmpty()) return -1;
-        var preferred = type != MediaType.ITEM ? null : output ? node.output() : node.input();
-        return preferred != null && faces.contains(preferred.ordinal()) ? preferred.ordinal() : faces.getFirst();
+        return faces.isEmpty() ? -1 : faces.getFirst();
     }
 
     static List<Integer> faces(NodeView node, MediaType type, boolean output) {
         var available = faces(node, type);
-        if (available.isEmpty() || type != MediaType.ITEM || !"minecraft".equals(node.block().getNamespace())) return available;
+        if (available.isEmpty() || type != MediaType.ITEM || node.block() == null
+                || !"minecraft".equals(node.block().getNamespace())) return available;
         return switch (node.block().getPath()) {
             // These vanilla devices only admit ingredients from the top and expose results below.
             case "furnace", "blast_furnace", "smoker" -> {
-                int face = (output ? net.minecraft.core.Direction.DOWN : net.minecraft.core.Direction.UP).ordinal();
+                int face = (output ? RelativeFace.DOWN : RelativeFace.UP).code();
                 yield available.contains(face) ? List.of(face) : List.of();
             }
             default -> available;
@@ -335,15 +336,13 @@ final class DagEditor {
         if (op == Op.READ) return send(op, -1, -1);
         if (!editable()) return null;
         return switch (op) {
-            case ADD_NODE -> allows(activeMedia()) && snapshot.profile().maxNodes() > 0
-                    ? new Request(expectedLine, op, -1, -1, activeMedia(), -1, -1) : null;
             case QUICK_CONNECT -> activeMedia() == MediaType.ITEM && allows(MediaType.ITEM)
                     && snapshot.profile().maxEdges() >= 2 && snapshot.profile().maxDepth() >= 3
                     && snapshot.nodes().size() == 3 && snapshot.edges().isEmpty()
-                    && snapshot.nodes().stream().allMatch(node -> !faces(node, MediaType.ITEM).isEmpty())
+                    && snapshot.nodes().stream().allMatch(node -> !DagBadge.primaryLost(node) && !faces(node, MediaType.ITEM).isEmpty())
                     ? send(op, -1, -1) : null;
-            case REMOVE_NODE -> selectedNode >= 0 && layer == DagLayer.ALL ? send(op, selectedNode, -1) : null;
-            case TOGGLE_HANDOFF, ADD_MEMBER -> nodeRequest(op, -1);
+            case REMOVE_NODE -> node() != null && !registered(node()) && layer == DagLayer.ALL ? send(op, selectedNode, -1) : null;
+            case TOGGLE_HANDOFF -> nodeRequest(op, -1);
             case TOGGLE_LINE -> snapshot.running() || snapshot.edges().stream().anyMatch(EdgeView::enabled)
                     ? send(op, -1, -1) : null;
             case REMOVE_EDGE, TOGGLE_EDGE -> selectedEdge >= 0 ? send(op, selectedEdge, -1) : null;
@@ -356,14 +355,18 @@ final class DagEditor {
         };
     }
 
+    Request addRelay() {
+        return editable() && allows(activeMedia()) && snapshot.nodes().size() < snapshot.profile().maxNodes()
+                ? new Request(expectedLine, Op.ADD_NODE, -1, -1, activeMedia(), -1, -1) : null;
+    }
+
     Request nodeRequest(Op op, int argument) {
         var node = node();
         if (!editable() || mode != Mode.SELECT || node == null || node.pos() == null || isRelay(node)) return null;
         var profile = snapshot.profile();
         boolean allowed = switch (op) {
             case TOGGLE_HANDOFF -> profile.allowCrossCanvasHandoff();
-            case ADD_MEMBER -> profile.maxParallelMembersPerNode() > node.members().size() && !node.members().isEmpty();
-            case REMOVE_MEMBER -> argument > 0 && node.members().stream().anyMatch(member -> member.id() == argument);
+            case REMOVE_MEMBER -> !registered(node) && argument > 0 && node.members().stream().anyMatch(m -> m.id() == argument);
             case SET_DISPATCH -> profile.maxParallelMembersPerNode() > 1 && argument >= 0
                     && argument < ParallelDispatchMode.values().length && argument != node.mode().ordinal();
             default -> false;
@@ -374,6 +377,7 @@ final class DagEditor {
     private boolean editable() { return snapshot != null && !"throttled".equals(diagnostic); }
 
     static boolean isRelay(NodeView node) { return node != null && STOCK_RELAY.equals(node.block()); }
+    static boolean registered(NodeView node) { return node != null && node.members().stream().anyMatch(m -> m.deviceId() != null); }
 
     private Request send(Op op, int a, int b) { return new Request(expectedLine, op, a, b); }
 }

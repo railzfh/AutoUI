@@ -9,6 +9,7 @@ import dev.autoui.logistics.dag.DagGraph.Port;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ThresholdRule;
+import dev.autoui.logistics.registry.RelativeFace;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
@@ -261,15 +262,16 @@ class DagLayoutTest {
     private static NodeView node(int id) {
         return new NodeView(id, "minecraft:chest", new BlockPos(id, 64, 0),
                 ResourceLocation.withDefaultNamespace("chest"), Direction.UP, Direction.DOWN,
-                List.of(new Port(id, MediaType.ITEM, Direction.UP.ordinal())));
+                List.of(new Port(id, MediaType.ITEM, RelativeFace.UP.code())));
     }
 
     private static EdgeView edge(int id, int from, int to) {
-        return new EdgeView(id, from, to, List.of(), true, -1, "paused", 0, MediaType.ITEM, 1, 1);
+        return edge(id, from, to, EdgeRole.NORMAL);
     }
 
     private static EdgeView edge(int id, int from, int to, EdgeRole role) {
-        return new EdgeView(id, from, to, List.of(), true, -1, "paused", 0, MediaType.ITEM, 1, 1,
+        return new EdgeView(id, from, to, List.of(), true, -1, "paused", 0, MediaType.ITEM,
+                RelativeFace.UP.code(), RelativeFace.UP.code(),
                 role, 0, ThresholdRule.NONE);
     }
 

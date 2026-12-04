@@ -2,6 +2,7 @@ package dev.autoui.client.dag;
 
 import dev.autoui.client.UiTheme.Color;
 import dev.autoui.logistics.DagNetwork.EdgeView;
+import dev.autoui.logistics.DagNetwork.MemberView;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.Reply;
@@ -10,7 +11,9 @@ import dev.autoui.logistics.dag.DagGraph.Port;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.dag.MediaType;
+import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
+import dev.autoui.logistics.registry.RelativeFace;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.contents.TranslatableContents;
@@ -19,6 +22,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -36,16 +40,22 @@ class DagEditorTest {
     }
 
     @Test
-    void filteredLayersCannotRemoveWholeDevicesAndFurnaceTopCannotStartAnOutputLink() {
+    void registeredDevicesCannotUseGraphRemovalAndFurnaceTopCannotStartAnOutputLink() {
         var editor = new DagEditor("line-2");
-        editor.receive(new Reply("line-2", false, List.of(node(0, "minecraft:furnace"), node(1, "minecraft:barrel")),
-                List.of(), "ok"));
+        var furnace = new NodeView(0, "Furnace", new BlockPos(0, 64, 0), ResourceLocation.withDefaultNamespace("furnace"),
+                Direction.UP, Direction.DOWN, List.of(new Port(0, MediaType.ITEM, RelativeFace.UP.code())), false,
+                ParallelDispatchMode.ROUND_ROBIN, List.of(new MemberView(0, new BlockPos(0, 64, 0), "healthy",
+                UUID.fromString("6f423bf9-a83c-45bf-9e4e-6ee32ab98daa"), Direction.NORTH, false)), List.of());
+        var relay = node(9, "autoui:stock_relay");
+        editor.receive(new Reply("line-2", false, List.of(furnace, node(1, "minecraft:barrel"), relay), List.of(), "ok"));
         editor.layer(DagLayer.ITEM);
         editor.pickNode(0);
         assertNull(editor.request(Op.REMOVE_NODE));
         assertFalse(editor.begin(DagEditor.Mode.EDGE_TARGET));
         editor.layer(DagLayer.ALL);
-        assertEquals(new Request("line-2", Op.REMOVE_NODE, 0, -1), editor.request(Op.REMOVE_NODE));
+        assertNull(editor.request(Op.REMOVE_NODE), "bound devices detach through registrar, not generic graph removal");
+        editor.pickNode(relay.id());
+        assertEquals(new Request("line-2", Op.REMOVE_NODE, 9, -1), editor.request(Op.REMOVE_NODE));
     }
 
     private static final List<NodeView> NODES = List.of(
@@ -80,12 +90,10 @@ class DagEditorTest {
     }
 
     @Test
-    void connectsAndRemovesUsingLogicalNodeIdsInsteadOfArrayIndices() {
+    void connectsUsingLogicalNodeIdsInsteadOfArrayIndices() {
         var editor = new DagEditor("line-2");
         editor.receive(reply(List.of(), "ok"));
-        assertEquals(new Request("line-2", Op.ADD_NODE, -1, -1), editor.request(Op.ADD_NODE));
         assertNull(editor.pickNode(8));
-        assertEquals(new Request("line-2", Op.REMOVE_NODE, 8, -1), editor.request(Op.REMOVE_NODE));
         assertTrue(editor.begin(DagEditor.Mode.EDGE_TARGET));
         assertNull(editor.pickNode(8));
         assertNull(editor.pickNode(1), "a single face must still allow the role to be chosen before sending");
@@ -101,7 +109,6 @@ class DagEditorTest {
         var to = fluidDevice(7, 1, 4);
         editor.receive(new Reply("line-2", false, List.of(from, to, NODES.getFirst()), List.of(), "ok"));
         editor.layer(DagLayer.FLUID);
-        assertEquals(new Request("line-2", Op.ADD_NODE, -1, -1, MediaType.FLUID, -1, -1), editor.request(Op.ADD_NODE));
         assertNull(editor.pickNode(8));
         assertNull(editor.node());
         editor.pickNode(5);
@@ -228,17 +235,34 @@ class DagEditorTest {
     }
 
     @Test
-    void executionProfileRestrictsCaptureAndLinkingButDoesNotSelectTheLayer() {
+    void executionProfileRestrictsAvailableMediaAndLinkingButDoesNotSelectTheLayer() {
         var editor = new DagEditor("line-2");
         var profile = new ExecutionProfile(5, 8, 1, Set.of(MediaType.FLUID), false, false, 2, 0, 100, 0, 20, 64, 128);
         editor.receive(new Reply("line-2", false, List.of(fluidDevice(5, 0), fluidDevice(7, 2)), List.of(), "ok", profile));
         assertEquals(DagLayer.ALL, editor.layer());
         assertEquals(MediaType.FLUID, editor.activeMedia());
+        assertEquals(List.of(MediaType.FLUID), editor.allowedMedia());
         editor.pickNode(5);
         assertFalse(editor.canBegin(DagEditor.Mode.EDGE_TARGET), "depth 1 cannot fit any connection");
         editor.layer(DagLayer.ITEM);
-        assertNull(editor.request(Op.ADD_NODE));
         assertNull(editor.request(Op.QUICK_CONNECT));
+    }
+
+    @Test
+    void lostPrimaryRemainsInTheGraphButCannotBeLocatedOrUsedForANewLink() {
+        var lost = new NodeView(5, "Source", new BlockPos(5, 64, 0), ResourceLocation.withDefaultNamespace("chest"),
+                Direction.UP, Direction.DOWN, List.of(new Port(5, MediaType.FLUID, RelativeFace.FRONT.code())), false,
+                ParallelDispatchMode.ROUND_ROBIN,
+                List.of(new MemberView(0, new BlockPos(5, 64, 0), "lost")), List.of());
+        var edge = new EdgeView(1, 5, 7, List.of(), true, -1, "waiting", 0, MediaType.FLUID, 0, 2);
+        var editor = new DagEditor("line-2");
+        editor.receive(new Reply("line-2", false, List.of(lost, fluidDevice(7, 2)), List.of(edge), "ok"));
+        editor.layer(DagLayer.FLUID);
+        editor.pickNode(5);
+        assertEquals(lost, editor.node());
+        assertEquals(List.of(edge), editor.snapshot().edges());
+        assertFalse(editor.canLocate(true, false));
+        assertFalse(editor.begin(DagEditor.Mode.EDGE_TARGET));
     }
 
     @Test
