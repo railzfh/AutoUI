@@ -7,6 +7,7 @@ import dev.autoui.client.highlight.CanvasLocator;
 import dev.autoui.client.highlight.HighlightTarget;
 import dev.autoui.client.highlight.WorldHighlighter;
 import dev.autoui.client.registrar.RegistrarClient;
+import dev.autoui.logistics.BlueprintScanNetwork;
 import dev.autoui.logistics.DagNetwork;
 import dev.autoui.logistics.productivity.CanvasEditNetwork;
 import dev.autoui.logistics.DagFilterNetwork;
@@ -16,6 +17,8 @@ import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.LiveLineNetwork.Request;
+import dev.autoui.logistics.PagedNetwork;
+import dev.autoui.logistics.PagedWire;
 import dev.autoui.logistics.dag.MediaType;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -30,6 +33,7 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientChatReceivedEvent;
+import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
@@ -65,14 +69,14 @@ public final class AutoUiClient {
         return connection != null && NetworkRegistry.hasChannel(connection, type.id());
     }
 
-    static boolean hasServer() { return hasChannel(Request.ID); }
+    static boolean hasServer() { return hasChannel(Request.ID) && hasChannel(PagedWire.Page.ID); }
     static boolean canRenameLine() { return hasChannel(LiveLineNetwork.RenameLineRequest.ID); }
     public static boolean hasDag() {
-        return hasChannel(DagNetwork.Request.ID) && hasChannel(DagNetwork.Reply.ID)
-                && hasChannel(CanvasEditNetwork.Request.ID) && hasChannel(CanvasEditNetwork.Result.ID);
+        return hasChannel(DagNetwork.ReadRequest.ID) && hasChannel(PagedWire.Page.ID)
+                && hasChannel(CanvasEditNetwork.Request.ID);
     }
-    public static boolean canEditFilters() { return hasChannel(DagFilterNetwork.Request.ID) && hasChannel(CanvasEditNetwork.Result.ID); }
-    public static boolean canJump() { return hasChannel(DagNetwork.JumpRequest.ID) && hasChannel(DagNetwork.JumpResult.ID); }
+    public static boolean canEditFilters() { return hasChannel(DagFilterNetwork.Request.ID) && hasChannel(PagedWire.Page.ID); }
+    public static boolean canJump() { return hasChannel(DagNetwork.JumpRequest.ID) && hasChannel(PagedWire.Page.ID); }
     static void renameLine(String lineId, String name) {
         if (canRenameLine()) PacketDistributor.sendToServer(new LiveLineNetwork.RenameLineRequest(lineId, name));
     }
@@ -163,6 +167,16 @@ public final class AutoUiClient {
         private GameEvents() {}
 
         @SubscribeEvent
+        public static void onLogin(ClientPlayerNetworkEvent.LoggingIn event) {
+            PagedNetwork.clientConnection(event.getConnection());
+        }
+
+        @SubscribeEvent
+        public static void onLogout(ClientPlayerNetworkEvent.LoggingOut event) {
+            PagedNetwork.clientConnection(null);
+        }
+
+        @SubscribeEvent
         public static void onSystemChat(ClientChatReceivedEvent.System event) {
             if (event.isOverlay()) RegistrarClient.feedback(event.getMessage());
         }
@@ -173,18 +187,22 @@ public final class AutoUiClient {
             if (client.level != lastLevel) {
                 lastLevel = client.level;
                 BlueprintPreviewScreen.forgetExport();
+                BlueprintScanNetwork.clear();
+                PagedNetwork.clearClient();
                 LiveLineNetwork.clearSnapshot();
                 DagNetwork.clearJump();
-                DagNetwork.takeReply();
+                DagNetwork.clearRead();
                 CanvasEditNetwork.clear();
                 requestedLineSync = false;
             }
+            PagedNetwork.clientTick();
             boolean connected = hasServer();
             if (client.level == null) {
                 demo = null;
                 RegistrarClient.tick(client);
                 return;
             }
+            if (connected && client.player != null) BlueprintScanNetwork.clientTick();
             if (client.player != null && LiveLineNetwork.takeOpenConsoleRequest() && connected) {
                 openLive();
             }

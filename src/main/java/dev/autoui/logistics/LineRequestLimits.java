@@ -13,7 +13,7 @@ final class LineRequestLimits {
     private LineRequestLimits() {}
 
     enum Lane {
-        CONSOLE_SYNC(10), CONSOLE_WRITE(2), DAG_READ(10), GRAPH_WRITE(2);
+        CONSOLE_SYNC(10), CONSOLE_WRITE(2), DAG_READ(10), GRAPH_WRITE(2), BLUEPRINT_UPLOAD(40);
 
         private final int interval;
 

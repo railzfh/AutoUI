@@ -34,11 +34,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LiveLineProtocolTest {
     @Test
-    void v25ReplacesEveryLiveLineChannelSoOldPeersCannotPartlyNegotiateIt() {
-        var channels = List.of(LiveLineNetwork.Request.ID, LiveLineNetwork.Snapshot.ID, LiveLineNetwork.OpenConsolePayload.ID,
+    void v27UsesTheSamePagedChannelForAllLiveViews() {
+        var channels = List.of(LiveLineNetwork.Request.ID, PagedWire.Page.ID, LiveLineNetwork.OpenConsolePayload.ID,
                 LiveLineNetwork.RenameLineRequest.ID, LiveLineNetwork.SelectLineRequest.ID);
-        assertEquals(List.of("autoui:line_request_v26", "autoui:line_snapshot_v26", "autoui:open_console_v26",
-                        "autoui:rename_line_v26", "autoui:select_line_v26"),
+        assertEquals(List.of("autoui:line_request_v27", "autoui:view_page_v27", "autoui:open_console_v27",
+                        "autoui:rename_line_v27", "autoui:select_line_v27"),
                 channels.stream().map(CustomPacketPayload.Type::id).map(Object::toString).toList());
     }
 
@@ -196,9 +196,9 @@ class LiveLineProtocolTest {
             buf.writeBoolean(false).writeBoolean(false).writeBoolean(false);
             buf.writeEnum(BlockingReason.CONTROLLER_REQUIRED).writeVarInt(-1).writeVarInt(-1);
             int profile = buf.writerIndex();
-            DagNetwork.PROFILE_CODEC.encode(buf, ExecutionProfile.DEFAULT);
+            DagNetwork.PROFILE_CODEC.encode(buf, DagNetworkTest.widestHandoffProfile());
             int newLimits = buf.writerIndex() - profile - 5;
-            for (int[] forged : List.of(new int[] {0, 33}, new int[] {3, 16}, new int[] {4, 2}, new int[] {5, 2},
+            for (int[] forged : List.of(new int[] {3, 16}, new int[] {4, 2}, new int[] {5, 2},
                     new int[] {6, 9}, new int[] {newLimits, 17}, new int[] {newLimits + 1, 9})) {
                 buf.readerIndex(0);
                 int index = profile + forged[0];

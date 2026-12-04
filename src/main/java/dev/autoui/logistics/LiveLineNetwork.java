@@ -26,9 +26,10 @@ import net.neoforged.neoforge.network.registration.NetworkRegistry;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Objects;
 import java.util.UUID;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 import static dev.autoui.logistics.LineRequestLimits.Lane.CONSOLE_SYNC;
@@ -36,7 +37,7 @@ import static dev.autoui.logistics.LineRequestLimits.Lane.CONSOLE_WRITE;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class LiveLineNetwork {
-    static final String PROTOCOL = "26";
+    static final String PROTOCOL = "27";
     public static final int MAX_LINE_ID_LENGTH = 24;
     private static final int MAX_LINE_ID_BYTES = 2 + MAX_LINE_ID_LENGTH;
     private static final Pattern LINE_ID = Pattern.compile("line-[1-9][0-9]{0,18}");
@@ -167,9 +168,7 @@ public final class LiveLineNetwork {
     public record Snapshot(LineSelection selection, boolean running, boolean runnable, BlockingReason blockingReason,
                            int blockedNode, int blockedEdge, List<NodeView> nodes, List<EdgeView> edges, int pending,
                            RateSnapshot rates, List<LineOverview> overview, ExecutionProfile profile, BlockPos controllerPos,
-                           boolean controllerAvailable, boolean autoResume, boolean resumePending, UUID graphRevision)
-            implements CustomPacketPayload {
-        public static final Type<Snapshot> ID = new Type<>(channel("line_snapshot"));
+                           boolean controllerAvailable, boolean autoResume, boolean resumePending, UUID graphRevision) {
         static final StreamCodec<FriendlyByteBuf, Snapshot> CODEC = StreamCodec.of(Snapshot::encode,
                 buf -> DagNetwork.decodeBounded(buf, DagNetwork.MAX_GRAPH_PACKET_BYTES, "line snapshot", Snapshot::decode));
 
@@ -198,10 +197,12 @@ public final class LiveLineNetwork {
             return selection == null ? LineTimingSnapshot.EMPTY : overview.get(selection.index()).timing();
         }
 
-        @Override public Type<Snapshot> type() { return ID; }
-
         private static void encode(FriendlyByteBuf buf, Snapshot snap) {
             snap.validate();
+            writeMetadata(buf, snap, input -> DagNetwork.writeTopology(input, snap.nodes, snap.edges, snap.profile));
+        }
+
+        static void writeMetadata(FriendlyByteBuf buf, Snapshot snap, Consumer<FriendlyByteBuf> topology) {
             writeLineId(buf, snap.lineId());
             if (snap.selection != null) {
                 buf.writeUtf(snap.selection.name(), LineSelection.MAX_NAME_LENGTH)
@@ -210,7 +211,7 @@ public final class LiveLineNetwork {
             buf.writeBoolean(snap.running).writeBoolean(snap.runnable).writeEnum(snap.blockingReason)
                     .writeVarInt(snap.blockedNode).writeVarInt(snap.blockedEdge);
             DagNetwork.PROFILE_CODEC.encode(buf, snap.profile);
-            DagNetwork.writeTopology(buf, snap.nodes, snap.edges, snap.profile);
+            topology.accept(buf);
             buf.writeVarInt(snap.pending).writeDouble(snap.rates.feedPerMin()).writeDouble(snap.rates.outputPerMin())
                     .writeVarInt(snap.rates.idleTicks()).writeVarInt(snap.overview.size());
             for (var line : snap.overview) {
@@ -225,6 +226,12 @@ public final class LiveLineNetwork {
         }
 
         private static Snapshot decode(FriendlyByteBuf buf) {
+            var snap = readMetadata(buf, profile -> DagNetwork.readTopology(buf, profile));
+            snap.validate();
+            return snap;
+        }
+
+        static Snapshot readMetadata(FriendlyByteBuf buf, Function<ExecutionProfile, DagNetwork.Topology> topologyReader) {
             var id = readLineId(buf);
             var selection = id == null ? null : new LineSelection(id, buf.readUtf(LineSelection.MAX_NAME_LENGTH),
                     buf.readVarInt(), buf.readVarInt(), DagNetwork.readFlag(buf, "line deletable"));
@@ -233,7 +240,7 @@ public final class LiveLineNetwork {
             var reason = reasons[DagNetwork.readRange(buf, 0, reasons.length - 1, "line blocking reason")];
             int node = buf.readVarInt(), edge = buf.readVarInt();
             var profile = DagNetwork.PROFILE_CODEC.decode(buf);
-            var topology = DagNetwork.readTopology(buf, profile);
+            var topology = topologyReader.apply(profile);
             int pending = buf.readVarInt();
             var rates = new RateSnapshot(buf.readDouble(), buf.readDouble(), buf.readVarInt());
             int count = DagNetwork.readRange(buf, 0, LiveLineData.MAX_LINES, "line overview count");
@@ -243,16 +250,19 @@ public final class LiveLineNetwork {
                         DagNetwork.readFlag(buf, "overview running"), DagNetwork.readFlag(buf, "overview fault"),
                         buf.readDouble(), TIMING_CODEC.decode(buf)));
             }
-            var snap = new Snapshot(selection, running, runnable, reason, node, edge, topology.nodes(), topology.edges(),
+            return new Snapshot(selection, running, runnable, reason, node, edge, topology.nodes(), topology.edges(),
                     pending, rates, lines, profile, DagNetwork.readFlag(buf, "controller presence") ? buf.readBlockPos() : null,
                     DagNetwork.readFlag(buf, "controller available"), DagNetwork.readFlag(buf, "auto-resume"),
                     DagNetwork.readFlag(buf, "resume pending"),
                     DagNetwork.readFlag(buf, "line graph revision") ? buf.readUUID() : null);
-            snap.validate();
-            return snap;
         }
 
-        private void validate() {
+        Snapshot withTopology(List<NodeView> nodes, List<EdgeView> edges) {
+            return new Snapshot(selection, running, runnable, blockingReason, blockedNode, blockedEdge, nodes, edges,
+                    pending, rates, overview, profile, controllerPos, controllerAvailable, autoResume, resumePending, graphRevision);
+        }
+
+        void validate() {
             DagNetwork.validateLocation(nodes, edges, blockedNode, blockedEdge);
             DagNetwork.validatePeerLines(nodes, lineId());
             if (profile == null || blockingReason == null || runnable != (blockingReason == BlockingReason.NONE)
@@ -318,7 +328,10 @@ public final class LiveLineNetwork {
     public static void clearSnapshot() {
         lastSnapshot = null;
         openConsoleRequested = false;
+        PagedNetwork.cancel(PagedWire.Kind.LIVE);
     }
+
+    static void receive(Snapshot snapshot) { lastSnapshot = snapshot; }
 
     public static boolean takeOpenConsoleRequest() {
         boolean requested = openConsoleRequested;
@@ -331,7 +344,27 @@ public final class LiveLineNetwork {
     }
 
     static void sendSnapshot(ServerPlayer player, PlayerLines owned) {
-        if (supports(player, Snapshot.ID)) PacketDistributor.sendToPlayer(player, DagLineView.snapshot(player, owned));
+        if (!supports(player, PagedWire.Page.ID)) return;
+        var line = owned.active();
+        if (PagedNetwork.queued(player, PagedWire.Kind.LIVE, line.id, line.graphRevision)) return;
+        var allowed = PagedNetwork.liveGuard(player, line.id, line.graphRevision);
+        if (!allowed.getAsBoolean()) {
+            sendEmpty(player, ControllerAccess.canAct(player) ? BlockingReason.CONTROLLER_REQUIRED : BlockingReason.UNAUTHORIZED,
+                    owned.controllerPos);
+            return;
+        }
+        var snapshot = DagLineView.snapshot(player, owned);
+        try {
+            PagedNetwork.send(player, PagedWire.Kind.LIVE, snapshot.lineId(), snapshot.graphRevision(), null,
+                    allowed, DagGraphPages.live(snapshot));
+        } catch (IllegalArgumentException exceeded) {
+            sendEmpty(player, BlockingReason.INVALID_GRAPH, owned.controllerPos);
+        }
+    }
+
+    private static void sendEmpty(ServerPlayer player, BlockingReason reason, BlockPos anchor) {
+        PagedNetwork.send(player, PagedWire.Kind.LIVE, null, null, null, () -> true,
+                DagGraphPages.live(Snapshot.empty(reason, anchor)));
     }
 
     static void syncActive(ServerPlayer player) {
@@ -340,13 +373,13 @@ public final class LiveLineNetwork {
     }
 
     private static boolean acceptConsoleRequest(ServerPlayer player, boolean sync) {
-        if (!supports(player, Snapshot.ID) || !LineRequestLimits.admit(player, sync ? CONSOLE_SYNC : CONSOLE_WRITE)) return false;
+        if (!supports(player, PagedWire.Page.ID) || !LineRequestLimits.admit(player, sync ? CONSOLE_SYNC : CONSOLE_WRITE)) return false;
         var anchor = ControllerAccess.position(player);
         var denial = ControllerAccess.denial(player, anchor);
         if (denial == null) return true;
         if (!sync) feedback(player, denial);
         var reason = ControllerAccess.canAct(player) ? BlockingReason.CONTROLLER_REQUIRED : BlockingReason.UNAUTHORIZED;
-        PacketDistributor.sendToPlayer(player, Snapshot.empty(reason, anchor));
+        sendEmpty(player, reason, anchor);
         return false;
     }
 
@@ -395,15 +428,12 @@ public final class LiveLineNetwork {
     @SubscribeEvent
     public static void register(RegisterPayloadHandlersEvent event) {
         var registrar = event.registrar(PROTOCOL).optional();
+        PagedNetwork.register(registrar);
         RegistrarNetwork.register(registrar, RegistrarSessions::request);
         DagNetwork.register(registrar);
         CanvasEditNetwork.register(registrar, CanvasEditService::handle, LiveLineNetwork::syncActive);
         registrar.playToServer(Request.ID, Request.CODEC, (req, ctx) -> {
             if (ctx.player() instanceof ServerPlayer player) handleAction(player, req);
-        });
-        registrar.playToClient(Snapshot.ID, Snapshot.CODEC, (snap, ctx) -> {
-            if (lastSnapshot != null && !Objects.equals(lastSnapshot.lineId(), snap.lineId())) clearSnapshot();
-            lastSnapshot = snap;
         });
         registrar.playToClient(OpenConsolePayload.ID, OpenConsolePayload.CODEC, (payload, ctx) -> openConsoleRequested = true);
         registrar.playToServer(RenameLineRequest.ID, RenameLineRequest.CODEC, (req, ctx) -> {

@@ -6,6 +6,7 @@ import dev.autoui.client.highlight.WorldDeviceMark;
 import dev.autoui.client.highlight.WorldHighlighter;
 import dev.autoui.item.DeviceRegistrar;
 import dev.autoui.logistics.LiveLineNetwork;
+import dev.autoui.logistics.PagedWire;
 import dev.autoui.logistics.registry.RegistrarNetwork;
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
@@ -16,7 +17,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -54,7 +54,7 @@ public final class RegistrarClient {
 
     private static boolean supports(ClientPacketListener listener) {
         return listener != null && NetworkRegistry.hasChannel(listener, RegistrarNetwork.Request.ID.id())
-                && NetworkRegistry.hasChannel(listener, RegistrarNetwork.Response.ID.id());
+                && NetworkRegistry.hasChannel(listener, PagedWire.Page.ID.id());
     }
 
     public static void tick(Minecraft client) {
@@ -182,7 +182,7 @@ public final class RegistrarClient {
     }
 
     public static void feedback(Component message) {
-        if (message.getContents() instanceof TranslatableContents text && text.getKey().startsWith("autoui.registrar.feedback.")) {
+        if (RegistrarNetwork.isFeedback(message)) {
             feedback = message;
             feedbackUntil = Util.getMillis() + 4_500;
         }

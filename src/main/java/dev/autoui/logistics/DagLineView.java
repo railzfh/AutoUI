@@ -35,6 +35,7 @@ final class DagLineView {
         var line = owner.active();
         var level = player.serverLevel();
         var anchor = owner.controllerPos;
+        if (!fitsTransport(line)) return Snapshot.empty(LiveLineNetwork.BlockingReason.INVALID_GRAPH, anchor);
         var scope = ControllerAccess.graph(player, anchor);
         var ready = LiveLineService.readiness(scope, line);
         long now = level.getGameTime();
@@ -52,6 +53,7 @@ final class DagLineView {
     static Reply emptyReply(String diagnostic) { return new Reply(null, false, List.of(), List.of(), diagnostic); }
 
     static Reply reply(ProbeScope scope, PlayerLines owner, Line line, String diagnostic, Readiness readiness, int focusedNode) {
+        if (!fitsTransport(line)) return emptyReply("limit");
         var links = new HashMap<Integer, List<DagHandoffIndex.Link>>();
         var nodes = nodes(scope, line, node -> links.computeIfAbsent(node, id -> DagHandoffView.links(scope, owner, line, id)));
         var xray = scope == null ? Map.<Integer, EdgeDiagnostic>of()
@@ -60,6 +62,11 @@ final class DagLineView {
                         (canvas, edge) -> visiblePeerEdge(scope, canvas.dag, edge));
         return new Reply(line.id, line.running, nodes, edges(line), diagnostic,
                 line.profile, readiness.node(), readiness.edge(), focusedNode, xray, line.graphRevision);
+    }
+
+    private static boolean fitsTransport(Line line) {
+        return 1L + line.dag.graph.nodes().size() + line.dag.graph.edges().size()
+                <= PagedWire.MAX_PAGE_ENTRIES * PagedWire.MAX_PAGES;
     }
 
     static List<NodeView> nodes(ProbeScope scope, PlayerLines owner, Line line) {

@@ -407,7 +407,7 @@ public final class BlueprintScanGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void registeredBlueprintPacketCarriesTheMaximumGraph(GameTestHelper helper) {
+    public static void registeredBlueprintFragmentsCarryTheExactGraph(GameTestHelper helper) throws java.nio.charset.CharacterCodingException {
         var nodes = new ArrayList<NodeSpec>();
         var edges = new ArrayList<Edge>();
         var filters = java.util.stream.IntStream.range(0, DagGraph.MAX_ALLOW)
@@ -418,12 +418,23 @@ public final class BlueprintScanGameTests {
         }
         var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Largest graph", nodes, edges);
         var request = ScanRequest.forBlueprint(UUID.randomUUID(), "line-1", blueprint);
+        var bytes = request.blueprintJson().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        helper.assertTrue(bytes.length > 32_767, "exercise a document larger than a single serverbound frame");
+        var outgoing = new BlueprintUploads.Outgoing(request.requestId(), request.expectedLine(), bytes);
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             var codec = ServerboundCustomPayloadPacket.STREAM_CODEC;
-            codec.encode(buf, new ServerboundCustomPayloadPacket(request));
-            helper.assertTrue(buf.readableBytes() > 32_767, "exercise the registered codec beyond the unknown-payload cap");
-            helper.assertValueEqual(codec.decode(buf).payload(), request, "registered packet preserves the complete graph");
+            BlueprintUploads.Incoming incoming = null;
+            int tick = 0;
+            while (!outgoing.done()) {
+                buf.clear();
+                codec.encode(buf, new ServerboundCustomPayloadPacket(outgoing.next()));
+                helper.assertTrue(buf.readableBytes() < 32_767, "each registered frame fits the serverbound budget");
+                var payload = (BlueprintScanNetwork.ScanPage) codec.decode(buf).payload();
+                if (incoming == null) incoming = new BlueprintUploads.Incoming(payload, tick, () -> true);
+                helper.assertTrue(incoming.accept(payload, tick++), "registered fragment is accepted at its exact offset");
+            }
+            helper.assertValueEqual(incoming.json(), request.blueprintJson(), "reassembly preserves the complete graph JSON");
         } finally {
             buf.release();
         }

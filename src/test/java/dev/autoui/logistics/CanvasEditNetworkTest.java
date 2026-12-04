@@ -8,6 +8,7 @@ import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.RegistryAccess;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
@@ -23,8 +24,8 @@ class CanvasEditNetworkTest {
 
     @Test
     void writesCarryARevisionAndPasteCarriesOnlyAServerTokenAndTarget() {
-        for (var edit : List.of(new Apply(new DagNetwork.Request(LINE, DagNetwork.Op.REMOVE_NODE, 1, -1)),
-                new Move(31, new CanvasPosition(4096, 0)), new AutoLayout(), new Copy(47), new Paste(40, TOKEN),
+        for (var edit : List.of(new Apply(new DagNetwork.Request(LINE, DagNetwork.Op.REMOVE_NODE, 1024, -1)),
+                new Move(Integer.MAX_VALUE, new CanvasPosition(4096, 0)), new AutoLayout(), new Copy(65_536), new Paste(1_000_000, TOKEN),
                 new Restore(TOKEN), new Run(false))) {
             var request = new Request(CALL, LINE, VERSION, edit);
             var buffer = new FriendlyByteBuf(Unpooled.buffer());
@@ -70,14 +71,10 @@ class CanvasEditNetworkTest {
         var view = new DagNetwork.Reply(LINE, false, List.of(node), List.of(), "ok",
                 ExecutionProfile.DEFAULT, -1, -1, -1, VERSION);
         var receipt = new Result(CALL, view, new Step(TOKEN, new UUID(7, 8)), null);
-        var buffer = new FriendlyByteBuf(Unpooled.buffer());
-        try {
-            Result.CODEC.encode(buffer, receipt);
-            var decoded = Result.CODEC.decode(buffer);
-            assertEquals(receipt, decoded);
-            assertEquals(layout, decoded.view().graph().position(0));
-        } finally {
-            buffer.release();
-        }
+        var batch = DagGraphPages.reply(view, receipt);
+        var page = batch.page(PagedWire.Kind.EDIT, 1, "minecraft:overworld", LINE, VERSION, CALL, 0);
+        var decoded = DagGraphPages.decode(List.of(page), RegistryAccess.EMPTY).receipt();
+        assertEquals(receipt, decoded);
+        assertEquals(layout, decoded.view().graph().position(0));
     }
 }

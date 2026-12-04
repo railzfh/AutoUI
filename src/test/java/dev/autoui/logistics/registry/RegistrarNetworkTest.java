@@ -6,6 +6,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
@@ -23,12 +24,19 @@ class RegistrarNetworkTest {
     private static final UUID VIEW = new UUID(1, 2);
 
     @Test
-    void v25RequestRejectsStaleFormatTrailingBytesAndUnknownOperations() {
+    void compileBudgetStatusIsAcceptedAsRegistrarFeedback() {
+        assertTrue(RegistrarNetwork.isFeedback(Component.translatable("autoui.registrar.feedback.compile_budget")));
+        assertFalse(RegistrarNetwork.isFeedback(Component.translatable("autoui.dag.status.compile_budget")));
+        assertFalse(RegistrarNetwork.isFeedback(Component.literal("autoui.registrar.feedback.compile_budget")));
+    }
+
+    @Test
+    void v27RequestRejectsStaleFormatTrailingBytesAndUnknownOperations() {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             var device = new UUID(0, 9).toString();
             var request = new RegistrarNetwork.Request(RegistrarNetwork.Op.PORT, "line-7", device, 95, VIEW);
-            assertEquals("autoui:registrar_request_v26", request.type().id().toString());
+            assertEquals("autoui:registrar_request_v27", request.type().id().toString());
             var codec = RegistrarNetwork.Request.CODEC;
             codec.encode(buf, request);
             assertEquals(request, codec.decode(buf));
@@ -60,7 +68,6 @@ class RegistrarNetworkTest {
         try {
             var snapshot = RegistrarSnapshot.empty();
             var response = new RegistrarNetwork.Response(true, VIEW, snapshot);
-            assertEquals("autoui:registrar_snapshot_v26", response.type().id().toString());
             var codec = RegistrarNetwork.Response.CODEC;
             codec.encode(buf, response);
             assertEquals(response, codec.decode(buf));

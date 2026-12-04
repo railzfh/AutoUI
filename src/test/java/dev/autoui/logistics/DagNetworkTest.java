@@ -54,22 +54,22 @@ class DagNetworkTest {
     }
 
     @Test
-    void allDagOperationsRoundTripOnDistinctV25Channels() {
-        assertEquals("autoui:dag_request_v26", Request.ID.id().toString());
-        assertEquals("autoui:dag_reply_v26", Reply.ID.id().toString());
+    void allDagOperationsRoundTripWithSparseV27Ids() {
+        assertEquals("autoui:dag_read_v27", DagNetwork.ReadRequest.ID.id().toString());
+        assertEquals("autoui:view_page_v27", PagedWire.Page.ID.id().toString());
         for (var op : Op.values()) {
             var request = switch (op) {
                 case ADD_NODE -> new Request("line-42", op, -1, -1, CHEMICAL, -1, -1);
                 case READ, TOGGLE_LINE -> new Request("line-42", op, -1, -1);
-                case REMOVE_NODE, TOGGLE_HANDOFF, ADD_MEMBER -> new Request("line-42", op, 31, -1);
-                case REMOVE_MEMBER -> new Request("line-42", op, 31, 15);
-                case SET_DISPATCH -> new Request("line-42", op, 31, ParallelDispatchMode.PRIORITY_FILL.ordinal());
-                case ADD_EDGE -> new Request("line-42", op, 31, 8, FLUID, 5, 0, EdgeRole.FEEDBACK, 2,
+                case REMOVE_NODE, TOGGLE_HANDOFF, ADD_MEMBER -> new Request("line-42", op, Integer.MAX_VALUE, -1);
+                case REMOVE_MEMBER -> new Request("line-42", op, Integer.MAX_VALUE, 15);
+                case SET_DISPATCH -> new Request("line-42", op, Integer.MAX_VALUE, ParallelDispatchMode.PRIORITY_FILL.ordinal());
+                case ADD_EDGE -> new Request("line-42", op, Integer.MAX_VALUE, 65536, FLUID, 5, 0, EdgeRole.FEEDBACK, 2,
                         new ThresholdRule(ThresholdRule.Mode.TARGET_BELOW, ThresholdRule.Unit.PERCENT, 50));
-                case BIND_RELAY -> new Request("line-42", op, 47, 31);
-                case SET_POLICY -> new Request("line-42", op, 47, -1, ITEM, -1, -1, EdgeRole.OVERFLOW, 3,
+                case BIND_RELAY -> new Request("line-42", op, 65536, Integer.MAX_VALUE);
+                case SET_POLICY -> new Request("line-42", op, 65536, -1, ITEM, -1, -1, EdgeRole.OVERFLOW, 3,
                         new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.ABSOLUTE, Integer.MAX_VALUE));
-                default -> new Request("line-42", op, 47, -1);
+                default -> new Request("line-42", op, 65536, -1);
             };
             withBuffer(buf -> {
                 Request.CODEC.encode(buf, request);
@@ -81,17 +81,17 @@ class DagNetworkTest {
 
     @Test
     void jumpHasABoundedDedicatedPacketWithTwoDistinctLinesAndNodeIds() {
-        assertEquals("autoui:dag_jump_v26", JumpRequest.ID.id().toString());
-        var jump = new JumpRequest("line-9223372036854775807", 31, "line-9223372036854775806", 30);
+        assertEquals("autoui:dag_jump_v27", JumpRequest.ID.id().toString());
+        var jump = new JumpRequest("line-9223372036854775807", Integer.MAX_VALUE, "line-9223372036854775806", 65536);
         withBuffer(buf -> {
             JumpRequest.CODEC.encode(buf, jump);
-            assertTrue(buf.readableBytes() <= 68);
+            assertTrue(buf.readableBytes() <= 78);
             assertEquals(jump, JumpRequest.CODEC.decode(buf));
             JumpRequest.CODEC.encode(buf, jump);
             buf.writeByte(0);
             assertThrows(DecoderException.class, () -> JumpRequest.CODEC.decode(buf));
         });
-        for (var bad : List.of(new JumpRequest("line-1", 0, "line-1", 1), new JumpRequest("line-1", 32, "line-2", 0),
+        for (var bad : List.of(new JumpRequest("line-1", 0, "line-1", 1), new JumpRequest("line-1", -1, "line-2", 0),
                 new JumpRequest("line-1", 0, "line-2", -1), new JumpRequest("line-1", 0, "line-0", 1))) {
             withBuffer(buf -> {
                 assertThrows(IllegalArgumentException.class, () -> JumpRequest.CODEC.encode(buf, bad));
@@ -113,11 +113,7 @@ class DagNetworkTest {
         inbox.begin(retry.requestId());
         inbox.receive(new DagNetwork.JumpResult(first.requestId(), denied));
         org.junit.jupiter.api.Assertions.assertNull(inbox.take());
-        withBuffer(buf -> {
-            var correct = new DagNetwork.JumpResult(retry.requestId(), stale);
-            DagNetwork.JumpResult.CODEC.encode(buf, correct);
-            inbox.receive(DagNetwork.JumpResult.CODEC.decode(buf));
-        });
+        inbox.receive(new DagNetwork.JumpResult(retry.requestId(), stale));
         inbox.receive(new DagNetwork.JumpResult(first.requestId(), denied));
         assertEquals(stale, inbox.take());
         org.junit.jupiter.api.Assertions.assertNull(inbox.take());
@@ -158,9 +154,9 @@ class DagNetworkTest {
     }
 
     @Test
-    void oversizedIdsAndUnknownOperationsAreRejectedOnTheWire() {
+    void negativeIdsAndUnknownOperationsAreRejectedOnTheWire() {
         for (var bad : List.of(new Request("foreign", Op.READ, -1, -1),
-                new Request("line-1", Op.ADD_EDGE, 32, 0, ITEM, 0, 0), new Request("line-1", Op.REMOVE_EDGE, 48, -1),
+                new Request("line-1", Op.ADD_EDGE, -1, 0, ITEM, 0, 0), new Request("line-1", Op.REMOVE_EDGE, -1, -1),
                 new Request("line-1", Op.BIND_RELAY, 23, -1), new Request("line-1", Op.READ, Integer.MAX_VALUE, 0),
                 new Request("line-1", Op.ADD_NODE, -1, -1, FLUID, 1, -1),
                 new Request("line-1", Op.ADD_EDGE, 1, 2, FLUID, 0, -1),
@@ -386,7 +382,7 @@ class DagNetworkTest {
     void corruptTopologyIsRejectedAtBothCodecBoundaries() {
         var nodes = IntStream.range(0, 9).mapToObj(i -> node(i, "minecraft:barrel")).toList();
         var tooDeep = IntStream.range(0, 8).mapToObj(i -> edge(i, i, i + 1, List.of())).toList();
-        reject(new Reply("line-1", false, nodes, tooDeep, "ok"));
+        reject(new Reply("line-1", false, nodes, tooDeep, "ok", widestHandoffProfile()));
         reject(new Reply("line-1", false, nodes, List.of(edge(0, 0, 1, List.of()), edge(1, 1, 0, List.of())), "ok"));
         reject(new Reply("line-1", false, nodes, List.of(edge(0, 0, 0, List.of())), "ok"));
         reject(new Reply("line-1", false, nodes, List.of(edge(0, 0, 9, List.of())), "ok"));

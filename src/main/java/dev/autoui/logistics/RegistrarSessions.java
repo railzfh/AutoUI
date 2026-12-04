@@ -14,7 +14,6 @@ import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
-import net.neoforged.neoforge.network.PacketDistributor;
 
 import java.util.Map;
 import java.util.Objects;
@@ -102,7 +101,8 @@ public final class RegistrarSessions {
             RegistrarService.feedback(player, RegistrarService.apply(player, ctx, request));
             syncChangedGraph(player, ctx, before);
         }
-        send(player, ctx, false);
+        if (!sync || !PagedNetwork.queued(player, PagedWire.Kind.REGISTRAR, ctx.owner().active().id,
+                ctx.owner().active().graphRevision)) send(player, ctx, false);
     }
 
     private static void syncChangedGraph(ServerPlayer player, Context ctx, UUID before) {
@@ -110,7 +110,7 @@ public final class RegistrarSessions {
     }
 
     private static void send(ServerPlayer player, Context ctx, boolean open) {
-        if (!LiveLineNetwork.supports(player, Response.ID)) return;
+        if (!LiveLineNetwork.supports(player, PagedWire.Page.ID)) return;
         var session = SESSIONS.computeIfAbsent(player, ignored -> new Session());
         if (ctx == null) {
             session.view = null;
@@ -118,11 +118,23 @@ public final class RegistrarSessions {
             return;
         }
         if (session.view == null || !session.view.current(ctx)) session.view = new View(ctx);
-        PacketDistributor.sendToPlayer(player, new Response(open, session.view.token(), RegistrarService.snapshot(ctx)));
+        var view = session.view;
+        var line = ctx.owner().active();
+        try {
+            var response = new Response(open, view.token(), RegistrarService.snapshot(ctx));
+            PagedNetwork.send(player, PagedWire.Kind.REGISTRAR, line.id, line.graphRevision, null, () -> {
+                var current = RegistrarService.context(player, false);
+                return current != null && SESSIONS.get(player) == session && session.view == view && view.current(current);
+            }, RegistrarNetwork.pages(response));
+        } catch (IllegalArgumentException exceeded) {
+            session.view = null;
+            sendEmpty(player);
+        }
     }
 
     private static void sendEmpty(ServerPlayer player) {
-        PacketDistributor.sendToPlayer(player, new Response(false, RegistrarNetwork.NO_VIEW, RegistrarSnapshot.empty()));
+        var response = new Response(false, RegistrarNetwork.NO_VIEW, RegistrarSnapshot.empty());
+        PagedNetwork.send(player, PagedWire.Kind.REGISTRAR, null, null, null, () -> true, RegistrarNetwork.pages(response));
     }
 
     static void refresh(ServerLevel level, UUID owner) {
@@ -146,7 +158,7 @@ public final class RegistrarSessions {
     @SubscribeEvent
     public static void dimensionChanged(PlayerEvent.PlayerChangedDimensionEvent event) {
         if (event.getEntity() instanceof ServerPlayer player && SESSIONS.remove(player) != null
-                && LiveLineNetwork.supports(player, Response.ID)) {
+                && LiveLineNetwork.supports(player, PagedWire.Page.ID)) {
             sendEmpty(player);
         }
     }
