@@ -3,12 +3,14 @@ package dev.autoui.client.registrar;
 import dev.autoui.client.UiPainter;
 import dev.autoui.client.UiTheme;
 import dev.autoui.client.dag.DagText;
+import dev.autoui.client.highlight.WorldHighlighter;
 import dev.autoui.client.registrar.RegistrarLayout.Rect;
 import dev.autoui.client.registrar.RegistrarView.Device;
 import dev.autoui.client.registrar.RegistrarView.Reference;
 import dev.autoui.client.registrar.RegistrarView.Scope;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.registry.RelativeFace;
+import dev.autoui.logistics.registry.RegistrarNetwork.Source;
 import dev.autoui.logistics.registry.RegistrarPorts;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
@@ -48,6 +50,8 @@ public final class DeviceRegistrarScreen extends Screen {
 
     private final Screen parent;
     private final String line;
+    private final Source source;
+    private final Object openingAuthority;
     private final List<MediaType> mediaOptions;
     private final List<Tab> tabs;
     private final List<PaintButton> tabButtons = new ArrayList<>(), mainRows = new ArrayList<>(), rowActions = new ArrayList<>();
@@ -66,7 +70,7 @@ public final class DeviceRegistrarScreen extends Screen {
     private MediaType media;
     private RelativeFace choosingFace;
     private boolean ready;
-    private String selectedId;
+    private String selectedId, visitorScope;
     private int page, targetArray;
 
     DeviceRegistrarScreen() { this(null, null, List.of(), null, null, -1); }
@@ -76,6 +80,8 @@ public final class DeviceRegistrarScreen extends Screen {
         super(t(line == null ? "title" : "canvas_title"));
         this.parent = parent;
         this.line = line;
+        source = line == null ? Source.WAND : Source.CONSOLE;
+        openingAuthority = RegistrarClient.authority(source);
         this.mediaOptions = List.copyOf(mediaOptions);
         this.media = media != null && mediaOptions.contains(media) ? media : mediaOptions.stream().findFirst().orElse(null);
         this.selectedId = selectedId;
@@ -126,9 +132,9 @@ public final class DeviceRegistrarScreen extends Screen {
     }
 
     @Override public void tick() {
-        if (level != minecraft.level) {
+        if (level != minecraft.level || !Objects.equals(openingAuthority, RegistrarClient.authority(source))) {
             minecraft.setScreen(null);
-        } else if (view != RegistrarClient.view() || ready != isReady()) {
+        } else if (view != RegistrarClient.view(source) || ready != isReady()) {
             refresh();
         }
     }
@@ -137,11 +143,21 @@ public final class DeviceRegistrarScreen extends Screen {
     @Override public void onClose() { minecraft.setScreen(level == minecraft.level ? parent : null); }
     @Override public void renderBackground(GuiGraphics graphics, int x, int y, float delta) {}
 
+    Source source() { return source; }
+
     private boolean isReady() {
-        return RegistrarClient.view() != null && (line == null || RegistrarClient.currentCanvas(line));
+        return Objects.equals(openingAuthority, RegistrarClient.authority(source))
+                && RegistrarClient.view(source) != null && (line == null || RegistrarClient.currentCanvas(line));
     }
 
-    private Scope activeScope() { return !ready ? null : view.scope(line == null ? view.scope() : line); }
+    private boolean writable() { return ready && view.authority().writable(); }
+
+    private Scope activeScope() {
+        if (!ready) return null;
+        if (line != null) return view.scope(line);
+        var inspected = !writable() && visitorScope != null ? view.scope(visitorScope) : null;
+        return inspected != null ? inspected : view.scope(view.scope());
+    }
 
     private Device selected() {
         var device = ready && tab == Tab.LIBRARY && selectedId != null ? view.device(selectedId) : null;
@@ -149,7 +165,7 @@ public final class DeviceRegistrarScreen extends Screen {
     }
 
     private void refresh() {
-        view = RegistrarClient.view();
+        view = RegistrarClient.view(source);
         ready = isReady();
         scope = activeScope();
         tools.forEach(PaintButton::hide);
@@ -228,8 +244,13 @@ public final class DeviceRegistrarScreen extends Screen {
 
     private List<Row> scopes() {
         return view.scopes().stream().map(option -> new Row(scopeName(option), scopeName(option),
-                () -> send(new RegistrarCommand("SELECT_SCOPE", option.id(), "", 0)),
-                option.id().equals(view.scope()), option.color(), false, null)).toList();
+                () -> {
+                    if (writable()) send(new RegistrarCommand("SELECT_SCOPE", option.id(), "", 0));
+                    else {
+                        visitorScope = option.id();
+                        localInspection(inspection().enabled(), "ALL", "");
+                    }
+                }, option.equals(scope), option.color(), false, null)).toList();
     }
 
     private List<Row> tags() {
@@ -238,8 +259,9 @@ public final class DeviceRegistrarScreen extends Screen {
                 value -> inScope("TAG_CREATE", value, 0));
         return scope.tags().stream().map(tag -> {
             var label = Component.literal(tag);
-            return new Row(label, label, () -> inScope("TAG_TOGGLE", tag, 0), view.selectedTags().contains(tag), -1, false,
-                    new Extra(Component.literal("X"), t("tag_remove", label), () -> inScope("TAG_DELETE", tag, 0)));
+            return new Row(label, label, writable() ? () -> inScope("TAG_TOGGLE", tag, 0) : null,
+                    view.selectedTags().contains(tag), -1, false, writable()
+                    ? new Extra(Component.literal("X"), t("tag_remove", label), () -> inScope("TAG_DELETE", tag, 0)) : null);
         }).toList();
     }
 
@@ -250,14 +272,15 @@ public final class DeviceRegistrarScreen extends Screen {
                     value -> inScope("ARRAY_CREATE", value, 0));
         }
         var list = new ArrayList<Row>();
-        list.add(new Row(t(line == null ? "none" : "array_new_node"), () -> selectArray(-1),
+        list.add(new Row(t(line == null ? "none" : "array_new_node"), writable() ? () -> selectArray(-1) : null,
                 (line == null ? view.array() : targetArray) < 0));
         for (var option : scope.arrays()) {
             var label = Component.literal(option.name());
             long members = view.devices().stream().filter(device -> device.refs().stream()
                     .anyMatch(ref -> ref.line().equals(scope.id()) && ref.array() == option.id())).count();
             list.add(new Row(label, label.copy().append(" / ").append(t("array_members", members)),
-                    () -> selectArray(option.id()), (line == null ? view.array() : targetArray) == option.id(), -1, false, null));
+                    writable() ? () -> selectArray(option.id()) : null,
+                    (line == null ? view.array() : targetArray) == option.id(), -1, false, null));
         }
         return list;
     }
@@ -273,19 +296,26 @@ public final class DeviceRegistrarScreen extends Screen {
     private List<Row> lost() {
         if (scope == null) return List.of();
         if (line == null) {
-            tool(0, 1, t("clear"), view.rebind().isEmpty() ? null : () -> inScope("REBIND_SELECT", "", 0), null, false, false);
+            tool(0, 1, t("clear"), !writable() || view.rebind().isEmpty() ? null : () -> inScope("REBIND_SELECT", "", 0),
+                    null, false, false);
         }
         var choices = line == null ? view.rebindChoices(scope.id()) : view.library(line).stream().filter(Device::lost).toList();
         return choices.stream().map(device -> lostRow(device, deviceRow(device,
-                line == null ? () -> inScope("REBIND_SELECT", device.id(), 0) : () -> choose(device),
+                line == null ? writable() ? () -> inScope("REBIND_SELECT", device.id(), 0) : null : () -> choose(device),
                 device.id().equals(view.rebind()), null), line == null ? null : referenceLabel(device.reference(line)))).toList();
     }
 
     private List<Row> filters() {
-        tool(0, 3, t("on"), view.highlight() ? null : () -> inScope("HIGHLIGHT", "", 1), null, view.highlight(), false);
-        tool(1, 3, t("off"), view.highlight() ? () -> inScope("HIGHLIGHT", "", 0) : null, null, !view.highlight(), false);
-        tool(2, 3, t("clear"), () -> inScope("CLEAR", "", 0), null, false, false);
+        var inspection = inspection();
+        tool(0, 3, t("on"), inspection.enabled() ? null : () -> highlight(true), null, inspection.enabled(), false);
+        tool(1, 3, t("off"), inspection.enabled() ? () -> highlight(false) : null, null, !inspection.enabled(), false);
+        tool(2, 3, t("clear"), this::clearHighlights, null, false, false);
         var list = new ArrayList<Row>();
+        var preferences = RegistrarClient.preferences();
+        list.add(overlay("controller", preferences.controller(), () ->
+                RegistrarClient.preferences(new WandVisualPreferences(!preferences.controller(), preferences.range()))));
+        list.add(overlay("range", preferences.range(), () ->
+                RegistrarClient.preferences(new WandVisualPreferences(preferences.controller(), !preferences.range()))));
         list.add(filter("ALL", "", t("filter.all")));
         list.add(filter("CANVAS", "", t("filter.canvas")));
         list.add(filter("GLOBAL", "", t("filter.global")));
@@ -297,20 +327,59 @@ public final class DeviceRegistrarScreen extends Screen {
     }
 
     private Row filter(String kind, String value, Component label) {
-        return new Row(label, () -> inScope("FILTER", value.isEmpty() ? kind : kind + ":" + value, 0),
-                kind.equals(view.filter()) && (value.isEmpty() || value.equals(view.filterValue())));
+        var inspection = inspection();
+        return new Row(label, () -> {
+            if (writable()) inScope("FILTER", value.isEmpty() ? kind : kind + ":" + value, 0);
+            else localInspection(inspection.enabled(), kind, value);
+        }, kind.equals(inspection.filter()) && value.equals(inspection.value()));
+    }
+
+    private Row overlay(String key, boolean enabled, Runnable toggle) {
+        var label = t("visual." + key);
+        var checked = label.copy().append(": ").append(t(enabled ? "on" : "off"));
+        return new Row(checked, checked, () -> {
+            if (!isReady()) return;
+            toggle.run();
+            refresh();
+        }, enabled, -1, false, null);
+    }
+
+    private RegistrarView.Inspection inspection() {
+        if (writable()) return new RegistrarView.Inspection(view.highlight(), view.scope(), view.filter(), view.filterValue());
+        var local = RegistrarClient.visitorInspection();
+        return local == null ? new RegistrarView.Inspection(false, view.scope(), "ALL", "") : local;
+    }
+
+    private void highlight(boolean enabled) {
+        if (writable()) inScope("HIGHLIGHT", "", enabled ? 1 : 0);
+        else localInspection(enabled, inspection().filter(), inspection().value());
+    }
+
+    private void clearHighlights() {
+        if (writable()) inScope("CLEAR", "", 0);
+        else {
+            WorldHighlighter.clearPins(source);
+            localInspection(false, "ALL", "");
+        }
+    }
+
+    private void localInspection(boolean enabled, String filter, String value) {
+        if (!isReady()) return;
+        var id = visitorScope == null ? view.scope() : visitorScope;
+        RegistrarClient.visitorInspection(new RegistrarView.Inspection(enabled, id, filter, value));
+        refresh();
     }
 
     private List<Row> deletion() {
         var tip = t("delete_tooltip");
-        tool(0, 2, t("on"), view.delete() ? null : () -> inScope("DELETE_MODE", "", 1), tip, view.delete(), true);
-        tool(1, 2, t("off"), view.delete() ? () -> inScope("DELETE_MODE", "", 0) : null, tip, !view.delete(), false);
+        tool(0, 2, t("on"), !writable() || view.delete() ? null : () -> inScope("DELETE_MODE", "", 1), tip, view.delete(), true);
+        tool(1, 2, t("off"), writable() && view.delete() ? () -> inScope("DELETE_MODE", "", 0) : null, tip, !view.delete(), false);
         return List.of();
     }
 
     private List<Row> library() {
         var destination = destination();
-        tool(0, 1, destination, () -> select(Tab.ARRAYS), null, true, false);
+        tool(0, 1, destination, writable() ? () -> select(Tab.ARRAYS) : null, null, true, false);
         return view.library(line).stream().map(device -> {
             var ref = device.reference(line);
             var status = t(ref == null ? "library_unbound" : "library_bound");
@@ -363,12 +432,13 @@ public final class DeviceRegistrarScreen extends Screen {
         tabButtons.get(0).show(back, null, this::clearSelection, false, -1, false);
         var statusTip = ref != null && ref.array() >= 0 ? status.copy().append("\n").append(t("shared_ports")) : status;
         tabButtons.get(1).show(status, statusTip, null, false, -1, device.lost());
-        tabButtons.get(2).show(target, target, ref == null && device.active() ? () -> select(Tab.ARRAYS) : null, false, -1, false);
+        tabButtons.get(2).show(target, target, writable() && ref == null && device.active() ? () -> select(Tab.ARRAYS) : null,
+                false, -1, false);
         if (ref != null) {
-            tabButtons.get(3).show(t("detach"), tip, () -> confirmDetach(device, ref, tip), false, -1, false);
+            tabButtons.get(3).show(t("detach"), tip, writable() ? () -> confirmDetach(device, ref, tip) : null, false, -1, false);
         } else if (device.active()) {
             tabButtons.get(3).show(t("library_reference"), target,
-                    () -> send(RegistrarCommand.reference(line, device.id(), targetArray)), false, -1, false);
+                    writable() ? () -> send(RegistrarCommand.reference(line, device.id(), targetArray)) : null, false, -1, false);
         } else {
             var locate = Component.translatable("autoui.live.locate");
             tabButtons.get(3).show(locate, null, () -> locateLost(device), false, -1, true);
@@ -383,8 +453,8 @@ public final class DeviceRegistrarScreen extends Screen {
         for (var face : RelativeFace.values()) {
             var mode = device.mode(media, face);
             faces.get(face).show(mode, face == choosingFace,
-                    device.active() ? () -> setPort(device, face, mode.next()) : null,
-                    device.active() ? () -> {
+                    writable() && device.active() ? () -> setPort(device, face, mode.next()) : null,
+                    writable() && device.active() ? () -> {
                         choosingFace = face == choosingFace ? null : face;
                         refresh();
                     } : null);
@@ -392,7 +462,7 @@ public final class DeviceRegistrarScreen extends Screen {
     }
 
     private void showPortTools(Device device) {
-        if (choosingFace != null && device.active()) {
+        if (writable() && choosingFace != null && device.active()) {
             var face = choosingFace;
             var current = device.mode(media, face);
             for (var option : PortMode.values()) {
@@ -419,14 +489,16 @@ public final class DeviceRegistrarScreen extends Screen {
     }
 
     private void locateLost(Device device) {
-        if (view == RegistrarClient.view() && isReady()) RegistrarClient.locateLost(device.id());
+        if (view == RegistrarClient.view(source) && isReady()) RegistrarClient.locateLost(source, device.id());
     }
 
     private void confirmDetach(Device device, Reference ref, Component tip) {
         minecraft.setScreen(new ConfirmScreen(confirmed -> {
-            if (confirmed && RegistrarClient.currentCanvas(line)) {
-                var current = RegistrarClient.view().binding(line, ref.node(), ref.member());
-                if (current != null && current.id().equals(device.id())) RegistrarClient.send(RegistrarCommand.detach(line, device.id()));
+            if (confirmed && isReady() && writable()) {
+                var current = RegistrarClient.view(source).binding(line, ref.node(), ref.member());
+                if (current != null && current.id().equals(device.id())) {
+                    RegistrarClient.send(source, RegistrarCommand.detach(line, device.id()));
+                }
             }
             minecraft.setScreen(level == minecraft.level ? this : null);
         }, t("detach"), tip));
@@ -437,7 +509,8 @@ public final class DeviceRegistrarScreen extends Screen {
                 value -> inScope("COLOR", "", Integer.parseInt(value.startsWith("#") ? value.substring(1) : value, 16)));
         return PALETTE.stream().map(color -> {
             var hex = Component.literal(String.format(Locale.ROOT, "#%06X", color));
-            return new Row(hex, hex, () -> inScope("COLOR", "", color), scope.color() == color, color, false, null);
+            return new Row(hex, hex, writable() ? () -> inScope("COLOR", "", color) : null,
+                    scope.color() == color, color, false, null);
         }).toList();
     }
 
@@ -454,6 +527,7 @@ public final class DeviceRegistrarScreen extends Screen {
     }
 
     private void form(String key, String action, Predicate<String> valid, Consumer<String> apply) {
+        if (!writable()) return;
         field.setVisible(true);
         field.setHint(t(key));
         field.setMessage(t(key));
@@ -477,7 +551,7 @@ public final class DeviceRegistrarScreen extends Screen {
     }
 
     private void send(RegistrarCommand command) {
-        if (view == RegistrarClient.view() && isReady()) RegistrarClient.send(command);
+        if (view == RegistrarClient.view(source) && isReady() && writable()) RegistrarClient.send(source, command);
     }
 
     @Override public boolean keyPressed(int key, int scanCode, int modifiers) {
@@ -509,7 +583,8 @@ public final class DeviceRegistrarScreen extends Screen {
         var painter = new UiPainter(graphics, font);
         int left = layout.left(), available = layout.width();
         painter.rect(0, 0, width, height, c(BACKGROUND));
-        painter.textLine(getTitle(), left, 9, available, c(ACCENT), true);
+        var title = ready && !writable() ? getTitle().copy().append(" / ").append(t("read_only")) : getTitle();
+        painter.textLine(title, left, 9, available, c(ACCENT), true);
         var device = selected();
         var owner = device == null ? scope : view.scope(device.scope());
         if (owner != null) painter.rect(left, 24, 9, 9, opaque(owner.color()));

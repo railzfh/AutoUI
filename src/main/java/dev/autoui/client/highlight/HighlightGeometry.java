@@ -1,5 +1,6 @@
 package dev.autoui.client.highlight;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.phys.Vec3;
 
@@ -48,6 +49,29 @@ final class HighlightGeometry {
         var center = new Vec3(target.x() + 0.5 - camera.x, target.y() + 0.5 - camera.y, target.z() + 0.5 - camera.z);
         boolean pinned = target.expiresAtMs() > 0;
         box(output, center, target.rgb(), false, pinned, pinned ? pulse(now) : 0);
+    }
+
+    static void controller(VertexSink output, BlockPos pos, Vec3 camera) {
+        box(output, Vec3.atCenterOf(pos).subtract(camera), 0xFFC057, false, false, 0);
+    }
+
+    static void controlRange(VertexSink output, BlockPos pos, Vec3 camera, int radius) {
+        var center = Vec3.atCenterOf(pos).subtract(camera);
+        float outer = radius + 0.5f;
+        float inner = outer - 0.065f;
+        int edge = 0xBD59E3D0;
+        int grid = 0x2859E3D0;
+        for (var face : FACES) {
+            var plane = Plane.at(center, face, outer);
+            plane.rect(output, -outer, -outer, outer, -inner, edge);
+            plane.rect(output, -outer, inner, outer, outer, edge);
+            plane.rect(output, -outer, -inner, -inner, inner, edge);
+            plane.rect(output, inner, -inner, outer, inner, edge);
+            for (float line = -outer + 4; line < outer; line += 4) {
+                plane.rect(output, line - 0.02f, -inner, line + 0.02f, inner, grid);
+                plane.rect(output, -inner, line - 0.02f, inner, line + 0.02f, grid);
+            }
+        }
     }
 
     private static void box(VertexSink output, Vec3 center, int rgb, boolean fill, boolean pinned, double pulse) {

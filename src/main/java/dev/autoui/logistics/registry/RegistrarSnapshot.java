@@ -27,6 +27,24 @@ import static dev.autoui.logistics.registry.RegistrarRegistry.*;
 public final class RegistrarSnapshot {
     private RegistrarSnapshot() {}
 
+    public record Authority(UUID host, BlockPos anchor, boolean writable, int radius, UUID consoleSession) {
+        public Authority {
+            if (host == null || RegistrarNetwork.NO_VIEW.equals(host) || anchor == null || !validPosition(anchor)
+                    || radius < 1 || radius > 64 || RegistrarNetwork.NO_VIEW.equals(consoleSession)) throw invalid();
+            anchor = anchor.immutable();
+        }
+    }
+
+    public static Authority authority(CompoundTag tag) {
+        if (!tag.contains("host") && !tag.contains("anchor") && !tag.contains("writable") && !tag.contains("radius")
+                && !tag.contains("consoleSession")) return null;
+        bool(tag, "writable");
+        if (!tag.hasUUID("host") || !tag.contains("anchor", Tag.TAG_LONG)
+                || tag.contains("consoleSession") && !tag.hasUUID("consoleSession")) throw invalid();
+        return new Authority(tag.getUUID("host"), BlockPos.of(tag.getLong("anchor")), tag.getBoolean("writable"),
+                number(tag, "radius", 1, 64), tag.hasUUID("consoleSession") ? tag.getUUID("consoleSession") : null);
+    }
+
     public static CompoundTag empty() {
         var tag = new CompoundTag();
         tag.putString("scope", "");
@@ -46,7 +64,12 @@ public final class RegistrarSnapshot {
 
     public static CompoundTag write(Library owner, Map<String, String> lines, String active, ResourceLocation dimension,
                                     Predicate<Device> accessible, Function<Device, List<Ref>> references) {
-        var tag = header(owner, lines, active, dimension, references);
+        return write(owner, lines, active, dimension, accessible, references, null);
+    }
+
+    public static CompoundTag write(Library owner, Map<String, String> lines, String active, ResourceLocation dimension,
+                                    Predicate<Device> accessible, Function<Device, List<Ref>> references, Authority authority) {
+        var tag = header(owner, lines, active, dimension, references, authority);
         var devices = new ListTag();
         for (var device : owner.devices()) {
             // A tombstone describes its owner's saved binding, not the new contents of that location.
@@ -58,8 +81,15 @@ public final class RegistrarSnapshot {
     }
 
     static CompoundTag header(Library owner, Map<String, String> lines, String active, ResourceLocation dimension,
-                              Function<Device, List<Ref>> references) {
+                              Function<Device, List<Ref>> references, Authority authority) {
         var tag = empty();
+        if (authority != null) {
+            tag.putUUID("host", authority.host());
+            tag.putLong("anchor", authority.anchor().asLong());
+            tag.putBoolean("writable", authority.writable());
+            tag.putInt("radius", authority.radius());
+            if (authority.consoleSession() != null) tag.putUUID("consoleSession", authority.consoleSession());
+        }
         var config = owner.config();
         var state = config.state();
         var target = config.scope(active);
@@ -211,6 +241,7 @@ public final class RegistrarSnapshot {
     }
 
     static void validate(CompoundTag tag) {
+        var authority = authority(tag);
         var scope = text(tag, "scope", LiveLineNetwork.MAX_LINE_ID_LENGTH);
         var active = text(tag, "line", LiveLineNetwork.MAX_LINE_ID_LENGTH);
         var dimension = text(tag, "dimension", MAX_RESOURCE);
@@ -227,7 +258,7 @@ public final class RegistrarSnapshot {
         var devices = compounds(tag, "devices");
         if (scopes.isEmpty()) {
             if (!scope.isEmpty() || !active.isEmpty() || !dimension.isEmpty() || !devices.isEmpty()
-                    || !selectedTags.isEmpty() || array != -1 || !rebind.isEmpty()) throw invalid();
+                    || !selectedTags.isEmpty() || array != -1 || !rebind.isEmpty() || authority != null) throw invalid();
             return;
         }
         resource(dimension);

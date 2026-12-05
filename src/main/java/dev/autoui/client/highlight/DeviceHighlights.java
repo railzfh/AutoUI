@@ -66,14 +66,19 @@ final class DeviceHighlights {
 
     List<Display> visibleFor(String dimension, boolean holdingRegistrar, Vec3 camera,
                              double renderDistance, Predicate<BlockPos> isVisible) {
+        return visibleFor(dimension, holdingRegistrar, true, camera, renderDistance, isVisible);
+    }
+
+    List<Display> visibleFor(String dimension, boolean holdingRegistrar, boolean showInspection, Vec3 camera,
+                             double renderDistance, Predicate<BlockPos> isVisible) {
         pruneExpired();
-        if (devices.isEmpty() || !holdingRegistrar && !inspecting && pins.isEmpty()) return List.of();
+        if (devices.isEmpty() || !holdingRegistrar && !(showInspection && inspecting) && pins.isEmpty()) return List.of();
 
         var visible = new ArrayList<Display>();
         for (var mark : devices.values()) {
             if (!dimension.equals(mark.dimension())) continue;
             var pin = pins.get(mark.id());
-            var mode = pin != null ? Mode.PIN : mark.inspection() ? Mode.INSPECTION
+            var mode = pin != null ? Mode.PIN : showInspection && mark.inspection() ? Mode.INSPECTION
                     : holdingRegistrar && !mark.lost() ? Mode.DOT : null;
             if (mode != null && withinDistance(mark.pos(), camera, renderDistance) && isVisible.test(mark.pos())) {
                 visible.add(new Display(mark, mode, pin != null ? pin.startedAt() : 0));
