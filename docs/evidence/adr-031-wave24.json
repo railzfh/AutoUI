@@ -1,0 +1,407 @@
+{
+  "artifact": "autoui-0.4.0-alpha.2.jar",
+  "sha256": "7728B9DD210EA26A931DA5FA52A3A7549948EB15F00AACCFE61166695275B6B1",
+  "evidence": {
+    "baseline": {
+      "runId": "release-fair-baseline",
+      "checkedSummarySha256": "5AD7908F7D4D27796D78722FCBF6DDFEA77D8DA5E3A10A6B794963237EE86A46",
+      "idleMs": {
+        "n": 1200,
+        "p50": 0.8428,
+        "p95": 1.2469,
+        "p99": 1.7793,
+        "max": 11.8113,
+        "above50ms": 0
+      },
+      "activeMs": {
+        "n": 1200,
+        "p50": 0.9531,
+        "p95": 1.5825,
+        "p99": 2.2019,
+        "max": 6.2673,
+        "above50ms": 0
+      },
+      "activeWallSeconds": 59.9897528,
+      "runningLines": 22,
+      "tickFileSha256": "54905820C693394DB74C0C04811D6C93773195FCE1955F45171F77437E9D10E5",
+      "commandOutputSha256": "AD4A10D5AD7AFD6A887F60C7855F328AB3EF052773EFCA78AADA71671B4A3B17",
+      "runningOwners": 6,
+      "media": [
+        {
+          "media": "ITEM",
+          "routes": 12,
+          "movedMeasured": 92920,
+          "movedIncludingWarmup": 103435,
+          "measuredPerWallSecond": 1548.931
+        },
+        {
+          "media": "FLUID",
+          "routes": 2,
+          "movedMeasured": 40000,
+          "movedIncludingWarmup": 128000,
+          "measuredPerWallSecond": 666.781
+        },
+        {
+          "media": "ENERGY",
+          "routes": 1,
+          "movedMeasured": 327680,
+          "movedIncludingWarmup": 524288,
+          "measuredPerWallSecond": 5462.266
+        },
+        {
+          "media": "CHEMICAL",
+          "routes": 1,
+          "movedMeasured": 112000,
+          "movedIncludingWarmup": 160000,
+          "measuredPerWallSecond": 1866.986
+        }
+      ],
+      "bulkEligible": 2700000,
+      "bulkExcluded": 6300000,
+      "bulkDeliveredMeasuredWindow": 46080,
+      "bulkExcludedAtTarget": 0,
+      "functional": {
+        "firstResumedSink": 512,
+        "beforeUnforceSink": 256,
+        "finalSink": 512,
+        "atUnloadedSink": 256,
+        "finalDrawer": 688,
+        "confirmedUnloadedForTicks": 40,
+        "ticksToResumedDelivery": 20
+      },
+      "governorMeasuredDelta": {
+        "probe": {
+          "units": 43201,
+          "nanos": 58604500
+        },
+        "recheck": {
+          "units": 307,
+          "nanos": 3080600
+        },
+        "commit": {
+          "units": 3356,
+          "nanos": 56070000
+        },
+        "compile": {
+          "units": 0,
+          "nanos": 0
+        },
+        "maintenance": {
+          "units": 21102,
+          "nanos": 88521700
+        },
+        "deferred": 0,
+        "slowCalls": 0,
+        "cooldownSkips": 0,
+        "attempts": 3506,
+        "moved": 577784
+      },
+      "largeGraphs": [
+        {
+          "name": "large-1",
+          "nodes": 500,
+          "enabledEdges": 1000,
+          "depth": 39,
+          "measuredDispatchTurns": 79,
+          "initialItems": 60672,
+          "activeEndItems": 60672,
+          "distinctAttemptedSinceActivation": 528
+        },
+        {
+          "name": "large-2",
+          "nodes": 500,
+          "enabledEdges": 1000,
+          "depth": 39,
+          "measuredDispatchTurns": 79,
+          "initialItems": 60672,
+          "activeEndItems": 60672,
+          "distinctAttemptedSinceActivation": 528
+        },
+        {
+          "name": "large-3",
+          "nodes": 500,
+          "enabledEdges": 1000,
+          "depth": 39,
+          "measuredDispatchTurns": 79,
+          "initialItems": 60672,
+          "activeEndItems": 60672,
+          "distinctAttemptedSinceActivation": 528
+        },
+        {
+          "name": "large-4",
+          "nodes": 500,
+          "enabledEdges": 1000,
+          "depth": 39,
+          "measuredDispatchTurns": 79,
+          "initialItems": 60672,
+          "activeEndItems": 60672,
+          "distinctAttemptedSinceActivation": 528
+        },
+        {
+          "name": "large-5",
+          "nodes": 500,
+          "enabledEdges": 1000,
+          "depth": 39,
+          "measuredDispatchTurns": 79,
+          "initialItems": 60672,
+          "activeEndItems": 60672,
+          "distinctAttemptedSinceActivation": 528
+        },
+        {
+          "name": "large-6",
+          "nodes": 500,
+          "enabledEdges": 1000,
+          "depth": 39,
+          "measuredDispatchTurns": 79,
+          "initialItems": 60672,
+          "activeEndItems": 60672,
+          "distinctAttemptedSinceActivation": 528
+        }
+      ],
+      "beeCages": [
+        {
+          "name": "productive exact bee cage",
+          "totalThroughEnd": 319,
+          "otherThroughEnd": 0
+        },
+        {
+          "name": "productive wildcard bee cages",
+          "totalThroughEnd": 4,
+          "otherThroughEnd": 4
+        }
+      ],
+      "wrongNamespaceDecoy": [
+        [
+          4,
+          0
+        ],
+        [
+          4,
+          0
+        ]
+      ]
+    },
+    "pressure": {
+      "runId": "release-fair-pressure",
+      "checkedSummarySha256": "9F9038AEC44CC79A5DB87A95A5CAB47542B7CB7FF8724165316D65F1D9E1B40E",
+      "idleMs": {
+        "n": 600,
+        "p50": 0.8051,
+        "p95": 1.2466,
+        "p99": 1.5704,
+        "max": 12.7385,
+        "over50ms": 0
+      },
+      "activeMs": {
+        "n": 600,
+        "p50": 1.4496,
+        "p95": 2.1557,
+        "p99": 2.7743,
+        "max": 3.159,
+        "over50ms": 0
+      },
+      "activeWallSeconds": 29.9970333,
+      "runningLines": 64,
+      "tickFileSha256": "C7BA7FFAC6CB75B3858470B619DC2ACA45A5BD2D774839C21C17C820EAB15097",
+      "commandOutputSha256": "A1CE4EBE56BE9246CEBB58834DA6A061B570F04ED9179A628129E756057665F1",
+      "progressingLines": 64,
+      "itemsByOwner": {
+        "19062400-0000-4000-8000-000000000005": 14923,
+        "19062400-0000-4000-8000-000000000003": 15210,
+        "19062400-0000-4000-8000-000000000008": 16064,
+        "19062400-0000-4000-8000-000000000001": 16011,
+        "19062400-0000-4000-8000-000000000006": 15360,
+        "19062400-0000-4000-8000-000000000004": 15595,
+        "19062400-0000-4000-8000-000000000007": 15061,
+        "19062400-0000-4000-8000-000000000002": 15829
+      },
+      "activeWindowGovernor": {
+        "probe": {
+          "units": 1228800,
+          "nanos": 171416300,
+          "denied": 34356
+        },
+        "recheck": {
+          "units": 0,
+          "nanos": 0,
+          "denied": 0
+        },
+        "commit": {
+          "units": 4178,
+          "nanos": 79140200,
+          "denied": 0
+        },
+        "compile": {
+          "units": 0,
+          "nanos": 0,
+          "denied": 0
+        },
+        "maintenance": {
+          "units": 48277,
+          "nanos": 53647000,
+          "denied": 0
+        },
+        "deferred": 34356,
+        "attempts": 3696,
+        "slowCalls": 0,
+        "cooldownSkips": 0
+      },
+      "activeEndSlowEndpoints": [],
+      "admission": {
+        "sha256": "7728B9DD210EA26A931DA5FA52A3A7549948EB15F00AACCFE61166695275B6B1",
+        "lines": 64,
+        "running": 64,
+        "admitted": 64,
+        "delivering": 64,
+        "owners": [
+          {
+            "id": "19062400-0000-4000-8000-000000000001",
+            "lines": 8,
+            "running": 8,
+            "admitted": 8,
+            "delivering": 8,
+            "attempts": 462,
+            "delivered": 16011
+          },
+          {
+            "id": "19062400-0000-4000-8000-000000000002",
+            "lines": 8,
+            "running": 8,
+            "admitted": 8,
+            "delivering": 8,
+            "attempts": 471,
+            "delivered": 15829
+          },
+          {
+            "id": "19062400-0000-4000-8000-000000000003",
+            "lines": 8,
+            "running": 8,
+            "admitted": 8,
+            "delivering": 8,
+            "attempts": 452,
+            "delivered": 15210
+          },
+          {
+            "id": "19062400-0000-4000-8000-000000000004",
+            "lines": 8,
+            "running": 8,
+            "admitted": 8,
+            "delivering": 8,
+            "attempts": 452,
+            "delivered": 15595
+          },
+          {
+            "id": "19062400-0000-4000-8000-000000000005",
+            "lines": 8,
+            "running": 8,
+            "admitted": 8,
+            "delivering": 8,
+            "attempts": 452,
+            "delivered": 14923
+          },
+          {
+            "id": "19062400-0000-4000-8000-000000000006",
+            "lines": 8,
+            "running": 8,
+            "admitted": 8,
+            "delivering": 8,
+            "attempts": 460,
+            "delivered": 15360
+          },
+          {
+            "id": "19062400-0000-4000-8000-000000000007",
+            "lines": 8,
+            "running": 8,
+            "admitted": 8,
+            "delivering": 8,
+            "attempts": 469,
+            "delivered": 15061
+          },
+          {
+            "id": "19062400-0000-4000-8000-000000000008",
+            "lines": 8,
+            "running": 8,
+            "admitted": 8,
+            "delivering": 8,
+            "attempts": 478,
+            "delivered": 16064
+          }
+        ],
+        "delivered": 124053,
+        "lineAttempts": {
+          "Count": 64,
+          "Average": null,
+          "Sum": 3696,
+          "Maximum": 74,
+          "Minimum": 44,
+          "Property": null
+        },
+        "lineDeliveries": {
+          "Count": 64,
+          "Average": null,
+          "Sum": 124053,
+          "Maximum": 2688,
+          "Minimum": 1472,
+          "Property": null
+        },
+        "noAttempts": [],
+        "noDeliveries": []
+      },
+      "admissionCsvSha256": "23FCA5FC6502F39442B8B65469C11A44633713943075614F87CE43D6E3409F18",
+      "delivered": 124053
+    },
+    "drain": {
+      "runId": "release-fair-drain",
+      "checkedSummarySha256": "06157C180B2B586D6FD8C2A8CA1E7D0EB1C2AE6AEEFF6F89FB2750E6E53DFA50",
+      "status": "complete",
+      "logicalTicks": 126022,
+      "lastObservedIncompleteLogicalTick": 126021,
+      "eligibleSeeded": 2700000,
+      "excludedSeeded": 6300000,
+      "delivered": 2700000,
+      "eligibleNotDelivered": 0,
+      "pendingEscrow": 0,
+      "lines": [
+        {
+          "line": "GT veto bulk 1",
+          "reconciledIds": 100,
+          "deliveredIds": 30,
+          "delivered": 900000
+        },
+        {
+          "line": "GT veto bulk 2",
+          "reconciledIds": 100,
+          "deliveredIds": 30,
+          "delivered": 900000
+        },
+        {
+          "line": "GT veto bulk 3",
+          "reconciledIds": 100,
+          "deliveredIds": 30,
+          "delivered": 900000
+        }
+      ],
+      "tickInterpretation": "Vanilla tick sprint: correctness only, not a 20 TPS throughput or tail latency measurement."
+    }
+  },
+  "platform": {
+    "cpu": "AMD Ryzen 7 9800X3D 8-Core Processor",
+    "java": "21.0.10+7-LTS",
+    "mods": {
+      "autoui": "0.4.0-alpha.2",
+      "autoui_server_bench": "24.1",
+      "configuration": "3.1.1",
+      "functionalstorage": "1.21.1-1.5.7",
+      "gtceu": "8.0.0-SNAPSHOT+d49b430",
+      "mekanism": "10.7.19",
+      "minecraft": "1.21.1",
+      "modularui": "3.3.1-SNAPSHOT",
+      "neoforge": "21.1.268",
+      "productivebees": "1.21.1-13.13.0",
+      "productivelib": "1.21.1-0.2.0",
+      "sophisticatedcore": "1.5.44",
+      "sophisticatedstorage": "1.6.24",
+      "titanium": "4.0.57"
+    }
+  }
+}
