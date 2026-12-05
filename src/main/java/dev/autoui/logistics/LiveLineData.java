@@ -84,6 +84,7 @@ public final class LiveLineData extends SavedData {
         if (controllerPositions.get(hosted.controllerPos) != hosted || !controllers.remove(hosted.controllerId, hosted)) return false;
         controllerPositions.remove(hosted.controllerPos, hosted);
         hosted.registrar.destroy();
+        hosted.permissions = ControllerAcl.EMPTY;
         hosted.nativePositions.clear();
         for (var line : hosted.lines) {
             hosted.handoffs.remove(line, line.dag);
@@ -146,6 +147,7 @@ public final class LiveLineData extends SavedData {
         private final Map<BlockPos, Set<Line>> nativePositions = new HashMap<>();
         final UUID controllerId, ownerId;
         final BlockPos controllerPos;
+        ControllerAcl permissions = ControllerAcl.EMPTY;
         private int activeIndex;
         private long nextId = 1;
         private int cursor, freshCursor;
@@ -380,6 +382,7 @@ public final class LiveLineData extends SavedData {
                 continue;
             }
             var owned = new PlayerLines(data.profile, data.registrar.library(controllerId), controllerId, owner, pos);
+            owned.permissions = ControllerAcl.read(hostTag.getCompound("acl"));
             var saved = hostTag.getList("lines", Tag.TAG_COMPOUND);
             if (!saved.isEmpty()) {
                 owned.lines.clear();
@@ -466,6 +469,7 @@ public final class LiveLineData extends SavedData {
             hostTag.putLong("controller_pos", lines.controllerPos.asLong());
             hostTag.putInt("active_index", lines.activeIndex);
             hostTag.putLong("next_id", lines.nextId);
+            hostTag.put("acl", lines.permissions.save());
             hostTag.put("registrar", lines.registrar.save());
             var saved = new ListTag();
             lines.lines.forEach(line -> saved.add(writeLine(line, registries)));

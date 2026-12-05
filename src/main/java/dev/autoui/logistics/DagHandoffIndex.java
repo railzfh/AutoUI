@@ -19,7 +19,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 
-/** Private buckets of explicitly marked primary bindings, scoped to an owner and dimension. */
+/** Private buckets of explicitly marked primary bindings, scoped to one physical controller. */
 final class DagHandoffIndex {
     private final Map<BlockPos, Map<Line, Endpoint>> positions = new HashMap<>();
 
@@ -151,7 +151,7 @@ final class DagHandoffIndex {
 
         var peers = new ArrayList<Link>();
         Map<PortUse, Storage> sourcePorts = null;
-        // Buckets are limited to the owner's canvases; each endpoint has at most two uses per declared port.
+        // Buckets are limited to the controller's canvases; each endpoint has at most two uses per declared port.
         for (var target : List.copyOf(bucket.values())) {
             if (target.line() == line || !sameIdentity(source.device(), target.device())
                     || ((source.writes() & target.reads()) | (source.reads() & target.writes())) == 0) continue;

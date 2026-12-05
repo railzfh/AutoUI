@@ -28,12 +28,11 @@ final class RegistrarBlueprint {
     /** Registry eligibility only; the caller must separately authorize the live placement and its partner. */
     static BlueprintBinding candidate(LiveLineData data, PlayerLines owner, Line line, BlockPos pos,
                                       ResourceLocation block, BlockPos partner) {
-        if (partner != null && (data.registrar.at(partner) != null || data.nativeBound(partner, line))) return null;
-        var at = data.registrar.at(pos);
-        if (at == null) return data.nativeBound(pos, line) ? null : new BlueprintBinding(null, null, false, null);
+        if (partner != null && (owner.registrar.at(partner) != null || owner.nativeBound(partner, line))) return null;
+        var at = owner.registrar.at(pos);
+        if (at == null) return owner.nativeBound(pos, line) ? null : new BlueprintBinding(null, null, false, null);
         var device = at.device();
-        return at.library() == owner.registrar && !device.lost() && device.block().equals(block)
-                && RegistrarGraphEdits.usableIn(device, line)
+        return !device.lost() && device.block().equals(block) && RegistrarGraphEdits.usableIn(device, line)
                 ? new BlueprintBinding(device.id(), device.front(), device.shared(), device.ports(line.id)) : null;
     }
 

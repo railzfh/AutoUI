@@ -122,6 +122,25 @@ class LiveLineDataTest {
     }
 
     @Test
+    void permissionSheetsRoundTripPerControllerEvenWhenAPersonHasDifferentRoles() {
+        var original = new LiveLineData();
+        var north = original.registerController(new UUID(0, 20), OWNER, BlockPos.ZERO);
+        var south = original.registerController(new UUID(0, 21), new UUID(0, 2), BlockPos.ZERO.south());
+        var operator = new UUID(0, 11);
+        north.permissions = north.permissions.withExplicit(operator, ControllerRole.COLLABORATOR);
+        south.permissions = south.permissions.withExplicit(operator, ControllerRole.VIEWER);
+        var restored = LiveLineData.load(original.save(new CompoundTag(), RegistryAccess.EMPTY), RegistryAccess.EMPTY);
+
+        var one = restored.findController(north.controllerId);
+        var two = restored.findController(south.controllerId);
+        assertEquals(ControllerRole.COLLABORATOR, one.permissions.explicitRoles().get(operator));
+        assertEquals(ControllerRole.VIEWER, two.permissions.explicitRoles().get(operator));
+        assertEquals(OWNER, one.ownerId);
+        assertEquals(new UUID(0, 2), two.ownerId);
+        assertFalse(one.registrar == two.registrar);
+    }
+
+    @Test
     void unsupportedTablesResetInsteadOfImportingSavedOwnersOrResumeIntent() {
         for (int version : new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13}) {
             var root = new CompoundTag();
