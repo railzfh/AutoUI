@@ -2,7 +2,6 @@ package dev.autoui.client.highlight;
 
 import dev.autoui.AutoUi;
 import dev.autoui.client.registrar.RegistrarClient;
-import dev.autoui.item.DeviceRegistrar;
 import dev.autoui.logistics.ControllerAccess.HostRef;
 import dev.autoui.logistics.FactoryController;
 import dev.autoui.logistics.HostToken;
@@ -142,8 +141,7 @@ public final class WorldHighlighter {
             return DeviceHighlights.withinDistance(pos, camera, distance) && visible.test(pos);
         }).toList();
         var mark = controllerMark;
-        boolean bound = mark != null && player != null && RegistrarClient.worldViewCurrent(Source.WAND)
-                && mark.ref().equals(DeviceRegistrar.binding(DeviceRegistrar.held(player)))
+        boolean bound = mark != null && player != null && RegistrarClient.currentWandRadius(mark.ref()) == mark.radius()
                 && level.hasChunkAt(mark.ref().pos())
                 && level.getBlockEntity(mark.ref().pos()) instanceof FactoryController.Entity entity
                 && mark.ref().hostId().equals(entity.controllerId());

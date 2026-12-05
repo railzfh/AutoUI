@@ -12,6 +12,7 @@ import dev.autoui.logistics.HostToken;
 import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.PagedWire;
 import dev.autoui.logistics.RegistrarSessions.DeviceRead;
+import dev.autoui.logistics.WandRangeNetwork;
 import dev.autoui.logistics.registry.RegistrarNetwork;
 import dev.autoui.logistics.registry.RegistrarNetwork.Source;
 import net.minecraft.Util;
@@ -48,6 +49,7 @@ public final class RegistrarClient {
     private static Lane console = new Lane(Source.CONSOLE), wand = new Lane(Source.WAND);
     private static Map<Integer, String> arrayNames = Map.of();
     private static String liveLine;
+    private static int markedRadius;
     private static Component feedback;
     private static long feedbackUntil;
     private static WandVisualPreferences preferences;
@@ -140,7 +142,9 @@ public final class RegistrarClient {
             connection = listener;
         }
         boolean consoleChanged = console.read(authority(Source.CONSOLE));
-        boolean wandChanged = wand.read(authority(Source.WAND));
+        var held = authority(Source.WAND);
+        WandRangeNetwork.retain(held instanceof HostRef ref ? ref : null);
+        boolean wandChanged = wand.read(held);
         var line = currentLine();
         boolean lineChanged = !Objects.equals(line, liveLine);
         liveLine = line;
@@ -151,10 +155,9 @@ public final class RegistrarClient {
 
         var source = displaySource(client);
         if (consoleChanged || console.markedView != view(Source.CONSOLE)) refreshMarks(Source.CONSOLE);
-        if (wandChanged || wand.markedView != view(Source.WAND)) {
-            refreshMarks(Source.WAND);
-            refreshController();
-        }
+        if (wandChanged || wand.markedView != view(Source.WAND)) refreshMarks(Source.WAND);
+        int radius = wand.authority instanceof HostRef ref ? currentWandRadius(ref) : 0;
+        if (wandChanged || markedRadius != radius) refreshController();
 
         var aim = JADE ? aim(client) : null;
         poll(console, source == Source.CONSOLE ? aim : null, client.screen instanceof DagScreen
@@ -180,6 +183,7 @@ public final class RegistrarClient {
 
     private static void reset() {
         RegistrarNetwork.clear();
+        WandRangeNetwork.clear();
         for (var source : Source.values()) WorldHighlighter.showDevices(source, List.of());
         WorldHighlighter.clearPins();
         WorldHighlighter.showController(null, 0, false, false);
@@ -189,6 +193,7 @@ public final class RegistrarClient {
         console = new Lane(Source.CONSOLE);
         wand = new Lane(Source.WAND);
         liveLine = null;
+        markedRadius = 0;
         arrayNames = Map.of();
         feedback = null;
     }
@@ -211,6 +216,13 @@ public final class RegistrarClient {
     }
 
     public static boolean worldViewCurrent(Source source) { return view(source) != null; }
+
+    public static int currentWandRadius(HostRef ref) {
+        var client = Minecraft.getInstance();
+        return level == client.level && player == client.player && connection == client.getConnection()
+                && player != null && player.isAlive() && !player.isSpectator() && ref.equals(authority(Source.WAND))
+                ? WandRangeNetwork.radius(ref) : 0;
+    }
 
     public static boolean showInspection(Source source) { return source == displaySource(Minecraft.getInstance()); }
 
@@ -357,12 +369,13 @@ public final class RegistrarClient {
     private static Path preferencePath() { return FMLPaths.CONFIGDIR.get().resolve("autoui-registrar.properties"); }
 
     private static void refreshController() {
-        var view = view(Source.WAND);
-        if (view == null || !(wand.authority instanceof HostRef ref)) {
+        var ref = wand.authority instanceof HostRef host ? host : null;
+        markedRadius = ref == null ? 0 : currentWandRadius(ref);
+        if (markedRadius == 0) {
             WorldHighlighter.showController(null, 0, false, false);
         } else {
             var prefs = preferences();
-            WorldHighlighter.showController(ref, view.authority().radius(), prefs.controller(), prefs.range());
+            WorldHighlighter.showController(ref, markedRadius, prefs.controller(), prefs.range());
         }
     }
 }

@@ -451,6 +451,7 @@ public final class LiveLineNetwork {
 
     private static void clearViews() {
         lastSnapshot = null;
+        ControllerUpgradeNetwork.clear();
         PagedNetwork.cancel(PagedWire.Kind.LIVE);
         PagedNetwork.cancel(PagedWire.Kind.REGISTRAR);
         DagNetwork.clearRead();
@@ -463,6 +464,7 @@ public final class LiveLineNetwork {
         var previous = lastSnapshot;
         if (snapshot.graphState() == GraphState.PENDING && previous != null && previous.hasTopology()
                 && sameHost(previous.host(), snapshot.host())
+                && previous.profile().equals(snapshot.profile())
                 && Objects.equals(previous.lineId(), snapshot.lineId())
                 && Objects.equals(previous.graphRevision(), snapshot.graphRevision())) {
             snapshot = snapshot.withTopology(previous.nodes(), previous.edges());
@@ -742,6 +744,8 @@ public final class LiveLineNetwork {
         var registrar = event.registrar(PROTOCOL);
         PagedNetwork.register(registrar);
         RegistrarNetwork.register(registrar, RegistrarSessions::request);
+        ControllerUpgradeNetwork.register(registrar);
+        WandRangeNetwork.register(registrar);
         DagNetwork.register(registrar);
         CanvasEditNetwork.register(registrar, CanvasEditService::enqueue);
         registrar.playToClient(StartWaitPayload.ID, StartWaitPayload.CODEC, (payload, ctx) -> {});

@@ -8,6 +8,7 @@ import dev.autoui.client.highlight.HighlightTarget;
 import dev.autoui.client.highlight.WorldHighlighter;
 import dev.autoui.client.registrar.RegistrarClient;
 import dev.autoui.logistics.BlueprintScanNetwork;
+import dev.autoui.logistics.ControllerUpgradeNetwork;
 import dev.autoui.logistics.DagFilterNetwork;
 import dev.autoui.logistics.DagNetwork;
 import dev.autoui.logistics.DagNetwork.MemberView;
@@ -67,6 +68,7 @@ public final class AutoUiClient {
 
     private static boolean hasServer() { return hasChannel(Request.ID) && hasChannel(PagedWire.Page.ID); }
     static boolean canRenameLine() { return hasChannel(LiveLineNetwork.RenameLineRequest.ID); }
+    static boolean hasUpgrades() { return hasChannel(ControllerUpgradeNetwork.Request.ID) && hasChannel(ControllerUpgradeNetwork.View.ID); }
     public static boolean hasDag() {
         return hasChannel(DagNetwork.ReadRequest.ID) && hasChannel(PagedWire.Page.ID)
                 && hasChannel(CanvasEditNetwork.Request.ID);
