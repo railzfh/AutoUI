@@ -574,5 +574,9 @@
   "autoui.dag.status.edit_applied_refresh": "Edit applied. Refresh to see the current canvas.",
   "autoui.blueprint.status.transfer_busy": "Preview transfer is busy; scan again.",
   "autoui.blueprint.status.transfer_limit": "The preview exceeds the transfer limit.",
-  "autoui.dag.status.edit_reply_unknown": "No edit receipt. Refresh before retrying; the edit may have applied."
+  "autoui.dag.status.edit_reply_unknown": "No edit receipt. Refresh before retrying; the edit may have applied.",
+  "autoui.registrar.feedback.registry_storage_limit": "This device library exceeds its save byte budget.",
+  "autoui.registrar.feedback.registry_view_limit": "The complete device library exceeds the sync budget. No partial library was opened.",
+  "autoui.registrar.feedback.registry_view_busy": "Device library sync is busy; retrying shortly.",
+  "autoui.registrar.feedback.registry_upgrade": "Upgrade AutoUI to 0.4.0-alpha.2 or later to open this expanded device library."
 }
