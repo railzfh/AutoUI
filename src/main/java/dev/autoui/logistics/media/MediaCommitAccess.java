@@ -20,6 +20,8 @@ public interface MediaCommitAccess {
     final class Deferred extends RuntimeException {
         public static final Deferred BUDGET = new Deferred();
         public static final Deferred COOLDOWN = new Deferred();
+        public static final Deferred NO_POWER = new Deferred();
+        public static final Deferred CANCELLED = new Deferred();
 
         private Deferred() { super(null, null, false, false); }
     }

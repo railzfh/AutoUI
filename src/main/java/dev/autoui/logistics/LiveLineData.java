@@ -247,7 +247,11 @@ public final class LiveLineData extends SavedData {
         }
 
         List<LineOverview> overview(long tick) {
-            return lines.stream().map(line -> new LineOverview(line.id, line.name, line.running,
+            return overview(tick, false);
+        }
+
+        List<LineOverview> overview(long tick, boolean starved) {
+            return lines.stream().map(line -> new LineOverview(line.id, line.name, line.running && !starved,
                     line.hasFault(), line.telemetry.snapshot(tick).outputPerMin(), line.timingSnapshot())).toList();
         }
 
@@ -324,7 +328,7 @@ public final class LiveLineData extends SavedData {
         long nextTurn;
         DagStart start;
         ControllerLifecycle.Dismantle dismantle;
-        boolean running, autoResume, desiredRunning;
+        boolean running, autoResume, desiredRunning, powerPaused;
 
         Line(long number, String name) { this(number, name, ExecutionProfile.DEFAULT); }
 
@@ -353,6 +357,7 @@ public final class LiveLineData extends SavedData {
             running = original.running;
             autoResume = original.autoResume;
             desiredRunning = original.desiredRunning;
+            powerPaused = original.powerPaused;
         }
 
         Line detached() { return new Line(this); }

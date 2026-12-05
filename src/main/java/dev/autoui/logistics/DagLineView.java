@@ -41,8 +41,10 @@ final class DagLineView {
         var captured = new GraphWorkQueue.Target(target);
         Reply reply;
         try {
+            var ready = line.desiredRunning && FactoryEnergy.starved(target.scope())
+                    ? Readiness.NO_POWER : LiveLineService.readiness(target.scope(), line);
             reply = reply(target.scope(), target.owner(), line, line.dag.valid() ? "ok" : "invalid",
-                    LiveLineService.readiness(target.scope(), line), -1);
+                    ready, -1);
         } catch (RuntimeException unavailable) {
             reply = compactReply(line, "unavailable", GraphState.BUSY);
         }
@@ -62,14 +64,16 @@ final class DagLineView {
         var anchor = owner.controllerPos;
         if (!fitsTransport(line)) state = GraphState.LIMIT;
         boolean full = state == GraphState.COMPLETE;
-        var ready = LiveLineService.readiness(scope, line);
+        boolean starved = FactoryEnergy.starved(scope);
+        boolean running = line.running && !starved;
+        var ready = starved && line.desiredRunning ? Readiness.NO_POWER : LiveLineService.readiness(scope, line);
         long now = level.getGameTime();
-        return new Snapshot(selection(graph), line.running, ready.runnable(), ready.reason(), full ? ready.node() : -1,
+        return new Snapshot(selection(graph), running, ready.runnable(), ready.reason(), full ? ready.node() : -1,
                 full ? ready.edge() : -1, full ? nodes(scope, owner, line) : List.of(),
-                full ? edges(scope, line) : List.of(), line.pendingCount(),
-                line.telemetry.snapshot(now), owner.overview(now), line.profile, anchor,
+                full ? edges(scope, line, running) : List.of(), line.pendingCount(),
+                line.telemetry.snapshot(now), owner.overview(now, starved), line.profile, anchor,
                 scope.anchorAvailable(), line.autoResume,
-                line.autoResume && line.desiredRunning && !line.running, line.graphRevision, state);
+                resumePending(line, running, starved), line.graphRevision, state);
     }
 
     static Reply emptyReply(String diagnostic) { return new Reply(null, false, List.of(), List.of(), diagnostic); }
@@ -90,19 +94,25 @@ final class DagLineView {
         var owner = graph.owner();
         var scope = graph.scope();
         var anchor = owner.controllerPos;
-        boolean waiting = !line.running && allowWait && line.start != null && scope != null;
+        boolean starved = FactoryEnergy.starved(scope);
+        boolean running = line.running && !starved;
+        boolean waiting = !running && allowWait && line.start != null && scope != null;
         var ready = LiveLineService.structuralBlocker(scope, line);
         if (ready == null) ready = LiveLineService.compactRangeBlocker(scope, line);
-        if (ready == null) ready = Readiness.READY; // Request eligibility, not a proof for starting.
+        if (ready == null) ready = starved && line.desiredRunning ? Readiness.NO_POWER : Readiness.READY;
         if (scope == null) {
             state = GraphState.DENIED;
             ready = new Readiness(BlockingReason.CONTROLLER_REQUIRED);
         } else if (!fitsTransport(line)) state = GraphState.LIMIT;
         long now = scope.level().getGameTime();
-        return new Snapshot(selection(graph), line.running, ready.runnable(), ready.reason(), ready.node(), ready.edge(), List.of(), List.of(),
-                line.pendingCount(), line.telemetry.snapshot(now), owner.overview(now), line.profile, anchor,
+        return new Snapshot(selection(graph), running, ready.runnable(), ready.reason(), ready.node(), ready.edge(), List.of(), List.of(),
+                line.pendingCount(), line.telemetry.snapshot(now), owner.overview(now, starved), line.profile, anchor,
                 scope != null && anchor != null, line.autoResume,
-                waiting && ready.runnable() || line.autoResume && line.desiredRunning && !line.running, line.graphRevision, state);
+                waiting && ready.runnable() || resumePending(line, running, starved), line.graphRevision, state);
+    }
+
+    private static boolean resumePending(Line line, boolean running, boolean starved) {
+        return !running && line.desiredRunning && (line.autoResume || line.powerPaused || starved);
     }
 
     private static LineSelection selection(ActiveGraph graph) {
@@ -120,7 +130,8 @@ final class DagLineView {
                 : BottleneckAnalyzer.analyze(line, scope, scope.level().getGameTime(),
                         (canvas, node) -> links.getOrDefault(node, List.of()),
                         (canvas, edge) -> visiblePeerEdge(scope, canvas.dag, edge));
-        return new Reply(line.id, line.running, nodes, edges(scope, line), diagnostic,
+        boolean running = line.running && readiness.reason() != BlockingReason.NO_POWER;
+        return new Reply(line.id, running, nodes, edges(scope, line, running), diagnostic,
                 line.profile, readiness.node(), readiness.edge(), focusedNode, xray, line.graphRevision);
     }
 
@@ -169,11 +180,11 @@ final class DagLineView {
     }
 
     static List<EdgeView> edges(Line line) {
-        return edges(null, line);
+        return edges(null, line, line.running);
     }
 
-    private static List<EdgeView> edges(ProbeScope scope, Line line) {
-        return line.dag.graph.edges().stream().map(edge -> edge(scope, line.dag, line.running, edge)).toList();
+    private static List<EdgeView> edges(ProbeScope scope, Line line, boolean running) {
+        return line.dag.graph.edges().stream().map(edge -> edge(scope, line.dag, running, edge)).toList();
     }
 
     static EdgeView edge(ProbeScope scope, DagLineState dag, boolean running, Edge edge) {

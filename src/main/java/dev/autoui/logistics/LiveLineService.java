@@ -26,6 +26,7 @@ import java.util.function.Supplier;
 
 /** The server-thread lifecycle for a line's graph and its run intent. */
 final class LiveLineService {
+    static final String NO_POWER = "no_power";
     private LiveLineService() {}
 
     static String renameLine(LiveLineData data, PlayerLines owned, String expectedLine, String name) {
@@ -98,13 +99,14 @@ final class LiveLineService {
             return "controller_required";
         }
         line.autoResume = !line.autoResume;
-        if (!line.autoResume) line.desiredRunning = line.running;
+        if (!line.autoResume) line.desiredRunning = line.running || line.powerPaused;
         graph.data().setDirty();
         return null;
     }
 
     record Readiness(BlockingReason reason, int node, int edge) {
         static final Readiness READY = new Readiness(BlockingReason.NONE, -1, -1);
+        static final Readiness NO_POWER = new Readiness(BlockingReason.NO_POWER);
 
         Readiness(BlockingReason reason) { this(reason, -1, -1); }
         boolean runnable() { return reason == BlockingReason.NONE; }
@@ -116,6 +118,7 @@ final class LiveLineService {
                 case UNAUTHORIZED, INACCESSIBLE -> "denied";
                 case OUT_OF_RANGE -> "out_of_range";
                 case UNLOADED, MISSING -> "unavailable";
+                case NO_POWER -> LiveLineService.NO_POWER;
                 case EMPTY_GRAPH, INVALID_GRAPH, NO_ENABLED_EDGE, EDGE_FAULT -> "invalid";
             };
         }
@@ -306,18 +309,20 @@ final class LiveLineService {
     }
 
     static Readiness start(ProbeScope scope, LiveLineData data, Line line) {
-        return start(scope, data, line, () -> readiness(scope, line));
+        return start(scope, data, line, () -> readiness(scope, line), false,
+                scope == null ? 0 : scope.level().getServer().getTickCount());
     }
 
-    static Readiness resume(ProbeScope scope, LiveLineData data, Line line) {
-        return start(scope, data, line);
+    static Readiness resume(ProbeScope scope, LiveLineData data, Line line, long tick) {
+        return resume(scope, data, line, () -> readiness(scope, line), tick);
     }
 
-    static Readiness resume(ProbeScope scope, LiveLineData data, Line line, Supplier<Readiness> probe) {
-        return start(scope, data, line, probe);
+    static Readiness resume(ProbeScope scope, LiveLineData data, Line line, Supplier<Readiness> probe, long tick) {
+        return start(scope, data, line, probe, true, tick);
     }
 
-    private static Readiness start(ProbeScope scope, LiveLineData data, Line line, Supplier<Readiness> probe) {
+    private static Readiness start(ProbeScope scope, LiveLineData data, Line line, Supplier<Readiness> probe,
+                                   boolean resuming, long tick) {
         if (scope == null) return new Readiness(BlockingReason.CONTROLLER_REQUIRED);
         var owner = data.findController(scope.hostId());
         if (owner == null || owner.byId(line.id) != line) {
@@ -344,22 +349,40 @@ final class LiveLineService {
                 || owner.byId(line.id) != line
                 || !Objects.equals(anchor, owner.controllerPos)
                 || anchor != null && FactoryController.loaded(scope.level(), anchor) != controller
-                || line.dag != graph || !revision.equals(line.graphRevision)) return new Readiness(BlockingReason.UNAUTHORIZED);
+                || line.dag != graph || !revision.equals(line.graphRevision) || resuming && !line.desiredRunning)
+            return new Readiness(BlockingReason.UNAUTHORIZED);
         if (ready == null || !ready.runnable() || line.running) return ready;
-        publishStart(data, line);
-        return ready;
+        return publishStart(data, line, controller, tick);
     }
 
     static void publishStart(LiveLineData data, Line line) {
+        publishStart(data, line, null, 0);
+    }
+
+    static Readiness publishStart(LiveLineData data, Line line, FactoryController.Entity controller, long tick) {
         line.dag.resetBackoff();
-        line.running = line.desiredRunning = true;
+        line.desiredRunning = true;
+        line.powerPaused = controller != null && !controller.energy().canRun(tick);
+        line.running = !line.powerPaused;
+        if (line.powerPaused) line.nextTurn = tick;
         if (line.autoResume) data.setDirty();
+        return line.powerPaused ? Readiness.NO_POWER : Readiness.READY;
+    }
+
+    static void pauseForPower(Line line, long tick) {
+        if (!line.desiredRunning || line.powerPaused) return;
+        line.running = false;
+        line.powerPaused = true;
+        line.dag.turn = null;
+        line.dag.resume = null;
+        line.nextTurn = tick;
     }
 
     static void stop(LiveLineData data, Line line) {
         line.start = null;
         if (line.autoResume && line.desiredRunning) data.setDirty();
         line.running = line.desiredRunning = false;
+        line.powerPaused = false;
         line.dag.resetBackoff();
     }
 

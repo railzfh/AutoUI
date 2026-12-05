@@ -1,0 +1,461 @@
+package dev.autoui.logistics;
+
+import dev.autoui.AutoUi;
+import dev.autoui.compat.mekanism.ChemicalCapabilities;
+import dev.autoui.item.FactoryUpgrades;
+import dev.autoui.logistics.chemical.ChemicalPort;
+import dev.autoui.logistics.chemical.ChemicalStack;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.capabilities.BlockCapabilityCache;
+import net.neoforged.neoforge.capabilities.Capabilities;
+import net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent;
+import net.neoforged.neoforge.energy.IEnergyStorage;
+import net.neoforged.neoforge.gametest.GameTestHolder;
+import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+import net.neoforged.neoforge.items.ItemStackHandler;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static dev.autoui.logistics.dag.MediaType.CHEMICAL;
+
+@EventBusSubscriber(modid = AutoUi.ID)
+@GameTestHolder(AutoUi.ID)
+@PrefixGameTestTemplate(false)
+public final class FactoryEnergyGameTests {
+    private static final Map<BlockPos, ItemStackHandler> ITEMS = new HashMap<>();
+    private static final ResourceLocation OXYGEN = ResourceLocation.parse("mekanism:oxygen");
+
+    @SubscribeEvent
+    public static void capabilities(RegisterCapabilitiesEvent event) {
+        event.registerBlock(Capabilities.ItemHandler.BLOCK,
+                (level, pos, state, entity, face) -> face == Direction.NORTH ? ITEMS.get(pos) : null, Blocks.GOLD_BLOCK);
+    }
+
+    @GameTest(template = "line_test")
+    public static void enabledControllerAcceptsEnergyThroughThePublicCapability(GameTestHelper helper) {
+        try (var power = new Config(true, 100, 2, 7); var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var north = f.level.getCapability(Capabilities.EnergyStorage.BLOCK, f.anchor, Direction.NORTH);
+            var unsided = f.level.getCapability(Capabilities.EnergyStorage.BLOCK, f.anchor, null);
+            helper.assertTrue(north != null && north == unsided, "enabled faces share one standard FE receiver");
+            helper.assertTrue(north.canReceive() && !north.canExtract(), "the controller only accepts FE");
+            int capacity = north.getMaxEnergyStored();
+            helper.assertTrue(capacity > 0, "the enabled receiver has capacity");
+            helper.assertValueEqual(north.receiveEnergy(Integer.MAX_VALUE, true), capacity, "simulation reports available room");
+            helper.assertValueEqual(unsided.getEnergyStored(), 0, "simulation never changes the charge");
+            helper.assertValueEqual(unsided.receiveEnergy(Integer.MAX_VALUE, false), capacity, "execute respects the same room");
+            helper.assertValueEqual(north.getEnergyStored(), capacity, "sides share the executed charge");
+            helper.assertValueEqual(north.receiveEnergy(-12, false), 0, "invalid offers do not debit");
+            helper.assertValueEqual(unsided.extractEnergy(12, false), 0, "cached external handles cannot discharge");
+            helper.assertValueEqual(north.getEnergyStored(), capacity, "unauthorized writes do not change the buffer");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void reloadInvalidatesCachedDiscoveryAndClampsCapacity(GameTestHelper helper) {
+        try (var power = new Config(false, 100, 2, 7); var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var governor = budget(256, 4096);
+            tick(f, 1, governor);
+            var invalidations = new AtomicInteger();
+            var cache = BlockCapabilityCache.create(Capabilities.EnergyStorage.BLOCK, f.level, f.anchor, Direction.SOUTH,
+                    () -> true, invalidations::incrementAndGet);
+            helper.assertTrue(cache.getCapability() == null, "disabled mode publishes no FE port");
+            var line = f.owned.active();
+            f.bindItems(line, f.source, f.target);
+            f.start(line);
+            tick(f, 2, governor);
+            f.assertDelivery(0, 0);
+            LiveLineService.stop(f.data, line);
+
+            Config.apply(true, 100, 2, 7, 1);
+            tick(f, 3, governor);
+            helper.assertTrue(f.level.getCapability(Capabilities.EnergyStorage.BLOCK, f.anchor, Direction.SOUTH) != null,
+                    "direct lookup sees the published enable setting");
+            helper.assertTrue(invalidations.get() > 0, "the loaded host notifies a previously cached absence");
+            var enabled = cache.getCapability();
+            helper.assertTrue(enabled != null, "cached absence is invalidated on enable");
+            helper.assertValueEqual(enabled.receiveEnergy(100, false), 100, "enabled controller can be charged");
+            Config.apply(true, 40, 2, 7, 1);
+            tick(f, 4, governor);
+            helper.assertValueEqual(enabled.getEnergyStored(), 40, "oversize stored FE is dropped");
+            Config.apply(false, 120, 2, 7, 1);
+            tick(f, 5, governor);
+            helper.assertTrue(cache.getCapability() == null, "cached port is invalidated on disable");
+            helper.assertFalse(enabled.canReceive(), "retained port cannot accept FE while disabled");
+            helper.assertValueEqual(enabled.receiveEnergy(10, false), 0, "disabled FE does not change charge");
+            Config.apply(true, 120, 2, 7, 1);
+            tick(f, 6, governor);
+            helper.assertValueEqual(cache.getCapability().getEnergyStored(), 40, "raising capacity cannot restore dropped FE");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void bufferSurvivesChunkReloadButNeverFollowsThePickedItem(GameTestHelper helper) {
+        try (var power = new Config(true, 100, 2, 7); var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var was = input(f);
+            helper.assertValueEqual(was.receiveEnergy(43, false), 43, "initial charge");
+            helper.assertValueEqual(CompletableFuture.supplyAsync(() -> was.receiveEnergy(10, false)).join(),
+                    0, "foreign threads cannot mutate the server buffer");
+            var entity = FactoryController.loaded(f.level, f.anchor);
+            var stack = new ItemStack(FactoryController.BLOCK.get());
+            entity.saveToItem(stack, f.level.registryAccess());
+            helper.assertFalse(stack.has(DataComponents.BLOCK_ENTITY_DATA), "Ctrl-pick contains no energy or identity");
+
+            var tag = entity.saveWithFullMetadata(f.level.registryAccess());
+            f.level.removeBlockEntity(f.anchor);
+            helper.assertValueEqual(was.receiveEnergy(10, false), 0, "a stale handle cannot charge an unloaded entity");
+            var restored = BlockEntity.loadStatic(f.anchor, f.level.getBlockState(f.anchor), tag, f.level.registryAccess());
+            f.level.setBlockEntity(restored);
+            restored.onLoad();
+            helper.assertValueEqual(input(f).getEnergyStored(), 43, "the world block-entity tag restores exactly the stored FE");
+            helper.assertValueEqual(was.getEnergyStored(), 0, "a replaced handle cannot observe the new entity");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void depletedStartKeepsIntentAndRefillSettlesAllFourMedia(GameTestHelper helper) {
+        try (var power = new Config(true, 100, 2, 7); var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var from = new Tank(50);
+            var to = new Tank(0);
+            ChemicalCapabilities.withBridge(new ChemicalCapabilities.Bridge() {
+                @Override public ChemicalPort block(Level level, BlockPos pos, Direction face) {
+                    if (f.level != level || face != Direction.NORTH) return null;
+                    return pos.equals(f.source) ? from : pos.equals(f.target) ? to : null;
+                }
+                @Override public ChemicalPort item(ItemStack stack) { return null; }
+            }, () -> {
+                var line = f.configure();
+                f.bindMedia(line, CHEMICAL);
+                var governor = budget(256, 4096);
+                var active = ControllerAccess.activeGraph(f.owner);
+                helper.assertValueEqual(DagStart.request(active, governor, 1, false, ignored -> {}), "no_power",
+                        "authorized Start records intent without reporting running");
+                var paused = DagLineView.snapshot(f.owner, f.owned);
+                paused.validate();
+                helper.assertTrue(!paused.running() && paused.canStop() && !paused.autoResume() && line.desiredRunning,
+                        "power waiting is cancelable and independent of restart auto-resume");
+                helper.assertValueEqual(paused.blockingReason(), LiveLineNetwork.BlockingReason.NO_POWER, "line-level diagnostic");
+                tick(f, 2, governor);
+                f.assertDelivery(32, 0);
+                helper.assertValueEqual(f.to.fluid().getFluidAmount(), 0, "fluid has not moved");
+                helper.assertValueEqual(to.contents(0).amount(), 0L, "chemical has not moved");
+
+                var input = input(f);
+                helper.assertValueEqual(input.receiveEnergy(1, false), 1, "trickle charge");
+                tick(f, 3, governor);
+                helper.assertValueEqual(input.getEnergyStored(), 1, "a starved controller cannot consume its trickle refill");
+                helper.assertValueEqual(input.receiveEnergy(29, false), 29, "one idle fee and four operations");
+                for (int slice = 0; slice < 12; slice++) tick(f, 4, governor);
+                f.assertDelivery(0, 18_000);
+                helper.assertValueEqual(f.to.fluid().getFluidAmount(), 4000, "fluid delivered once");
+                helper.assertValueEqual(f.from.fluid().getFluidAmount(), 0, "fluid conserved");
+                helper.assertValueEqual(to.contents(0).amount(), 50L, "chemical delivered once");
+                helper.assertTrue(from.contents(0).isEmpty(), "chemical conserved");
+                helper.assertValueEqual(input.getEnergyStored(), 0, "the controller paid exactly one idle and four operation fees");
+                helper.assertTrue(!line.running && line.desiredRunning && !line.dag.hasFault(),
+                        "depleted again without a failed endpoint or lost shipment");
+            });
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void escrowDeliveryPaysOnceAndStopCancelsLaterRefills(GameTestHelper helper) {
+        try (var power = new Config(true, 100, 2, 7); var f = new FactoryControllerGameTests.Fixture(helper)) {
+            f.seedItems(0);
+            var line = f.owned.active();
+            f.bindItems(line, f.source, f.target);
+            var transit = line.dag.edge(0);
+            transit.pending = new ItemStack(Items.IRON_INGOT, 8);
+            var scope = ControllerAccess.activeGraph(f.owner).scope();
+            helper.assertValueEqual(LiveLineService.start(scope, f.data, line).diagnostic(), "no_power",
+                    "escrow is not a free write");
+            var governor = budget(256, 4096);
+            long now = f.level.getServer().getTickCount();
+            tick(f, now, governor);
+            helper.assertValueEqual(transit.pending.getCount(), 8, "starvation keeps confirmed escrow");
+            helper.assertTrue(transit.fault == null, "starvation is not an unknown write");
+            var storage = input(f);
+            storage.receiveEnergy(9, false);
+            for (int slice = 0; slice < 8; slice++) tick(f, now + 1, governor);
+            helper.assertTrue(transit.pending.isEmpty(), "resumed delivery settles escrow: FE=" + storage.getEnergyStored()
+                    + ", running=" + line.running + ", next=" + line.nextTurn + ", state=" + transit.state
+                    + ", commits=" + governor.snapshot().current().commit().units()
+                    + ", denied=" + governor.snapshot().current().commit().denied());
+            helper.assertValueEqual(f.level.getBlockEntity(f.target, BlockEntityType.CHEST)
+                    .orElseThrow().countItem(Items.IRON_INGOT), 8, "escrow delivered exactly once");
+            helper.assertValueEqual(storage.getEnergyStored(), 0, "escrow was charged one operation");
+            LiveLineService.stop(f.data, line);
+            storage.receiveEnergy(20, false);
+            for (long time = now + 2; time < now + 25; time++) tick(f, time, governor);
+            helper.assertFalse(line.running || line.desiredRunning, "Stop cancels power resume");
+            helper.assertValueEqual(storage.getEnergyStored(), 20, "a stopped host does not burn idle");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void idleMeterIsOncePerHostEvenWithoutADueTurn(GameTestHelper helper) {
+        try (var power = new Config(true, 100, 2, 7); var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var storage = input(f);
+            storage.receiveEnergy(30, false);
+            var line = f.owned.active();
+            f.bindItems(line, f.source, f.target);
+            f.start(line);
+            line.nextTurn = 50;
+            var governor = budget(256, 4096);
+            for (int slice = 0; slice < 8; slice++) tick(f, 1, governor);
+            helper.assertValueEqual(storage.getEnergyStored(), 28, "the visited running host paid once despite many slices");
+            tick(f, 2, governor);
+            helper.assertValueEqual(storage.getEnergyStored(), 26, "the between-turn tick also paid idle");
+            var tag = FactoryController.loaded(f.level, f.anchor).saveWithFullMetadata(f.level.registryAccess());
+            f.level.removeBlockEntity(f.anchor);
+            tick(f, 2, governor);
+            var restored = BlockEntity.loadStatic(f.anchor, f.level.getBlockState(f.anchor), tag, f.level.registryAccess());
+            f.level.setBlockEntity(restored);
+            restored.onLoad();
+            tick(f, 2, governor);
+            helper.assertValueEqual(input(f).getEnergyStored(), 26, "a reload in the same host tick cannot bill idle again");
+            tick(f, 4, governor);
+            helper.assertValueEqual(input(f).getEnergyStored(), 24, "no catch-up debt for a skipped tick");
+            f.assertDelivery(32, 0);
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void eachUpgradeLevelAddsToTheSameWideOperationCost(GameTestHelper helper) {
+        try (var power = new Config(true, 100, 2, 7); var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var line = f.owned.active();
+            f.bindItems(line, f.source, f.target);
+            f.owner.getInventory().setItem(0, new ItemStack(FactoryUpgrades.CHIP.get(), 5));
+            var active = ControllerAccess.activeGraph(f.owner);
+            long revision = 0;
+            for (var action : new ControllerUpgrades.Action[] {ControllerUpgrades.Action.UPGRADE_SPEED,
+                    ControllerUpgrades.Action.UPGRADE_THROUGHPUT, ControllerUpgrades.Action.UPGRADE_ARRAY}) {
+                helper.assertValueEqual(ControllerUpgrades.apply(f.owner, f.hostId, active.sessionId(), revision++, action),
+                        ControllerUpgrades.Result.APPLIED, "each actual track contributes to the FE fee");
+            }
+            var storage = input(f);
+            storage.receiveEnergy(40, false);
+            f.start(line);
+            tick(f, 1, budget(256, 4096));
+            f.assertDelivery(0, 0);
+            helper.assertValueEqual(storage.getEnergyStored(), 28, "2 idle, 7 base, and 1 for each of three levels");
+            Config.apply(true, 100, 2, 7, 1_000_000_000);
+            f.seedItems(32);
+            tick(f, 2, budget(256, 4096));
+            helper.assertValueEqual(storage.getEnergyStored(), 28, "an operation cost above int range cannot create FE");
+            helper.assertTrue(!line.running && line.desiredRunning, "too-expensive operation pauses the running host");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void governorRejectionAndStopCallbackDoNotDebitAnOperation(GameTestHelper helper) {
+        try (var power = new Config(true, 100, 2, 7); var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var line = f.owned.active();
+            var source = new ItemStackHandler();
+            source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 32));
+            var stopOnProbe = new boolean[1];
+            var target = new ItemStackHandler() {
+                @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+                    if (simulate && stopOnProbe[0]) LiveLineService.stop(f.data, line);
+                    return super.insertItem(slot, stack, simulate);
+                }
+            };
+            f.level.setBlockAndUpdate(f.source, Blocks.GOLD_BLOCK.defaultBlockState());
+            f.level.setBlockAndUpdate(f.target, Blocks.GOLD_BLOCK.defaultBlockState());
+            ITEMS.put(f.source, source);
+            ITEMS.put(f.target, target);
+            try {
+                f.bindItems(line, f.source, f.target);
+                var storage = input(f);
+                storage.receiveEnergy(30, false);
+                f.start(line);
+                var hardLimit = budget(0, 4096);
+                tick(f, 1, hardLimit);
+                helper.assertTrue(hardLimit.snapshot().current().commit().denied() > 0, "governor refused the reservation");
+                helper.assertValueEqual(storage.getEnergyStored(), 28, "CPU denial costs idle only");
+                stopOnProbe[0] = true;
+                tick(f, 2, budget(256, 4096));
+                helper.assertFalse(line.running || line.desiredRunning, "Stop from a simulation callback wins");
+                helper.assertValueEqual(storage.getEnergyStored(), 26, "no operation fee after Stop");
+                helper.assertValueEqual(source.getStackInSlot(0).getCount(), 32, "no stale extraction");
+                helper.assertTrue(target.getStackInSlot(0).isEmpty() && !line.dag.hasFault(), "no stale insert or fake loss");
+                helper.succeed();
+            } finally {
+                ITEMS.remove(f.source);
+                ITEMS.remove(f.target);
+            }
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void stoppedDuringAnActualExtractionStillSettlesThePaidDelivery(GameTestHelper helper) {
+        try (var power = new Config(true, 100, 2, 7); var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var line = f.owned.active();
+            var source = new ItemStackHandler() {
+                @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                    if (!simulate) LiveLineService.stop(f.data, line);
+                    return super.extractItem(slot, amount, simulate);
+                }
+            };
+            source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 32));
+            var target = new ItemStackHandler();
+            f.level.setBlockAndUpdate(f.source, Blocks.GOLD_BLOCK.defaultBlockState());
+            f.level.setBlockAndUpdate(f.target, Blocks.GOLD_BLOCK.defaultBlockState());
+            ITEMS.put(f.source, source);
+            ITEMS.put(f.target, target);
+            try {
+                f.bindItems(line, f.source, f.target);
+                var storage = input(f);
+                storage.receiveEnergy(9, false);
+                f.start(line);
+                tick(f, 1, budget(256, 4096));
+                helper.assertTrue(source.getStackInSlot(0).isEmpty() && line.pendingCount() == 0,
+                        "the extracted items were settled, not left or repeated in escrow");
+                helper.assertValueEqual(target.getStackInSlot(0).getCount(), 32, "the paid delivery does not need a second fee");
+                helper.assertValueEqual(storage.getEnergyStored(), 0, "one idle and one operation");
+                helper.assertFalse(line.running || line.desiredRunning, "the callback Stop still cancels further work");
+                helper.succeed();
+            } finally {
+                ITEMS.remove(f.source);
+                ITEMS.remove(f.target);
+            }
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void zeroCostDoesNotBypassBlockSnapshotCapture(GameTestHelper helper) {
+        try (var power = new Config(true, 100, 0, 0); var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var line = f.owned.active();
+            f.bindItems(line, f.source, f.target);
+            f.start(line);
+            var governor = budget(256, 4096);
+            var storage = input(f);
+            f.level.captureBlockSnapshots = true;
+            try {
+                helper.assertValueEqual(storage.receiveEnergy(10, false), 0, "captured world cannot accept speculative FE");
+                tick(f, 1, governor);
+                f.assertDelivery(32, 0);
+            } finally {
+                f.level.captureBlockSnapshots = false;
+            }
+            tick(f, 2, governor);
+            f.assertDelivery(0, 0);
+            helper.assertValueEqual(storage.getEnergyStored(), 0, "zero configured costs never debit ordinary work");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void retainedTurnRechecksPowerAfterSimulationAndNeverChargesAVetoedCommit(GameTestHelper helper) {
+        try (var power = new Config(true, 100, 2, 7); var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var line = f.owned.active();
+            var source = new ItemStackHandler();
+            source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 32));
+            var target = new ItemStackHandler() {
+                @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+                    if (simulate) Config.apply(true, 100, 2, 50, 1);
+                    return super.insertItem(slot, stack, simulate);
+                }
+            };
+            f.level.setBlockAndUpdate(f.source, Blocks.GOLD_BLOCK.defaultBlockState());
+            f.level.setBlockAndUpdate(f.target, Blocks.GOLD_BLOCK.defaultBlockState());
+            ITEMS.put(f.source, source);
+            ITEMS.put(f.target, target);
+            try {
+                f.bindItems(line, f.source, f.target);
+                var buffer = input(f);
+                buffer.receiveEnergy(30, false);
+                f.start(line);
+                tick(f, 1, budget(256, 1));
+                helper.assertTrue(line.dag.turn != null, "maintenance budget left a retained turn");
+                helper.assertValueEqual(buffer.getEnergyStored(), 28, "retained turn paid only idle");
+                tick(f, 2, budget(256, 4096));
+                helper.assertValueEqual(source.getStackInSlot(0).getCount(), 32, "reloaded cost vetoes the real extraction");
+                helper.assertTrue(target.getStackInSlot(0).isEmpty(), "no real insert was attempted");
+                helper.assertValueEqual(buffer.getEnergyStored(), 26, "a vetoed operation charged only the host's idle");
+                helper.assertFalse(line.dag.hasFault(), "late power starvation is not a provider fault");
+                helper.assertTrue(!line.running && line.desiredRunning, "stale turn cannot report running");
+                helper.succeed();
+            } finally {
+                ITEMS.remove(f.source);
+                ITEMS.remove(f.target);
+            }
+        }
+    }
+
+    private static IEnergyStorage input(FactoryControllerGameTests.Fixture f) {
+        return f.level.getCapability(Capabilities.EnergyStorage.BLOCK, f.anchor, null);
+    }
+
+    private static WorkBudgetGovernor budget(int commits, int maintenance) {
+        return new WorkBudgetGovernor(new WorkBudgetGovernor.Limits(2048, 256, commits, 4096, maintenance,
+                100, 100, 100, 100, 100, 100, 16, 64, 32), () -> 0);
+    }
+
+    private static void tick(FactoryControllerGameTests.Fixture f, long tick, WorkBudgetGovernor governor) {
+        FactoryScheduler.runTick(f.level.getServer(), tick, governor);
+    }
+
+    private static final class Tank implements ChemicalPort {
+        private ChemicalStack stack;
+        Tank(int amount) { stack = amount == 0 ? ChemicalStack.EMPTY : new ChemicalStack(OXYGEN, amount); }
+        @Override public int tanks() { return 1; }
+        @Override public ChemicalStack contents(int tank) { return stack; }
+        @Override public long capacity(int tank) { return 1000; }
+        @Override public ChemicalStack extract(int tank, long amount, boolean simulate) {
+            long taken = Math.min(amount, stack.amount());
+            var offer = stack.withAmount(taken);
+            if (!simulate) stack = stack.withAmount(stack.amount() - taken);
+            return offer;
+        }
+        @Override public ChemicalStack insert(int tank, ChemicalStack offer, boolean simulate) {
+            long accepted = Math.min(1000 - stack.amount(), offer.amount());
+            if (!simulate) stack = offer.withAmount(stack.amount() + accepted);
+            return offer.withAmount(offer.amount() - accepted);
+        }
+    }
+
+    private static final class Config implements AutoCloseable {
+        private final FactoryBalance previous = FactoryBalance.current();
+
+        Config(boolean enabled, int capacity, int idle, int operation) {
+            apply(enabled, capacity, idle, operation, 1);
+        }
+
+        static void apply(boolean enabled, int capacity, int idle, int operation, int surcharge) {
+            FactoryServerConfig.POWER_ENABLED.set(enabled);
+            FactoryServerConfig.CAPACITY_FE.set(capacity);
+            FactoryServerConfig.IDLE_FE.set(idle);
+            FactoryServerConfig.OPERATION_FE.set(operation);
+            FactoryServerConfig.UPGRADE_SURCHARGE_FE.set(surcharge);
+            FactoryServerConfig.refresh();
+        }
+
+        @Override public void close() {
+            apply(previous.powerEnabled(), previous.capacityFe(), previous.idleFe(),
+                    previous.operationFe(), previous.upgradeSurchargeFe());
+        }
+    }
+}

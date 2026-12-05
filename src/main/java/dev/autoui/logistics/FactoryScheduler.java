@@ -84,6 +84,7 @@ public final class FactoryScheduler {
     @SubscribeEvent
     public static void onLevelUnload(LevelEvent.Unload event) {
         if (event.getLevel() instanceof ServerLevel level) {
+            FactoryEnergy.forget(level);
             LiveLineData.forget(level);
             var rotation = ROTATIONS.get(level.getServer());
             var controllers = CONTROLLERS.remove(level);
@@ -96,6 +97,7 @@ public final class FactoryScheduler {
 
     @SubscribeEvent
     public static void onServerStopped(ServerStoppedEvent event) {
+        FactoryEnergy.forget(event.getServer());
         var rotation = ROTATIONS.remove(event.getServer());
         if (rotation != null) rotation.timings.clear(null);
         for (var level : event.getServer().getAllLevels()) CONTROLLERS.remove(level);
@@ -103,6 +105,7 @@ public final class FactoryScheduler {
 
     static void runTick(MinecraftServer server, long tick, WorkBudgetGovernor governor) {
         var rotation = rotation(server);
+        FactoryEnergy.reconcileConfig(server);
         governor.beginTick(tick);
         rotation.tickCosts.recordNanos(run(server, rotation, governor, tick));
     }
@@ -146,8 +149,10 @@ public final class FactoryScheduler {
                     continue;
                 }
                 var scope = candidate.scope();
+                // A visited host pays idle even between transfers. Skipped or unloaded ticks do not accrue debt.
+                boolean readyForPower = admitHostIdle(candidate, tick);
                 var line = candidate.owned().nextLine(attempted, item -> !intervalFixture && item.start != null
-                        || (item.running || item.autoResume && item.desiredRunning)
+                        || (item.running || item.desiredRunning && (item.powerPaused ? readyForPower : item.autoResume))
                         && (tick >= item.nextTurn || !intervalFixture && (item.dag.turn != null || item.dag.resume != null)), first);
                 if (line == null) {
                     idle++;
@@ -156,11 +161,16 @@ public final class FactoryScheduler {
                 attempted.add(line);
                 idle = 0;
                 if (intervalFixture) {
+                    if (!readyForPower) {
+                        LiveLineService.pauseForPower(line, tick);
+                        continue;
+                    }
                     line.nextTurn = tick + line.profile.intervalTicks();
-                    if (line.running || LiveLineService.resume(scope, candidate.data(), line).runnable()) {
+                    if (line.running || LiveLineService.resume(scope, candidate.data(), line, tick).runnable()) {
                         rotation.timings.bind(line, host.dimension);
                         dispatchNanos += timedDispatch(line, () -> DagDispatch.run(scope, candidate.data(), line, tick));
                     }
+                    pauseIfStarved(candidate, line, tick);
                     continue;
                 }
                 try (var work = governor.work(new Context(id, dimension, host.id, line.id))) {
@@ -169,6 +179,10 @@ public final class FactoryScheduler {
                         continue;
                     }
                     if (!line.running) {
+                        if (!readyForPower) {
+                            LiveLineService.pauseForPower(line, tick);
+                            continue;
+                        }
                         resume(scope, candidate.data(), line, work, tick);
                         continue;
                     }
@@ -176,6 +190,7 @@ public final class FactoryScheduler {
                     rotation.timings.bind(line, host.dimension);
                     dispatchNanos += timedDispatch(line,
                             () -> DagDispatch.scheduled(scope, candidate.data(), line, tick, work, LINE_QUANTUM));
+                    pauseIfStarved(candidate, line, tick);
                 }
             }
         }
@@ -191,7 +206,27 @@ public final class FactoryScheduler {
         var owned = data == null ? null : data.findController(host.id);
         if (owned == null || !owned.matches(host.id, host.owner, host.pos)) return null;
         var scope = ControllerAccess.world(level, host.id, host.pos);
-        return scope.anchorAvailable() ? new Candidate(data, owned, scope) : null;
+        return scope.anchorAvailable() && !ControllerLifecycle.capturing(level)
+                ? new Candidate(data, owned, scope, controller) : null;
+    }
+
+    private static boolean admitHostIdle(Candidate candidate, long tick) {
+        if (!FactoryBalance.current().powerEnabled()) return true;
+        var energy = candidate.controller().energy();
+        for (var line : candidate.owned().all()) {
+            if (!line.running || line.dag.dispatching) continue;
+            if (energy.admitIdle(tick)) return true;
+            for (var member : candidate.owned().all()) {
+                if (member.running && !member.dag.dispatching) LiveLineService.pauseForPower(member, tick);
+            }
+            return false;
+        }
+        return energy.canRun(tick);
+    }
+
+    private static void pauseIfStarved(Candidate candidate, Line line, long tick) {
+        if (line.running && !candidate.controller().energy().canRun(tick)
+                && FactoryEnergy.controller(candidate.scope()) == candidate.controller()) LiveLineService.pauseForPower(line, tick);
     }
 
     private static void resume(ProbeScope scope, LiveLineData data, Line line, Work work, long tick) {
@@ -200,12 +235,12 @@ public final class FactoryScheduler {
         var cursor = dag.resume;
         var revision = line.graphRevision;
         BooleanSupplier current = () -> line.dag == dag && revision.equals(line.graphRevision)
-                && dag.resume == cursor && line.autoResume && line.desiredRunning;
+                && dag.resume == cursor && (line.autoResume || line.powerPaused) && line.desiredRunning;
         var ready = LiveLineService.resume(scope, data, line, () -> {
             var result = cursor.probe(scope, line, work, LINE_QUANTUM, current);
             return current.getAsBoolean() ? result
                     : new LiveLineService.Readiness(LiveLineNetwork.BlockingReason.UNAUTHORIZED);
-        });
+        }, tick);
         if (ready != null) {
             dag.resume = null;
             line.nextTurn = line.running ? tick : tick + line.profile.intervalTicks();
@@ -249,7 +284,7 @@ public final class FactoryScheduler {
     }
 
     private record Host(ResourceKey<Level> dimension, BlockPos pos, UUID id, UUID owner) {}
-    private record Candidate(LiveLineData data, PlayerLines owned, ProbeScope scope) {}
+    private record Candidate(LiveLineData data, PlayerLines owned, ProbeScope scope, FactoryController.Entity controller) {}
 
     private static Rotation rotation(MinecraftServer server) {
         return ROTATIONS.computeIfAbsent(server, ignored -> new Rotation());

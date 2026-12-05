@@ -76,7 +76,7 @@ public final class LiveLineNetwork {
     public enum Action { SYNC, START, STOP, RECOVER, PREV_LINE, NEXT_LINE, CREATE_LINE, DELETE_LINE, TOGGLE_AUTO_RESUME }
     public enum BlockingReason {
         NONE, UNAUTHORIZED, CONTROLLER_REQUIRED, EMPTY_GRAPH, INVALID_GRAPH, NO_ENABLED_EDGE,
-        UNLOADED, MISSING, INACCESSIBLE, EDGE_FAULT, OUT_OF_RANGE
+        UNLOADED, MISSING, INACCESSIBLE, EDGE_FAULT, OUT_OF_RANGE, NO_POWER
     }
 
     public record LineSelection(String id, String name, int index, int count, boolean canDelete) {
@@ -381,11 +381,11 @@ public final class LiveLineNetwork {
                     || runnable && (blockedNode != -1 || blockedEdge != -1)
                     || pending < 0 || !validRate(rates.feedPerMin()) || !validRate(rates.outputPerMin()) || rates.idleTicks() < -1
                     || host != null && (selection == null || !host.pos().equals(controllerPos))
-                    || controllerAvailable && controllerPos == null || resumePending && (running || !autoResume && !runnable)) {
+                    || controllerAvailable && controllerPos == null || resumePending && running) {
                 throw new IllegalArgumentException("Invalid line snapshot state");
             }
             if (selection == null) {
-                if (running || runnable || autoResume || pending != 0 || graphRevision != null
+                if (running || runnable || autoResume || resumePending || pending != 0 || graphRevision != null
                         || !overview.isEmpty() || !nodes.isEmpty() || !edges.isEmpty()) {
                     throw new IllegalArgumentException("Line state without a selection");
                 }

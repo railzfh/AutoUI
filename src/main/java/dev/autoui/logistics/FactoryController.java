@@ -38,6 +38,8 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.material.PushReaction;
 import net.minecraft.world.phys.BlockHitResult;
 import net.neoforged.bus.api.IEventBus;
+import net.neoforged.neoforge.capabilities.Capabilities;
+import net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent;
 import net.neoforged.neoforge.registries.DeferredBlock;
 import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredRegister;
@@ -86,6 +88,12 @@ public final class FactoryController extends BaseEntityBlock {
         BLOCKS.register(bus);
         ITEMS.register(bus);
         ENTITIES.register(bus);
+        bus.addListener(FactoryController::registerCapabilities);
+    }
+
+    private static void registerCapabilities(RegisterCapabilitiesEvent event) {
+        event.registerBlockEntity(Capabilities.EnergyStorage.BLOCK, TYPE.get(),
+                (entity, side) -> entity.energy().capability());
     }
 
     @Override protected MapCodec<FactoryController> codec() { return CODEC; }
@@ -186,6 +194,7 @@ public final class FactoryController extends BaseEntityBlock {
 
     public static final class Entity extends BlockEntity {
         private static final String ID = "controller_id", OWNER = "owner", PLACEMENT_LEVELS = "placement_levels";
+        private final FactoryEnergy energy = new FactoryEnergy(this);
         private UUID controllerId = UUID.randomUUID();
         private UUID ownerId;
         private boolean needsIdentitySave = true;
@@ -195,6 +204,8 @@ public final class FactoryController extends BaseEntityBlock {
         Entity(BlockPos pos, BlockState state) { super(TYPE.get(), pos, state); }
         public UUID controllerId() { return controllerId; }
         public UUID ownerId() { return ownerId; }
+        public FactoryEnergy.Snapshot powerSnapshot() { return energy.snapshot(); }
+        FactoryEnergy energy() { return energy; }
         boolean ownedBy(UUID id) { return id.equals(ownerId); }
 
         public ControllerUpgrades.State upgrades() {
@@ -210,6 +221,7 @@ public final class FactoryController extends BaseEntityBlock {
 
         void renewIdentity() {
             controllerId = UUID.randomUUID();
+            energy.reset();
             needsIdentitySave = true;
             setChanged();
         }
@@ -242,6 +254,7 @@ public final class FactoryController extends BaseEntityBlock {
             }
             ownerId = savedOwner;
             placementLevels = ControllerUpgrades.Levels.read(tag.getCompound(PLACEMENT_LEVELS));
+            energy.load(tag);
             if (level instanceof ServerLevel server) ControllerLifecycle.deferRegistration(server, worldPosition);
         }
 
@@ -270,6 +283,7 @@ public final class FactoryController extends BaseEntityBlock {
                 tag.putUUID(ID, controllerId);
                 if (ownerId != null) tag.putUUID(OWNER, ownerId);
                 if (!placementLevels.equals(ControllerUpgrades.Levels.ZERO)) tag.put(PLACEMENT_LEVELS, placementLevels.save());
+                energy.save(tag);
             }
         }
 
@@ -278,10 +292,12 @@ public final class FactoryController extends BaseEntityBlock {
             tag.remove(ID);
             tag.remove(OWNER);
             tag.remove(PLACEMENT_LEVELS);
+            FactoryEnergy.strip(tag);
         }
 
         @Override
         public void onLoad() {
+            if (level instanceof ServerLevel server) energy.track(server);
             if (level instanceof ServerLevel && needsIdentitySave) {
                 setChanged();
                 needsIdentitySave = false;
@@ -331,6 +347,7 @@ public final class FactoryController extends BaseEntityBlock {
         @Override
         public void setRemoved() {
             if (level instanceof ServerLevel server) {
+                energy.untrack(server);
                 var installed = loaded(server, worldPosition);
                 if (installed == null || installed == this) FactoryScheduler.untrack(server, worldPosition, controllerId);
             }
