@@ -34,6 +34,7 @@ import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import net.neoforged.neoforge.items.ItemStackHandler;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -62,6 +63,9 @@ public final class ControllerHostStorageGameTests {
         var data = LiveLineData.get(level);
         try {
             helper.assertFalse(first.controllerId().equals(second.controllerId()), "same owner has two physical identities");
+            var publicIdentity = first.getUpdatePacket().getTag();
+            helper.assertValueEqual(publicIdentity.getAllKeys().size(), 1, "world tracking exposes no owner or controller data");
+            helper.assertValueEqual(publicIdentity.getUUID("controller_id"), first.controllerId(), "tracking uses the server's exact UUID");
             var one = data.findController(first.controllerId());
             var two = data.findController(second.controllerId());
             helper.assertValueEqual(one.ownerId, two.ownerId, "ownership is independent from identity");
@@ -221,6 +225,47 @@ public final class ControllerHostStorageGameTests {
         helper.assertValueEqual(drops(level, pos).stream().mapToInt(item -> item.getItem().getCount()).sum(), 5,
                 "a successful retry settles the five items only once");
         helper.succeed();
+    }
+
+    @GameTest(template = "line_test")
+    public static void breakingASharedBufferInvalidatesEachHostsOwnOldBinding(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var pos = helper.absolutePos(HOST);
+        var actor = new Actor(level, 0);
+        var first = place(level, pos, actor);
+        var second = place(level, pos.south(2), new Actor(level, 0));
+        var shared = pos.east();
+        var state = Blocks.BARREL.defaultBlockState();
+        level.setBlockAndUpdate(shared, state);
+        var data = LiveLineData.get(level);
+        try {
+            var checks = new ArrayList<RegistrarRegistry.Located>();
+            for (var controller : List.of(first, second)) {
+                var host = data.findController(controller.controllerId());
+                var row = device(shared);
+                var edit = new RegistrarGraphEdits.Batch(host);
+                edit.attach(host.active(), -1, row, false);
+                edit.commit();
+                checks.add(host.registrar.at(shared));
+            }
+            NeoForge.EVENT_BUS.post(new BlockEvent.BreakEvent(level, shared, state, actor));
+            level.removeBlock(shared, false);
+            level.setBlockAndUpdate(shared, state);
+            for (var previous : checks) {
+                helper.assertTrue(RegistrarWorldEvents.pendingLoss(level, previous),
+                        "same-kind replacement cannot be used through a prior registration");
+                helper.assertFalse(previous.library().device(previous.device().id()).lost(),
+                        "read-only inspection detects the loss without writing it");
+                RegistrarWorldEvents.recordLoss(level, data, previous);
+                helper.assertTrue(previous.library().device(previous.device().id()).lost(),
+                        "each controller receives a separate referenced tombstone");
+            }
+            helper.succeed();
+        } finally {
+            level.removeBlock(shared, false);
+            level.removeBlock(pos, false);
+            level.removeBlock(pos.south(2), false);
+        }
     }
 
     @GameTest(template = "line_test")

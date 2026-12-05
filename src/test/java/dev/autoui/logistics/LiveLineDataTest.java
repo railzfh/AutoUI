@@ -252,7 +252,9 @@ class LiveLineDataTest {
     void worldBindingRejectsDuplicatePositionsAndOverlongThreeDimensionalLinks() {
         var origin = new BlockPos(0, 64, 0);
         assertEquals(origin.east(128), twoPorts(origin, origin.east(128)).devices.get(1).pos());
-        for (var wrong : List.of(origin, origin.east(129), origin.east(128).south(), origin.east(100).above(100))) {
+        assertEquals(origin.east(128).south(), twoPorts(origin, origin.east(128).south()).devices.get(1).pos());
+        assertEquals(origin.east(100).above(100), twoPorts(origin, origin.east(100).above(100)).devices.get(1).pos());
+        for (var wrong : List.of(origin, origin.east(129), origin.above(129), origin.north(129))) {
             assertThrows(IllegalArgumentException.class, () -> twoPorts(origin, wrong));
         }
         assertThrows(IllegalArgumentException.class, () -> twoPorts(new BlockPos(Integer.MIN_VALUE, 64, 0),

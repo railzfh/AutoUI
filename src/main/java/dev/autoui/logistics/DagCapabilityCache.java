@@ -59,7 +59,7 @@ public final class DagCapabilityCache {
         boolean current = true;
     }
 
-    private record Key(int graphIdentity, UUID owner, BlockPos pos, Direction side, BlockCapability<?, Direction> type) {}
+    private record Key(int graphIdentity, UUID controllerId, BlockPos pos, Direction side, BlockCapability<?, Direction> type) {}
 
     private static final class Entry<T> {
         final WeakReference<DagLineState> graph;
@@ -110,7 +110,7 @@ public final class DagCapabilityCache {
     @SuppressWarnings("unchecked") // A key includes the exact capability object whose type parameter created its entry.
     private <T> Entry<T> entry(ProbeScope scope, DagLineState dag, Device binding, Direction side,
                                BlockCapability<T, Direction> type, long tick) {
-        var key = new Key(System.identityHashCode(dag), scope.owner(), binding.pos(), side, type);
+        var key = new Key(System.identityHashCode(dag), scope.hostId(), binding.pos(), side, type);
         var entry = (Entry<T>) ports.get(key);
         if (entry != null && entry.graph.get() == dag && entry.binding == binding && (!entry.missing
                 || tick >= entry.missingSince && tick - entry.missingSince < MISSING_RECHECK_TICKS)) return entry;

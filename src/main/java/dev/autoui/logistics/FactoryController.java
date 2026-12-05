@@ -7,6 +7,7 @@ import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionResult;
@@ -18,6 +19,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Explosion;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.BaseEntityBlock;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
@@ -132,17 +134,37 @@ public final class FactoryController extends BaseEntityBlock {
             ownerId = owner;
             setChanged();
             trackController();
+            if (level instanceof ServerLevel server) {
+                var state = getBlockState();
+                server.sendBlockUpdated(worldPosition, state, state, Block.UPDATE_CLIENTS);
+            }
         }
 
         @Override
         protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
             super.loadAdditional(tag, registries);
+            if (level != null && level.isClientSide()) {
+                if (tag.hasUUID(ID)) controllerId = tag.getUUID(ID);
+                return;
+            }
             if (identityLoaded) return;
             if (tag.hasUUID(ID)) {
                 controllerId = tag.getUUID(ID);
                 needsIdentitySave = false;
             }
             ownerId = tag.hasUUID(OWNER) ? tag.getUUID(OWNER) : null;
+        }
+
+        @Override
+        public CompoundTag getUpdateTag(HolderLookup.Provider registries) {
+            var tag = new CompoundTag();
+            tag.putUUID(ID, controllerId);
+            return tag;
+        }
+
+        @Override
+        public ClientboundBlockEntityDataPacket getUpdatePacket() {
+            return ClientboundBlockEntityDataPacket.create(this);
         }
 
         @Override

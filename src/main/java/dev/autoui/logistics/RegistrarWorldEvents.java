@@ -8,6 +8,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -24,26 +25,35 @@ import java.util.WeakHashMap;
 @EventBusSubscriber(modid = AutoUi.ID)
 final class RegistrarWorldEvents {
     private static final int BREAK_LIMIT = 128, VERIFY_EVERY = 10, VERIFY_BUDGET = 16;
-    private static final Map<ServerLevel, LinkedHashMap<BlockPos, BreakCheck>> BREAKS = new WeakHashMap<>();
+    private static final Map<ServerLevel, LinkedHashMap<BlockPos, LinkedHashMap<UUID, BreakCheck>>> BREAKS = new WeakHashMap<>();
     private static final Map<ServerLevel, LinkedHashSet<UUID>> CHANGED = new WeakHashMap<>();
 
     private RegistrarWorldEvents() {}
 
-    private record BreakCheck(UUID deviceId, BlockEntity oldEntity) {}
+    private record BreakCheck(UUID deviceId, BlockEntity oldEntity, LevelChunk chunk) {}
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void breaking(BlockEvent.BreakEvent event) {
         if (!(event.getLevel() instanceof ServerLevel level) || !event.getPlayer().mayInteract(level, event.getPos())) return;
-        var data = LiveLineData.get(level);
+        var data = LiveLineData.existing(level);
+        if (data == null) return;
         var pos = event.getPos().immutable();
-        var at = data.registrar.at(pos);
-        if (at == null || at.device().lost() || !at.device().block().equals(BuiltInRegistries.BLOCK.getKey(event.getState().getBlock()))) {
-            return;
-        }
+        var registered = data.registrar.registrationsAt(pos);
+        if (registered.isEmpty()) return;
+        var block = BuiltInRegistries.BLOCK.getKey(event.getState().getBlock());
+        var chunk = loadedChunk(level, pos);
+        if (chunk == null) return;
+        var oldEntity = level.getBlockEntity(pos);
         var pending = BREAKS.computeIfAbsent(level, ignored -> new LinkedHashMap<>());
-        var old = pending.get(pos);
-        if (old == null ? pending.size() < BREAK_LIMIT : !old.deviceId().equals(at.device().id())) {
-            pending.put(pos, new BreakCheck(at.device().id(), level.getBlockEntity(pos)));
+        if (!pending.containsKey(pos) && pending.size() >= BREAK_LIMIT) return;
+        for (var at : registered) {
+            if (!at.device().block().equals(block)) continue;
+            var hosts = pending.computeIfAbsent(pos, ignored -> new LinkedHashMap<>());
+            var host = at.library().controllerId();
+            var prior = hosts.get(host);
+            if (prior == null || !prior.deviceId().equals(at.device().id()) || prior.chunk() != chunk) {
+                hosts.put(host, new BreakCheck(at.device().id(), oldEntity, chunk));
+            }
         }
     }
 
@@ -61,10 +71,15 @@ final class RegistrarWorldEvents {
                 // BreakEvent fires before removal; late cancellation must not turn a device into a tombstone.
                 try (var work = governor.work(new WorkBudgetGovernor.Context(null, level.dimension().location().toString(), null))) {
                     while (!pending.isEmpty() && work.maintenance(1)) {
-                        var entry = pending.pollFirstEntry();
-                        var at = data.registrar.at(entry.getKey());
-                        if (at != null && at.device().id().equals(entry.getValue().deviceId())) {
-                            observe(level, data, at, entry.getValue().oldEntity());
+                        var entry = pending.firstEntry();
+                        var pos = entry.getKey();
+                        var observed = entry.getValue().pollFirstEntry();
+                        if (entry.getValue().isEmpty()) pending.remove(pos);
+                        var host = data.findController(observed.getKey());
+                        var at = host == null ? null : host.registrar.at(pos);
+                        var check = observed.getValue();
+                        if (at != null && check.deviceId().equals(at.device().id()) && loadedChunk(level, pos) == check.chunk()) {
+                            observe(level, data, at, check.oldEntity());
                         }
                     }
                 }
@@ -77,13 +92,11 @@ final class RegistrarWorldEvents {
                         // Claim the maintenance slot before advancing the library's stable round-robin cursor.
                         var at = data.registrar.nextActive();
                         if (at == null) break;
-                        var id = at.library().owner();
-                        var owner = data.findLines(id);
-                        var player = server.getPlayerList().getPlayer(id);
-                        if (owner == null) continue;
-                        var scope = player != null && player.serverLevel() == level
-                                ? ControllerAccess.graph(player, owner.controllerPos) : ControllerAccess.world(level, id, owner.controllerPos);
-                        if (scope != null && RegistrarService.access(scope, at.device().pos()) == Availability.AVAILABLE) {
+                        var id = at.library().controllerId();
+                        var host = data.findController(id);
+                        if (host == null || host.registrar != at.library()) continue;
+                        var scope = ControllerAccess.world(level, id, host.controllerPos);
+                        if (RegistrarService.access(scope, at.device().pos()) == Availability.AVAILABLE) {
                             observe(level, data, at, null);
                         }
                     }
@@ -93,8 +106,8 @@ final class RegistrarWorldEvents {
             if (changed != null) {
                 try (var work = governor.work(new WorkBudgetGovernor.Context(null, level.dimension().location().toString(), null))) {
                     while (!changed.isEmpty() && work.maintenance(1)) {
-                        var owner = changed.removeFirst();
-                        RegistrarSessions.refresh(level, owner);
+                        var host = changed.removeFirst();
+                        RegistrarSessions.refresh(level, host);
                     }
                 }
                 if (changed.isEmpty()) CHANGED.remove(level);
@@ -111,35 +124,46 @@ final class RegistrarWorldEvents {
     }
 
     static void observe(ServerLevel level, LiveLineData data, Located at, BlockEntity previous) {
-        if (at == null || at.device().lost()) return;
+        if (physicalLoss(level, at, previous)) recordLoss(level, data, at);
+    }
+
+    private static boolean physicalLoss(ServerLevel level, Located at, BlockEntity previous) {
+        if (at == null || at.device().lost()) return false;
         var before = at.device();
         var pos = before.pos();
-        if (!level.isInWorldBounds(pos) || !level.hasChunkAt(pos)) return;
-        if (before.block().equals(UniversalDeviceAdapter.blockId(level, pos))
-                && (previous == null || !previous.isRemoved() || level.getBlockEntity(pos) == previous)) return;
-        recordLoss(level, data, at);
+        if (!level.isInWorldBounds(pos) || !level.hasChunkAt(pos)) return false;
+        return !before.block().equals(UniversalDeviceAdapter.blockId(level, pos))
+                || previous != null && previous.isRemoved() && level.getBlockEntity(pos) != previous;
     }
 
     /** Check a pending break before an active route could use a same-kind replacement. */
-    static boolean brokenBeforeUse(ServerLevel level, LiveLineData data, Located at) {
+    static boolean pendingLoss(ServerLevel level, Located at) {
         var checks = BREAKS.get(level);
         if (checks == null || at == null) return false;
         var pos = at.device().pos();
-        var check = checks.get(pos);
-        if (check == null || !at.device().id().equals(check.deviceId())) return false;
-        observe(level, data, at, check.oldEntity());
-        return data.registrar.at(pos) != at;
+        var hosts = checks.get(pos);
+        var check = hosts == null ? null : hosts.get(at.library().controllerId());
+        return check != null && at.device().id().equals(check.deviceId()) && loadedChunk(level, pos) == check.chunk()
+                && physicalLoss(level, at, check.oldEntity());
+    }
+
+    private static LevelChunk loadedChunk(ServerLevel level, BlockPos pos) {
+        return level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
     }
 
     static void recordLoss(ServerLevel level, LiveLineData data, Located at) {
         var before = at.device();
-        if (before.lost() || data.registrar.at(before.pos()) != at) return;
+        var id = at.library().controllerId();
+        var host = data.findController(id);
+        if (before.lost() || host == null || host.registrar != at.library() || host.registrar.at(before.pos()) != at) return;
         // A later explicit rebind, even to the same coordinates, starts a new physical binding.
         var pending = BREAKS.get(level);
-        if (pending != null) pending.remove(before.pos());
-        var id = at.library().owner();
-        var owner = data.findLines(id);
-        if (owner != null && RegistrarGraphEdits.projectLoss(owner, before)) {
+        var hosts = pending == null ? null : pending.get(before.pos());
+        if (hosts != null) {
+            hosts.remove(id);
+            if (hosts.isEmpty()) pending.remove(before.pos());
+        }
+        if (RegistrarGraphEdits.projectLoss(host, before)) {
             at.library().put(before.withBinding(before.pos(), before.front(), true));
         } else {
             at.library().remove(before.id());
@@ -147,5 +171,17 @@ final class RegistrarWorldEvents {
         data.setDirty();
         // Refresh can probe other edges; do not call it from inside the current attempt.
         CHANGED.computeIfAbsent(level, ignored -> new LinkedHashSet<>()).add(id);
+    }
+
+    static void invalidateHost(ServerLevel level, UUID id) {
+        var pending = BREAKS.get(level);
+        if (pending != null) {
+            pending.values().removeIf(hosts -> {
+                hosts.remove(id);
+                return hosts.isEmpty();
+            });
+        }
+        var changed = CHANGED.get(level);
+        if (changed != null) changed.remove(id);
     }
 }
