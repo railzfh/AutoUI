@@ -32,7 +32,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.WeakHashMap;
-import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -143,11 +142,6 @@ public final class LiveLineData extends SavedData {
         }
     }
 
-    // Kept while the independent scheduler and wire changes move their callers to controller IDs.
-    @Deprecated void forEachOwner(BiConsumer<UUID, PlayerLines> visitor) { controllers.forEach(visitor); }
-    @Deprecated PlayerLines findLines(UUID controllerId) { return findController(controllerId); }
-    @Deprecated PlayerLines editLines(UUID controllerId) { return Objects.requireNonNull(findController(controllerId)); }
-
     Line find(UUID controllerId) {
         var lines = findController(controllerId);
         return lines == null ? null : lines.active();
@@ -156,10 +150,6 @@ public final class LiveLineData extends SavedData {
     Line find(UUID controllerId, String id) {
         var lines = findController(controllerId);
         return lines == null ? null : lines.byId(id);
-    }
-
-    @Deprecated boolean nativeBound(BlockPos pos, Line except) {
-        return except != null && except.nativePositions != null && bound(except.nativePositions, pos, except);
     }
 
     static final class PlayerLines {

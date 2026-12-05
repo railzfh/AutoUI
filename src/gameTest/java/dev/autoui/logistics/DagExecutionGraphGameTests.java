@@ -66,8 +66,7 @@ public final class DagExecutionGraphGameTests {
 
     @GameTest(template = "line_test")
     public static void twoRealChestsNeverBounceReturnedStockThroughAnotherFaceInOneTurn(GameTestHelper helper) {
-        var f = new Fixture(helper);
-        try {
+        try (var f = new Fixture(helper)) {
             f.container(f.base.source).clearContent();
             f.container(f.base.target).setItem(0, new ItemStack(Items.IRON_INGOT, 4));
             f.add(f.base.source, Direction.NORTH);
@@ -77,19 +76,14 @@ public final class DagExecutionGraphGameTests {
             var feedback = new Request(f.line.id, ADD_EDGE, 1, 0, ITEM, 0, 1, EdgeRole.FEEDBACK, 0, ThresholdRule.NONE);
             helper.assertValueEqual(GraphGameTestEdits.apply(f.base.owner, feedback).diagnostic(), "ok", "close explicit loop");
             f.edit(TOGGLE_LINE, 0, 0);
-            f.turn();
+            var scope = ControllerAccess.world(f.base.level, f.base.hostId, f.base.anchor);
+            long tick = f.base.level.getGameTime();
+            DagDispatch.run(scope, f.base.data, f.line, tick);
             helper.assertValueEqual(f.count(f.base.source, Items.IRON_INGOT), 4, "returned stock stays in the buffer");
             helper.assertValueEqual(f.count(f.base.target, Items.IRON_INGOT), 0, "nothing bounced back this turn");
-            helper.runAfterDelay(1, () -> {
-                try (f) {
-                    f.turn();
-                    helper.assertValueEqual(f.count(f.base.target, Items.IRON_INGOT), 4, "buffer is consumable next turn");
-                    helper.succeed();
-                }
-            });
-        } catch (RuntimeException | Error failure) {
-            f.close();
-            throw failure;
+            DagDispatch.run(scope, f.base.data, f.line, tick + f.line.profile.intervalTicks());
+            helper.assertValueEqual(f.count(f.base.target, Items.IRON_INGOT), 4, "buffer is consumable next turn");
+            helper.succeed();
         }
     }
 

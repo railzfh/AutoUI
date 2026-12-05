@@ -106,12 +106,6 @@ public final class RegistrarRegistry {
         return registrations == null ? List.of() : List.copyOf(registrations.values());
     }
 
-    @Deprecated
-    public Located at(BlockPos pos) {
-        var registrations = positions.get(pos);
-        return registrations == null || registrations.size() != 1 ? null : registrations.values().iterator().next();
-    }
-
     public boolean hasDevice(UUID id) { return ids.containsKey(id); }
     public int activeCount() { return active.size(); }
 
@@ -139,7 +133,6 @@ public final class RegistrarRegistry {
         private Library(UUID controllerId) { this.controllerId = Objects.requireNonNull(controllerId); }
 
         public UUID controllerId() { return controllerId; }
-        @Deprecated public UUID owner() { return controllerId; }
         public RegistrarConfig config() { return config; }
         public long revision() { return revision; }
         public void touch() { revision++; }

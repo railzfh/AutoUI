@@ -32,7 +32,7 @@ final class GameTestBudgets implements AutoCloseable {
     GameTestBudgets(GameTestHelper helper, ExecutionProfile profile) {
         level = helper.getLevel();
         original = LiveLineData.get(level);
-        level.getDataStorage().set(LiveLineData.FILE_ID, new LiveLineData(profile));
+        install(level, new LiveLineData(profile));
     }
 
     static GameTestBudgets limit(GameTestHelper helper, MediaType medium, int units) {
@@ -48,7 +48,12 @@ final class GameTestBudgets implements AutoCloseable {
     }
 
     @Override public void close() {
-        level.getDataStorage().set(LiveLineData.FILE_ID, original);
+        install(level, original);
+    }
+
+    /** Keep the loaded-host index in sync with a test replacement of the dimension store. */
+    static void install(ServerLevel level, LiveLineData data) {
+        level.getDataStorage().set(LiveLineData.FILE_ID, data);
         LiveLineData.get(level);
     }
 }

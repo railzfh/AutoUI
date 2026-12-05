@@ -48,7 +48,8 @@ public final class RegistrarPagingGameTests {
     private static final String STALE_EDIT = "Retired view edit";
     private static final int LOST_ROWS = 1104;
 
-    @GameTest(template = "line_test", timeoutTicks = 320)
+    // This negotiated, multi-tick view retains a live controller revision and the same dimension store.
+    @GameTest(template = "line_test", batch = "autoui_registrar_session", timeoutTicks = 320)
     public static void negotiatedRegistrarCoalescesPollsAndRechecksTheLastDevicesLock(GameTestHelper helper) {
         var fixture = new PagingFixture(helper);
         try {

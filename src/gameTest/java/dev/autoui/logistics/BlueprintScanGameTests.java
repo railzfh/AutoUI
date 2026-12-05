@@ -414,9 +414,8 @@ public final class BlueprintScanGameTests {
     @GameTest(template = "line_test")
     public static void blueprintDoesNotIssueAPreviewForMediaProhibitedByTheLineProfile(GameTestHelper helper) {
         var data = LiveLineData.get(helper.getLevel());
-        var storage = helper.getLevel().getDataStorage();
         var profile = new ExecutionProfile(8, 8, 4, Set.of(ITEM), false, false, 2, 4, 0, 0, 20, 16, 128, 1, 0);
-        storage.set(LiveLineData.FILE_ID, new LiveLineData(profile));
+        GameTestBudgets.install(helper.getLevel(), new LiveLineData(profile));
         try (var fixture = new Fixture(helper)) {
             var old = fixture.bindRunningPair();
             var energy = fixture.put(fixture.anchor.north(2), Blocks.BEACON);
@@ -429,7 +428,7 @@ public final class BlueprintScanGameTests {
                     "no confirmation or state change when the line rejects the graph");
             helper.succeed();
         } finally {
-            storage.set(LiveLineData.FILE_ID, data);
+            GameTestBudgets.install(helper.getLevel(), data);
         }
     }
 
@@ -557,7 +556,9 @@ public final class BlueprintScanGameTests {
         });
     }
 
-    @GameTest(template = "line_test", timeoutTicks = 240)
+    // This multi-tick player session must see one level store throughout. Other fixture batches
+    // replace that same DimensionDataStorage entry to exercise save/reload and reduced budgets.
+    @GameTest(template = "line_test", batch = "autoui_scale_blueprint_session", timeoutTicks = 240)
     public static void largeSparseBlueprintBindsAndExportsTheRealWorldGraph(GameTestHelper helper) {
         var anchor = new BlockPos(2_002_823, 100, 2_002_823);
         var level = helper.getLevel();
@@ -1101,12 +1102,10 @@ public final class BlueprintScanGameTests {
             helper.assertValueEqual(receiverLine.dag.device(0, 0).deviceId(), sharedId, "the consumer reuses the local global identity");
 
             var level = fixture.level;
-            var storage = level.getDataStorage();
             var registries = level.registryAccess();
             var reloaded = LiveLineData.load(fixture.data.save(new CompoundTag(), registries), registries);
-            storage.set(LiveLineData.FILE_ID, reloaded);
+            GameTestBudgets.install(helper.getLevel(), reloaded);
             try {
-                LiveLineData.get(level);
                 helper.assertTrue(ControllerAccess.openLocal(fixture.owner, level, fixture.anchor), "reopen against reloaded data");
                 var lines = reloaded.findController(fixture.host.hostId());
                 var restoredProducer = lines.byId(fixture.line.id);
@@ -1129,8 +1128,7 @@ public final class BlueprintScanGameTests {
                 helper.assertTrue(restoredProducer.desiredRunning && restoredConsumer.desiredRunning, "explicit starts set both run intents");
 
                 var withIntent = LiveLineData.load(reloaded.save(new CompoundTag(), registries), registries);
-                storage.set(LiveLineData.FILE_ID, withIntent);
-                LiveLineData.get(level);
+                GameTestBudgets.install(helper.getLevel(), withIntent);
                 for (int i = 0; i < 4; i++) FactoryScheduler.runInterval(level.getServer(), List.of());
 
                 helper.assertTrue(withIntent.find(fixture.host.hostId(), restoredProducer.id).running
@@ -1142,7 +1140,7 @@ public final class BlueprintScanGameTests {
                 helper.assertValueEqual(((Container) level.getBlockEntity(goldTarget)).countItem(Items.GOLD_INGOT), 4,
                         "the second enabled edge still works");
             } finally {
-                storage.set(LiveLineData.FILE_ID, fixture.data);
+                GameTestBudgets.install(helper.getLevel(), fixture.data);
             }
             helper.succeed();
         }
@@ -1539,13 +1537,12 @@ public final class BlueprintScanGameTests {
             helper.assertFalse(json.contains(fixture.owner.getUUID().toString()) || json.contains("\"pos\""),
                     "export omits the owner and coordinates");
             var decoded = WorkflowBlueprint.decode(json);
-            helper.assertTrue(decoded.isSuccess(), "the actual line exports portable v11 JSON");
+            helper.assertTrue(decoded.isSuccess(), "the actual line exports portable v12 JSON");
             helper.assertValueEqual(decoded.blueprint().graph(), graph, "re-export keeps the paused routes and ports");
 
             var registries = fixture.level.registryAccess();
             var reloaded = LiveLineData.load(fixture.data.save(new CompoundTag(), registries), registries);
-            var storage = fixture.level.getDataStorage();
-            storage.set(LiveLineData.FILE_ID, reloaded);
+            GameTestBudgets.install(helper.getLevel(), reloaded);
             try {
                 FactoryScheduler.runInterval(fixture.level.getServer(), List.of());
                 FactoryScheduler.runInterval(fixture.level.getServer(), List.of(fixture.owner));
@@ -1558,7 +1555,7 @@ public final class BlueprintScanGameTests {
                 helper.assertValueEqual(westTarget.getFluidAmount(), 0, "no fluid was delivered to the first face");
                 helper.assertValueEqual(northTarget.getFluidAmount(), 0, "no fluid was delivered to the second face");
             } finally {
-                storage.set(LiveLineData.FILE_ID, fixture.data);
+                GameTestBudgets.install(helper.getLevel(), fixture.data);
             }
             helper.succeed();
         }
@@ -1605,15 +1602,14 @@ public final class BlueprintScanGameTests {
             helper.assertValueEqual(loaded.dag.graph.position(0), sourcePosition, "custom layout survives with the filtered edge");
             helper.assertTrue(loaded.dag.graph.routesTo(edge, sample, null), "a paused reloaded rule still reserves the sample");
             helper.assertFalse(loaded.dag.graph.routesTo(edge, new FluidStack(WATER, 25), null), "unpatched fluid is not reserved");
-            var storage = f.level.getDataStorage();
-            storage.set(LiveLineData.FILE_ID, reloaded);
+            GameTestBudgets.install(helper.getLevel(), reloaded);
             try {
                 FactoryScheduler.runInterval(f.level.getServer(), List.of());
                 FactoryScheduler.runInterval(f.level.getServer(), List.of(f.owner));
                 helper.assertValueEqual(sourceFluid.getFluidAmount(), 750, "reload never extracts from the paused source");
                 helper.assertValueEqual(targetFluid.getFluidAmount(), 0, "reload never feeds the paused target");
             } finally {
-                storage.set(LiveLineData.FILE_ID, f.data);
+                GameTestBudgets.install(helper.getLevel(), f.data);
             }
             helper.succeed();
         }

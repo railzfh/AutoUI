@@ -574,9 +574,7 @@ public final class MediaTransportGameTests {
             helper.assertTrue(overview.hasFault() && !overview.running(), "stopped background line still reports damage");
 
             var restored = fixture.reload();
-            var storage = fixture.level().getDataStorage();
-            storage.set(LiveLineData.FILE_ID, restored);
-            LiveLineData.get(fixture.level());
+            GameTestBudgets.install(helper.getLevel(), restored);
             try {
                 var owned = restored.findController(fixture.hostId);
                 helper.assertTrue(ControllerAccess.selectLine(fixture.player, damaged.id), "select the damaged saved line");
@@ -591,8 +589,7 @@ public final class MediaTransportGameTests {
                 helper.assertValueEqual(to.getEnergyStored(), 100, "no additional write occurred after reload");
                 helper.assertValueEqual(fluid.getFluidAmount(), 0, "other media remains stopped after reload");
             } finally {
-                storage.set(LiveLineData.FILE_ID, fixture.data);
-                LiveLineData.get(fixture.level());
+                GameTestBudgets.install(helper.getLevel(), fixture.data);
             }
             helper.succeed();
         }
@@ -1158,9 +1155,7 @@ public final class MediaTransportGameTests {
             fixture.enableResume();
             fixture.start();
             var reloaded = fixture.reload();
-            var storage = fixture.level().getDataStorage();
-            storage.set(LiveLineData.FILE_ID, reloaded);
-            LiveLineData.get(fixture.level());
+            GameTestBudgets.install(helper.getLevel(), reloaded);
             try {
                 fixture.set(fixture.target(), Blocks.AIR);
                 var line = reloaded.find(fixture.hostId);
@@ -1177,8 +1172,7 @@ public final class MediaTransportGameTests {
                 helper.assertValueEqual(sourceFluid.getFluidAmount(), 0, "the resumed fluid is conserved");
                 helper.assertValueEqual(line.timingSnapshot().samples(), 1L, "blocked resume is not a transfer sample");
             } finally {
-                storage.set(LiveLineData.FILE_ID, fixture.data);
-                LiveLineData.get(fixture.level());
+                GameTestBudgets.install(helper.getLevel(), fixture.data);
             }
             helper.succeed();
         }
@@ -1187,9 +1181,8 @@ public final class MediaTransportGameTests {
     @GameTest(template = "line_test")
     public static void oneUnitPowerBudgetTakesTurnsAcrossSiblings(GameTestHelper helper) {
         var limits = new ExecutionProfile(3, 2, 2, Set.of(ENERGY), false, false, 2, 0, 0, 1, 20, 64, 128);
-        var storage = helper.getLevel().getDataStorage();
         var original = LiveLineData.get(helper.getLevel());
-        storage.set(LiveLineData.FILE_ID, new LiveLineData(limits));
+        GameTestBudgets.install(helper.getLevel(), new LiveLineData(limits));
         var a = new EnergyStorage(10);
         var b = new EnergyStorage(10);
         try (var fixture = new Fixture(helper, battery(10), a, null, null)) {
@@ -1201,7 +1194,7 @@ public final class MediaTransportGameTests {
             helper.assertValueEqual(b.getEnergyStored(), 2, "second branch cannot starve under a one-unit budget");
             helper.succeed();
         } finally {
-            storage.set(LiveLineData.FILE_ID, original);
+            GameTestBudgets.install(helper.getLevel(), original);
         }
     }
 
@@ -1210,9 +1203,8 @@ public final class MediaTransportGameTests {
         var profile = new ExecutionProfile(3, 3, 2, Set.of(ITEM, FLUID, ENERGY), false, false,
                 2, 2, 350, 128, 40, 12, 8);
         var level = helper.getLevel();
-        var storage = level.getDataStorage();
         var original = LiveLineData.get(level);
-        storage.set(LiveLineData.FILE_ID, new LiveLineData(profile));
+        GameTestBudgets.install(helper.getLevel(), new LiveLineData(profile));
         var targetFluid = new FluidTank(2000);
         var targetEnergy = new EnergyStorage(4000);
         var items = new ItemStackHandler(1);
@@ -1252,7 +1244,7 @@ public final class MediaTransportGameTests {
             helper.assertValueEqual(fixture.line().timingSnapshot().samples(), 2L, "both dispatched turns timed");
             helper.succeed();
         } finally {
-            storage.set(LiveLineData.FILE_ID, original);
+            GameTestBudgets.install(helper.getLevel(), original);
         }
     }
 

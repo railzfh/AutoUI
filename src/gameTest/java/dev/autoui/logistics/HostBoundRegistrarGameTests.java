@@ -84,6 +84,22 @@ public final class HostBoundRegistrarGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void offhandWandWithoutWriteAccessLeavesMainHandUsable(GameTestHelper helper) {
+        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var viewer = new FactoryControllerGameTests.Owner(f.level);
+            viewer.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.STONE));
+            var wand = equip(viewer, InteractionHand.OFF_HAND);
+            helper.assertFalse(interact(viewer, f.target, InteractionHand.MAIN_HAND, false).isCanceled(),
+                    "unbound tool leaves a chest or building interaction alone");
+            ControllerAccess.grant(f.owner, f.hostId, viewer.getUUID(), ControllerRole.VIEWER);
+            wand.set(DeviceRegistrar.HOST.get(), ControllerAccess.hostAt(f.level, f.anchor));
+            helper.assertFalse(interact(viewer, f.target, InteractionHand.MAIN_HAND, false).isCanceled(),
+                    "read-only tool cannot suppress a main-hand action");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void overlappingWandLibrariesDoNotRetargetTheConsoleOrJade(GameTestHelper helper) {
         try (var fixture = new FactoryControllerGameTests.Fixture(helper)) {
             var actor = fixture.owner;
