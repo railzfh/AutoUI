@@ -440,8 +440,8 @@ public final class PagedNetwork {
                       BooleanSupplier authorized, BooleanSupplier writable, IntFunction<PageGate> beforePage,
                       IntConsumer send, Consumer<Failure> abort) {
             var key = new Key<>(player, kind);
-            remove(key);
             if (!authorized.getAsBoolean()) return false;
+            remove(key);
             startTick(now);
             var transfer = new Transfer(host, line, revision, batch, now, authorized, writable, beforePage, send, abort);
             // Guarded pages always use the metered pump, including their first page.

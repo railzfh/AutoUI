@@ -2,6 +2,7 @@ package dev.autoui.logistics;
 
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.network.VarInt;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.resources.ResourceLocation;
 
@@ -34,5 +35,10 @@ public record HostToken(UUID hostId, UUID sessionId, ResourceLocation dimension)
                 || dimension.toString().length() > MAX_DIMENSION_LENGTH) {
             throw new IllegalArgumentException("Invalid host dimension");
         }
+    }
+
+    int wireBytes() {
+        int length = dimension.toString().length(); // ResourceLocation is ASCII.
+        return 4 * Long.BYTES + VarInt.getByteSize(length) + length;
     }
 }

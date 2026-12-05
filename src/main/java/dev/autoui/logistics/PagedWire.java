@@ -25,7 +25,6 @@ public final class PagedWire {
     static final int MAX_PAGES = 512;
     static final int MAX_BATCH_COST = 8 * 1024 * 1024;
     static final int MAX_CONTROL_BYTES = 2048;
-    private static final int MAX_CONTROL_BODY_BYTES = MAX_CONTROL_BYTES - 256;
     static final int MAX_PENDING = 128, PER_PLAYER_TICK = 2, PER_SERVER_TICK = 16;
     static final int IDLE_TICKS = 48;
     private static final int MAX_CLIENT_COST = 12 * 1024 * 1024;
@@ -68,7 +67,7 @@ public final class PagedWire {
 
         public Control {
             if (page == null || graphState == null || page.total != 1 || page.entries != 1
-                    || page.body.length > MAX_CONTROL_BODY_BYTES
+                    || page.controlBytes() > MAX_CONTROL_BYTES
                     || graphState != GraphState.COMPLETE && (page.line == null
                         || page.kind == Kind.REGISTRAR || page.kind == Kind.WAND || page.kind == Kind.BLUEPRINT)) {
                 throw new IllegalArgumentException("Invalid compact view");
@@ -141,6 +140,14 @@ public final class PagedWire {
                     && host.equals(other.host) && Objects.equals(line, other.line)
                     && Objects.equals(revision, other.revision) && Objects.equals(request, other.request);
         }
+
+        private int controlBytes() {
+            // A compact page has single-byte enums and geometry; the line ID is bounded ASCII.
+            return 2 + Long.BYTES + host.wireBytes() + 1 + (line == null ? 0 : 1 + line.length())
+                    + uuidBytes(revision) + uuidBytes(request) + 3 + body.length;
+        }
+
+        private static int uuidBytes(UUID value) { return 1 + (value == null ? 0 : 2 * Long.BYTES); }
 
         int cost() { return cost(body.length, entries); }
         private static int cost(int bytes, int entries) { return bytes + 32 * entries + 128; }

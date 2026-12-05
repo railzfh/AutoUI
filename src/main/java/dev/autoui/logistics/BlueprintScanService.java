@@ -580,6 +580,8 @@ public final class BlueprintScanService {
 
         private Reply finish(ControllerAccess.ProbeScope scope, CompileBudget budget, int tick) {
             budget.reserve(8L * slots.size() + GraphWorkQueue.geometry(pausedGraph));
+            var denied = authorize(true);
+            if (denied != null) return denied;
             if (!complete) {
                 var chunks = BlueprintDeviceScan.loadedChunks(scope.level());
                 for (var slot : slots) {
@@ -590,8 +592,6 @@ public final class BlueprintScanService {
                 return new Reply(id, Status.INCOMPLETE, null, truncated, slots);
             }
             RegistrarBlueprint.validate(scope.level(), target.data(), target.owner(), target.line, candidate, identities, checks.epochs());
-            var denied = authorize(true);
-            if (denied != null) return denied;
             var token = UUID.randomUUID();
             session.preview = new Preview(token, tick, target, pausedGraph, requirements, slots, identities);
             return new Reply(id, Status.READY, token, truncated, slots);
@@ -630,11 +630,12 @@ public final class BlueprintScanService {
                         + GraphWorkQueue.publicationUnits(candidate.graph), () -> compiler.prepare(line, b -> {
                             b.reserve(8L * preview.slots.size() + GraphWorkQueue.geometry(target.oldDag.graph)
                                     + GraphWorkQueue.publicationUnits(candidate.graph));
+                            terminal = authorize(true);
+                            if (terminal != null) return null;
                             var additions = RegistrarBlueprint.validate(scope.level(), target.data(), target.owner(), target.line,
                                     candidate, preview.identities, checks.epochs());
                             b.checkpoint();
-                            terminal = authorize(true);
-                            if (terminal == null) RegistrarBlueprint.apply(target.data(), target.owner(), target.line, candidate, additions);
+                            RegistrarBlueprint.apply(target.data(), target.owner(), target.line, candidate, additions);
                             return null;
                         }))) return null;
                 return terminal == null ? status(id, Status.APPLIED) : terminal;

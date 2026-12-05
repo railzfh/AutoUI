@@ -6,6 +6,7 @@ import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -140,6 +141,23 @@ class PagedWireTest {
     }
 
     @Test
+    void staleHostOfferCannotEraseTheAuthorizedTransferInItsLane() {
+        var outbox = new PagedNetwork.Outbox<String>();
+        try (var builder = new PagedWire.Builder()) {
+            builder.add(buf -> buf.writeZero(18_000));
+            builder.add(buf -> buf.writeZero(18_000));
+            var batch = builder.finish();
+            var received = new ArrayList<Integer>();
+            assertTrue(outbox.offer("actor", READ, HOST_B, LINE, R2, batch, 1,
+                    () -> true, () -> true, null, received::add, failure -> fail(failure.toString())));
+            assertFalse(outbox.offer("actor", READ, HOST_A, LINE, R1, batch, 1,
+                    () -> false, () -> true, null, index -> fail("stale page sent"), failure -> fail(failure.toString())));
+            outbox.pump(2);
+            assertEquals(List.of(0, 1), received);
+        }
+    }
+
+    @Test
     void clientRejectsOversizedAggregateEvenIfEveryPageFits() {
         var inbox = new PagedWire.Inbox();
         var body = new byte[20_000];
@@ -199,13 +217,17 @@ class PagedWireTest {
     @Test
     void trickleProgressCannotKeepAnIncompleteBatchForever() {
         var inbox = new PagedWire.Inbox();
-        for (int i = 0; i < 4; i++) {
-            assertNull(inbox.accept(page(READ, 1, R1, i, 10), 40L * i));
+        int deadline = PagedWire.hardTicks(10);
+        int i = 0;
+        for (int tick = 0; tick < deadline; tick += 40) {
+            assertNull(inbox.accept(page(READ, 1, R1, i++, 10), tick));
             assertTrue(inbox.pending(READ));
         }
-        inbox.expire(159);
+        inbox.expire(deadline - 1);
+        assertTrue(inbox.pending(READ));
+        inbox.expire(deadline);
         assertFalse(inbox.pending(READ));
-        assertNull(inbox.accept(page(READ, 1, R1, 4, 10), 160));
+        assertNull(inbox.accept(page(READ, 1, R1, i, 10), deadline + 1));
     }
 
     @Test
