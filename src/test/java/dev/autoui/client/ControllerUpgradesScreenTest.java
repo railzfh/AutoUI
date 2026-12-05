@@ -30,7 +30,7 @@ class ControllerUpgradesScreenTest {
         var fresh = view(OWNER, 10, 14);
         var viewer = view(VIEWER, 9, 14);
         assertTrue(ControllerUpgradesScreen.submit(owner, owner, token, request, UPGRADE_SPEED, sent::add));
-        assertEquals(new Request(token, request, 9, UPGRADE_SPEED), sent.getFirst());
+        assertEquals(new Request(token, request, 9, 7, UPGRADE_SPEED), sent.getFirst());
         assertFalse(ControllerUpgradesScreen.submit(owner, fresh, token, request, UPGRADE_SPEED, sent::add));
         assertFalse(ControllerUpgradesScreen.submit(viewer, viewer, token, request, INSTALL_T2, sent::add));
         var otherSession = new HostToken(token.hostId(), UUID.randomUUID(), token.dimension());
@@ -73,7 +73,7 @@ class ControllerUpgradesScreenTest {
 
     private View view(ControllerRole role, long revision, int chips) {
         return new View(token, UUID.randomUUID(), role, null,
-                new Summary(revision, new Track(0, 20, 15, 6), new Track(1, 2, 4, 4), new Track(3, 64, 0, 0),
+                new Summary(revision, 7, new Track(0, 20, 15, 6), new Track(1, 2, 4, 4), new Track(3, 64, 0, 0),
                         new Range(1, 16, 32, 64, true, true), chips, new Power(false, 0, 0)));
     }
 }

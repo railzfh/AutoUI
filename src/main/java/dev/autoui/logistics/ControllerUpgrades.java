@@ -87,18 +87,24 @@ public final class ControllerUpgrades {
     }
 
     public static Result apply(ServerPlayer player, UUID expectedHost, UUID expectedSession, long expectedRevision, Action action) {
+        return apply(player, expectedHost, expectedSession, expectedRevision, FactoryServerConfig.published().revision(), action);
+    }
+
+    static Result apply(ServerPlayer player, UUID expectedHost, UUID expectedSession, long expectedRevision,
+                        long quoteRevision, Action action) {
         if (!ControllerAccess.canAct(player) || !player.serverLevel().getServer().isSameThread()) return Result.DENIED;
         if (action == null) return Result.INVALID;
         if (APPLYING.get() != null) return Result.STALE;
         APPLYING.set(Boolean.TRUE);
         try {
-            return applyCurrent(player, expectedHost, expectedSession, expectedRevision, action);
+            return applyCurrent(player, expectedHost, expectedSession, expectedRevision, quoteRevision, action);
         } finally {
             APPLYING.remove();
         }
     }
 
-    private static Result applyCurrent(ServerPlayer player, UUID expectedHost, UUID expectedSession, long expectedRevision, Action action) {
+    private static Result applyCurrent(ServerPlayer player, UUID expectedHost, UUID expectedSession, long expectedRevision,
+                                       long quoteRevision, Action action) {
         var session = ControllerSessions.get(player);
         if (session == null || !session.id.equals(expectedSession) || !session.host.hostId().equals(expectedHost)) return Result.STALE;
         var graph = ControllerAccess.activeGraph(player);
@@ -111,13 +117,14 @@ public final class ControllerUpgrades {
         if (stored.revision == Long.MAX_VALUE) return Result.INVALID;
 
         var oldLevels = stored.levels;
+        var quote = FactoryServerConfig.published();
+        if (quote.revision() != quoteRevision) return Result.STALE;
         var nextLevels = oldLevels.next(action);
         if (nextLevels == null) return Result.MAX_LEVEL;
         var nextCard = stored.card;
         var edit = new InventoryEdit(player.getInventory());
-        FactoryBalance balance = null;
         if (nextLevels != oldLevels) {
-            balance = FactoryBalance.current();
+            var balance = quote.balance();
             int chips = switch (action) {
                 case UPGRADE_SPEED -> balance.speedCost(oldLevels.speed());
                 case UPGRADE_THROUGHPUT -> balance.throughputCost(oldLevels.throughput());
@@ -140,7 +147,7 @@ public final class ControllerUpgrades {
         // Permission providers may change the world or inventory. Commit only after the final callback.
         if (!graph.scope().anchorAvailable() || ControllerSessions.get(player) != session
                 || ControllerLifecycle.capturing(level) || FactoryController.loaded(level, session.host.pos()) != entity
-                || stored.revision != expectedRevision || (balance != null && balance != FactoryBalance.current())
+                || stored.revision != expectedRevision || quote != FactoryServerConfig.published()
                 || !edit.current()) return Result.STALE;
         edit.commit();
         stored.levels = nextLevels;

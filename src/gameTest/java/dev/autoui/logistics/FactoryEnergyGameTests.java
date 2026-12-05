@@ -367,7 +367,8 @@ public final class FactoryEnergyGameTests {
         }
     }
 
-    @GameTest(template = "line_test")
+    // This test gives the global scheduler only one host visit and exercises that host's retained work.
+    @GameTest(template = "line_test", batch = "autoui_one_host_power")
     public static void retainedTurnRechecksPowerAfterSimulationAndNeverChargesAVetoedCommit(GameTestHelper helper) {
         try (var power = new Config(true, 100, 2, 7); var f = new FactoryControllerGameTests.Fixture(helper)) {
             var line = f.owned.active();
@@ -388,10 +389,12 @@ public final class FactoryEnergyGameTests {
                 var buffer = input(f);
                 buffer.receiveEnergy(30, false);
                 f.start(line);
-                tick(f, 1, budget(256, 1));
+                var constrained = budget(256, 1);
+                long admittedTick = 0;
+                while (line.dag.turn == null && admittedTick < 512) tick(f, ++admittedTick, constrained);
                 helper.assertTrue(line.dag.turn != null, "maintenance budget left a retained turn");
                 helper.assertValueEqual(buffer.getEnergyStored(), 28, "retained turn paid only idle");
-                tick(f, 2, budget(256, 4096));
+                tick(f, admittedTick + 1, budget(256, 4096));
                 helper.assertValueEqual(source.getStackInSlot(0).getCount(), 32, "reloaded cost vetoes the real extraction");
                 helper.assertTrue(target.getStackInSlot(0).isEmpty(), "no real insert was attempted");
                 helper.assertValueEqual(buffer.getEnergyStored(), 26, "a vetoed operation charged only the host's idle");

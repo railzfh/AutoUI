@@ -137,13 +137,15 @@ public final class StockRelay extends BaseEntityBlock {
     }
 
     private static void recordDirectSignal(ServerLevel level, BlockPos pos, BlockPos from) {
-        if (pos.distManhattan(from) != 1 || !level.hasChunkAt(from)
-                || !(level.getBlockEntity(pos) instanceof Entity relay)) return;
+        if (pos.distManhattan(from) != 1) return;
+        var sourceChunk = loadedChunk(level, from);
+        var receiverChunk = loadedChunk(level, pos);
+        if (sourceChunk == null || receiverChunk == null || !(receiverChunk.getBlockEntities().get(pos) instanceof Entity relay)) return;
         var side = Direction.fromDelta(from.getX() - pos.getX(), from.getY() - pos.getY(), from.getZ() - pos.getZ());
         // For pulses between rounds, record only power emitted by this neighbor itself.
         // The normal scoped read still handles conduction and signals that require a world view.
         try {
-            var input = level.getBlockState(from);
+            var input = sourceChunk.getBlockState(from);
             relay.directSignal(side, input.isSignalSource() && input.getSignal(EmptyBlockGetter.INSTANCE, from, side) > 0);
         } catch (RuntimeException unsupportedIsolatedRead) {
             // No pulse evidence; the scheduler rechecks the actual scoped level next round.

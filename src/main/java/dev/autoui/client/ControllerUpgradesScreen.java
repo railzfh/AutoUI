@@ -103,7 +103,7 @@ final class ControllerUpgradesScreen extends ControllerScreen {
 
     static boolean submit(View displayed, View latest, HostToken token, UUID id, Action action, Consumer<Request> send) {
         if (!editable(displayed, latest, token) || !available(displayed.summary(), action)) return false;
-        send.accept(new Request(token, id, displayed.summary().revision(), action));
+        send.accept(new Request(token, id, displayed.summary().revision(), displayed.summary().quoteRevision(), action));
         return true;
     }
 

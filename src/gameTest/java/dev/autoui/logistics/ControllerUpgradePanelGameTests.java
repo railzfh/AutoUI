@@ -41,6 +41,41 @@ import static dev.autoui.logistics.ControllerUpgrades.Result.*;
 @GameTestHolder(AutoUi.ID)
 @PrefixGameTestTemplate(false)
 public final class ControllerUpgradePanelGameTests {
+    @GameTest(template = "line_test", batch = "autoui_quote_reload")
+    public static void priceChangeBetweenClickAndReceiptNeverDebitsTheNewPrice(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var anchor = helper.absolutePos(new BlockPos(2, 1, 2));
+        net.neoforged.neoforge.common.ModConfigSpec.IntValue price = FactoryServerConfig.SPEC.getValues().get("speedCost.level0");
+        int original = price.getAsInt();
+        try (var owner = new Actor(helper)) {
+            var controller = FactoryControllerGameTests.place(level, anchor, owner.player);
+            var token = owner.open(anchor).host().token();
+            price.set(1);
+            FactoryServerConfig.refresh();
+            owner.player.getInventory().setItem(0, new ItemStack(FactoryUpgrades.CHIP.get(), 12));
+            var quote = owner.send(Request.read(token, UUID.randomUUID())).summary();
+            helper.assertValueEqual(quote.speed().cost(), 1, "the player saw a one-chip price");
+            price.set(8);
+            FactoryServerConfig.refresh();
+            resetRateWindow(owner);
+            var response = owner.send(new Request(token, UUID.randomUUID(), quote.revision(), quote.quoteRevision(), UPGRADE_SPEED));
+            helper.assertValueEqual(response.result(), STALE, "old quote returns a refresh, not a purchase");
+            helper.assertValueEqual(response.summary().speed().cost(), 8, "new price displayed before the next click");
+            helper.assertValueEqual(owner.player.getInventory().getItem(0).getCount(), 12, "no chips taken");
+            helper.assertValueEqual(controller.upgrades().levels().speed(), 0, "no level granted");
+            resetRateWindow(owner);
+            var current = response.summary();
+            var paid = owner.send(new Request(token, UUID.randomUUID(), current.revision(), current.quoteRevision(), UPGRADE_SPEED));
+            helper.assertValueEqual(paid.result(), APPLIED, "the new quote can be accepted");
+            helper.assertValueEqual(paid.summary().chips(), 4, "paid exactly the new quoted price once");
+            helper.succeed();
+        } finally {
+            price.set(original);
+            FactoryServerConfig.refresh();
+            level.removeBlock(anchor, false);
+        }
+    }
+
     @GameTest(template = "line_test")
     public static void upgradePacketsUsePhysicalHostSessionRevisionAndActorInventory(GameTestHelper helper) {
         var level = helper.getLevel();
@@ -69,25 +104,25 @@ public final class ControllerUpgradePanelGameTests {
             resetRateWindow(owner);
             var dimension = level.dimension().equals(Level.NETHER) ? Level.OVERWORLD : Level.NETHER;
             var wrong = new HostToken(token.hostId(), token.sessionId(), dimension.location());
-            var foreign = owner.send(new Request(wrong, UUID.randomUUID(), revision, UPGRADE_SPEED));
+            var foreign = owner.send(new Request(wrong, UUID.randomUUID(), revision, view.summary().quoteRevision(), UPGRADE_SPEED));
             helper.assertTrue(foreign.result() == STALE && foreign.summary() == null, "wrong dimension cannot disclose or spend");
             for (var staleToken : new HostToken[] {new HostToken(token.hostId(), UUID.randomUUID(), token.dimension()),
                     new HostToken(UUID.randomUUID(), token.sessionId(), token.dimension())}) {
                 resetRateWindow(owner);
-                var staleSession = owner.send(new Request(staleToken, UUID.randomUUID(), revision, UPGRADE_SPEED));
+                var staleSession = owner.send(new Request(staleToken, UUID.randomUUID(), revision, view.summary().quoteRevision(), UPGRADE_SPEED));
                 helper.assertTrue(staleSession.result() == STALE && staleSession.summary() == null,
                         "wrong host or session cannot disclose or spend");
             }
-            var denied = viewer.send(new Request(viewerToken, UUID.randomUUID(), revision, UPGRADE_SPEED));
+            var denied = viewer.send(new Request(viewerToken, UUID.randomUUID(), revision, view.summary().quoteRevision(), UPGRADE_SPEED));
             helper.assertTrue(denied.result() == DENIED && denied.role() == ControllerRole.VIEWER, "viewer callback rejects writes");
             helper.assertValueEqual(owner.player.getInventory().getItem(0).getCount(), cost + 1, "refused requests spend nothing");
 
             resetRateWindow(owner);
-            var applied = owner.send(new Request(token, UUID.randomUUID(), revision, UPGRADE_SPEED));
+            var applied = owner.send(new Request(token, UUID.randomUUID(), revision, view.summary().quoteRevision(), UPGRADE_SPEED));
             helper.assertTrue(applied.result() == APPLIED && applied.summary().speed().level() == 1, "owner buys through the real handler");
             helper.assertValueEqual(applied.summary().chips(), 1, "receipt includes the actor's post-transaction chips");
             resetRateWindow(owner);
-            var stale = owner.send(new Request(token, UUID.randomUUID(), revision, UPGRADE_SPEED));
+            var stale = owner.send(new Request(token, UUID.randomUUID(), revision, view.summary().quoteRevision(), UPGRADE_SPEED));
             helper.assertTrue(stale.result() == STALE && stale.summary().revision() == applied.summary().revision(),
                     "an old revision cannot buy again and receives a fresh authorized view");
             helper.assertValueEqual(owner.player.getInventory().getItem(0).getCount(), 1, "stale purchase did not debit again");
@@ -112,7 +147,7 @@ public final class ControllerUpgradePanelGameTests {
             }
             owner.player.getInventory().setItem(0, new ItemStack(FactoryUpgrades.T2.get()));
             var before = owner.send(Request.read(token, UUID.randomUUID()));
-            var install = owner.send(new Request(token, UUID.randomUUID(), before.summary().revision(), INSTALL_T2));
+            var install = owner.send(new Request(token, UUID.randomUUID(), before.summary().revision(), before.summary().quoteRevision(), INSTALL_T2));
             helper.assertTrue(install.result() == APPLIED, "controller installs its actual card through the callback");
             var ownerNotice = owner.take(WandRangeNetwork.View.class);
             var viewerNotice = viewer.take(WandRangeNetwork.View.class);
@@ -124,7 +159,7 @@ public final class ControllerUpgradePanelGameTests {
             helper.assertTrue(viewer.take(PagedWire.Page.class) == null, "range update does not page an unrelated graph");
 
             resetRateWindow(owner);
-            var remove = owner.send(new Request(token, UUID.randomUUID(), install.summary().revision(), REMOVE_CARD));
+            var remove = owner.send(new Request(token, UUID.randomUUID(), install.summary().revision(), install.summary().quoteRevision(), REMOVE_CARD));
             helper.assertTrue(remove.result() == APPLIED, "the same slot can return its card");
             helper.assertValueEqual(viewer.take(WandRangeNetwork.View.class).radius(), FactoryBalance.current().radius(0),
                     "second viewer also sees the empty-slot cube without reopening");

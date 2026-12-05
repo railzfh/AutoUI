@@ -27,9 +27,9 @@ class ControllerUpgradeNetworkTest {
 
     @Test
     void readAndMutationCarryTheFullHostTokenAndCorrelateTheReply() {
-        var request = new Request(host, id, 42, INSTALL_T2);
+        var request = new Request(host, id, 42, 7, INSTALL_T2);
         var read = Request.read(host, id);
-        var summary = new Summary(43, new Track(2, 10, 6, 8), new Track(1, 2, 4, 6), new Track(3, 64, 0, 0),
+        var summary = new Summary(43, 7, new Track(2, 10, 6, 8), new Track(1, 2, 4, 6), new Track(3, 64, 0, 0),
                 new Range(2, 16, 32, 64, false, true), 17, new Power(true, 200, 500));
         var receipt = new View(host, id, COLLABORATOR, APPLIED, summary);
         var buffer = new FriendlyByteBuf(Unpooled.buffer());
@@ -53,7 +53,7 @@ class ControllerUpgradeNetworkTest {
         var buffer = new FriendlyByteBuf(Unpooled.buffer());
         try {
             HostToken.CODEC.encode(buffer, host);
-            buffer.writeUUID(id).writeLong(-1).writeByte(0xff);
+            buffer.writeUUID(id).writeLong(-1).writeLong(-1).writeByte(0xff);
             assertThrows(DecoderException.class, () -> Request.CODEC.decode(buffer));
             buffer.clear();
             Request.CODEC.encode(buffer, Request.read(host, id));
@@ -65,7 +65,7 @@ class ControllerUpgradeNetworkTest {
         } finally {
             buffer.release();
         }
-        assertThrows(IllegalArgumentException.class, () -> new Request(host, id, -1, INSTALL_T2));
+        assertThrows(IllegalArgumentException.class, () -> new Request(host, id, -1, 7, INSTALL_T2));
     }
 
     @Test
@@ -80,7 +80,7 @@ class ControllerUpgradeNetworkTest {
     }
 
     private Summary summary(long revision) {
-        return new Summary(revision, new Track(0, 20, 15, 6), new Track(1, 2, 4, 4), new Track(3, 64, 0, 0),
+        return new Summary(revision, 7, new Track(0, 20, 15, 6), new Track(1, 2, 4, 4), new Track(3, 64, 0, 0),
                 new Range(1, 16, 32, 64, true, true), 7, new Power(false, 0, 0));
     }
 }

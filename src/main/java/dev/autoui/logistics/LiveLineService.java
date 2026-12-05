@@ -455,6 +455,7 @@ final class LiveLineService {
         } finally {
             dag.dispatching = false;
             line.settleDismantle();
+            graph.scope().settleProfile();
         }
         if (recovered) {
             stop(data, line);

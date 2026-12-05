@@ -30,29 +30,30 @@ public final class ControllerUpgradeNetwork {
 
     private ControllerUpgradeNetwork() {}
 
-    public record Request(HostToken token, UUID requestId, long revision, Action action) implements CustomPacketPayload {
+    public record Request(HostToken token, UUID requestId, long revision, long quoteRevision, Action action) implements CustomPacketPayload {
         public static final Type<Request> ID = new Type<>(LiveLineNetwork.channel("controller_upgrade_request"));
         static final StreamCodec<FriendlyByteBuf, Request> CODEC = StreamCodec.of((out, request) -> {
             HostToken.CODEC.encode(out, request.token());
-            out.writeUUID(request.requestId()).writeLong(request.revision())
+            out.writeUUID(request.requestId()).writeLong(request.revision()).writeLong(request.quoteRevision())
                     .writeByte(request.action() == null ? 0 : request.action().ordinal() + 1);
-        }, buf -> DagNetwork.decodeBounded(buf, HostToken.MAX_WIRE_BYTES + 25, "controller upgrade request", in -> {
+        }, buf -> DagNetwork.decodeBounded(buf, HostToken.MAX_WIRE_BYTES + 33, "controller upgrade request", in -> {
             var token = HostToken.CODEC.decode(in);
             var id = in.readUUID();
             long revision = in.readLong();
+            long quoteRevision = in.readLong();
             int op = DagNetwork.readRange(in, 0, ACTIONS.length, "upgrade operation");
-            return new Request(token, id, revision, op == 0 ? null : ACTIONS[op - 1]);
+            return new Request(token, id, revision, quoteRevision, op == 0 ? null : ACTIONS[op - 1]);
         }));
 
         public Request {
             Objects.requireNonNull(token);
             Objects.requireNonNull(requestId);
-            if (action == null ? revision != -1 : revision < 0) {
+            if (action == null ? revision != -1 || quoteRevision != -1 : revision < 0 || quoteRevision < 0) {
                 throw new IllegalArgumentException("Invalid upgrade revision");
             }
         }
 
-        public static Request read(HostToken token, UUID requestId) { return new Request(token, requestId, -1, null); }
+        public static Request read(HostToken token, UUID requestId) { return new Request(token, requestId, -1, -1, null); }
 
         @Override public Type<Request> type() { return ID; }
     }
@@ -114,11 +115,11 @@ public final class ControllerUpgradeNetwork {
         }
     }
 
-    public record Summary(long revision, Track speed, Track throughput, Track array, Range range, int chips, Power power) {
+    public record Summary(long revision, long quoteRevision, Track speed, Track throughput, Track array, Range range, int chips, Power power) {
         public Summary {
             Objects.requireNonNull(range);
             Objects.requireNonNull(power);
-            if (revision < 0 || chips < 0 || !validTrack(speed, MAX_SPEED)
+            if (revision < 0 || quoteRevision < 0 || chips < 0 || !validTrack(speed, MAX_SPEED)
                     || !validTrack(throughput, MAX_THROUGHPUT) || !validTrack(array, MAX_ARRAY)) {
                 throw new IllegalArgumentException("Invalid upgrade summary");
             }
@@ -129,7 +130,7 @@ public final class ControllerUpgradeNetwork {
         }
 
         private void write(FriendlyByteBuf out) {
-            out.writeLong(revision);
+            out.writeLong(revision).writeLong(quoteRevision);
             speed.write(out);
             throughput.write(out);
             array.write(out);
@@ -138,7 +139,7 @@ public final class ControllerUpgradeNetwork {
         }
 
         private static Summary read(FriendlyByteBuf in) {
-            return new Summary(in.readLong(), Track.read(in), Track.read(in), Track.read(in), Range.read(in), in.readVarInt(),
+            return new Summary(in.readLong(), in.readLong(), Track.read(in), Track.read(in), Track.read(in), Range.read(in), in.readVarInt(),
                     new Power(DagNetwork.readFlag(in, "power enabled"), in.readVarInt(), in.readVarInt()));
         }
     }
@@ -151,7 +152,7 @@ public final class ControllerUpgradeNetwork {
             out.writeUUID(view.requestId()).writeByte(view.role().ordinal())
                     .writeByte(view.result() == null ? 0 : view.result().ordinal() + 1);
             if (view.summary() != null) view.summary().write(out);
-        }, buf -> DagNetwork.decodeBounded(buf, HostToken.MAX_WIRE_BYTES + 96, "controller upgrade view", in -> {
+        }, buf -> DagNetwork.decodeBounded(buf, HostToken.MAX_WIRE_BYTES + 104, "controller upgrade view", in -> {
             var token = HostToken.CODEC.decode(in);
             var id = in.readUUID();
             var role = ROLES[DagNetwork.readRange(in, 0, ROLES.length - 1, "upgrade actor role")];
@@ -216,7 +217,8 @@ public final class ControllerUpgradeNetwork {
             if (!graph.role().canWrite()) result = Result.DENIED;
             else if (state.revision() != req.revision()) result = Result.STALE;
             else {
-                result = ControllerUpgrades.apply(player, req.token().hostId(), req.token().sessionId(), req.revision(), req.action());
+                result = ControllerUpgrades.apply(player, req.token().hostId(), req.token().sessionId(),
+                        req.revision(), req.quoteRevision(), req.action());
                 if (result == Result.APPLIED && state.rangeTier() != entity.upgrades().rangeTier()) {
                     RegistrarSessions.rangeChanged(graph.scope().level(), graph.hostRef());
                 }
@@ -248,7 +250,8 @@ public final class ControllerUpgradeNetwork {
 
     private static Summary summary(ServerPlayer player, FactoryController.Entity entity, ControllerUpgrades.State state) {
         var levels = state.levels();
-        var balance = FactoryBalance.current();
+        var rules = FactoryServerConfig.published();
+        var balance = rules.balance();
         var power = entity.powerSnapshot();
         int chips = 0;
         boolean hasT1 = false, hasT2 = false;
@@ -259,7 +262,7 @@ public final class ControllerUpgradeNetwork {
             else if (stack.is(FactoryUpgrades.T1.get())) hasT1 = true;
             else if (stack.is(FactoryUpgrades.T2.get())) hasT2 = true;
         }
-        return new Summary(state.revision(),
+        return new Summary(state.revision(), rules.revision(),
                 track(levels.speed(), MAX_SPEED, balance::speedTicks, balance::speedCost),
                 track(levels.throughput(), MAX_THROUGHPUT, balance::throughputMultiplier, balance::throughputCost),
                 track(levels.array(), MAX_ARRAY, balance::arrayMembers, balance::arrayCost),

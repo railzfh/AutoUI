@@ -523,7 +523,6 @@ final class DagDispatch {
         private DagSourceRound.Source sourceGroup;
         private Work work;
         private int index, fromMember, toMember, cachedFrom, cachedTo, budget, spent, accessed, faults;
-        private boolean operationStarted;
         private boolean lastAccessSource, array, fluidHashPending, foundPartial, negativeFilter;
         private LegacyFluidFingerprints fluidHashes;
         private String gate, bestState;
@@ -554,7 +553,6 @@ final class DagDispatch {
             this.work = work;
             round = sources;
             spent = 0;
-            operationStarted = false;
             foundPartial = false;
             bestState = gate = null;
             bestFaultNode = bestFaultMember = -1;
