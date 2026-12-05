@@ -21,10 +21,14 @@ import net.neoforged.neoforge.items.IItemHandler;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.function.IntPredicate;
+import java.util.function.Supplier;
 
 /** Read-only, bounded inspection of storage exposed by the selected capability face. */
 final class BufferCapacity {
     private static final int ITEM_SLOTS = 64;
+    private static final Reads DIRECT = new Reads() {
+        @Override public <T> T get(Supplier<T> call) { return call.get(); }
+    };
 
     private BufferCapacity() {}
 
@@ -47,30 +51,45 @@ final class BufferCapacity {
 
     /** Checks material eligibility, not current room or the outcome of a transfer. */
     static boolean feedbackEligible(ProbeScope scope, Edge edge, Port source, Port target) {
+        return edge.type() == MediaType.ENERGY ? present(edge.type(), target.handler())
+                : feedbackEligible(scope, edge, source, target, DIRECT);
+    }
+
+    interface Reads {
+        <T> T get(Supplier<T> call);
+
+        default ChemicalPort chemical(ChemicalPort port) { return port; }
+    }
+
+    static boolean feedbackEligible(ProbeScope scope, Edge edge, Port source, Port target, Reads reads) {
         return switch (edge.type()) {
-            case ITEM -> acceptsItems(scope, edge.allow(), edge.filter(), (IItemHandler) source.handler(), target);
-            case FLUID -> acceptsFluid(scope, edge.allow(), edge.filter(), (IFluidHandler) source.handler(), (IFluidHandler) target.handler());
-            case ENERGY -> present(edge.type(), target.handler());
-            case CHEMICAL -> ChemicalStorage.feedbackEligible((ChemicalPort) source.handler(), (ChemicalPort) target.handler(),
+            case ITEM -> acceptsItems(scope, edge.allow(), edge.filter(), (IItemHandler) source.handler(), target, reads);
+            case FLUID -> acceptsFluid(scope, edge.allow(), edge.filter(), (IFluidHandler) source.handler(), (IFluidHandler) target.handler(), reads);
+            case ENERGY -> target.handler() instanceof IEnergyStorage energy && reads.get(energy::canReceive)
+                    && reads.get(energy::getMaxEnergyStored) > 0;
+            case CHEMICAL -> ChemicalStorage.feedbackEligible(reads.chemical((ChemicalPort) source.handler()),
+                    reads.chemical((ChemicalPort) target.handler()),
                     stack -> (edge.filter().isEmpty() || edge.filter().matches(stack))
                             && (edge.allow().isEmpty() || edge.allow().contains(stack.id().toString())));
         };
     }
 
-    private static boolean acceptsItems(ProbeScope scope, List<String> allow, EdgeFilter filter, IItemHandler source, Port port) {
+    private static boolean acceptsItems(ProbeScope scope, List<String> allow, EdgeFilter filter, IItemHandler source, Port port,
+                                        Reads reads) {
         var target = (IItemHandler) port.handler();
-        int slots = source.getSlots();
-        int targets = target.getSlots();
+        int slots = reads.get(source::getSlots);
+        int targets = reads.get(target::getSlots);
         if (slots < 0 || targets <= 0) return false;
         if (targets > ITEM_SLOTS) return true;
-        long storage = storageMask(targets, slot -> target.getSlotLimit(slot) > 0);
+        long storage = storageMask(targets, slot -> reads.get(() -> target.getSlotLimit(slot)) > 0);
         if (storage == 0) return false;
         if (slots > ITEM_SLOTS) return true;
         var receiver = new EligibilityProbe(storage, ITEM_SLOTS);
         var unobserved = new LinkedHashSet<>(allow);
         boolean known = false;
         for (int slot = 0; slot < slots; slot++) {
-            var sample = source.getStackInSlot(slot);
+            int index = slot;
+            var sample = reads.get(() -> source.getStackInSlot(index));
             if (sample == null) return false;
             if (sample.isEmpty() || !filter.isEmpty() && !filter.matches(sample)) continue;
             if (!allow.isEmpty()) {
@@ -80,25 +99,28 @@ final class BufferCapacity {
             }
             known = true;
             var unit = sample.copyWithCount(1);
-            if (port.accepts(scope, unit) && receiver.possible(slotIndex -> target.isItemValid(slotIndex, unit))) return true;
+            if ((port.cooking() == null || reads.get(() -> port.accepts(scope, unit)))
+                    && receiver.possible(slotIndex -> reads.get(() -> target.isItemValid(slotIndex, unit)))) return true;
         }
         // A real sample takes precedence over the default stack of the same registry ID.
         for (var id : unobserved) {
             var item = BuiltInRegistries.ITEM.getOptional(ResourceLocation.parse(id)).orElse(null);
             if (item == null) return true;
             var sample = item.getDefaultInstance();
-            if (sample.isEmpty() || port.accepts(scope, sample) && receiver.possible(slot -> target.isItemValid(slot, sample))) return true;
+            if (sample.isEmpty() || (port.cooking() == null || reads.get(() -> port.accepts(scope, sample)))
+                    && receiver.possible(slot -> reads.get(() -> target.isItemValid(slot, sample)))) return true;
             known = true;
         }
         return !known;
     }
 
-    private static boolean acceptsFluid(ProbeScope scope, List<String> allow, EdgeFilter filter, IFluidHandler source, IFluidHandler target) {
-        int tanks = source.getTanks();
-        int targets = target.getTanks();
+    private static boolean acceptsFluid(ProbeScope scope, List<String> allow, EdgeFilter filter, IFluidHandler source, IFluidHandler target,
+                                        Reads reads) {
+        int tanks = reads.get(source::getTanks);
+        int targets = reads.get(target::getTanks);
         if (tanks < 0 || targets <= 0) return false;
         if (targets > FluidTransfer.TANKS_PER_STEP) return true;
-        long storage = storageMask(targets, tank -> target.getTankCapacity(tank) > 0);
+        long storage = storageMask(targets, tank -> reads.get(() -> target.getTankCapacity(tank)) > 0);
         if (storage == 0) return false;
         if (tanks > FluidTransfer.TANKS_PER_STEP) return true;
         var receiver = new EligibilityProbe(storage, FluidTransfer.TANKS_PER_STEP);
@@ -106,7 +128,8 @@ final class BufferCapacity {
         boolean exact = allow.stream().anyMatch(rule -> rule.indexOf('#') >= 0);
         boolean known = false;
         for (int tank = 0; tank < tanks; tank++) {
-            var visible = source.getFluidInTank(tank);
+            int index = tank;
+            var visible = reads.get(() -> source.getFluidInTank(index));
             if (visible == null) return false;
             if (visible.isEmpty()) continue;
             var sample = visible.copyWithAmount(1);
@@ -119,7 +142,7 @@ final class BufferCapacity {
                 unobserved.remove(rule);
             }
             known = true;
-            if (receiver.possible(index -> target.isFluidValid(index, sample))) return true;
+            if (receiver.possible(targetIndex -> reads.get(() -> target.isFluidValid(targetIndex, sample)))) return true;
         }
         for (var rule : unobserved) {
             int split = rule.indexOf('#');
@@ -129,7 +152,7 @@ final class BufferCapacity {
             var sample = new FluidStack(fluid, 1);
             // The digest identifies a component patch but cannot recreate it.
             if (sample.isEmpty() || split >= 0 && !rule.equals(fluidRule(scope, sample, id))
-                    || receiver.possible(tank -> target.isFluidValid(tank, sample))) return true;
+                    || receiver.possible(tank -> reads.get(() -> target.isFluidValid(tank, sample)))) return true;
             known = true;
         }
         return !known;

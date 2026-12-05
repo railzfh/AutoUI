@@ -11,6 +11,7 @@ import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.NodePolicy;
 import dev.autoui.logistics.registry.RelativeFace;
 import io.netty.buffer.ByteBufUtil;
+import io.netty.channel.Channel;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -45,8 +46,11 @@ public final class BlueprintScanNetwork {
     private static final int MAX_SLOT_BYTES = 8 + Long.BYTES + 2 + WorkflowBlueprint.MAX_BLOCK_ID_LENGTH
             + 2 + 3 * DagGraph.MAX_PORTS_PER_NODE;
     private static final int MAX_PREVIEW_BYTES = 2 * UUID_BYTES + 8 + MAX_PREVIEW_SLOTS * MAX_SLOT_BYTES;
+    private static final int MAX_QUEUED_CONFIRMS = 64;
+    private static final HashSet<Channel> queuedConfirms = new HashSet<>();
     private static UUID waiting;
     private static String waitingLine;
+    private static boolean serverProgress;
     private static volatile Reply latest;
 
     private BlueprintScanNetwork() {}
@@ -112,6 +116,15 @@ public final class BlueprintScanNetwork {
         public boolean valid() { return requestId != null && LiveLineNetwork.validLineId(expectedLine) && token != null; }
 
         @Override public Type<ConfirmRequest> type() { return ID; }
+    }
+
+    record Progress(UUID request) implements CustomPacketPayload {
+        static final Type<Progress> ID = id("blueprint_progress");
+        static final StreamCodec<FriendlyByteBuf, Progress> CODEC = StreamCodec.of(
+                (buf, progress) -> buf.writeUUID(progress.request),
+                buf -> DagNetwork.decodeBounded(buf, UUID_BYTES, "blueprint progress", input -> new Progress(input.readUUID())));
+
+        @Override public Type<Progress> type() { return ID; }
     }
 
     public record Reply(UUID requestId, Status status, UUID token, boolean truncated, List<Slot> slots) {
@@ -316,12 +329,17 @@ public final class BlueprintScanNetwork {
     public static void clear() {
         waiting = null;
         waitingLine = null;
+        serverProgress = false;
         latest = null;
         BlueprintUploads.clearClient();
         PagedNetwork.cancel(PagedWire.Kind.BLUEPRINT);
     }
 
-    public static boolean inProgress() { return BlueprintUploads.sending() || PagedNetwork.inProgress(PagedWire.Kind.BLUEPRINT); }
+    public static boolean inProgress() {
+        boolean heartbeat = serverProgress;
+        serverProgress = false;
+        return heartbeat || BlueprintUploads.sending() || PagedNetwork.inProgress(PagedWire.Kind.BLUEPRINT);
+    }
     public static void clientTick() { BlueprintUploads.clientTick(); }
 
     static boolean expects(UUID request, String line) {
@@ -331,6 +349,7 @@ public final class BlueprintScanNetwork {
     static void receive(Reply reply) {
         waiting = null;
         waitingLine = null;
+        serverProgress = false;
         BlueprintUploads.clearClient();
         latest = reply;
     }
@@ -340,21 +359,26 @@ public final class BlueprintScanNetwork {
             if (status == Status.TRANSFER_BUSY) status = Status.THROTTLED;
             else if (status == Status.TRANSFER_LIMIT) status = Status.INVALID_REQUIREMENTS;
         }
-        sendPreview(player, null, new Reply(request, status, null, false, List.of()));
+        sendPreview(player, null, null, new Reply(request, status, null, false, List.of()));
     }
 
-    static void sendPreview(ServerPlayer player, String line, Reply reply) {
+    static void sendProgress(ServerPlayer player, UUID request) {
+        if (LiveLineNetwork.supports(player, Progress.ID) && player.connection.getConnection().channel().isWritable()) {
+            PacketDistributor.sendToPlayer(player, new Progress(request));
+        }
+    }
+
+    static void sendPreview(ServerPlayer player, String line, UUID revision, Reply reply) {
         if (reply.slots().isEmpty() && reply.status() != Status.READY) {
             PagedNetwork.sendCompact(player, PagedWire.Kind.BLUEPRINT, reply.requestId(), pages(reply));
             return;
         }
         var graph = ControllerAccess.activeGraph(player);
         var error = graph.targetError(line);
-        if (error != null) {
+        if (error != null || !graph.line().graphRevision.equals(revision)) {
             sendStatus(player, reply.requestId(), "denied".equals(error) ? Status.UNAUTHORIZED : Status.STALE_LINE);
             return;
         }
-        var revision = graph.line().graphRevision;
         var allowed = PagedNetwork.graphGuard(player, line, revision);
         try {
             if (!PagedNetwork.send(player, PagedWire.Kind.BLUEPRINT, line, revision, reply.requestId(), allowed, pages(reply),
@@ -388,16 +412,40 @@ public final class BlueprintScanNetwork {
                 && LiveLineNetwork.supports(player, PagedWire.Page.ID) ? player : null;
     }
 
+    private static void enqueueConfirm(ConfirmRequest request, IPayloadContext ctx) {
+        var channel = ctx.connection().channel();
+        if (channel == null || !channel.isOpen() || !ctx.listener().hasChannel(PagedWire.Page.ID.id())) return;
+        synchronized (queuedConfirms) {
+            if (queuedConfirms.size() >= MAX_QUEUED_CONFIRMS || !queuedConfirms.add(channel)) return;
+        }
+        try {
+            ctx.enqueueWork(() -> {
+                var player = uploadPlayer(ctx);
+                if (player != null) {
+                    BlueprintUploads.drop(player);
+                    BlueprintScanService.enqueueConfirm(player, request);
+                }
+            }).whenComplete((unused, failure) -> releaseConfirm(channel));
+        } catch (RuntimeException | Error failure) {
+            releaseConfirm(channel);
+            throw failure;
+        }
+    }
+
+    private static void releaseConfirm(Channel channel) {
+        synchronized (queuedConfirms) {
+            queuedConfirms.remove(channel);
+        }
+    }
+
     @SubscribeEvent
     public static void register(RegisterPayloadHandlersEvent event) {
         var registrar = event.registrar(LiveLineNetwork.PROTOCOL).optional();
         registrar.executesOn(HandlerThread.NETWORK).playToServer(ScanPage.ID, ScanPage.CODEC, BlueprintScanNetwork::enqueueUpload);
-        registrar.playToServer(ConfirmRequest.ID, ConfirmRequest.CODEC, (request, ctx) -> {
-            if (ctx.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, PagedWire.Page.ID)) {
-                BlueprintUploads.drop(player);
-                BlueprintScanService.enqueueConfirm(player, request);
-            }
+        registrar.playToClient(Progress.ID, Progress.CODEC, (progress, ctx) -> {
+            if (expects(progress.request, null)) serverProgress = true;
         });
+        registrar.executesOn(HandlerThread.NETWORK).playToServer(ConfirmRequest.ID, ConfirmRequest.CODEC, BlueprintScanNetwork::enqueueConfirm);
     }
 
 }

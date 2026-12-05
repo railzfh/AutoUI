@@ -30,6 +30,8 @@ import dev.autoui.logistics.registry.RegistrarRegistry;
 import dev.autoui.logistics.registry.RegistrarPorts;
 import dev.autoui.logistics.registry.RelativeFace;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.util.ReferenceCountUtil;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
@@ -37,6 +39,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.ConnectionProtocol;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
@@ -51,6 +54,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ChestBlock;
@@ -70,6 +74,9 @@ import net.neoforged.neoforge.fluids.capability.templates.FluidTank;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import net.neoforged.neoforge.items.ItemStackHandler;
+import net.neoforged.neoforge.network.registration.ChannelAttributes;
+import net.neoforged.neoforge.network.registration.NetworkChannel;
+import net.neoforged.neoforge.network.registration.NetworkPayloadSetup;
 
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
@@ -81,6 +88,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
@@ -479,48 +487,189 @@ public final class BlueprintScanGameTests {
         helper.succeed();
     }
 
-    @GameTest(template = "line_test")
+    @GameTest(template = "line_test", timeoutTicks = 240)
+    public static void blueprintPreviewYieldsDuringStorageProbes(GameTestHelper helper) {
+        var anchor = new BlockPos(2_003_007, 100, 2_003_007);
+        helper.getLevel().getChunk(anchor);
+        var fixture = new Fixture(helper, anchor);
+        var clock = new AtomicLong();
+        var run = new ScanRun(fixture, new WorkBudgetGovernor(WorkBudgetGovernor.Limits.DEFAULT, clock::get));
+        fixture.put(anchor.above(), Blocks.DROPPER);
+        var calls = new AtomicInteger();
+        var slowCalls = new AtomicInteger();
+        var total = new AtomicInteger();
+        var maxCalls = new AtomicInteger();
+        var maxSlowCalls = new AtomicInteger();
+        for (int i = 0; i < 12; i++) {
+            var pos = fixture.put(anchor.offset(i % 4, 2, i / 4), Blocks.BEACON);
+            boolean slow = i == 0;
+            ITEMS.put(pos, new ItemPort(NORTH, new ItemStackHandler(64) {
+                @Override public int getSlotLimit(int slot) {
+                    calls.incrementAndGet();
+                    total.incrementAndGet();
+                    if (slow) {
+                        slowCalls.incrementAndGet();
+                        clock.addAndGet(700_000);
+                    }
+                    return slot == 63 ? 64 : 0;
+                }
+            }));
+        }
+        var blueprint = new WorkflowBlueprint(11, "Sliced capacity",
+                List.of(node(0, Blocks.DROPPER), node(1, Blocks.BEACON)),
+                List.of(new Edge(0, 0, 1, List.of(), false, -1, ITEM, 0, 0,
+                        EdgeRole.FEEDBACK, 0, ThresholdRule.NONE)));
+        var old = fixture.line.dag;
+        run.scan(fixture.owner, blueprint);
+        run.tick(() -> {
+            int counted = calls.getAndSet(0);
+            int slowCount = slowCalls.getAndSet(0);
+            maxCalls.accumulateAndGet(counted, Math::max);
+            maxSlowCalls.accumulateAndGet(slowCount, Math::max);
+            helper.assertTrue(counted <= 192, "one scan tick ran " + counted + " modded storage getters");
+            helper.assertTrue(slowCount <= 2, "yield after slow getters; this tick ran " + slowCount);
+            var reply = run.take();
+            if (reply == null) {
+                helper.assertTrue(fixture.line.dag == old && fixture.owned.registrar.devices().isEmpty(), "no partial publication");
+                return;
+            }
+            if (reply.status() == Status.READY) {
+                helper.assertValueEqual(total.get(), 832, "discovery and feedback finish the entire capacity window without rereading its prefix");
+                helper.assertTrue(run.heartbeats >= 2, "long work refreshed the correlated client timeout");
+                helper.assertTrue(fixture.line.dag == old && fixture.owned.registrar.devices().isEmpty(), "preview is read-only");
+                run.confirm(fixture.owner, reply);
+            } else {
+                helper.assertValueEqual(reply.status(), Status.APPLIED, "confirmation also finishes via the tick scheduler");
+                helper.assertValueEqual(total.get(), 960, "confirmation resamples exactly one face and one feedback window");
+                helper.assertValueEqual(fixture.owned.registrar.devices().size(), 2, "both bindings appear at once");
+                System.out.printf("Blueprint capacity getters: max %d/tick, max %d slow/tick, total %d%n",
+                        maxCalls.get(), maxSlowCalls.get(), total.get());
+                run.succeed();
+            }
+        });
+    }
+
+    @GameTest(template = "line_test", timeoutTicks = 240)
     public static void largeSparseBlueprintBindsAndExportsTheRealWorldGraph(GameTestHelper helper) {
         var anchor = new BlockPos(2_002_823, 100, 2_002_823);
-        helper.getLevel().getChunk(anchor);
-        try (var fixture = new Fixture(helper, anchor)) {
-            var start = anchor.offset(-7, 2, -7);
-            var layout = new CanvasPosition(3300, 777);
-            var ids = IntStream.range(0, 500).map(i -> 1_000_003 + 33 * i).toArray();
-            var nodes = new ArrayList<NodeSpec>();
-            for (int i = 0; i < ids.length; i++) {
-                fixture.put(start.offset(i % 16, i / 256, (i / 16) % 16), Blocks.BARREL);
-                var ports = List.of(port(ids[i], ITEM, NORTH), port(ids[i], ITEM, UP));
-                nodes.add(new NodeSpec(ids[i], id(Blocks.BARREL), ports, false, ParallelDispatchMode.ROUND_ROBIN,
-                        List.of(), i == 0 ? layout : null));
-            }
-            var edges = new ArrayList<Edge>();
-            for (int i = 0; i < 38; i++) edges.add(edge(2_000_005 + i, ids[i], ids[i + 1], ITEM, NORTH, UP));
-            for (int from = 39; from < 76; from++) {
-                for (int to = 76; to < 102; to++) edges.add(edge(2_000_005 + edges.size(), ids[from], ids[to], ITEM, NORTH, UP));
-            }
-            var blueprint = new WorkflowBlueprint(11, "World scale", nodes, edges);
-            var before = fixture.line.dag;
-            var preview = fixture.scan(blueprint);
-            helper.assertValueEqual(preview.status(), Status.READY, "all sparse IDs can be matched");
-            helper.assertValueEqual(preview.slots().size(), 500, "all loaded device positions are in the preview");
-            helper.assertTrue(!preview.truncated() && fixture.line.dag == before, "preview is complete and read-only");
-            helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "the isolated candidate is committed only on confirm");
-            helper.assertValueEqual(fixture.owned.registrar.devices().size(), 500, "all 500 identities are registered");
-            var graph = fixture.line.dag.graph;
-            helper.assertValueEqual(graph.depth(), 39, "deep topology remains intact");
-            helper.assertValueEqual(graph.edges().size(), 1_000, "all edges are present");
-            helper.assertValueEqual(graph.position(ids[0]), layout, "layout is stored by stable node ID");
-            helper.assertTrue(!fixture.line.running && graph.edges().stream().noneMatch(Edge::enabled), "the line stays paused");
-            var exported = WorkflowBlueprint.fromSnapshot("Re-exported factory", DagLineView.snapshot(fixture.owner, fixture.owned));
-            var imported = WorkflowBlueprint.decode(exported.toCompactJson(), fixture.level.registryAccess());
-            helper.assertTrue(imported.isSuccess(), "the large canvas exports valid portable JSON");
-            helper.assertValueEqual(imported.blueprint().graph(), graph, "re-import keeps stable IDs, ports and layout");
-            var rescan = fixture.scan(fixture.otherConnection(), imported.blueprint());
-            helper.assertValueEqual(rescan.status(), Status.READY, "the registered devices and their port drafts can be matched again");
-            helper.assertValueEqual(rescan.slots(), preview.slots(), "existing sparse references keep their physical identities");
-            helper.succeed();
+        var level = helper.getLevel();
+        var chunk = new ChunkPos(anchor);
+        level.setChunkForced(chunk.x, chunk.z, true);
+        level.getChunk(anchor);
+        var player = helper.makeMockServerPlayerInLevel();
+        var connection = player.connection.getConnection();
+        var channel = (EmbeddedChannel) connection.channel();
+        var progressId = BlueprintScanNetwork.Progress.ID.id();
+        var channels = new HashMap<ResourceLocation, NetworkChannel>();
+        for (var type : List.of(PagedWire.Page.ID.id(), PagedWire.Control.ID.id(), progressId)) {
+            channels.put(type, new NetworkChannel(type, LiveLineNetwork.PROTOCOL));
         }
+        ChannelAttributes.setPayloadSetup(connection, new NetworkPayloadSetup(Map.of(ConnectionProtocol.PLAY, channels)));
+        var fixture = new Fixture(helper, anchor, player);
+        var start = anchor.offset(-7, 2, -7);
+        var layout = new CanvasPosition(3300, 777);
+        var ids = IntStream.range(0, 500).map(i -> 1_000_003 + 33 * i).toArray();
+        var nodes = new ArrayList<NodeSpec>();
+        for (int i = 0; i < ids.length; i++) {
+            fixture.put(start.offset(i % 16, i / 256, (i / 16) % 16), Blocks.BARREL);
+            var ports = List.of(port(ids[i], ITEM, NORTH), port(ids[i], ITEM, UP));
+            nodes.add(new NodeSpec(ids[i], id(Blocks.BARREL), ports, false, ParallelDispatchMode.ROUND_ROBIN,
+                    List.of(), i == 0 ? layout : null));
+        }
+        var edges = new ArrayList<Edge>();
+        for (int i = 0; i < 38; i++) edges.add(edge(2_000_005 + i, ids[i], ids[i + 1], ITEM, NORTH, UP));
+        for (int from = 39; from < 76; from++) {
+            for (int to = 76; to < 102; to++) edges.add(edge(2_000_005 + edges.size(), ids[from], ids[to], ITEM, NORTH, UP));
+        }
+        var blueprint = new WorkflowBlueprint(11, "World scale", nodes, edges);
+        var request = ScanRequest.forBlueprint(UUID.randomUUID(), fixture.line.id, blueprint);
+        var upload = new BlueprintUploads.Outgoing(request.requestId(), request.expectedLine(),
+                request.blueprintJson().getBytes(StandardCharsets.UTF_8));
+        var before = fixture.line.dag;
+        helper.onEachTick(new Runnable() {
+            private final PagedWire.Inbox inbox = new PagedWire.Inbox();
+            private Reply preview;
+            private long confirmedAt;
+            private boolean progressSeen, closed;
+
+            @Override public void run() {
+                if (closed) return;
+                try {
+                    if (!upload.done()) BlueprintUploads.receive(player, upload.next());
+                    var reply = read();
+                    if (preview == null) {
+                        helper.assertTrue(fixture.line.dag == before && fixture.owned.registrar.devices().isEmpty(), "preview is read-only");
+                        if (reply != null) {
+                            helper.assertValueEqual(reply.status(), Status.READY, "all sparse IDs can be matched");
+                            helper.assertValueEqual(reply.slots().size(), 500, "all loaded device positions are in the preview");
+                            helper.assertTrue(!reply.truncated() && progressSeen, "completed preview is untruncated and refreshed client timeout");
+                            preview = reply;
+                            confirmedAt = helper.getTick();
+                            BlueprintScanService.enqueueConfirm(player, new ConfirmRequest(UUID.randomUUID(), fixture.line.id, preview.token()));
+                        }
+                    } else if (reply == null) {
+                        helper.assertTrue(fixture.line.dag == before || fixture.owned.registrar.devices().size() == 500,
+                                "confirmation never publishes a partial registry");
+                    } else {
+                        helper.assertValueEqual(reply.status(), Status.APPLIED, "the candidate is committed only on confirm");
+                        helper.assertTrue(confirmedAt > 10 && helper.getTick() - confirmedAt > 5, "both player requests consumed multiple ticks");
+                        helper.assertValueEqual(fixture.owned.registrar.devices().size(), 500, "all 500 identities are registered");
+                        var graph = fixture.line.dag.graph;
+                        helper.assertValueEqual(graph.depth(), 39, "deep topology remains intact");
+                        helper.assertValueEqual(graph.edges().size(), 1_000, "all edges are present");
+                        helper.assertValueEqual(graph.position(ids[0]), layout, "layout is stored by stable node ID");
+                        helper.assertTrue(!fixture.line.running && graph.edges().stream().noneMatch(Edge::enabled), "the line stays paused");
+                        var exported = WorkflowBlueprint.fromSnapshot("Re-exported factory", DagLineView.snapshot(player, fixture.owned));
+                        var imported = WorkflowBlueprint.decode(exported.toCompactJson(), fixture.level.registryAccess());
+                        helper.assertTrue(imported.isSuccess(), "the large canvas exports valid portable JSON");
+                        helper.assertValueEqual(imported.blueprint().graph(), graph, "re-import keeps stable IDs, ports and layout");
+                        var rescan = BlueprintScanService.scan(player, ScanRequest.forBlueprint(
+                                UUID.randomUUID(), fixture.line.id, imported.blueprint()));
+                        helper.assertValueEqual(rescan.status(), Status.READY, "the registered device drafts can be matched again");
+                        helper.assertValueEqual(rescan.slots(), preview.slots(), "existing sparse references keep their physical identities");
+                        System.out.printf("Blueprint 500/1000/39: preview %d ticks, confirm %d ticks%n",
+                                confirmedAt, helper.getTick() - confirmedAt);
+                        close();
+                        helper.succeed();
+                    }
+                    if (!closed && helper.getTick() >= 220) helper.fail("player scan and confirmation exceeded supported cadence");
+                } catch (RuntimeException | Error failure) {
+                    close();
+                    throw failure;
+                }
+            }
+
+            private Reply read() {
+                channel.flushOutbound();
+                Reply result = null;
+                for (Object packet; (packet = channel.readOutbound()) != null;) {
+                    try {
+                        if (!(packet instanceof ClientboundCustomPayloadPacket custom)) continue;
+                        var payload = custom.payload();
+                        if (payload.type().id().equals(progressId)) progressSeen = true;
+                        List<PagedWire.Page> pages = switch (payload) {
+                            case PagedWire.Page page when page.kind() == PagedWire.Kind.BLUEPRINT -> inbox.accept(page, helper.getTick());
+                            case PagedWire.Control control when control.page().kind() == PagedWire.Kind.BLUEPRINT ->
+                                    inbox.acceptControl(control, helper.getTick()) == PagedWire.Inbox.ControlAcceptance.ACCEPT
+                                            ? List.of(control.page()) : null;
+                            default -> null;
+                        };
+                        if (pages != null) result = BlueprintScanNetwork.decodePages(pages, player.registryAccess());
+                    } finally {
+                        ReferenceCountUtil.release(packet);
+                    }
+                }
+                return result;
+            }
+
+            private void close() {
+                closed = true;
+                fixture.close();
+                level.setChunkForced(chunk.x, chunk.z, false);
+                level.getServer().getPlayerList().remove(player);
+                channel.finishAndReleaseAll();
+            }
+        });
     }
 
     @GameTest(template = "line_test")
@@ -536,6 +685,161 @@ public final class BlueprintScanGameTests {
             helper.assertTrue(fixture.line.dag == original && fixture.line.running, "the existing line was not changed");
             helper.succeed();
         }
+    }
+
+    @GameTest(template = "line_test", timeoutTicks = 240)
+    public static void blueprintRevalidatesRevisionAndAuthorityBetweenTurns(GameTestHelper helper) {
+        var anchor = new BlockPos(2_003_103, 100, 2_003_103);
+        helper.getLevel().getChunk(anchor);
+        var fixture = new Fixture(helper, anchor);
+        var calls = new AtomicInteger();
+        var nodes = new ArrayList<NodeSpec>();
+        for (int i = 0; i < 3; i++) {
+            var pos = fixture.put(anchor.above(i + 2), Blocks.BEACON);
+            ITEMS.put(pos, new ItemPort(NORTH, new ItemStackHandler(1), calls::incrementAndGet));
+            nodes.add(node(i, Blocks.BEACON));
+        }
+        var blueprint = new WorkflowBlueprint(11, "Interrupted work", nodes, List.of());
+        var old = fixture.line.dag;
+        var run = new ScanRun(fixture, sixProbeGovernor());
+        run.scan(fixture.otherConnection(), blueprint);
+        run.tick(new Runnable() {
+            private int stage;
+
+            @Override public void run() {
+                int probed = calls.getAndSet(0);
+                var reply = run.take();
+                helper.assertTrue(fixture.line.dag == old && fixture.owned.registrar.devices().isEmpty(), "no intermediate write");
+                switch (stage) {
+                    case 0 -> {
+                        if (probed == 0) return;
+                        helper.assertTrue(reply == null, "preview yielded after live probes");
+                        fixture.line.graphRevision = UUID.randomUUID();
+                        stage++;
+                    }
+                    case 1 -> {
+                        helper.assertTrue(reply != null && reply.status() == Status.STALE_PREVIEW && reply.slots().isEmpty(),
+                                "a resumed scan rejects the obsolete revision without exposing placements");
+                        helper.assertValueEqual(probed, 0, "the obsolete scan did not open another capability");
+                        run.scan(fixture.owner, blueprint);
+                        stage++;
+                    }
+                    case 2 -> {
+                        if (reply == null) return;
+                        helper.assertValueEqual(reply.status(), Status.READY, "new revision is previewable");
+                        run.confirm(fixture.owner, reply);
+                        stage++;
+                    }
+                    case 3 -> {
+                        if (probed == 0) return;
+                        helper.assertTrue(reply == null, "confirmation yielded after live probes");
+                        fixture.owner.denied = fixture.anchor;
+                        stage++;
+                    }
+                    case 4 -> {
+                        helper.assertTrue(reply != null && reply.status() == Status.CONTROLLER_REQUIRED,
+                                "revoking controller access during confirmation prevents publication");
+                        helper.assertValueEqual(probed, 0, "revoked work stopped before opening another capability");
+                        run.succeed();
+                    }
+                    default -> throw new AssertionError("unexpected scan stage");
+                }
+            }
+        });
+    }
+
+    @GameTest(template = "line_test", timeoutTicks = 240)
+    public static void blueprintCommitRejectsEarlierPartnerReplacedAfterYield(GameTestHelper helper) {
+        var anchor = new BlockPos(2_003_151, 100, 2_003_151);
+        helper.getLevel().getChunk(anchor);
+        var fixture = new Fixture(helper, anchor);
+        var first = fixture.put(anchor.west(2), Blocks.CHEST);
+        var other = fixture.put(first.west(), Blocks.CHEST);
+        fixture.level.setBlockAndUpdate(first, Blocks.CHEST.defaultBlockState()
+                .setValue(ChestBlock.FACING, SOUTH).setValue(ChestBlock.TYPE, ChestType.LEFT));
+        fixture.level.setBlockAndUpdate(other, Blocks.CHEST.defaultBlockState()
+                .setValue(ChestBlock.FACING, SOUTH).setValue(ChestBlock.TYPE, ChestType.RIGHT));
+        var later = fixture.put(anchor.east(3), Blocks.BEACON);
+        var handler = new ItemStackHandler(1);
+        ITEMS.put(later, new ItemPort(NORTH, handler));
+        var old = fixture.line.dag;
+        var preview = fixture.scan(itemBlueprint(node(0, Blocks.CHEST), node(1, Blocks.BEACON)));
+        helper.assertValueEqual(preview.status(), Status.READY, "the original joined inventory can bind");
+        helper.assertValueEqual(preview.slots().getFirst().placement().pos(), first, "the nearer chest is the selected half");
+        var state = fixture.level.getBlockState(other);
+        var originalPartner = fixture.level.getBlockEntity(other);
+        var replacement = new ChestBlockEntity(other, state);
+        ITEMS.put(later, new ItemPort(NORTH, handler, () -> {
+            fixture.level.removeBlockEntity(other);
+            fixture.level.setBlockEntity(replacement);
+        }));
+        var run = new ScanRun(fixture, sixProbeGovernor());
+        long requestedAt = helper.getTick();
+        run.confirm(fixture.owner, preview);
+        run.tick(() -> {
+            var reply = run.take();
+            if (reply == null) return;
+            helper.assertValueEqual(reply.status(), Status.DEVICE_CHANGED, "a later provider cannot replace an earlier checked partner");
+            helper.assertTrue(helper.getTick() > requestedAt, "confirmation yielded before the later provider ran");
+            helper.assertTrue(originalPartner.isRemoved() && fixture.level.getBlockEntity(other) == replacement
+                            && fixture.level.getBlockState(other) == state, "only the partner instance changed");
+            helper.assertTrue(fixture.line.dag == old && fixture.owned.registrar.devices().isEmpty(), "no graph or binding was published");
+            run.succeed();
+        });
+    }
+
+    @GameTest(template = "line_test")
+    public static void blueprintConfirmRefusesAClaimRevokedByALaterProvider(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper)) {
+            var first = fixture.put(fixture.anchor.west(4), Blocks.BARREL);
+            var later = fixture.put(fixture.anchor.east(4), Blocks.BEACON);
+            var handler = new ItemStackHandler(1);
+            ITEMS.put(later, new ItemPort(NORTH, handler));
+            var old = fixture.line.dag;
+            var preview = fixture.scan(itemBlueprint(node(0, Blocks.BARREL), handoffNode(1, Blocks.BEACON)));
+            helper.assertValueEqual(preview.status(), Status.READY, "both devices are initially available");
+            var calls = new AtomicInteger();
+            ITEMS.put(later, new ItemPort(NORTH, handler, () -> {
+                if (calls.incrementAndGet() == 2) fixture.owner.denied = first;
+            }));
+            helper.assertValueEqual(fixture.confirm(preview), Status.DEVICE_CHANGED,
+                    "the final access pass detects a claim revoked by a later handoff probe");
+            helper.assertTrue(fixture.line.dag == old && fixture.owned.registrar.devices().isEmpty(),
+                    "the revoked endpoint prevented any publication");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void blueprintConfirmDoesNotExtendAConsumedPreviewPastItsExpiry(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper)) {
+            fixture.put(fixture.anchor.above(2), Blocks.BARREL);
+            fixture.put(fixture.anchor.above(3), Blocks.BARREL);
+            var preview = fixture.scan(itemBlueprint(node(0, Blocks.BARREL), node(1, Blocks.BARREL)));
+            helper.assertValueEqual(preview.status(), Status.READY, "fixture has a confirmation token");
+            var old = fixture.line.dag;
+            var dispatcher = new BlueprintScanService.Dispatcher(sixProbeGovernor());
+            int created = fixture.level.getServer().getTickCount();
+            var replies = new ArrayList<Reply>();
+            try {
+                dispatcher.confirm(fixture.owner, new ConfirmRequest(UUID.randomUUID(), fixture.line.id, preview.token()),
+                        () -> true, (reply, revision) -> replies.add(reply), () -> {}, created + 2_399);
+                dispatcher.tick(created + 2_399);
+                helper.assertTrue(replies.isEmpty(), "confirmation is still verifying devices after its last valid tick");
+                dispatcher.tick(created + 2_400);
+                helper.assertTrue(replies.size() == 1 && replies.getFirst().status() == Status.STALE_PREVIEW,
+                        "an expired confirmation lease must be refused at the next turn");
+                helper.assertTrue(fixture.line.dag == old && fixture.owned.registrar.devices().isEmpty(), "no writes after expiry");
+                helper.succeed();
+            } finally {
+                dispatcher.stop();
+            }
+        }
+    }
+
+    private static WorkBudgetGovernor sixProbeGovernor() {
+        return new WorkBudgetGovernor(new WorkBudgetGovernor.Limits(6, 0, 0, 100_000, 4096,
+                1_000_000, 0, 0, 2_000_000, 1_000_000, 750_000, 8, 8, 8), () -> 0);
     }
 
     @GameTest(template = "line_test")
@@ -1387,6 +1691,67 @@ public final class BlueprintScanGameTests {
         }
     }
 
+    private static final class ScanRun implements AutoCloseable {
+        final Fixture fixture;
+        final BlueprintScanService.Dispatcher dispatcher;
+        final ChunkPos chunk;
+        int heartbeats;
+        private Reply reply;
+        private boolean closed;
+
+        ScanRun(Fixture fixture, WorkBudgetGovernor governor) {
+            this.fixture = fixture;
+            dispatcher = new BlueprintScanService.Dispatcher(governor);
+            chunk = new ChunkPos(fixture.anchor);
+            fixture.level.setChunkForced(chunk.x, chunk.z, true);
+        }
+
+        private int now() { return fixture.level.getServer().getTickCount(); }
+
+        void scan(Owner player, WorkflowBlueprint blueprint) {
+            dispatcher.scan(player, ScanRequest.forBlueprint(UUID.randomUUID(), fixture.line.id, blueprint),
+                    () -> true, (result, revision) -> reply = result, () -> heartbeats++, now());
+        }
+
+        void confirm(Owner player, Reply preview) {
+            dispatcher.confirm(player, new ConfirmRequest(UUID.randomUUID(), fixture.line.id, preview.token()),
+                    () -> true, (result, revision) -> reply = result, () -> heartbeats++, now());
+        }
+
+        Reply take() {
+            var result = reply;
+            reply = null;
+            return result;
+        }
+
+        void tick(Runnable afterWork) {
+            fixture.helper.onEachTick(() -> {
+                if (closed) return;
+                try {
+                    dispatcher.tick(now());
+                    afterWork.run();
+                    if (!closed && fixture.helper.getTick() >= 220) fixture.helper.fail("sliced work did not complete in 220 ticks");
+                } catch (RuntimeException | Error failure) {
+                    close();
+                    throw failure;
+                }
+            });
+        }
+
+        void succeed() {
+            close();
+            fixture.helper.succeed();
+        }
+
+        @Override public void close() {
+            if (closed) return;
+            closed = true;
+            dispatcher.stop();
+            fixture.close();
+            fixture.level.setChunkForced(chunk.x, chunk.z, false);
+        }
+    }
+
     private static final class Fixture implements AutoCloseable {
         private final List<BlockPos> placed = new ArrayList<>();
         final GameTestHelper helper;
@@ -1402,17 +1767,22 @@ public final class BlueprintScanGameTests {
         }
 
         Fixture(GameTestHelper helper, BlockPos anchor) {
+            this(helper, anchor, null);
+        }
+
+        Fixture(GameTestHelper helper, BlockPos anchor, ServerPlayer connected) {
             this.helper = helper;
             this.anchor = anchor;
             level = helper.getLevel();
-            owner = new Owner(level);
+            owner = connected == null ? new Owner(level) : null;
+            var actor = connected == null ? owner : connected;
             var block = FactoryController.BLOCK.get();
             put(anchor, block);
             var state = level.getBlockState(anchor);
-            block.setPlacedBy(level, anchor, state, owner, new ItemStack(block));
-            state.useWithoutItem(level, owner, new BlockHitResult(Vec3.atCenterOf(anchor), Direction.NORTH, anchor, false));
+            block.setPlacedBy(level, anchor, state, actor, new ItemStack(block));
+            state.useWithoutItem(level, actor, new BlockHitResult(Vec3.atCenterOf(anchor), Direction.NORTH, anchor, false));
             data = LiveLineData.get(level);
-            owned = data.findLines(owner.getUUID());
+            owned = data.findLines(actor.getUUID());
             line = owned.active();
         }
 
