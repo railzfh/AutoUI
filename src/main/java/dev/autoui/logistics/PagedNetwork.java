@@ -119,15 +119,17 @@ public final class PagedNetwork {
         var busy = status.selection() == null ? status : status.withoutTopology(GraphState.BUSY);
         var denied = LiveLineNetwork.Snapshot.empty(LiveLineNetwork.BlockingReason.CONTROLLER_REQUIRED, null);
         var redacted = send.live(denied);
+        BooleanSupplier mayRetainTopology = status.graphState() == GraphState.PENDING
+                ? () -> statusGuard.getAsBoolean() && graphGuard.getAsBoolean() : statusGuard;
         if (view.bulk() == null) {
-            send.control(send.live(status), statusGuard, redacted);
+            send.control(send.live(status), mayRetainTopology, redacted);
             return;
         }
         var noGraph = status.selection() == null ? redacted : send.live(status.withoutGraphAuthority());
         if (send.bulk(status.lineId(), status.graphRevision(), view.bulk(), graphGuard, reason ->
                 send.control(reason == Failure.BUSY ? send.live(busy) : noGraph, statusGuard, redacted))) {
             if (send.outbox.current(player, Kind.LIVE, status.lineId(), status.graphRevision())) {
-                send.control(send.live(status), statusGuard, redacted);
+                send.control(send.live(status), mayRetainTopology, redacted);
             }
         } else {
             send.control(graphGuard.getAsBoolean() ? send.live(busy) : noGraph, statusGuard, redacted);
@@ -378,6 +380,7 @@ public final class PagedNetwork {
         OUTBOXES.remove(event.getServer());
         BlueprintUploads.stop(event.getServer());
         GraphWorkQueue.stop(event.getServer());
+        LiveLineNetwork.stopRefreshes(event.getServer());
     }
 
     @SubscribeEvent
@@ -400,6 +403,7 @@ public final class PagedNetwork {
         if (outbox != null) outbox.drop(player);
         BlueprintUploads.drop(player);
         GraphWorkQueue.drop(player);
+        LiveLineNetwork.dropRefresh(player);
     }
 
     static final class Outbox<P> {

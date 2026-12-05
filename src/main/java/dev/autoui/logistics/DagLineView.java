@@ -7,6 +7,7 @@ import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
+import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.LiveLineService.Readiness;
 import dev.autoui.logistics.PagedWire.GraphState;
@@ -68,6 +69,29 @@ final class DagLineView {
                 line.graphRevision, state);
     }
 
+    static boolean inlineReceipt(Line line) {
+        var graph = line.dag.graph;
+        return GraphWorkQueue.geometry(graph) <= 32 && line.dag.members.isEmpty()
+                && graph.policies().values().stream().noneMatch(policy -> policy.handoff());
+    }
+
+    static Snapshot control(ServerPlayer player, PlayerLines owner, ProbeScope scope, GraphState state, boolean allowWait) {
+        var line = owner.active();
+        var anchor = owner.controllerPos;
+        boolean waiting = !line.running && allowWait && line.start != null && scope != null;
+        var ready = LiveLineService.structuralBlocker(scope, line);
+        if (ready == null) ready = Readiness.READY; // Request eligibility, not a proof for starting.
+        if (scope == null) {
+            state = GraphState.DENIED;
+            ready = new Readiness(BlockingReason.CONTROLLER_REQUIRED);
+        } else if (!fitsTransport(line)) state = GraphState.LIMIT;
+        long now = player.serverLevel().getGameTime();
+        return new Snapshot(owner.selection(), line.running, ready.runnable(), ready.reason(), -1, -1, List.of(), List.of(),
+                line.pendingCount(), line.telemetry.snapshot(now), owner.overview(now), line.profile, anchor,
+                scope != null && anchor != null, line.autoResume,
+                waiting || line.autoResume && line.desiredRunning && !line.running, line.graphRevision, state);
+    }
+
     static Reply reply(ProbeScope scope, PlayerLines owner, Line line, String diagnostic, Readiness readiness, int focusedNode) {
         if (!fitsTransport(line)) return compactReply(line, diagnostic, GraphState.LIMIT);
         var links = new HashMap<Integer, List<DagHandoffIndex.Link>>();
@@ -80,7 +104,7 @@ final class DagLineView {
                 line.profile, readiness.node(), readiness.edge(), focusedNode, xray, line.graphRevision);
     }
 
-    private static boolean fitsTransport(Line line) {
+    static boolean fitsTransport(Line line) {
         return 1L + line.dag.graph.nodes().size() + line.dag.graph.edges().size()
                 <= PagedWire.MAX_PAGE_ENTRIES * PagedWire.MAX_PAGES;
     }
@@ -90,22 +114,21 @@ final class DagLineView {
     }
 
     private static List<NodeView> nodes(ProbeScope scope, Line line, IntFunction<List<DagHandoffIndex.Link>> links) {
-        var dag = line.dag;
-        return dag.graph.nodes().stream().map(id -> {
-            var device = dag.devices.get(id);
-            var policy = dag.graph.policy(id);
-            var members = new ArrayList<MemberView>(1 + policy.members().size());
-            for (int member : dag.memberIds(id)) {
-                var binding = dag.device(id, member);
-                members.add(new MemberView(member, binding.pos(), dag.memberStatus(id, member),
-                        binding.deviceId(), binding.frontFace(), binding.shared()));
-            }
-            var peers = policy.handoff()
-                    ? links.apply(id).stream().map(link -> DagHandoffView.peer(scope, link)).toList()
-                    : List.<DagNetwork.PeerView>of();
-            return new NodeView(id, device.block().toString(), device.pos(), device.block(), device.input(), device.output(),
-                    dag.ports.getOrDefault(id, List.of()), policy.handoff(), policy.mode(), members, peers, dag.graph.position(id));
-        }).toList();
+        return line.dag.graph.nodes().stream().map(id -> node(line.dag, id, line.dag.graph.policy(id).handoff()
+                ? links.apply(id).stream().map(link -> DagHandoffView.peer(scope, link)).toList() : List.of())).toList();
+    }
+
+    static NodeView node(DagLineState dag, int id, List<DagNetwork.PeerView> peers) {
+        var device = dag.devices.get(id);
+        var policy = dag.graph.policy(id);
+        var members = new ArrayList<MemberView>(1 + policy.members().size());
+        for (int member : dag.memberIds(id)) {
+            var binding = dag.device(id, member);
+            members.add(new MemberView(member, binding.pos(), dag.memberStatus(id, member),
+                    binding.deviceId(), binding.frontFace(), binding.shared()));
+        }
+        return new NodeView(id, device.block().toString(), device.pos(), device.block(), device.input(), device.output(),
+                dag.ports.getOrDefault(id, List.of()), policy.handoff(), policy.mode(), members, peers, dag.graph.position(id));
     }
 
     private static boolean visiblePeerEdge(ProbeScope scope, DagLineState dag, Edge edge) {
@@ -125,15 +148,18 @@ final class DagLineView {
     }
 
     static List<EdgeView> edges(Line line) {
-        return line.dag.graph.edges().stream().map(edge -> {
-            var transit = line.dag.transit.get(edge.id());
-            String state = transit != null && transit.fault != null ? transit.fault
-                    : line.running && edge.enabled() && transit != null && "threshold_met".equals(transit.state) ? transit.state
-                    : transit != null && !transit.pending.isEmpty() ? "held"
-                    : !line.running || !edge.enabled() ? "paused" : transit == null ? "waiting" : transit.state;
-            int moved = line.running && transit != null ? transit.moved : 0;
-            return new EdgeView(edge.id(), edge.from(), edge.to(), edge.allow(), edge.enabled(), edge.relay(), state, moved,
-                    edge.type(), edge.fromFace(), edge.toFace(), edge.role(), edge.priority(), edge.threshold(), edge.filter());
-        }).toList();
+        return line.dag.graph.edges().stream().map(edge -> edge(line.dag, line.running, edge)).toList();
+    }
+
+    static EdgeView edge(DagLineState dag, boolean running, Edge edge) {
+        var transit = dag.transit.get(edge.id());
+        var observed = dag.state(transit);
+        String state = transit != null && transit.fault != null ? transit.fault
+                : running && edge.enabled() && "threshold_met".equals(observed) ? observed
+                : transit != null && !transit.pending.isEmpty() ? "held"
+                : !running || !edge.enabled() ? "paused" : observed;
+        int moved = running && transit != null ? transit.moved : 0;
+        return new EdgeView(edge.id(), edge.from(), edge.to(), edge.allow(), edge.enabled(), edge.relay(), state, moved,
+                edge.type(), edge.fromFace(), edge.toFace(), edge.role(), edge.priority(), edge.threshold(), edge.filter());
     }
 }

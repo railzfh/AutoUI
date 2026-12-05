@@ -82,7 +82,7 @@ final class BottleneckAnalyzer {
         } else if (!line.running || !edge.enabled() || line.profile.maxEdgeAttempts() == 0
                 || DagDispatch.budget(line.profile, edge.type()) == 0) {
             sample = new Sample(GATED_OFF, sample.windowUnits(), edge.from());
-        } else if (sample.state() != null && transit != null && "waiting".equals(transit.state)) {
+        } else if (sample.state() != null && transit != null && "waiting".equals(dag.state(transit))) {
             // Starting the line resets its live observation, but not deliveries still in the window.
             sample = new Sample(null, sample.windowUnits(), -1);
         }

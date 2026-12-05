@@ -108,17 +108,12 @@ final class LiveLineService {
     }
 
     static Readiness readiness(ProbeScope scope, Line line) {
-        if (scope == null || line.autoResume && !scope.anchored() || scope.anchored() && !scope.anchorAvailable()) {
-            return new Readiness(BlockingReason.CONTROLLER_REQUIRED);
-        }
+        var blocker = structuralBlocker(scope, line);
+        if (blocker != null && blocker.reason() != BlockingReason.NO_ENABLED_EDGE) return blocker;
         var dag = line.dag;
-        if (!dag.valid()) return new Readiness(BlockingReason.INVALID_GRAPH);
-        if (dag.ordered.isEmpty()) return new Readiness(BlockingReason.EMPTY_GRAPH);
         int lossEdge = dag.lossEdge();
         if (lossEdge >= 0) return new Readiness(BlockingReason.EDGE_FAULT, -1, lossEdge);
-        if (line.profile.maxEdgeAttempts() == 0) {
-            return new Readiness(BlockingReason.NO_ENABLED_EDGE, -1, dag.ordered.getFirst().id());
-        }
+        if (blocker != null) return blocker;
         Readiness first = null;
         for (var edge : dag.ordered) {
             if (!edge.enabled() || DagDispatch.budget(line.profile, edge.type()) == 0) continue;
@@ -127,6 +122,19 @@ final class LiveLineService {
             if (first == null) first = result;
         }
         return first == null ? new Readiness(BlockingReason.NO_ENABLED_EDGE, -1, dag.ordered.getFirst().id()) : first;
+    }
+
+    static Readiness structuralBlocker(ProbeScope scope, Line line) {
+        if (scope == null || line.autoResume && !scope.anchored() || scope.anchored() && !scope.anchorAvailable()) {
+            return new Readiness(BlockingReason.CONTROLLER_REQUIRED);
+        }
+        var dag = line.dag;
+        if (!dag.valid()) return new Readiness(BlockingReason.INVALID_GRAPH);
+        if (dag.ordered.isEmpty()) return new Readiness(BlockingReason.EMPTY_GRAPH);
+        if (line.profile.maxEdgeAttempts() == 0 || dag.nextEnabled(0) == dag.ordered.size()) {
+            return new Readiness(BlockingReason.NO_ENABLED_EDGE, -1, dag.ordered.getFirst().id());
+        }
+        return null;
     }
 
     static Readiness checkEdge(ProbeScope scope, DagLineState dag, Edge edge) {
@@ -230,7 +238,7 @@ final class LiveLineService {
         return Readiness.READY;
     }
 
-    private static Readiness blocked(Availability status, int node, int edge) {
+    static Readiness blocked(Availability status, int node, int edge) {
         var reason = switch (status) {
             case UNLOADED -> BlockingReason.UNLOADED;
             case INACCESSIBLE -> BlockingReason.INACCESSIBLE;
@@ -275,30 +283,26 @@ final class LiveLineService {
                 || anchor != null && FactoryController.loaded(scope.level(), anchor) != controller
                 || line.dag != graph || !revision.equals(line.graphRevision)) return new Readiness(BlockingReason.UNAUTHORIZED);
         if (ready == null || !ready.runnable() || line.running) return ready;
-        resetMoves(line);
-        line.running = line.desiredRunning = true;
-        if (line.autoResume) data.setDirty();
+        publishStart(data, line);
         return ready;
     }
 
-    static void stop(LiveLineData data, Line line) {
-        if (line.autoResume && line.desiredRunning) data.setDirty();
-        line.running = line.desiredRunning = false;
-        resetMoves(line);
+    static void publishStart(LiveLineData data, Line line) {
+        line.dag.resetBackoff();
+        line.running = line.desiredRunning = true;
+        if (line.autoResume) data.setDirty();
     }
 
-    private static void resetMoves(Line line) {
+    static void stop(LiveLineData data, Line line) {
+        line.start = null;
+        if (line.autoResume && line.desiredRunning) data.setDirty();
+        line.running = line.desiredRunning = false;
         line.dag.resetBackoff();
-        for (var transit : line.dag.transit.values()) {
-            transit.state = "waiting";
-            transit.moved = 0;
-            transit.committedDuringPause = false;
-            transit.dispatch.cancelSuspension();
-        }
     }
 
     static void pause(LiveLineData data, PlayerLines owned, boolean keepResume) {
         for (var line : owned.all()) {
+            line.start = null;
             if (keepResume && line.autoResume) continue;
             stop(data, line);
             line.releaseTiming();

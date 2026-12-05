@@ -26,6 +26,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 import static dev.autoui.logistics.LineRequestLimits.Lane.GRAPH_WRITE;
+import static dev.autoui.logistics.LineRequestLimits.Lane.RUN_STOP;
 import static dev.autoui.logistics.productivity.CanvasEditNetwork.HISTORY_LIMIT;
 
 /** Server validation and bounded proof of which graph configurations this connection may restore. */
@@ -72,7 +73,11 @@ final class CanvasEditService {
     }
 
     private static String admissionError(ServerPlayer player, Request request) {
-        if (!LineRequestLimits.admit(player, GRAPH_WRITE)) return "throttled";
+        return admissionError(player, request, GRAPH_WRITE);
+    }
+
+    private static String admissionError(ServerPlayer player, Request request, LineRequestLimits.Lane lane) {
+        if (!LineRequestLimits.admit(player, lane)) return "throttled";
         if (request.change() instanceof Apply apply && switch (apply.operation().op()) {
             case ADD_NODE, ADD_MEMBER -> true;
             default -> false;
@@ -81,13 +86,20 @@ final class CanvasEditService {
     }
 
     static void enqueue(ServerPlayer player, Request request) {
-        var error = admissionError(player, request);
+        var lane = request.change() instanceof Run run && !run.start() ? RUN_STOP : GRAPH_WRITE;
+        var error = admissionError(player, request, lane);
         if (error != null) {
             PagedNetwork.sendEdit(player, failure(request.ticket(), error));
             return;
         }
-        if (request.change() instanceof Run || request.change() instanceof Copy) {
-            deliver(player, apply(player, request), !(request.change() instanceof Copy));
+        if (request.change() instanceof Run run) {
+            var result = run(player, request.ticket(), run);
+            PagedNetwork.sendEdit(player, result);
+            LiveLineNetwork.syncActive(player);
+            return;
+        }
+        if (request.change() instanceof Copy) {
+            PagedNetwork.sendEdit(player, apply(player, request));
             return;
         }
         boolean usesHeld = request.change() instanceof Apply apply && apply.operation().op() == DagNetwork.Op.SET_HELD;
@@ -134,7 +146,7 @@ final class CanvasEditService {
                     var graph = tx.line().dag;
                     var ready = LiveLineService.start(tx.scope(), tx.data(), tx.line());
                     if (!ready.runnable()) requireCurrent(tx, graph);
-                    yield tx.reply(ready.diagnostic(), ready, null, null);
+                    yield tx.project(ready.diagnostic(), ready, null);
                 }
                 LiveLineService.stop(tx.data(), tx.line());
                 yield tx.reply("ok", null, null);
@@ -143,8 +155,30 @@ final class CanvasEditService {
                 if (!tx.line().dag.valid()) throw new Refused("invalid");
                 yield tx.reply("ok", null, tx.session().copy(CanvasGraphEdits.edge(tx.line().dag, copy.edge())));
             }
-            default -> tx.reply("ok", edit(tx, request.change(), compiler), null);
+            default -> tx.editReply(edit(tx, request.change(), compiler));
         });
+    }
+
+    private static Result run(ServerPlayer player, Ticket ticket, Run run) {
+        var target = ControllerAccess.activeGraph(player);
+        var error = target.targetError(ticket.line());
+        if (error != null) return failure(ticket, error);
+        var line = target.line();
+        if (!line.graphRevision.equals(ticket.expectedRevision())) {
+            return new Result(ticket.id(), DagLineView.compactReply(line, "edit_conflict", GraphState.PENDING), null, null);
+        }
+        if (run.start()) {
+            var server = target.scope().level().getServer();
+            var diagnostic = DagStart.request(target, FactoryScheduler.workBudget(server), server.getTickCount(),
+                    LiveLineNetwork.canWaitForStart(player), result -> LiveLineNetwork.finishStart(player, result));
+            if (!target.scope().sameAuthority(ControllerAccess.activeGraph(player).scope())) return failure(ticket, "denied");
+            if (!ticket.expectedRevision().equals(line.graphRevision) || target.owner().active() != line) {
+                return failure(ticket, "edit_conflict");
+            }
+            return new Result(ticket.id(), DagLineView.compactReply(line, diagnostic, GraphState.PENDING), null, null);
+        }
+        LiveLineService.stop(target.data(), line);
+        return new Result(ticket.id(), DagLineView.compactReply(line, "ok", GraphState.PENDING), null, null);
     }
 
     /** Feature-specific packets use the same guards, pause behavior and history as native canvas edits. */
@@ -154,7 +188,7 @@ final class CanvasEditService {
     }
 
     static Result applyExternal(ServerPlayer player, Ticket ticket, GraphWorkQueue.Compiler compiler, Preparation mutation) {
-        return transact(player, ticket, tx -> tx.reply("ok", commit(tx, -1, compiler, mutation), null));
+        return transact(player, ticket, tx -> tx.editReply(commit(tx, -1, compiler, mutation)));
     }
 
     interface Mutation {
@@ -167,20 +201,30 @@ final class CanvasEditService {
 
     private record Transaction(Ticket ticket, ProbeScope scope, LiveLineData data, PlayerLines owner, Line line, Session session) {
         Result reply(String diagnostic, Step step, UUID clipboard) {
-            return reply(diagnostic, Readiness.READY, step, clipboard);
+            return finish(DagLineView.compactReply(line, diagnostic, GraphState.PENDING), step, clipboard);
         }
 
-        Result reply(String diagnostic, Readiness readiness, Step step, UUID clipboard) {
-            UUID revision = line.graphRevision;
+        Result editReply(Step step) {
+            return !ticket.expectedRevision().equals(line.graphRevision) ? project("ok", Readiness.READY, step)
+                    : reply("ok", step, null);
+        }
+
+        private Result project(String diagnostic, Readiness readiness, Step step) {
             var view = DagLineView.compactReply(line, diagnostic, GraphState.PENDING);
-            try {
-                view = DagLineView.reply(scope, owner, line, diagnostic, readiness, -1);
-            } catch (RuntimeException projectionFailed) {
-                // View probes can fail after an operation has committed. The outcome is already final.
+            if (DagLineView.inlineReceipt(line)) {
+                try {
+                    view = DagLineView.reply(scope, owner, line, diagnostic, readiness, -1);
+                } catch (RuntimeException projectionFailed) {
+                    // A projection failure cannot change an already committed outcome.
+                }
             }
+            return finish(view, step, null);
+        }
+
+        private Result finish(DagNetwork.Reply view, Step step, UUID clipboard) {
             var unavailable = changedTarget(this);
-            if (unavailable != null || !revision.equals(line.graphRevision)) {
-                return failure(ticket, "ok".equals(diagnostic) ? "edit_applied_refresh"
+            if (unavailable != null || !view.revision().equals(line.graphRevision)) {
+                return failure(ticket, "ok".equals(view.diagnostic()) ? "edit_applied_refresh"
                         : unavailable == null ? "edit_conflict" : unavailable);
             }
             return new Result(ticket.id(), view, step, clipboard);

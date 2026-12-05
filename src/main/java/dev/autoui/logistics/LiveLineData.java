@@ -186,6 +186,7 @@ public final class LiveLineData extends SavedData {
         final LineTelemetry telemetry = new LineTelemetry();
         LineTimingRegistry.Binding timing;
         long nextTurn;
+        DagStart start;
         boolean running, autoResume, desiredRunning;
 
         Line(long number, String name) { this(number, name, ExecutionProfile.DEFAULT); }

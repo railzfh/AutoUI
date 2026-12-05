@@ -71,6 +71,7 @@ final class DagLineState {
         boolean partialScan, committedDuringPause;
         long lastAttemptNanos = -1;
         long lastHandoffHint = Long.MIN_VALUE;
+        private long runGeneration;
         int telemetryFaultNode = -1, telemetryFaultMember = -1;
 
         void faultLocation(int node, int member) {
@@ -127,6 +128,7 @@ final class DagLineState {
     private final Map<Output, HandoffPulse> handoffWakes = new HashMap<>();
     private final Transit[] moved = new Transit[ExecutionProfile.DEFAULT.maxEdgeAttempts()];
     private int movedCount;
+    private long runGeneration;
     final Tag invalidGraph;
     final Tag invalidTransit;
     final NavigableSet<Integer> quietSchedule = new TreeSet<>();
@@ -490,6 +492,7 @@ final class DagLineState {
     void resetBackoff() {
         turn = null;
         resume = null;
+        runGeneration++;
         backoff.clear();
         for (var gate : relays) gate.state = null;
         neighborWakes.clear();
@@ -529,13 +532,27 @@ final class DagLineState {
     boolean hasFault() {
         return !valid() || devices.values().stream().anyMatch(Device::lost)
                 || members.values().stream().anyMatch(group -> group.values().stream().anyMatch(Device::lost))
-                || transit.values().stream().anyMatch(t -> t.fault != null || switch (t.state) {
+                || transit.values().stream().anyMatch(t -> t.fault != null || switch (state(t)) {
             case "blocked", "rejected", "unavailable", "denied" -> true;
             default -> false;
         });
     }
 
-    Transit edge(int id) { return transit.computeIfAbsent(id, ignored -> new Transit()); }
+    String state(Transit observation) {
+        return observation == null || observation.runGeneration != runGeneration ? "waiting" : observation.state;
+    }
+
+    Transit edge(int id) {
+        var observation = transit.computeIfAbsent(id, ignored -> new Transit());
+        if (observation.runGeneration != runGeneration) {
+            observation.runGeneration = runGeneration;
+            observation.state = "waiting";
+            observation.moved = 0;
+            observation.committedDuringPause = false;
+            observation.dispatch.cancelSuspension();
+        }
+        return observation;
+    }
     EdgeTelemetry edgeTelemetry(int id) { return edgeTelemetry[graph.scheduleIndex(id)]; }
     int pendingCount() {
         long held = transit.values().stream().mapToLong(t -> t.pending.getCount()).sum();

@@ -126,7 +126,8 @@ final class DagRefresh {
         return switch (editor.mode()) {
             case EDGE_POLICY -> "edge_policy";
             case RELAY_TARGET -> "relay_target";
-            case SELECT -> live != null && live.resumePending() ? "resume_pending" : snapshot.running() ? "running" : "paused";
+            case SELECT -> live != null && live.resumePending() ? "resume_pending"
+                    : (live == null ? snapshot.running() : live.running()) ? "running" : "paused";
         };
     }
 
@@ -152,6 +153,7 @@ final class DagRefresh {
 
     private static String editNotice(Change change, Result result, boolean wasActive) {
         var diagnostic = result.view().diagnostic();
+        if (change instanceof Run && "resume_pending".equals(diagnostic)) return "ok";
         if (!"ok".equals(diagnostic)) return "held".equals(diagnostic) ? "pending" : diagnostic;
         return switch (change) {
             case Apply apply when apply.operation().op() == Op.ADD_NODE -> "relay_added";

@@ -17,26 +17,33 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
 import static dev.autoui.logistics.LineRequestLimits.Lane.CONSOLE_SYNC;
 import static dev.autoui.logistics.LineRequestLimits.Lane.CONSOLE_WRITE;
+import static dev.autoui.logistics.LineRequestLimits.Lane.RUN_STOP;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class LiveLineNetwork {
@@ -45,6 +52,8 @@ public final class LiveLineNetwork {
     private static final int MAX_LINE_ID_BYTES = 2 + MAX_LINE_ID_LENGTH;
     private static final Pattern LINE_ID = Pattern.compile("line-[1-9][0-9]{0,18}");
     private static final Map<ServerPlayer, LastLimit> OVERSIZED = new WeakHashMap<>();
+    private static final Map<MinecraftServer, LinkedHashMap<ServerPlayer, LiveRefresh>> REFRESHES = new WeakHashMap<>();
+    private static final int REFRESH_ROWS = 32, REFRESH_VISITS = 16;
 
     private LiveLineNetwork() {}
 
@@ -173,6 +182,14 @@ public final class LiveLineNetwork {
         @Override public Type<OpenConsolePayload> type() { return ID; }
     }
 
+    /** Optional v27 capability: the client can cancel an explicit Start while it waits. */
+    public record StartWaitPayload() implements CustomPacketPayload {
+        static final Type<StartWaitPayload> ID = new Type<>(channel("start_wait"));
+        static final StreamCodec<FriendlyByteBuf, StartWaitPayload> CODEC = StreamCodec.unit(new StartWaitPayload());
+
+        @Override public Type<StartWaitPayload> type() { return ID; }
+    }
+
     public record Snapshot(LineSelection selection, boolean running, boolean runnable, BlockingReason blockingReason,
                            int blockedNode, int blockedEdge, List<NodeView> nodes, List<EdgeView> edges, int pending,
                            RateSnapshot rates, List<LineOverview> overview, ExecutionProfile profile, BlockPos controllerPos,
@@ -289,7 +306,8 @@ public final class LiveLineNetwork {
 
         Snapshot withoutGraphAuthority() {
             return new Snapshot(selection, running, false, BlockingReason.CONTROLLER_REQUIRED, -1, -1, List.of(), List.of(),
-                    pending, rates, overview, profile, controllerPos, false, autoResume, resumePending, graphRevision, GraphState.DENIED);
+                    pending, rates, overview, profile, controllerPos, false, autoResume, autoResume && resumePending,
+                    graphRevision, GraphState.DENIED);
         }
 
         void validate() {
@@ -300,7 +318,7 @@ public final class LiveLineNetwork {
                     || blockingReason == null || runnable != (blockingReason == BlockingReason.NONE)
                     || runnable && (blockedNode != -1 || blockedEdge != -1)
                     || pending < 0 || !validRate(rates.feedPerMin()) || !validRate(rates.outputPerMin()) || rates.idleTicks() < -1
-                    || controllerAvailable && controllerPos == null || resumePending && (!autoResume || running)) {
+                    || controllerAvailable && controllerPos == null || resumePending && (running || !autoResume && !runnable)) {
                 throw new IllegalArgumentException("Invalid line snapshot state");
             }
             if (selection == null) {
@@ -363,7 +381,15 @@ public final class LiveLineNetwork {
         PagedNetwork.cancel(PagedWire.Kind.LIVE);
     }
 
-    static void receive(Snapshot snapshot) { lastSnapshot = snapshot; }
+    static void receive(Snapshot snapshot) {
+        var previous = lastSnapshot;
+        if (snapshot.graphState() == GraphState.PENDING && previous != null && previous.hasTopology()
+                && Objects.equals(previous.lineId(), snapshot.lineId())
+                && Objects.equals(previous.graphRevision(), snapshot.graphRevision())) {
+            snapshot = snapshot.withTopology(previous.nodes(), previous.edges());
+        }
+        lastSnapshot = snapshot;
+    }
 
     public static boolean takeOpenConsoleRequest() {
         boolean requested = openConsoleRequested;
@@ -375,13 +401,24 @@ public final class LiveLineNetwork {
         return player.connection != null && NetworkRegistry.hasChannel(player.connection, type.id());
     }
 
+    static boolean canWaitForStart(ServerPlayer player) {
+        return supports(player, StartWaitPayload.ID) && supports(player, PagedWire.Control.ID);
+    }
+
     static void sendSnapshot(ServerPlayer player, PlayerLines owned) {
         sendSnapshot(player, owned, true);
     }
 
     private static void sendSnapshot(ServerPlayer player, PlayerLines owned, boolean refreshControl) {
+        sendSnapshot(player, owned, refreshControl, true);
+    }
+
+    private static void sendSnapshot(ServerPlayer player, PlayerLines owned, boolean refreshControl,
+                                     boolean inline) {
         if (!supports(player, PagedWire.Page.ID)) return;
         var line = owned.active();
+        var level = player.serverLevel();
+        var server = level.getServer();
         var statusGuard = PagedNetwork.liveGuard(player, line.id, line.graphRevision);
         if (!statusGuard.getAsBoolean()) {
             sendEmpty(player, ControllerAccess.canAct(player) ? BlockingReason.CONTROLLER_REQUIRED : BlockingReason.UNAUTHORIZED,
@@ -389,67 +426,148 @@ public final class LiveLineNetwork {
             return;
         }
         var graphGuard = PagedNetwork.graphGuard(player, line.id, line.graphRevision);
-        boolean pending = PagedNetwork.queued(player, PagedWire.Kind.LIVE, line.id, line.graphRevision);
+        var refreshes = REFRESHES.get(server);
+        var old = refreshes == null ? null : refreshes.get(player);
+        boolean pending = (old != null && old.matches(line)) || PagedNetwork.queued(player, PagedWire.Kind.LIVE, line.id, line.graphRevision);
         if (pending && !refreshControl) return;
 
-        int now = player.serverLevel().getServer().getTickCount();
+        if (old != null) refreshes.remove(player).close();
+        PagedNetwork.cancelServer(player, PagedWire.Kind.LIVE);
+        int now = server.getTickCount();
         var last = OVERSIZED.get(player);
-        var state = last != null && last.recent(line.graphRevision, now) ? GraphState.LIMIT : GraphState.COMPLETE;
-        try {
-            var snapshot = DagLineView.snapshot(player, owned, state);
-            var delivery = DagGraphPages.prepareLive(snapshot);
-            if (state == GraphState.COMPLETE && delivery.control().graphState() == GraphState.LIMIT) {
-                OVERSIZED.put(player, new LastLimit(line.graphRevision, now));
+        var state = last != null && last.recent(line.graphRevision, now) ? GraphState.LIMIT : GraphState.PENDING;
+        var scope = ControllerAccess.graph(player, owned.controllerPos);
+        var control = DagLineView.control(player, owned, scope, state, canWaitForStart(player));
+        if (control.graphState() == GraphState.PENDING && (refreshes == null || refreshes.size() < PagedWire.MAX_PENDING)) {
+            var refresh = new LiveRefresh(player.connection, line, line.graphRevision, statusGuard, graphGuard,
+                    new LiveGraphRefresh(control, line), now);
+            if (inline && DagLineView.inlineReceipt(line)) {
+                try (var work = GraphWorkQueue.budget(server).work(GraphWorkQueue.context(level, player.getUUID(), line.id))) {
+                    var delivery = refresh.projection().advance(work, REFRESH_ROWS);
+                    if (delivery != null) {
+                        refresh.close();
+                        if (graphGuard.getAsBoolean()) publishLive(player, refresh, delivery, now);
+                        return;
+                    }
+                }
             }
-            if (delivery.bulk() == null) PagedNetwork.cancelServer(player, PagedWire.Kind.LIVE);
-            PagedNetwork.sendLive(player, delivery, statusGuard, graphGuard);
-        } catch (IllegalArgumentException unavailable) {
-            PagedNetwork.cancelServer(player, PagedWire.Kind.LIVE);
-            var control = DagLineView.snapshot(player, owned, GraphState.UNAVAILABLE);
-            PagedNetwork.sendLive(player, DagGraphPages.prepareLive(control), statusGuard, graphGuard);
+            REFRESHES.computeIfAbsent(server, ignored -> new LinkedHashMap<>()).put(player, refresh);
+        } else if (control.graphState() == GraphState.PENDING) {
+            control = control.withoutTopology(GraphState.BUSY);
+        }
+        PagedNetwork.sendLive(player, new DagGraphPages.LiveDelivery(control, null), statusGuard, graphGuard);
+    }
+
+    private record LiveRefresh(ServerGamePacketListenerImpl connection, LiveLineData.Line line, UUID revision,
+                               BooleanSupplier status, BooleanSupplier graph, LiveGraphRefresh projection,
+                               int created) implements AutoCloseable {
+        boolean matches(LiveLineData.Line candidate) { return line == candidate && revision.equals(candidate.graphRevision); }
+        @Override public void close() { projection.close(); }
+    }
+
+    private static void publishLive(ServerPlayer player, LiveRefresh refresh, DagGraphPages.LiveDelivery delivery, int tick) {
+        if (delivery.control().graphState() == GraphState.LIMIT) {
+            OVERSIZED.put(player, new LastLimit(refresh.revision(), tick));
+        }
+        PagedNetwork.sendLive(player, delivery, refresh.status(), refresh.graph());
+    }
+
+    @SubscribeEvent
+    public static void refreshViews(ServerTickEvent.Post event) {
+        var server = event.getServer();
+        var queue = REFRESHES.get(server);
+        if (queue == null || queue.isEmpty()) return;
+        int now = server.getTickCount();
+        var governor = GraphWorkQueue.budget(server);
+        for (int visits = Math.min(queue.size(), REFRESH_VISITS); visits > 0 && !queue.isEmpty(); visits--) {
+            var entry = queue.pollFirstEntry();
+            var player = entry.getKey();
+            var job = entry.getValue();
+            if (player.connection != job.connection() || !job.connection().getConnection().isConnected()
+                    || server.getPlayerList().getPlayer(player.getUUID()) != player || !job.graph().getAsBoolean()
+                    || now - job.created() >= PagedWire.hardTicks(PagedWire.MAX_PAGES)) {
+                job.close();
+                continue;
+            }
+            try (var work = governor.work(GraphWorkQueue.context(player.serverLevel(), player.getUUID(), job.line().id))) {
+                var delivery = job.projection().advance(work, REFRESH_ROWS);
+                if (delivery == null) {
+                    queue.putLast(player, job);
+                    if (work.paused()) break;
+                } else {
+                    job.close();
+                    if (job.graph().getAsBoolean()) publishLive(player, job, delivery, now);
+                }
+            }
         }
     }
 
+    static void dropRefresh(ServerPlayer player) {
+        var queue = REFRESHES.get(player.serverLevel().getServer());
+        var old = queue == null ? null : queue.remove(player);
+        if (old != null) old.close();
+        OVERSIZED.remove(player);
+    }
+
+    static void stopRefreshes(MinecraftServer server) {
+        var queue = REFRESHES.remove(server);
+        if (queue != null) queue.values().forEach(LiveRefresh::close);
+    }
+
     private static void sendEmpty(ServerPlayer player, BlockingReason reason, BlockPos anchor) {
+        dropRefresh(player);
         PagedNetwork.cancelServer(player, PagedWire.Kind.LIVE);
         PagedNetwork.sendLive(player, DagGraphPages.prepareLive(Snapshot.empty(reason, anchor)), () -> true, () -> true);
     }
 
     static void syncActive(ServerPlayer player) {
         var owned = LiveLineData.get(player.serverLevel()).findLines(player.getUUID());
-        if (owned != null) sendSnapshot(player, owned);
+        if (owned != null) sendSnapshot(player, owned, true, false);
     }
 
-    private static boolean acceptConsoleRequest(ServerPlayer player, boolean sync) {
-        if (!supports(player, PagedWire.Page.ID) || !LineRequestLimits.admit(player, sync ? CONSOLE_SYNC : CONSOLE_WRITE)) return false;
+    static void finishStart(ServerPlayer player, String diagnostic) {
+        if (!"ok".equals(diagnostic) && !DagStart.WAITING.equals(diagnostic)) startFeedback(player, diagnostic);
+        syncActive(player);
+    }
+
+    private static boolean acceptConsoleRequest(ServerPlayer player, LineRequestLimits.Lane lane) {
+        if (!supports(player, PagedWire.Page.ID) || !LineRequestLimits.admit(player, lane)) return false;
         var anchor = ControllerAccess.position(player);
         var denial = ControllerAccess.denial(player, anchor);
         if (denial == null) return true;
-        if (!sync) feedback(player, denial);
+        if (lane != CONSOLE_SYNC) feedback(player, denial);
         var reason = ControllerAccess.canAct(player) ? BlockingReason.CONTROLLER_REQUIRED : BlockingReason.UNAUTHORIZED;
         sendEmpty(player, reason, anchor);
         return false;
     }
 
-    private static void handleAction(ServerPlayer player, Request request) {
+    static void handleAction(ServerPlayer player, Request request) {
         var action = request.action();
-        if (!acceptConsoleRequest(player, action == Action.SYNC)) return;
+        if (!acceptConsoleRequest(player, action == Action.SYNC ? CONSOLE_SYNC : action == Action.STOP ? RUN_STOP : CONSOLE_WRITE)) return;
         var data = LiveLineData.get(player.serverLevel());
         var owned = data.editLines(player.getUUID());
         var line = owned.active();
         if (action != Action.SYNC && !line.id.equals(request.lineId())) {
             feedback(player, "line_changed");
-            sendSnapshot(player, owned);
+            syncActive(player);
             return;
         }
         switch (action) {
             case SYNC -> { }
             case PREV_LINE, NEXT_LINE, CREATE_LINE, DELETE_LINE -> feedback(player, LiveLineService.manageLine(data, owned, action));
             case START -> {
-                var ready = LiveLineService.start(ControllerAccess.graph(player, owned.controllerPos), data, line);
-                if (!ready.runnable()) player.displayClientMessage(Component.translatable("autoui.dag.status." + ready.diagnostic()), true);
+                var server = player.serverLevel().getServer();
+                var target = ControllerAccess.activeGraph(player);
+                var result = DagStart.request(target, FactoryScheduler.workBudget(server), server.getTickCount(),
+                        canWaitForStart(player), diagnostic -> finishStart(player, diagnostic));
+                finishStart(player, result);
+                return;
             }
-            case STOP -> LiveLineService.stop(data, line);
+            case STOP -> {
+                LiveLineService.stop(data, line);
+                syncActive(player);
+                return;
+            }
             case TOGGLE_AUTO_RESUME -> feedback(player, LiveLineService.toggleAutoResume(player, data, request.lineId()));
             case RECOVER -> {
                 if (!line.running && line.hasPendingItems()) {
@@ -462,7 +580,7 @@ public final class LiveLineNetwork {
     }
 
     private static void editSelection(ServerPlayer player, BiFunction<LiveLineData, PlayerLines, String> edit) {
-        if (!acceptConsoleRequest(player, false)) return;
+        if (!acceptConsoleRequest(player, CONSOLE_WRITE)) return;
         var data = LiveLineData.get(player.serverLevel());
         var owned = data.editLines(player.getUUID());
         feedback(player, edit.apply(data, owned));
@@ -473,6 +591,10 @@ public final class LiveLineNetwork {
         if (key != null) player.displayClientMessage(Component.translatable("autoui.live.feedback." + key), true);
     }
 
+    private static void startFeedback(ServerPlayer player, String diagnostic) {
+        player.displayClientMessage(Component.translatable("autoui.dag.status." + diagnostic), true);
+    }
+
     @SubscribeEvent
     public static void register(RegisterPayloadHandlersEvent event) {
         var registrar = event.registrar(PROTOCOL).optional();
@@ -480,6 +602,7 @@ public final class LiveLineNetwork {
         RegistrarNetwork.register(registrar, RegistrarSessions::request);
         DagNetwork.register(registrar);
         CanvasEditNetwork.register(registrar, CanvasEditService::enqueue);
+        registrar.playToClient(StartWaitPayload.ID, StartWaitPayload.CODEC, (payload, ctx) -> {});
         registrar.playToServer(Request.ID, Request.CODEC, (req, ctx) -> {
             if (ctx.player() instanceof ServerPlayer player) handleAction(player, req);
         });

@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.WeakHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -156,7 +157,8 @@ public final class FactoryScheduler {
                     continue;
                 }
                 var scope = candidate.scope();
-                var line = candidate.owned().nextLine(attempted, item -> (scope.player() != null || item.autoResume)
+                var line = candidate.owned().nextLine(attempted, item -> scope.player() != null && item.start != null
+                        || (scope.player() != null || item.autoResume)
                         && (!item.autoResume || scope.anchored())
                         && (item.running || item.autoResume && item.desiredRunning)
                         && (item.dag.turn != null || item.dag.resume != null || tick >= item.nextTurn));
@@ -168,6 +170,10 @@ public final class FactoryScheduler {
                 attempted.add(line);
                 idle = 0;
                 try (var work = governor.work(new Context(id, dimension.location().toString(), line.id))) {
+                    if (line.start != null && scope.player() != null) {
+                        line.start.tick(scope, work, tick, LINE_QUANTUM);
+                        continue;
+                    }
                     if (!line.running) {
                         resume(scope, candidate.data(), line, work, tick);
                         continue;
@@ -195,6 +201,7 @@ public final class FactoryScheduler {
         if (online) {
             if (ControllerAccess.denial(player, anchor) != null) {
                 boolean awaitingChunk = ControllerAccess.canAct(player) && anchor != null && !level.hasChunkAt(anchor);
+                for (var line : owned.all()) DagStart.reject(line, "denied");
                 if (owned.all().stream().anyMatch(line -> line.running || line.desiredRunning)) {
                     LiveLineService.pause(data, owned, awaitingChunk);
                 }
@@ -207,16 +214,22 @@ public final class FactoryScheduler {
             scope = ControllerAccess.world(level, id, anchor);
             if (!scope.anchorAvailable()) return null;
         }
+        if (scope == null && online) {
+            for (var line : owned.all()) DagStart.reject(line, "denied");
+        }
         return scope == null ? null : new Candidate(new Key(level.dimension(), id), data, owned, scope);
     }
 
     private static void resume(ProbeScope scope, LiveLineData data, Line line, Work work, long tick) {
         var dag = line.dag;
-        if (dag.resume == null) dag.resume = new DagResume();
+        if (dag.resume == null || !dag.resume.revision.equals(line.graphRevision)) dag.resume = new DagResume(line);
         var cursor = dag.resume;
+        var revision = line.graphRevision;
+        BooleanSupplier current = () -> line.dag == dag && revision.equals(line.graphRevision)
+                && dag.resume == cursor && line.autoResume && line.desiredRunning;
         var ready = LiveLineService.resume(scope, data, line, () -> {
-            var result = cursor.probe(scope, line, work, LINE_QUANTUM);
-            return line.autoResume && line.desiredRunning ? result
+            var result = cursor.probe(scope, line, work, LINE_QUANTUM, current);
+            return current.getAsBoolean() ? result
                     : new LiveLineService.Readiness(LiveLineNetwork.BlockingReason.UNAUTHORIZED);
         });
         if (ready != null) {
