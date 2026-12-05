@@ -189,7 +189,7 @@ final class DagGraphEditing {
     static void requireRoute(ProbeScope scope, DagLineState dag, ExecutionProfile profile, Edge edge) {
         var from = dag.devices.get(edge.from());
         var to = dag.devices.get(edge.to());
-        int radius = scope.anchored() ? 2 * profile.controllerRadius() : profile.directRadius();
+        int radius = scope.linkRadius();
         if (!ControllerAccess.inRange(from.pos(), to.pos(), radius)) throw new Refused("invalid");
         requireAvailable(DagDeviceAccess.access(scope, from, dag));
         requireAvailable(DagDeviceAccess.access(scope, to, dag));

@@ -213,7 +213,7 @@ final class DagNodeEditing {
     }
 
     private static void requireDistance(ProbeScope scope, ExecutionProfile profile, BlockPos left, BlockPos right) {
-        int radius = scope.anchored() ? 2 * profile.controllerRadius() : profile.directRadius();
+        int radius = scope.linkRadius();
         if (!ControllerAccess.inRange(left, right, radius)) throw new Refused("invalid");
     }
 

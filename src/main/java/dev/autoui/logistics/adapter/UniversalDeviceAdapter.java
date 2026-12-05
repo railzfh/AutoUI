@@ -157,7 +157,7 @@ public final class UniversalDeviceAdapter {
     }
 
     public static Availability containerAccessQuietly(ProbeScope scope, BlockPos pos) {
-        return UniversalDeviceWorldProbe.containerAccess(scope, pos, true);
+        return containerAccess(scope, pos);
     }
 
     /** Looks up a block at a previously checked, loaded location; air has no device ID. */

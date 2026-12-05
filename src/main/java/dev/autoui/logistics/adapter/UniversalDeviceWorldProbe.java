@@ -38,13 +38,9 @@ final class UniversalDeviceWorldProbe {
             return new ProbeResult<>(access, null);
         }
         var level = scope.level();
-        var handler = scope.anchored() && side == null ? null : level.getCapability(Capabilities.ItemHandler.BLOCK, pos, side);
-        if (handler == null && (side != null || scope.anchored())) {
-            // An unsided query cannot override an explicitly sided interface.
-            if (hasOtherItemFace(level, pos, side)) return new ProbeResult<>(Availability.INACCESSIBLE, null);
-            handler = level.getCapability(Capabilities.ItemHandler.BLOCK, pos, null);
-            if (handler != null && scope.anchored()) return new ProbeResult<>(Availability.INACCESSIBLE, null);
-        }
+        var handler = side == null ? null : level.getCapability(Capabilities.ItemHandler.BLOCK, pos, side);
+        if (handler == null && (hasOtherItemFace(level, pos, side) || level.getCapability(Capabilities.ItemHandler.BLOCK, pos, null) != null))
+            return new ProbeResult<>(Availability.INACCESSIBLE, null);
         if (handler == null) {
             return new ProbeResult<>(Availability.MISSING, null);
         }
@@ -88,35 +84,28 @@ final class UniversalDeviceWorldProbe {
     }
 
     static Availability containerAccess(ProbeScope scope, BlockPos pos) {
-        return containerAccess(scope, pos, false);
-    }
-
-    static Availability containerAccess(ProbeScope scope, BlockPos pos, boolean quietLocks) {
         var access = scope.check(pos);
         if (access != Availability.AVAILABLE) return access;
         var level = scope.level();
-        if (!isBlockEntityAccessible(level.getBlockEntity(pos), scope, quietLocks)) {
+        if (!isBlockEntityAccessible(level.getBlockEntity(pos))) {
             return Availability.INACCESSIBLE;
         }
         var partnerPos = connectedChestPartner(level.getBlockState(pos), pos);
         if (partnerPos != null) {
             var partnerAccess = scope.check(partnerPos);
             if (partnerAccess != Availability.AVAILABLE) return partnerAccess;
-            if (!isBlockEntityAccessible(level.getBlockEntity(partnerPos), scope, quietLocks)) {
+            if (!isBlockEntityAccessible(level.getBlockEntity(partnerPos))) {
                 return Availability.INACCESSIBLE;
             }
         }
         return Availability.AVAILABLE;
     }
 
-    private static boolean isBlockEntityAccessible(BlockEntity blockEntity, ProbeScope scope, boolean quietLocks) {
+    private static boolean isBlockEntityAccessible(BlockEntity blockEntity) {
         if (blockEntity instanceof RandomizableContainerBlockEntity lootable && lootable.getLootTable() != null) {
             return false;
         }
-        if (!(blockEntity instanceof BaseContainerBlockEntity lockable)) return true;
-        var player = scope.player();
-        if (player == null) return LockCode.NO_LOCK.equals(lockable.lockKey);
-        // canOpen can send chat and play a sound for a bad key, even during a background probe.
-        return (!quietLocks || lockable.lockKey.unlocksWith(player.getMainHandItem())) && lockable.canOpen(player);
+        // A physical factory never inherits a player's held key or opens an inventory.
+        return !(blockEntity instanceof BaseContainerBlockEntity lockable) || LockCode.NO_LOCK.equals(lockable.lockKey);
     }
 }
