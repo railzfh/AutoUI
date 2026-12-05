@@ -31,7 +31,7 @@ class WorkflowBlueprintTest {
     private static final String RETURN_POLICY = "\"role\":\"feedback\",\"priority\":3,"
             + "\"threshold\":{\"mode\":\"target_below\",\"unit\":\"percent\",\"value\":50}";
     private static final String BRANCH = """
-            {"schemaVersion":11,"name":"Refinery","nodes":[
+            {"schemaVersion":12,"name":"Refinery","nodes":[
               {"id":0,"block":"test:machine","ports":[{"type":"item","face":2,"mode":2},{"type":"fluid","face":4,"mode":2},
                                                       {"type":"fluid","face":5,"mode":2},{"type":"energy","face":3,"mode":2}]},
               {"id":2,"block":"minecraft:furnace","ports":[{"type":"item","face":1,"mode":1},{"type":"item","face":0,"mode":2},
@@ -65,7 +65,8 @@ class WorkflowBlueprintTest {
         assertError(ErrorCode.LEGACY_VERSION, envelope("8", "[{\"worldPos\":[1,2,3]}]", "[]"));
         assertError(ErrorCode.LEGACY_VERSION, envelope("9", "[]", "[]"));
         assertError(ErrorCode.LEGACY_VERSION, envelope("10", "[{\"worldPos\":[1,2,3]}]", "[]"));
-        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("12", "[]", "[]"));
+        assertError(ErrorCode.LEGACY_VERSION, envelope("11", "[]", "[]"));
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("13", "[]", "[]"));
         assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("\"9\"", "[]", "[]"));
         assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("9.000000000000000000001", "[]", "[]"));
     }
@@ -94,7 +95,7 @@ class WorkflowBlueprintTest {
                 "[{\"id\":1,\"offset\":[1,0]}]",
                 "[{\"id\":1,\"offset\":[1,0,0,0]}]",
                 "[{\"id\":1,\"offset\":[1,2147483647,0]}]",
-                "[{\"id\":1,\"offset\":[128,0,1]}]",
+                "[{\"id\":1,\"offset\":[129,0,1]}]",
                 "[{\"id\":1,\"offset\":[1.5,0,0]}]",
                 "[{\"id\":1,\"offset\":[1,0,0]},{\"id\":1,\"offset\":[2,0,0]}]",
                 "[{\"id\":1,\"offset\":[1,0,0]},{\"id\":2,\"offset\":[1,0,0]}]")) {
@@ -103,8 +104,8 @@ class WorkflowBlueprintTest {
         }
         var worldBound = node(2).replace("\"ports\":", "\"members\":[{\"id\":4,\"world_pos\":[1,0,0]}],\"ports\":");
         assertError(ErrorCode.SENSITIVE_FIELD_FORBIDDEN, envelope(array(List.of(worldBound)), "[]"));
-        var boundary = node(2).replace("\"ports\":", "\"members\":[{\"id\":4,\"offset\":[-128,0,0]}],\"ports\":");
-        assertEquals(new BlockPos(-128, 0, 0), decoded(envelope(array(List.of(boundary)), "[]"))
+        var boundary = node(2).replace("\"ports\":", "\"members\":[{\"id\":4,\"offset\":[-128,128,128]}],\"ports\":");
+        assertEquals(new BlockPos(-128, 128, 128), decoded(envelope(array(List.of(boundary)), "[]"))
                 .nodes().getFirst().members().getFirst().offset());
     }
 
@@ -130,14 +131,14 @@ class WorkflowBlueprintTest {
     }
 
     @Test
-    void bundledExampleUsesV11AndRejectsLegacyExamples() throws IOException {
+    void bundledExampleUsesV12AndRejectsLegacyExamples() throws IOException {
         net.neoforged.fml.loading.LoadingModList.of(List.of(), List.of(), List.of(), List.of(), java.util.Map.of());
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
         // A plain JUnit world has no datapack load; register the vanilla tag name for codec validation.
         net.minecraft.core.registries.BuiltInRegistries.ITEM.getOrCreateTag(net.minecraft.tags.TagKey.create(
                 net.minecraft.core.registries.Registries.ITEM, ResourceLocation.withDefaultNamespace("iron_ores")));
-        var example = decoded(Files.readString(Path.of("examples", "branched-workflow-v11.json")));
+        var example = decoded(Files.readString(Path.of("examples", "branched-workflow-v12.json")));
         var filter = example.edges().getFirst().filter().selection();
         assertTrue(filter.isExact());
         assertEquals(List.of("#minecraft:iron_ores"), filter.selectors());
@@ -156,6 +157,7 @@ class WorkflowBlueprintTest {
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v8.json")));
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v9.json")));
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v10.json")));
+        assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v11.json")));
     }
 
     @Test
@@ -245,7 +247,7 @@ class WorkflowBlueprintTest {
     @Test
     void blueprintByteBudgetAppliesToTextAndGsonInputBeforeReadingTheTopology() {
         var overByteBudget = "\u4e2d".repeat(750_000);
-        var json = "{\"schemaVersion\":11,\"name\":\"" + overByteBudget + "\",\"nodes\":[],\"edges\":[]}";
+        var json = "{\"schemaVersion\":12,\"name\":\"" + overByteBudget + "\",\"nodes\":[],\"edges\":[]}";
         var oversized = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
         assertError(ErrorCode.INVALID_JSON, json);
         assertEquals(ErrorCode.INVALID_JSON, WorkflowBlueprint.fromGsonObject(oversized).firstError().orElseThrow().code());
@@ -273,7 +275,7 @@ class WorkflowBlueprintTest {
                 edges.add(new DagGraph.Edge(edges.size(), from, to, edgeFilters, true, -1, MediaType.FLUID, 0, 0));
             }
         }
-        var blueprint = new WorkflowBlueprint(11, "Wide filters", nodes, edges);
+        var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Wide filters", nodes, edges);
         var error = assertThrows(IllegalArgumentException.class, blueprint::toCompactJson);
         assertTrue(error.getMessage().contains("2 MiB"));
     }

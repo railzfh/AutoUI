@@ -1,28 +1,25 @@
 package dev.autoui.client;
 
-import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection.NameValidity;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
 
 import static dev.autoui.client.UiTheme.Color.*;
 
-final class RenameLineScreen extends Screen {
-    private final Screen parent;
+final class RenameLineScreen extends ControllerScreen {
     private final UiTheme theme;
     private final String lineId;
     private String draft;
+    private EditBox input;
     private Button save;
     private int left, top, panelWidth;
 
-    RenameLineScreen(Screen parent, UiTheme theme, LineSelection line) {
-        super(t("title"));
-        this.parent = parent;
+    RenameLineScreen(ControllerScreen parent, UiTheme theme, LineSelection line) {
+        super(t("title"), parent);
         this.theme = theme;
         lineId = line.id();
         draft = line.name();
@@ -33,7 +30,7 @@ final class RenameLineScreen extends Screen {
         panelWidth = Math.min(width - 24, 350);
         left = (width - panelWidth) / 2;
         top = Math.max(8, (height - 128) / 2);
-        var input = addRenderableWidget(new EditBox(font, left + 14, top + 40, panelWidth - 28, 20, t("label")));
+        input = addRenderableWidget(new EditBox(font, left + 14, top + 40, panelWidth - 28, 20, t("label")));
         input.setMaxLength(LineSelection.MAX_NAME_LENGTH);
         input.setValue(draft);
         input.setResponder(value -> {
@@ -49,13 +46,10 @@ final class RenameLineScreen extends Screen {
     }
 
     @Override
-    public boolean isPauseScreen() { return false; }
-
-    @Override
-    public void onClose() { minecraft.setScreen(parent); }
-
-    @Override
-    public void tick() { updateSave(); }
+    public void tick() {
+        super.tick();
+        updateSave();
+    }
 
     @Override
     public boolean keyPressed(int key, int scanCode, int modifiers) {
@@ -75,18 +69,20 @@ final class RenameLineScreen extends Screen {
     }
 
     private boolean currentLine() {
-        var snapshot = LiveLineNetwork.snapshot();
-        return snapshot != null && lineId.equals(snapshot.lineId()) && AutoUiClient.canRenameLine();
+        var snapshot = liveSnapshot();
+        return currentRole().canWrite() && snapshot != null && lineId.equals(snapshot.lineId()) && AutoUiClient.canRenameLine();
     }
 
     private void updateSave() {
-        save.active = currentLine() && LineSelection.validateDraft(draft) == NameValidity.VALID;
+        input.active = currentLine();
+        input.setEditable(input.active);
+        save.active = input.active && LineSelection.validateDraft(draft) == NameValidity.VALID;
     }
 
     private void saveName() {
         updateSave();
         if (!save.active) return;
-        AutoUiClient.renameLine(lineId, draft);
+        AutoUiClient.renameLine(hostToken(), lineId, draft);
         onClose();
     }
 

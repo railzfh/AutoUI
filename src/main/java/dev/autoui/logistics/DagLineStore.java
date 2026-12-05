@@ -1,5 +1,6 @@
 package dev.autoui.logistics;
 
+import com.mojang.logging.LogUtils;
 import dev.autoui.logistics.dag.DagGraphCodec;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.NodePolicy;
@@ -14,7 +15,10 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 
 /** Keeps logical graph data, physical bindings and recoverable stacks in separate fields. */
@@ -129,6 +133,40 @@ final class DagLineStore {
             if (buffers.putIfAbsent(id, state) != null) throw new IllegalArgumentException("Duplicate recovery entry");
         }
         return buffers;
+    }
+
+    static List<ItemStack> drainedEscrow(DagLineState state, HolderLookup.Provider registries) {
+        var confirmed = new ArrayList<ItemStack>();
+        for (var transit : state.transit.values()) {
+            if (!transit.pending.isEmpty()) confirmed.add(transit.pending);
+            transit.pending = ItemStack.EMPTY;
+        }
+        if (state.invalidTransit == null) return confirmed;
+        // Teardown needs the actual stack, not a runnable graph; only conflicting duplicates are ambiguous.
+        var recovered = new HashMap<Integer, ItemStack>();
+        var conflicts = new HashSet<Integer>();
+        boolean unreadable = !(state.invalidTransit instanceof ListTag list && (list.isEmpty() || list.getElementType() == Tag.TAG_COMPOUND));
+        if (!unreadable) {
+            for (var element : (ListTag) state.invalidTransit) {
+                var row = (CompoundTag) element;
+                if (!row.contains("pending")) continue;
+                var stack = ItemStack.parseOptional(registries, row.getCompound("pending"));
+                if (!row.contains("id", Tag.TAG_INT) || stack.isEmpty()) {
+                    unreadable = true;
+                    continue;
+                }
+                int id = row.getInt("id");
+                if (state.transit.containsKey(id)) continue;
+                var previous = recovered.putIfAbsent(id, stack);
+                if (previous != null && !ItemStack.matches(previous, stack)) conflicts.add(id);
+            }
+        }
+        conflicts.forEach(recovered::remove);
+        if (unreadable || !conflicts.isEmpty()) {
+            LogUtils.getLogger().warn("Discarding unreadable or ambiguous escrow while dismantling an AutoUI controller");
+        }
+        confirmed.addAll(recovered.values());
+        return confirmed;
     }
 
     private static ListTag compounds(Tag raw, long max) {

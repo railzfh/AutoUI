@@ -35,12 +35,13 @@ class DagGraphCodecTest {
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] { 8, 0, 0, 0, 0, 0, 0 }));
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] { 9, 0, 0, 0, 0, 0, 0 }));
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] { 10, 0, 0, 0, 0, 0, 0 }));
+        assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(hex("0b 00000000 00000000 00000000 00000000 00000000")));
     }
 
     @Test
     void roundTripsTheTypedFormatAndRetainsListOrder() {
         byte[] encoded = hex("""
-                0b 00000003 00000005 0000001f 00000008
+                0c 00000003 00000005 0000001f 00000008
                 00000002 00000008 01 04 01 0000001f 01 05 02
                 00000001 0000002f 0000001f 00000008 01 05 04 00 00000005 01 0003 613a78 00000000 00000000
                 00000000 00000000
@@ -102,7 +103,7 @@ class DagGraphCodecTest {
     @Test
     void roundTripsHandoffAndSparseDispatchOrder() {
         byte[] encoded = hex("""
-                0b 00000002 00000007 00000005
+                0c 00000002 00000007 00000005
                 00000002 00000007 00 02 03 00000005 00 02 03
                 00000000
                 00000002 00000007 01 00 00 00000005 00 01 02 0f03
@@ -121,7 +122,7 @@ class DagGraphCodecTest {
 
     @Test
     void refusesMalformedNodePolicies() {
-        var lonePort = "0b 00000001 00000005 00000001 00000005 00 02 03 00000000 ";
+        var lonePort = "0c 00000001 00000005 00000001 00000005 00 02 03 00000000 ";
         for (String suffix : List.of(
                 "00000001 00000004 01 00 00", "00000001 00000005 02 00 00", "00000001 00000005 00 ff 00",
                 "00000001 00000005 00 00 10", "00000001 00000005 00 00 01 00", "00000001 00000005 00 00 01 10",
@@ -132,7 +133,7 @@ class DagGraphCodecTest {
 
     @Test
     void rejectsDuplicateForeignAndOutOfRangeCanvasCoordinates() {
-        byte[] accepted = hex("0b 00000002 00000001 00000005 00000000 00000000 00000000 00000002 00000001 1000 0000 00000005 0000 1000");
+        byte[] accepted = hex("0c 00000002 00000001 00000005 00000000 00000000 00000000 00000002 00000001 1000 0000 00000005 0000 1000");
         assertEquals(Map.of(1, new CanvasPosition(4096, 0), 5, new CanvasPosition(0, 4096)),
                 DagGraphCodec.decode(accepted).layout());
         for (var entry : new int[][] {{40, 1}, {40, 6}, {33, 17}}) {
@@ -150,9 +151,9 @@ class DagGraphCodecTest {
             assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(truncated));
         }
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(Arrays.copyOf(encoded, encoded.length + 1)));
-        assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] { 12, 0, 0, 0, 0, 0, 0 }));
+        assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] { 13, 0, 0, 0, 0, 0, 0 }));
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(null));
-        assertEquals(new DagGraph(List.of(), List.of()), DagGraphCodec.decode(hex("0b 00000000 00000000 00000000 00000000 00000000")));
+        assertEquals(new DagGraph(List.of(), List.of()), DagGraphCodec.decode(hex("0c 00000000 00000000 00000000 00000000 00000000")));
     }
 
     @Test
@@ -178,10 +179,10 @@ class DagGraphCodecTest {
 
     @Test
     void rejectsOversizedCountsBeforeTryingToReadTheirEntries() {
-        assertLimitRejected(hex("0b 7fffffff"));
-        assertLimitRejected(hex("0b ffffffff"));
-        assertLimitRejected(hex("0b 00000001 00000000 00000019"));
-        assertLimitRejected(hex("0b 00000000 00000000 7fffffff"));
+        assertLimitRejected(hex("0c 7fffffff"));
+        assertLimitRejected(hex("0c ffffffff"));
+        assertLimitRejected(hex("0c 00000001 00000000 00000019"));
+        assertLimitRejected(hex("0c 00000000 00000000 7fffffff"));
         var allowList = singleItemEdge();
         allowList[ALLOW_COUNT] = 17;
         assertLimitRejected(allowList);
@@ -191,7 +192,7 @@ class DagGraphCodecTest {
     @Test
     void rejectsMalformedStringsOverlongIdsAndNonBooleanFlagBytes() throws IOException {
         byte[] allowOne = hex("""
-                0b 00000002 00000000 00000001 00000002 00000000 00 02 02 00000001 00 03 01
+                0c 00000002 00000000 00000001 00000002 00000000 00 02 02 00000001 00 03 01
                 00000001 00000000 00000000 00000001 00 02 03 01 ffffffff 01 0001 e0
                 00000000 00000000 00000000 00000000
                 """);
@@ -209,7 +210,7 @@ class DagGraphCodecTest {
     @Test
     void validatesTheDecodedGraphEvenWhenTheBytesAreWellFormed() {
         byte[] cycle = hex("""
-                0b 00000002 00000000 00000001 00000002 00000000 00 02 03 00000001 00 03 03
+                0c 00000002 00000000 00000001 00000002 00000000 00 02 03 00000001 00 03 03
                 00000002
                 00000000 00000000 00000001 00 02 03 01 ffffffff 00 00000000 00000000
                 00000001 00000001 00000000 00 03 02 00 ffffffff 00 00000000 00000000
@@ -244,7 +245,7 @@ class DagGraphCodecTest {
 
     private static byte[] singleItemEdge() {
         return hex("""
-                0b 00000002 00000000 00000001 00000002 00000000 00 02 02 00000001 00 03 01
+                0c 00000002 00000000 00000001 00000002 00000000 00 02 02 00000001 00 03 01
                 00000001 00000000 00000000 00000001 00 02 03 01 ffffffff 00 00000000 00000000
                 00000000 00000000
                 """);

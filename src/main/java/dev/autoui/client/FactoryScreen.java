@@ -6,6 +6,8 @@ import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import net.minecraft.network.chat.Component;
 
 final class FactoryScreen extends LiveLineScreen {
+    FactoryScreen(ControllerScreenSession session) { super(session); }
+
     @Override
     protected void copyBlueprint(Snapshot state) {
         String json;

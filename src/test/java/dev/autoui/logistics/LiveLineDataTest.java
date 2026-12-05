@@ -12,6 +12,7 @@ import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.NodePolicy;
 import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
+import dev.autoui.logistics.registry.RegistrarRegistry;
 import dev.autoui.logistics.telemetry.LineTelemetry.RateSnapshot;
 import io.netty.buffer.Unpooled;
 import net.minecraft.SharedConstants;
@@ -46,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LiveLineDataTest {
     private static final UUID OWNER = new UUID(0, 1);
+    private static final UUID CONTROLLER = new UUID(0, 10);
 
     @BeforeAll
     static void bootstrap() {
@@ -57,11 +59,11 @@ class LiveLineDataTest {
     @Test
     void newAndReloadedLinesHaveAnEmptyGraphAndArePaused() {
         var original = new LiveLineData();
-        assertNotNull(original.editLines(OWNER).active().dag, "new lines must have a graph");
+        assertNotNull(host(original).active().dag, "new lines must have a graph");
         var tag = original.save(new CompoundTag(), RegistryAccess.EMPTY);
-        assertEquals(11, tag.getInt("version"));
+        assertEquals(12, tag.getInt("version"));
         var reloaded = LiveLineData.load(tag, RegistryAccess.EMPTY);
-        var line = reloaded.find(OWNER);
+        var line = reloaded.find(CONTROLLER);
         assertEquals("line-1", line.id);
         assertTrue(line.dag.graph.nodes().isEmpty());
         assertTrue(line.dag.graph.edges().isEmpty());
@@ -69,8 +71,78 @@ class LiveLineDataTest {
     }
 
     @Test
+    void twoControllersWithTheSameOwnerReloadIndependentCanvasesAndGlobalPools() {
+        var first = new UUID(0, 20);
+        var second = new UUID(0, 21);
+        var firstPos = BlockPos.ZERO;
+        var secondPos = BlockPos.ZERO.east(2);
+        var root = new CompoundTag();
+        root.putInt("version", 12);
+        var controllers = new ListTag();
+        controllers.add(savedController(first, firstPos, "North"));
+        controllers.add(savedController(second, secondPos, "South"));
+        root.put("controllers", controllers);
+
+        var restored = LiveLineData.load(root, RegistryAccess.EMPTY);
+        var one = restored.findController(first);
+        var two = restored.findController(second);
+        assertNotNull(one, "the first physical controller must not disappear on load");
+        assertNotNull(two, "sharing an owner must not collapse two controllers");
+        assertEquals(firstPos, one.controllerPos);
+        assertEquals(secondPos, two.controllerPos);
+        assertEquals(OWNER, one.ownerId);
+        assertEquals(OWNER, two.ownerId);
+        assertSame(two, restored.controllerAt(secondPos));
+        assertEquals("North", one.active().name);
+        assertEquals("South", two.active().name);
+        assertEquals(List.of("North"), List.copyOf(one.registrar.scope("GLOBAL").tags()));
+        assertEquals(List.of("South"), List.copyOf(two.registrar.scope("GLOBAL").tags()));
+        assertNull(restored.findController(OWNER), "the owner's player UUID never resolves a host");
+        var next = LiveLineData.load(restored.save(new CompoundTag(), RegistryAccess.EMPTY), RegistryAccess.EMPTY);
+        assertEquals("North", next.find(first).name);
+        assertEquals("South", next.find(second).name);
+    }
+
+    private static CompoundTag savedController(UUID controller, BlockPos pos, String name) {
+        var row = new CompoundTag();
+        row.putUUID("controller_id", controller);
+        row.putUUID("owner", OWNER);
+        row.putLong("controller_pos", pos.asLong());
+        var lines = new ListTag();
+        var line = new CompoundTag();
+        line.putString("id", "line-1");
+        line.putString("name", name);
+        DagLineStore.write(line, DagLineState.empty(), RegistryAccess.EMPTY);
+        lines.add(line);
+        row.put("lines", lines);
+        var library = new RegistrarRegistry().library(controller);
+        library.scope("GLOBAL").createTag(name);
+        row.put("registrar", library.save());
+        return row;
+    }
+
+    @Test
+    void permissionSheetsRoundTripPerControllerEvenWhenAPersonHasDifferentRoles() {
+        var original = new LiveLineData();
+        var north = original.registerController(new UUID(0, 20), OWNER, BlockPos.ZERO);
+        var south = original.registerController(new UUID(0, 21), new UUID(0, 2), BlockPos.ZERO.south());
+        var operator = new UUID(0, 11);
+        north.permissions = north.permissions.withExplicit(operator, ControllerRole.COLLABORATOR);
+        south.permissions = south.permissions.withExplicit(operator, ControllerRole.VIEWER);
+        var restored = LiveLineData.load(original.save(new CompoundTag(), RegistryAccess.EMPTY), RegistryAccess.EMPTY);
+
+        var one = restored.findController(north.controllerId);
+        var two = restored.findController(south.controllerId);
+        assertEquals(ControllerRole.COLLABORATOR, one.permissions.explicitRoles().get(operator));
+        assertEquals(ControllerRole.VIEWER, two.permissions.explicitRoles().get(operator));
+        assertEquals(OWNER, one.ownerId);
+        assertEquals(new UUID(0, 2), two.ownerId);
+        assertFalse(one.registrar == two.registrar);
+    }
+
+    @Test
     void unsupportedTablesResetInsteadOfImportingSavedOwnersOrResumeIntent() {
-        for (int version : new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12}) {
+        for (int version : new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13}) {
             var root = new CompoundTag();
             if (version != 0) root.putInt("version", version);
             var player = new CompoundTag();
@@ -88,16 +160,16 @@ class LiveLineDataTest {
             root.put("players", players);
 
             var reset = LiveLineData.load(root, RegistryAccess.EMPTY);
-            assertNull(reset.findLines(OWNER));
+            assertTrue(reset.controllers().isEmpty());
             assertTrue(reset.isDirty(), "reset table must be rewritten on the next save");
-            assertTrue(reset.save(new CompoundTag(), RegistryAccess.EMPTY).getList("players", Tag.TAG_COMPOUND).isEmpty());
+            assertTrue(reset.save(new CompoundTag(), RegistryAccess.EMPTY).getList("controllers", Tag.TAG_COMPOUND).isEmpty());
         }
     }
 
     @Test
     void fourMediaGraphPreservesChemicalSelectorsAndLayoutAcrossSaveWireAndBlueprint() {
         var data = new LiveLineData();
-        var owned = data.editLines(OWNER);
+        var owned = host(data);
         var line = owned.active();
         var ports = new ArrayList<DagGraph.Port>();
         var edges = new ArrayList<DagGraph.Edge>();
@@ -124,8 +196,8 @@ class LiveLineDataTest {
                 0, new DagLineState.Device(BlockPos.ZERO, barrel, Direction.NORTH, Direction.NORTH),
                 1, new DagLineState.Device(BlockPos.ZERO.east(), barrel, Direction.SOUTH, Direction.SOUTH))));
         var tag = data.save(new CompoundTag(), RegistryAccess.EMPTY);
-        assertEquals(11, savedLine(tag).getCompound("dag").getByteArray("logical")[0]);
-        var restored = LiveLineData.load(tag, RegistryAccess.EMPTY).find(OWNER);
+        assertEquals(12, savedLine(tag).getCompound("dag").getByteArray("logical")[0]);
+        var restored = LiveLineData.load(tag, RegistryAccess.EMPTY).find(CONTROLLER);
         assertEquals(graph, restored.dag.graph);
         assertFalse(restored.running);
 
@@ -155,11 +227,11 @@ class LiveLineDataTest {
     @Test
     void malformedTransitIsPreservedButNeverBecomesDroppableItems() {
         var original = new LiveLineData();
-        original.editLines(OWNER);
+        host(original);
         var tag = original.save(new CompoundTag(), RegistryAccess.EMPTY);
         savedLine(tag).putString("dag_transit", "invalid recovery data");
         var data = LiveLineData.load(tag, RegistryAccess.EMPTY);
-        var line = data.find(OWNER);
+        var line = data.find(CONTROLLER);
         assertTrue(line.dag.graph.nodes().isEmpty());
         assertFalse(line.dag.valid(), "malformed recovery data quarantines the graph");
         assertEquals(0, line.pendingCount());
@@ -180,7 +252,9 @@ class LiveLineDataTest {
     void worldBindingRejectsDuplicatePositionsAndOverlongThreeDimensionalLinks() {
         var origin = new BlockPos(0, 64, 0);
         assertEquals(origin.east(128), twoPorts(origin, origin.east(128)).devices.get(1).pos());
-        for (var wrong : List.of(origin, origin.east(129), origin.east(128).south(), origin.east(100).above(100))) {
+        assertEquals(origin.east(128).south(), twoPorts(origin, origin.east(128).south()).devices.get(1).pos());
+        assertEquals(origin.east(100).above(100), twoPorts(origin, origin.east(100).above(100)).devices.get(1).pos());
+        for (var wrong : List.of(origin, origin.east(129), origin.above(129), origin.north(129))) {
             assertThrows(IllegalArgumentException.class, () -> twoPorts(origin, wrong));
         }
         assertThrows(IllegalArgumentException.class, () -> twoPorts(new BlockPos(Integer.MIN_VALUE, 64, 0),
@@ -190,13 +264,13 @@ class LiveLineDataTest {
     @Test
     void mediaLossSurvivesEvenIfSavedIntentIsInconsistent() {
         var original = new LiveLineData();
-        var line = original.editLines(OWNER).active();
+        var line = host(original).active();
         line.dag = twoPorts(BlockPos.ZERO, BlockPos.ZERO.east());
         line.autoResume = line.desiredRunning = true;
         line.dag.edge(7).fault = "lost";
         line.dag.edge(7).lost = 249;
 
-        var reloaded = LiveLineData.load(original.save(new CompoundTag(), RegistryAccess.EMPTY), RegistryAccess.EMPTY).find(OWNER);
+        var reloaded = LiveLineData.load(original.save(new CompoundTag(), RegistryAccess.EMPTY), RegistryAccess.EMPTY).find(CONTROLLER);
         assertTrue(reloaded.autoResume);
         assertFalse(reloaded.running || reloaded.desiredRunning);
         assertEquals(7, reloaded.dag.lossEdge());
@@ -206,10 +280,10 @@ class LiveLineDataTest {
     @Test
     void reloadPreservesThePolicyOfAClosedLoop() {
         var original = new LiveLineData();
-        var line = original.editLines(OWNER).active();
+        var line = host(original).active();
         line.dag = feedbackLoop();
         var saved = original.save(new CompoundTag(), RegistryAccess.EMPTY);
-        var loaded = LiveLineData.load(saved, RegistryAccess.EMPTY).find(OWNER);
+        var loaded = LiveLineData.load(saved, RegistryAccess.EMPTY).find(CONTROLLER);
 
         assertEquals(line.dag.graph, loaded.dag.graph);
         assertEquals(EdgeRole.FEEDBACK, loaded.dag.graph.edges().getLast().role());
@@ -222,11 +296,11 @@ class LiveLineDataTest {
     @Test
     void reloadPreservesHandoffAndEveryPhysicalMemberWithStableIds() {
         var original = new LiveLineData();
-        var line = original.editLines(OWNER).active();
+        var line = host(original).active();
         line.dag = arrayWithHandoff();
         line.autoResume = line.desiredRunning = true;
 
-        var loaded = LiveLineData.load(original.save(new CompoundTag(), RegistryAccess.EMPTY), RegistryAccess.EMPTY).find(OWNER);
+        var loaded = LiveLineData.load(original.save(new CompoundTag(), RegistryAccess.EMPTY), RegistryAccess.EMPTY).find(CONTROLLER);
         assertEquals(new NodePolicy(false, ParallelDispatchMode.PRIORITY_FILL, List.of(9, 3)), loaded.dag.graph.policy(0));
         assertTrue(loaded.dag.graph.policy(1).handoff());
         assertEquals(line.dag.devices, loaded.dag.devices);
@@ -237,7 +311,7 @@ class LiveLineDataTest {
     @Test
     void malformedArrayBindingsAreQuarantinedAndNeverResume() {
         var original = new LiveLineData();
-        var line = original.editLines(OWNER).active();
+        var line = host(original).active();
         line.dag = arrayWithHandoff();
         line.autoResume = line.desiredRunning = true;
         var saved = original.save(new CompoundTag(), RegistryAccess.EMPTY);
@@ -257,8 +331,8 @@ class LiveLineDataTest {
                 default -> throw new AssertionError(fault);
             }
             var data = LiveLineData.load(tampered, RegistryAccess.EMPTY);
-            assertFalse(data.find(OWNER).dag.valid(), fault);
-            assertFalse(data.find(OWNER).desiredRunning, fault);
+            assertFalse(data.find(CONTROLLER).dag.valid(), fault);
+            assertFalse(data.find(CONTROLLER).desiredRunning, fault);
             assertEquals(graph, savedLine(data.save(new CompoundTag(), RegistryAccess.EMPTY)).getCompound("dag"), fault);
         }
     }
@@ -266,7 +340,7 @@ class LiveLineDataTest {
     @Test
     void malformedSavedPolicyCannotRestartALineAndIsQuarantined() {
         var original = new LiveLineData();
-        var line = original.editLines(OWNER).active();
+        var line = host(original).active();
         line.dag = feedbackLoop();
         line.autoResume = line.desiredRunning = true;
         var saved = original.save(new CompoundTag(), RegistryAccess.EMPTY);
@@ -276,8 +350,8 @@ class LiveLineDataTest {
         graph.putByteArray("logical", logical);
 
         var loaded = LiveLineData.load(saved, RegistryAccess.EMPTY);
-        assertFalse(loaded.find(OWNER).dag.valid());
-        assertFalse(loaded.find(OWNER).desiredRunning);
+        assertFalse(loaded.find(CONTROLLER).dag.valid());
+        assertFalse(loaded.find(CONTROLLER).desiredRunning);
         var reencoded = savedLine(loaded.save(new CompoundTag(), RegistryAccess.EMPTY)).getCompound("dag");
         assertArrayEquals(logical, reencoded.getByteArray("logical"));
     }
@@ -285,7 +359,7 @@ class LiveLineDataTest {
     @Test
     void rejectingAPolicyThatClosesTheForwardGraphLeavesTheLiveLineUntouched() {
         var data = new LiveLineData();
-        var line = data.editLines(OWNER).active();
+        var line = host(data).active();
         var before = line.dag = feedbackLoop();
         line.running = line.desiredRunning = true;
         var request = new DagNetwork.Request(line.id, DagNetwork.Op.SET_POLICY, 8, -1, MediaType.ENERGY,
@@ -356,6 +430,10 @@ class LiveLineDataTest {
     }
 
     private static CompoundTag savedLine(CompoundTag root) {
-        return root.getList("players", Tag.TAG_COMPOUND).getCompound(0).getList("lines", Tag.TAG_COMPOUND).getCompound(0);
+        return root.getList("controllers", Tag.TAG_COMPOUND).getCompound(0).getList("lines", Tag.TAG_COMPOUND).getCompound(0);
+    }
+
+    private static LiveLineData.PlayerLines host(LiveLineData data) {
+        return data.registerController(CONTROLLER, OWNER, new BlockPos(0, 64, 0));
     }
 }

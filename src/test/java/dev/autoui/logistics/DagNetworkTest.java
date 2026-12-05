@@ -29,6 +29,7 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
+import static dev.autoui.logistics.LiveLineProtocolTest.HOST;
 import static dev.autoui.logistics.dag.MediaType.CHEMICAL;
 import static dev.autoui.logistics.dag.MediaType.ENERGY;
 import static dev.autoui.logistics.dag.MediaType.FLUID;
@@ -54,9 +55,9 @@ class DagNetworkTest {
     }
 
     @Test
-    void allDagOperationsRoundTripWithSparseV27Ids() {
-        assertEquals("autoui:dag_read_v27", DagNetwork.ReadRequest.ID.id().toString());
-        assertEquals("autoui:view_page_v27", PagedWire.Page.ID.id().toString());
+    void allDagOperationsRoundTripWithSparseIds() {
+        assertEquals("autoui:dag_read_v28", DagNetwork.ReadRequest.ID.id().toString());
+        assertEquals("autoui:view_page_v28", PagedWire.Page.ID.id().toString());
         for (var op : Op.values()) {
             var request = switch (op) {
                 case ADD_NODE -> new Request("line-42", op, -1, -1, CHEMICAL, -1, -1);
@@ -81,20 +82,21 @@ class DagNetworkTest {
 
     @Test
     void jumpHasABoundedDedicatedPacketWithTwoDistinctLinesAndNodeIds() {
-        assertEquals("autoui:dag_jump_v27", JumpRequest.ID.id().toString());
-        var jump = new JumpRequest("line-9223372036854775807", Integer.MAX_VALUE, "line-9223372036854775806", 65536);
+        assertEquals("autoui:dag_jump_v28", JumpRequest.ID.id().toString());
+        var jump = jump("line-9223372036854775807", Integer.MAX_VALUE, "line-9223372036854775806", 65536);
         withBuffer(buf -> {
             JumpRequest.CODEC.encode(buf, jump);
-            assertTrue(buf.readableBytes() <= 78);
+            assertTrue(buf.readableBytes() <= 78 + HostToken.MAX_WIRE_BYTES);
             assertEquals(jump, JumpRequest.CODEC.decode(buf));
             JumpRequest.CODEC.encode(buf, jump);
             buf.writeByte(0);
             assertThrows(DecoderException.class, () -> JumpRequest.CODEC.decode(buf));
         });
-        for (var bad : List.of(new JumpRequest("line-1", 0, "line-1", 1), new JumpRequest("line-1", -1, "line-2", 0),
-                new JumpRequest("line-1", 0, "line-2", -1), new JumpRequest("line-1", 0, "line-0", 1))) {
+        for (var bad : List.of(jump("line-1", 0, "line-1", 1), jump("line-1", -1, "line-2", 0),
+                jump("line-1", 0, "line-2", -1), jump("line-1", 0, "line-0", 1))) {
             withBuffer(buf -> {
                 assertThrows(IllegalArgumentException.class, () -> JumpRequest.CODEC.encode(buf, bad));
+                HostToken.CODEC.encode(buf, HOST);
                 buf.writeUUID(bad.requestId()).writeUtf(bad.expectedLine()).writeVarInt(bad.node())
                         .writeUtf(bad.peerLine()).writeVarInt(bad.peerNode());
                 assertThrows(DecoderException.class, () -> JumpRequest.CODEC.decode(buf));
@@ -102,10 +104,14 @@ class DagNetworkTest {
         }
     }
 
+    private static JumpRequest jump(String line, int from, String destination, int to) {
+        return new JumpRequest(HOST, UUID.randomUUID(), line, from, destination, to);
+    }
+
     @Test
     void lateJumpRepliesCannotCancelOrOverwriteANewAttempt() {
-        var first = new JumpRequest("line-1", 0, "line-2", 1);
-        var retry = new JumpRequest("line-1", 0, "line-2", 1);
+        var first = jump("line-1", 0, "line-2", 1);
+        var retry = jump("line-1", 0, "line-2", 1);
         var denied = new Reply(null, false, List.of(), List.of(), "denied");
         var stale = new Reply(null, false, List.of(), List.of(), "stale");
         var inbox = new DagNetwork.JumpInbox();

@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class RegistrarGraphEditsTest {
     private static final UUID OWNER = new UUID(0, 1), ID = new UUID(0, 2);
+    private static final UUID CONTROLLER = new UUID(0, 10);
     private static final ResourceLocation BARREL = ResourceLocation.withDefaultNamespace("barrel");
     private static final BlockPos START = new BlockPos(0, 64, 0);
 
@@ -39,7 +40,7 @@ class RegistrarGraphEditsTest {
 
     @Test
     void controlRelayWithAnOldTransportDraftCanStillBeAddedAsAGate() {
-        var owner = new LiveLineData().editLines(OWNER);
+        var owner = host(new LiveLineData());
         var line = owner.active();
         var relay = new Device(ID, line.id, START, Direction.NORTH,
                 dev.autoui.canvas.blueprint.WorkflowBlueprint.RELAY_BLOCK, false, Map.of())
@@ -127,7 +128,7 @@ class RegistrarGraphEditsTest {
     @Test
     void removingPrimaryPromotesMemberAndKeepsTheNamedArrayAndLogicalNode() {
         var data = new LiveLineData();
-        var owner = data.editLines(OWNER);
+        var owner = host(data);
         var line = owner.active();
         var array = owner.registrar.scope(line.id).createArray("Bank");
         var primary = new Device(ID, line.id, START, Direction.NORTH, BARREL, false, Map.of());
@@ -180,20 +181,22 @@ class RegistrarGraphEditsTest {
     }
 
     @Test
-    void canvasEditsCannotClaimSomeoneElsesReservedWorldPosition() {
+    void savedNativeBindingsOnlyConflictWithReservationsOfTheSameController() {
         var data = new LiveLineData();
-        var owner = data.editLines(OWNER);
+        var owner = host(data);
         owner.registrar.put(new Device(ID, GLOBAL, START, Direction.NORTH, BARREL, false, Map.of()));
-        var outsider = data.editLines(new UUID(0, 3)).active();
+        var outsider = data.registerController(new UUID(0, 11), new UUID(0, 3), START.south());
         var foreign = new DagLineState(new DagGraph(List.of(0), List.of()),
                 Map.of(0, new DagLineState.Device(START, BARREL, Direction.NORTH, Direction.NORTH)));
-        assertThrows(DagGraphEditing.Refused.class, () -> CanvasEditService.validateRegisteredBindings(data, outsider.dag, foreign));
-        assertTrue(outsider.dag.devices.isEmpty());
+        owner.active().installGraph(foreign);
+        outsider.active().installGraph(foreign);
+        assertFalse(RegistrarGraphEdits.savedBindingsValid(owner, owner.active()));
+        assertTrue(RegistrarGraphEdits.savedBindingsValid(outsider, outsider.active()));
     }
 
     @Test
     void aBatchThatExceedsTheCombinedRegistryStorageBudgetCannotPublishItsGraph() {
-        var owner = new LiveLineData().editLines(OWNER);
+        var owner = host(new LiveLineData());
         var first = owner.active();
         assertTrue(owner.create());
         var line = owner.active();
@@ -247,7 +250,7 @@ class RegistrarGraphEditsTest {
 
         var tag = fixture.data.save(new CompoundTag(), RegistryAccess.EMPTY);
         var loaded = LiveLineData.load(tag, RegistryAccess.EMPTY);
-        var owner = loaded.findLines(OWNER);
+        var owner = loaded.findController(CONTROLLER);
         assertTrue(owner.registrar.device(ID).lost());
         assertEquals(2, RegistrarGraphEdits.refs(owner).get(ID).size());
         assertEquals("line-2", owner.active().id);
@@ -272,7 +275,7 @@ class RegistrarGraphEditsTest {
         assertNotEquals(firstLoss.deviceId(), secondLoss.deviceId());
         assertEquals(fixture.first.id, owner.registrar.device(firstLoss.deviceId()).scope());
         assertEquals(3, owner.registrar.device(secondLoss.deviceId()).ports(fixture.second.id).bytes()[0]);
-        assertEquals(ID, fixture.data.registrar.at(START).device().id());
+        assertEquals(ID, owner.registrar.at(START).device().id());
 
         var shareAgain = new RegistrarGraphEdits.Batch(owner);
         var reopened = new Device(ID, GLOBAL, START, Direction.NORTH, BARREL, false, Map.of());
@@ -283,17 +286,21 @@ class RegistrarGraphEditsTest {
         assertEquals(ID, fixture.second.dag.device(2, 0).deviceId());
 
         var loaded = LiveLineData.load(fixture.data.save(new CompoundTag(), RegistryAccess.EMPTY), RegistryAccess.EMPTY);
-        var restored = loaded.find(OWNER, fixture.second.id);
+        var restored = loaded.find(CONTROLLER, fixture.second.id);
         assertTrue(restored.dag.valid());
         assertEquals(secondLoss, restored.dag.device(0, 0));
         assertEquals(ID, restored.dag.device(2, 0).deviceId());
         assertEquals(3, restored.pendingCount());
-        assertEquals(ID, loaded.registrar.at(START).device().id());
+        assertEquals(ID, loaded.findController(CONTROLLER).registrar.at(START).device().id());
+    }
+
+    private static LiveLineData.PlayerLines host(LiveLineData data) {
+        return data.registerController(CONTROLLER, OWNER, START.north());
     }
 
     private static class Fixture {
         final LiveLineData data = new LiveLineData();
-        final LiveLineData.PlayerLines owner = data.editLines(OWNER);
+        final LiveLineData.PlayerLines owner = host(data);
         final LiveLineData.Line first = owner.active();
         final LiveLineData.Line second;
 

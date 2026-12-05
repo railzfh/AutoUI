@@ -1,6 +1,7 @@
 package dev.autoui.logistics.productivity;
 
 import dev.autoui.logistics.DagNetwork;
+import dev.autoui.logistics.HostToken;
 import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.PagedNetwork;
 import dev.autoui.logistics.PagedWire;
@@ -51,11 +52,18 @@ public final class CanvasEditNetwork {
     public record Run(boolean start) implements Change {}
 
     /** Shared request header for a canvas edit sent on a feature-specific channel. */
-    public record Ticket(UUID id, String line, UUID expectedRevision) {
+    public record Ticket(HostToken host, UUID id, String line, UUID expectedRevision) {
+        public Ticket(UUID id, String line, UUID expectedRevision) {
+            this(LiveLineNetwork.hostToken(), id, line, expectedRevision);
+        }
+
         public static final StreamCodec<FriendlyByteBuf, Ticket> CODEC = StreamCodec.of(
-                (buf, ticket) -> buf.writeUUID(ticket.id()).writeUtf(ticket.line(), LiveLineNetwork.MAX_LINE_ID_LENGTH)
-                        .writeUUID(ticket.expectedRevision()),
-                buf -> new Ticket(buf.readUUID(), buf.readUtf(LiveLineNetwork.MAX_LINE_ID_LENGTH), buf.readUUID()));
+                (buf, ticket) -> {
+                    HostToken.CODEC.encode(buf, ticket.host());
+                    buf.writeUUID(ticket.id()).writeUtf(ticket.line(), LiveLineNetwork.MAX_LINE_ID_LENGTH)
+                            .writeUUID(ticket.expectedRevision());
+                }, buf -> new Ticket(HostToken.CODEC.decode(buf), buf.readUUID(),
+                        buf.readUtf(LiveLineNetwork.MAX_LINE_ID_LENGTH), buf.readUUID()));
 
         public Ticket {
             if (id == null || expectedRevision == null || !LiveLineNetwork.validLineId(line)) {
@@ -64,10 +72,14 @@ public final class CanvasEditNetwork {
         }
     }
 
-    public record Request(UUID id, String line, UUID expectedRevision, Change change) implements CustomPacketPayload {
+    public record Request(HostToken host, UUID id, String line, UUID expectedRevision, Change change) implements CustomPacketPayload {
+        public Request(UUID id, String line, UUID expectedRevision, Change change) {
+            this(LiveLineNetwork.hostToken(), id, line, expectedRevision, change);
+        }
+
         public static final Type<Request> ID = new Type<>(LiveLineNetwork.channel("canvas_edit"));
         public static final StreamCodec<FriendlyByteBuf, Request> CODEC = StreamCodec.of(Request::encode,
-                buf -> DagNetwork.decodeBounded(buf, 256, "canvas edit", Request::decode));
+                buf -> DagNetwork.decodeBounded(buf, 256 + HostToken.MAX_WIRE_BYTES, "canvas edit", Request::decode));
 
         public Request {
             if (id == null || expectedRevision == null || !LiveLineNetwork.validLineId(line) || change == null
@@ -78,7 +90,7 @@ public final class CanvasEditNetwork {
 
         @Override public Type<Request> type() { return ID; }
 
-        public Ticket ticket() { return new Ticket(id, line, expectedRevision); }
+        public Ticket ticket() { return new Ticket(host, id, line, expectedRevision); }
 
         private static void encode(FriendlyByteBuf buf, Request request) {
             Ticket.CODEC.encode(buf, request.ticket());
@@ -108,7 +120,7 @@ public final class CanvasEditNetwork {
                 case 6 -> new Run(DagNetwork.readFlag(buf, "canvas run"));
                 default -> throw new DecoderException("Invalid canvas edit operation");
             };
-            return new Request(ticket.id(), ticket.line(), ticket.expectedRevision(), change);
+            return new Request(ticket.host(), ticket.id(), ticket.line(), ticket.expectedRevision(), change);
         }
     }
 
@@ -139,6 +151,7 @@ public final class CanvasEditNetwork {
 
     public static void send(Ticket ticket, CustomPacketPayload packet) {
         clear();
+        if (ticket.host() == null || !ticket.host().equals(LiveLineNetwork.hostToken())) return;
         waiting = ticket;
         PacketDistributor.sendToServer(packet);
     }

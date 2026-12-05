@@ -31,6 +31,8 @@ import static dev.autoui.logistics.DagNetwork.Op.*;
 import static dev.autoui.logistics.dag.MediaType.ITEM;
 import static dev.autoui.logistics.FactoryControllerGameTests.add;
 import static dev.autoui.logistics.FactoryControllerGameTests.edit;
+import static dev.autoui.logistics.FactoryControllerGameTests.open;
+import static dev.autoui.logistics.FactoryControllerGameTests.place;
 import static dev.autoui.logistics.FactoryControllerGameTests.startItems;
 
 @GameTestHolder(AutoUi.ID)
@@ -51,22 +53,26 @@ public final class LiveLineGameTests {
             helper.assertTrue(startItems(fixture.owner, data, first), "the configured line starts");
             helper.assertValueEqual(LiveLineService.manageLine(data, owner, Action.CREATE_LINE), "line_created", "new line selected");
             var second = owner.active();
+            helper.assertTrue(ControllerAccess.selectLine(fixture.owner, second.id), "actor selects the newly created draft");
             helper.assertTrue(second.dag.graph.nodes().isEmpty(), "new line starts with an independent empty graph");
             helper.assertValueEqual(LiveLineService.renameLine(data, owner, first.id, "Wrong"),
                     "line_changed", "stale rename does not rename the current line");
             LiveLineService.renameLine(data, owner, second.id, "  Workshop  ");
             helper.assertValueEqual(owner.overview(fixture.level.getGameTime()).getLast().name(), "Workshop", "rename is visible in overview");
 
-            LiveLineService.selectLine(data, owner, first.id);
-            helper.assertFalse(owner.selection().canDelete(), "running line cannot be deleted");
-            helper.assertValueEqual(LiveLineService.manageLine(data, owner, Action.DELETE_LINE), "line_running", "server also guards deletion");
+            helper.assertTrue(ControllerAccess.selectLine(fixture.owner, first.id), "return to the running line");
+            helper.assertFalse(DagLineView.snapshot(fixture.owner, owner).selection().canDelete(), "running line cannot be deleted");
+            helper.assertValueEqual(LiveLineService.manageLine(data, owner, first, Action.DELETE_LINE),
+                    "line_running", "server also guards deletion");
             LiveLineService.stop(data, first);
             first.dag.edge(0).pending = new ItemStack(Items.IRON_INGOT, 1);
-            helper.assertFalse(owner.selection().canDelete(), "held items disable deletion");
-            helper.assertValueEqual(LiveLineService.manageLine(data, owner, Action.DELETE_LINE), "pending", "held items are preserved");
+            helper.assertFalse(DagLineView.snapshot(fixture.owner, owner).selection().canDelete(), "held items disable deletion");
+            helper.assertValueEqual(LiveLineService.manageLine(data, owner, first, Action.DELETE_LINE), "pending", "held items are preserved");
             first.dag.edge(0).pending = ItemStack.EMPTY;
-            helper.assertValueEqual(LiveLineService.manageLine(data, owner, Action.DELETE_LINE), "line_deleted", "paused empty line can be deleted");
-            helper.assertValueEqual(owner.active().id, second.id, "the other line stays selected by its stable ID");
+            helper.assertValueEqual(LiveLineService.manageLine(data, owner, first, Action.DELETE_LINE),
+                    "line_deleted", "paused empty line can be deleted");
+            helper.assertValueEqual(ControllerAccess.activeGraph(fixture.owner).line().id, second.id,
+                    "the other line stays selected by its stable ID");
             helper.succeed();
         }
     }
@@ -101,36 +107,36 @@ public final class LiveLineGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void itemBudgetRotatesAcrossOwnersBeforeReturningToTheirOtherLines(GameTestHelper helper) {
+    public static void itemBudgetRotatesAcrossHostsBeforeReturningToTheirOtherLines(GameTestHelper helper) {
         try (var budgets = GameTestBudgets.limit(helper, ITEM, 8); var fixture = new Fixture(helper)) {
             var source = container(fixture, fixture.source);
             source.setItem(0, new ItemStack(Items.IRON_INGOT, 64));
             source.setItem(1, new ItemStack(Items.IRON_INGOT, 64));
-            var players = new ArrayList<Owner>();
+            var anchors = new ArrayList<BlockPos>();
             var lines = new ArrayList<LiveLineData.Line>();
-            for (int i = 0; i < 9; i++) {
-                var player = new Owner(fixture.level);
-                player.permission = 2;
-                player.setPos(fixture.anchor.getX() + 0.5, fixture.anchor.getY() + 1, fixture.anchor.getZ() + 0.5);
-                players.add(player);
-                lines.add(bindAndStart(helper, fixture, player));
-            }
-            fixture.data.editLines(players.getFirst().getUUID()).create();
-            var extra = bindAndStart(helper, fixture, players.getFirst());
             try {
-                FactoryScheduler.runInterval(fixture.level.getServer(), List.copyOf(players));
+                lines.add(bindAndStart(helper, fixture, fixture.owner, fixture.owned.active()));
+                for (int i = 0; i < 8; i++) {
+                    var player = new Owner(fixture.level);
+                    var anchor = fixture.anchor.south(2).above(i);
+                    var host = place(fixture.level, anchor, player);
+                    anchors.add(anchor);
+                    helper.assertTrue(open(player, anchor), "open a distinct physical controller");
+                    lines.add(bindAndStart(helper, fixture, player, fixture.data.findController(host.controllerId()).active()));
+                }
+                var extra = bindAndStart(helper, fixture, fixture.owner, fixture.createLine());
+                FactoryScheduler.runInterval(fixture.level.getServer());
                 helper.assertValueEqual(container(fixture, fixture.target).countItem(Items.IRON_INGOT), 64, "eight global item turns");
-                helper.assertValueEqual(source.countItem(Items.IRON_INGOT), 64, "stock remains for deferred owners");
-                helper.assertValueEqual(lines.getLast().timingSnapshot().samples(), 0L, "ninth owner waits for the next interval");
-                helper.assertValueEqual(extra.timingSnapshot().samples(), 0L, "first owner's extra line waits too");
-                FactoryScheduler.runInterval(fixture.level.getServer(), List.copyOf(players));
-                helper.assertValueEqual(lines.getLast().timingSnapshot().samples(), 1L, "deferred owner receives a turn");
-                helper.assertValueEqual(extra.timingSnapshot().samples(), 1L, "owner resumes from their next line");
+                helper.assertValueEqual(source.countItem(Items.IRON_INGOT), 64, "stock remains for deferred controllers");
+                helper.assertValueEqual(lines.getLast().timingSnapshot().samples(), 0L, "ninth host waits for the next interval");
+                helper.assertValueEqual(extra.timingSnapshot().samples(), 0L, "first host's extra line waits too");
+                FactoryScheduler.runInterval(fixture.level.getServer());
+                helper.assertValueEqual(lines.getLast().timingSnapshot().samples(), 1L, "deferred controller receives a turn");
+                helper.assertValueEqual(extra.timingSnapshot().samples(), 1L, "controller resumes from its next line");
                 helper.assertValueEqual(container(fixture, fixture.target).countItem(Items.IRON_INGOT), 128, "both intervals conserve stock");
                 helper.assertValueEqual(source.countItem(Items.IRON_INGOT), 0, "the two intervals accounted for all items");
             } finally {
-                lines.forEach(line -> LiveLineService.stop(fixture.data, line));
-                LiveLineService.stop(fixture.data, extra);
+                anchors.forEach(pos -> fixture.level.removeBlock(pos, false));
             }
             helper.succeed();
         }
@@ -200,8 +206,9 @@ public final class LiveLineGameTests {
             var resumed = LiveLineData.load(fixture.data.save(new CompoundTag(), registries), registries);
             var storage = fixture.level.getDataStorage();
             storage.set(LiveLineData.FILE_ID, resumed);
+            LiveLineData.get(fixture.level);
             try {
-                var owned = resumed.findLines(fixture.owner.getUUID());
+                var owned = resumed.findController(fixture.hostId);
                 var line = owned.active();
                 turn(fixture);
                 var pending = DagLineView.snapshot(fixture.owner, owned);
@@ -217,9 +224,10 @@ public final class LiveLineGameTests {
 
                 var afterRestart = LiveLineData.load(resumed.save(new CompoundTag(), registries), registries);
                 storage.set(LiveLineData.FILE_ID, afterRestart);
+                LiveLineData.get(fixture.level);
                 fixture.level.setBlockAndUpdate(fixture.target, Blocks.CHEST.defaultBlockState());
                 turn(fixture);
-                var paused = afterRestart.find(fixture.owner.getUUID());
+                var paused = afterRestart.find(fixture.hostId);
                 helper.assertTrue(!paused.running && !paused.desiredRunning,
                         "an available device never resumes the explicitly paused graph");
                 helper.assertValueEqual(container(fixture, fixture.source).countItem(Items.IRON_INGOT), 32,
@@ -228,6 +236,7 @@ public final class LiveLineGameTests {
                 helper.assertValueEqual(fixture.to.fluid().getFluidAmount(), 0, "fluid stays paused");
             } finally {
                 storage.set(LiveLineData.FILE_ID, fixture.data);
+                LiveLineData.get(fixture.level);
             }
             helper.succeed();
         }
@@ -279,29 +288,30 @@ public final class LiveLineGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void crossDimensionRespawnPausesEveryGraphWithoutOrphaningInFlightItems(GameTestHelper helper) {
+    public static void crossDimensionRespawnClosesTheSessionWithoutOrphaningInFlightItems(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var first = fixture.owned.active();
             fixture.bindItems(first, fixture.source, fixture.target);
             fixture.enableResume(first);
             helper.assertTrue(startItems(fixture.owner, fixture.data, first), "start the first graph");
             first.dag.edge(0).pending = new ItemStack(Items.IRON_INGOT, 7);
-            fixture.owned.create();
-            var second = fixture.owned.active();
+            var second = fixture.createLine();
             fixture.bindItems(second, fixture.source, fixture.target);
             helper.assertTrue(startItems(fixture.owner, fixture.data, second), "start the second graph");
 
             var nether = fixture.level.getServer().getLevel(Level.NETHER);
             var replacement = new Owner(nether, fixture.owner.getGameProfile());
             NeoForge.EVENT_BUS.post(new PlayerEvent.Clone(replacement, fixture.owner, true));
-            helper.assertFalse(first.running || first.desiredRunning || second.running, "death cancels run intent in the old dimension");
-            helper.assertValueEqual(first.pendingCount(), 7, "stopping does not discard the first graph's stock");
+            helper.assertTrue(ControllerAccess.activeGraph(fixture.owner).scope() == null
+                    && ControllerAccess.activeGraph(replacement).scope() == null, "neither connection retains the old console");
+            helper.assertTrue(first.running && first.desiredRunning && second.running && second.desiredRunning,
+                    "the loaded controller keeps both graphs running without an actor");
+            helper.assertValueEqual(first.pendingCount(), 7, "closing an actor's session does not discard the first graph's stock");
             helper.succeed();
         }
     }
 
-    private static LiveLineData.Line bindAndStart(GameTestHelper helper, Fixture fixture, Owner player) {
-        var line = fixture.data.editLines(player.getUUID()).active();
+    private static LiveLineData.Line bindAndStart(GameTestHelper helper, Fixture fixture, Owner player, LiveLineData.Line line) {
         helper.assertValueEqual(add(player, line, fixture.source, Direction.NORTH), "ok", "bind source");
         helper.assertValueEqual(add(player, line, fixture.target, Direction.NORTH), "ok", "bind destination");
         helper.assertValueEqual(edit(player, line, ADD_EDGE, 0, 1).diagnostic(), "ok", "link source and destination");
@@ -314,6 +324,6 @@ public final class LiveLineGameTests {
     }
 
     private static void turn(Fixture fixture) {
-        FactoryScheduler.runInterval(fixture.level.getServer(), List.of(fixture.owner));
+        FactoryScheduler.runInterval(fixture.level.getServer());
     }
 }

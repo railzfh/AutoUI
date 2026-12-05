@@ -108,6 +108,23 @@ class HighlightGeometryTest {
         assertTrue(trough.stream().allMatch(vertex -> Math.abs(vertex.x()) < 0.56));
     }
 
+    @Test
+    void controlRangeHasExactlyThirtyThreeBlockWidthsAndALighterFaceGrid() {
+        var vertices = new ArrayList<Vertex>();
+        HighlightGeometry.controlRange((x, y, z, argb) -> vertices.add(new Vertex(x, y, z, argb)),
+                POS, CENTER, 16);
+        assertEquals(-16.5, vertices.stream().mapToDouble(Vertex::x).min().orElseThrow());
+        assertEquals(16.5, vertices.stream().mapToDouble(Vertex::x).max().orElseThrow());
+        assertEquals(-16.5, vertices.stream().mapToDouble(Vertex::y).min().orElseThrow());
+        assertEquals(16.5, vertices.stream().mapToDouble(Vertex::y).max().orElseThrow());
+        assertEquals(-16.5, vertices.stream().mapToDouble(Vertex::z).min().orElseThrow());
+        assertEquals(16.5, vertices.stream().mapToDouble(Vertex::z).max().orElseThrow());
+        assertTrue(vertices.stream().allMatch(v -> Math.abs(v.x()) == 16.5 || Math.abs(v.y()) == 16.5
+                || Math.abs(v.z()) == 16.5), "all strips are on an outer block boundary");
+        var alpha = vertices.stream().mapToInt(v -> v.argb() >>> 24).summaryStatistics();
+        assertTrue(alpha.getMin() > 0 && alpha.getMin() < alpha.getMax() / 2, "the face grid is lighter than the outline");
+    }
+
     private static boolean isRedFrame(int argb) {
         int rgb = argb & 0xFFFFFF;
         return (rgb >>> 16) >= 0xD0 && (rgb >> 8 & 0xFF) <= 0x60 && (rgb & 0xFF) <= 0x60

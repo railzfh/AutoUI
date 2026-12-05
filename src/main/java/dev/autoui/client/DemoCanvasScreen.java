@@ -123,16 +123,13 @@ final class DemoCanvasScreen extends Screen {
         p.text(tr("brand.sub"), 58, 33, c(MUTED), false);
         p.rect(left + 15, 16, 1, 23, c(LINE));
         p.text(tr("header.demo"), left + 30, 16, c(ACCENT), true);
-        p.textLine(tr("header.subtitle"), left + 30, 33, themeX() - 108 - left - 30, c(MUTED), false);
+        p.textLine(tr("header.subtitle"), left + 30, 33, themeX() - 10 - left - 30, c(MUTED), false);
         g.enableScissor((int) Math.ceil(themeX() * scale), (int) Math.ceil(15 * scale),
                 (int) Math.floor((themeX() + THEME_W) * scale), (int) Math.floor(39 * scale));
         try {
             button(p, themeX(), 15, THEME_W, 24, tr("theme.button", theme.name()), c(TEXT), mx, my);
         } finally {
             g.disableScissor();
-        }
-        if (AutoUiClient.hasServer()) {
-            button(p, themeX() - 98, 15, 91, 24, tr("live.open"), c(ACCENT), mx, my);
         }
         button(p, w - 40, 15, 25, 24, Component.literal("×"), c(MUTED), mx, my);
 
@@ -354,10 +351,6 @@ final class DemoCanvasScreen extends Screen {
         double x = rawX / scale, y = rawY / scale;
         if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
             if (inside(x, y, w - 40, 15, 25, 24)) { onClose(); return true; }
-            if (AutoUiClient.hasServer() && inside(x, y, themeX() - 98, 15, 91, 24)) {
-                AutoUiClient.openLive();
-                return true;
-            }
             if (inside(x, y, themeX(), 15, THEME_W, 24)) { switchTheme(); return true; }
             for (var control : toolbarControls()) {
                 if (inside(x, y, left + control.x(), HEADER + 6, control.width(), 23)) {
@@ -455,10 +448,6 @@ final class DemoCanvasScreen extends Screen {
 
     @Override
     public boolean keyPressed(int key, int scanCode, int modifiers) {
-        if (AutoUiClient.matchesKey(key, scanCode)) {
-            onClose();
-            return true;
-        }
         return switch (key) {
             case GLFW.GLFW_KEY_DELETE -> { deleteSelection(); yield true; }
             case GLFW.GLFW_KEY_HOME, GLFW.GLFW_KEY_F -> { fit(); yield true; }

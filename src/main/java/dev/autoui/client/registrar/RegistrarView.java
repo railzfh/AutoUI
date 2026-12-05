@@ -4,6 +4,7 @@ import dev.autoui.client.highlight.WorldDeviceMark;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.registry.RelativeFace;
 import dev.autoui.logistics.registry.RegistrarPorts;
+import dev.autoui.logistics.registry.RegistrarSnapshot;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -29,7 +30,7 @@ import static dev.autoui.client.registrar.RegistrarText.*;
 /** Read-only, authorized server data. No client action changes this view optimistically. */
 record RegistrarView(String scope, String line, String dimension, Set<String> selectedTags, int array, String rebind,
                      boolean delete, boolean highlight, String filter, String filterValue,
-                     Map<String, Scope> scopeIndex, DeviceIndex index) {
+                     Map<String, Scope> scopeIndex, DeviceIndex index, RegistrarSnapshot.Authority authority) {
     static final String GLOBAL = "GLOBAL";
     private static final int WHITE = 0xFFFFFF;
 
@@ -85,7 +86,8 @@ record RegistrarView(String scope, String line, String dimension, Set<String> se
         return new RegistrarView(tag.getString("scope"), tag.getString("line"), tag.getString("dimension"),
                 Set.copyOf(strings(tag, "selectedTags")), tag.getInt("array"), tag.getString("rebind"),
                 tag.getBoolean("delete"), tag.getBoolean("highlight"), tag.getString("filter"), tag.getString("filterValue"),
-                Collections.unmodifiableMap(scopes), DeviceIndex.of(compounds(tag, "devices", RegistrarView::readDevice)));
+                Collections.unmodifiableMap(scopes), DeviceIndex.of(compounds(tag, "devices", RegistrarView::readDevice)),
+                RegistrarSnapshot.authority(tag));
     }
 
     private static Scope readScope(CompoundTag tag) {
@@ -157,9 +159,16 @@ record RegistrarView(String scope, String line, String dimension, Set<String> se
     }
 
     List<WorldDeviceMark> worldMarks(String dimension, String currentLine) {
+        return worldMarks(dimension, currentLine, null);
+    }
+
+    record Inspection(boolean enabled, String scope, String filter, String value) {}
+
+    List<WorldDeviceMark> worldMarks(String dimension, String currentLine, Inspection local) {
         // Keep all authorized identities available for independent pins. The renderer checks held items.
+        var inspection = local == null ? new Inspection(highlight, scope, filter, filterValue) : local;
         return devices().stream().filter(device -> dimension.equals(device.dimension()))
-                .map(device -> mark(device, highlight && matches(device, currentLine))).toList();
+                .map(device -> mark(device, inspection.enabled() && matches(device, currentLine, inspection))).toList();
     }
 
     List<WorldDeviceMark> locateMarks(String line, int node, int member) {
@@ -206,16 +215,16 @@ record RegistrarView(String scope, String line, String dimension, Set<String> se
         return new RegistrarClient.HudDevice(block, owner.name(), device.global(), owner.color(), tags, name);
     }
 
-    private boolean matches(Device device, String currentLine) {
-        return switch (filter) {
+    private static boolean matches(Device device, String currentLine, Inspection inspection) {
+        return switch (inspection.filter()) {
             case "ALL" -> true;
             case "CANVAS" -> currentLine != null && (device.scope().equals(currentLine) || device.referencedBy(currentLine));
             case "GLOBAL" -> device.global();
             case "ARRAY" -> {
-                var ref = device.reference(scope);
-                yield ref != null && ref.array() >= 0 && Integer.toString(ref.array()).equals(filterValue);
+                var ref = device.reference(inspection.scope());
+                yield ref != null && ref.array() >= 0 && Integer.toString(ref.array()).equals(inspection.value());
             }
-            case "TAG" -> device.tags().getOrDefault(scope, List.of()).contains(filterValue);
+            case "TAG" -> device.tags().getOrDefault(inspection.scope(), List.of()).contains(inspection.value());
             default -> false;
         };
     }

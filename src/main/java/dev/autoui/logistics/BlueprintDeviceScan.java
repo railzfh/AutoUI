@@ -17,7 +17,6 @@ import dev.autoui.logistics.registry.RegistrarPorts;
 import dev.autoui.logistics.registry.RelativeFace;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.SectionPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
@@ -67,14 +66,13 @@ final class BlueprintDeviceScan {
     /** Synchronous reference used by the chemical bridge GameTest. */
     static Result collect(ServerPlayer player, BlockPos anchor, int radius, String line, List<Requirement> requirements,
                           Map<RegistrarPorts, Set<Integer>> nodesByDraft) {
-        var level = player.serverLevel();
-        var data = LiveLineData.get(level);
-        var owner = data.findLines(player.getUUID());
-        if (owner == null || !owner.active().id.equals(line) || ControllerAccess.graph(player, anchor) == null) {
+        var target = ControllerAccess.writableGraph(player);
+        var scope = target.scope();
+        if (scope == null || !target.line().id.equals(line) || !target.hostRef().pos().equals(anchor)) {
             return new Result(List.of(), Map.of(), false);
         }
-        return new Discovery(anchor, radius, requirements, nodesByDraft).advance(player,
-                ControllerAccess.world(level, player.getUUID(), anchor), data, owner, owner.active(),
+        return new Discovery(anchor, Math.min(radius, scope.controllerRadius()), requirements, nodesByDraft).advance(player,
+                ControllerAccess.world(scope.level(), scope.hostId(), anchor), target.data(), target.owner(), target.line(),
                 new BlueprintScanBudget(WorkBudgetGovernor.Work.UNLIMITED));
     }
 
@@ -141,7 +139,7 @@ final class BlueprintDeviceScan {
                 if (identity == null) {
                     if (!budget.maintain()) return null;
                     pos = nearest.get(next);
-                    var located = included.contains(pos) ? null : locate(level, pos);
+                    var located = included.contains(pos) ? null : locate(scope, pos);
                     if (located == null || !WorkflowBlueprint.validBlockId(located.block())) {
                         next++;
                         continue;
@@ -215,10 +213,10 @@ final class BlueprintDeviceScan {
             this.anchor = anchor;
             this.radius = radius;
             this.relayWanted = relayWanted;
-            x = section(anchor.getX() - radius);
-            z = minZ = section(anchor.getZ() - radius);
-            maxZ = section(anchor.getZ() + radius);
-            maxX = section(anchor.getX() + radius);
+            x = section((long) anchor.getX() - radius);
+            z = minZ = section((long) anchor.getZ() - radius);
+            maxZ = section((long) anchor.getZ() + radius);
+            maxX = section((long) anchor.getX() + radius);
             order = Comparator.<BlockPos>comparingDouble(anchor::distSqr).thenComparingInt(BlockPos::getX)
                     .thenComparingInt(BlockPos::getY).thenComparingInt(BlockPos::getZ);
             nearest = new PriorityQueue<>(MAX_PROBED_ENTITIES + 1, order.reversed());
@@ -265,7 +263,7 @@ final class BlueprintDeviceScan {
         }
     }
 
-    private static int section(int axis) { return SectionPos.blockToSectionCoord(axis); }
+    private static int section(long axis) { return (int) Math.floorDiv(axis, 16); }
 
     static LevelChunk loadedChunk(ServerLevel level, BlockPos pos) {
         return pos == null ? null : level.getChunkSource().getChunkNow(section(pos.getX()), section(pos.getZ()));
@@ -278,7 +276,9 @@ final class BlueprintDeviceScan {
                 ? pos.relative(ChestBlock.getConnectedDirection(state)) : null;
     }
 
-    private static Located locate(ServerLevel level, BlockPos pos) {
+    private static Located locate(ProbeScope scope, BlockPos pos) {
+        if (!scope.contains(pos)) return null;
+        var level = scope.level();
         var chunk = loadedChunk(level, pos);
         if (chunk == null) return null;
         var entity = chunk.getBlockEntities().get(pos);
@@ -287,6 +287,7 @@ final class BlueprintDeviceScan {
         var block = BuiltInRegistries.BLOCK.getKey(state.getBlock());
         var partner = partner(state, pos);
         if (partner == null) return new Located(block, null, entity, null);
+        if (!scope.contains(partner)) return null;
         var other = loadedChunk(level, partner);
         if (other == null) return null;
         var paired = other.getBlockEntities().get(partner);
@@ -298,8 +299,8 @@ final class BlueprintDeviceScan {
 
     static boolean accessible(ProbeScope scope, ServerPlayer player, BlockPos pos, BlockPos partner) {
         var level = scope.level();
-        if (!loaded(level, pos) || !player.mayInteract(level, pos)) return false;
-        if (partner != null && (!loaded(level, partner) || !player.mayInteract(level, partner))) return false;
+        if (!scope.contains(pos) || !loaded(level, pos) || !player.mayInteract(level, pos)) return false;
+        if (partner != null && (!scope.contains(partner) || !loaded(level, partner) || !player.mayInteract(level, partner))) return false;
         // The no-player scope checks both chest halves and rejects even keyed locks and unopened loot.
         return UniversalDeviceAdapter.containerAccessQuietly(scope, pos) == Availability.AVAILABLE;
     }

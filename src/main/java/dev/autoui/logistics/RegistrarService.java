@@ -1,17 +1,21 @@
 package dev.autoui.logistics;
 
-import dev.autoui.AutoUi;
+import dev.autoui.item.DeviceRegistrar;
+import dev.autoui.logistics.ControllerAccess.ActiveGraph;
+import dev.autoui.logistics.ControllerAccess.HostRef;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraphCodec;
+import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.model.Availability;
 import dev.autoui.logistics.registry.RegistrarClick;
 import dev.autoui.logistics.registry.RegistrarConfig;
 import dev.autoui.logistics.registry.RegistrarConfig.Filter;
 import dev.autoui.logistics.registry.RegistrarNetwork.Op;
 import dev.autoui.logistics.registry.RegistrarNetwork.Request;
+import dev.autoui.logistics.registry.RegistrarNetwork.Source;
 import dev.autoui.logistics.registry.RegistrarRegistry;
 import dev.autoui.logistics.registry.RegistrarRegistry.Device;
 import dev.autoui.logistics.registry.RegistrarRegistry.Library;
@@ -22,39 +26,55 @@ import dev.autoui.logistics.registry.RegistrarPorts;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
 
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 import static dev.autoui.logistics.registry.RegistrarRegistry.GLOBAL;
 
 /** Server-thread registrar commands. Every physical or graph write is authorized anew. */
 final class RegistrarService {
-    private static final ResourceLocation WAND = ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "device_registrar");
-
     private RegistrarService() {}
 
-    record Context(LiveLineData data, PlayerLines owner, ProbeScope access) {
-        Library library() { return owner.registrar; }
-        RegistrarConfig config() { return library().config(); }
-        String selected() { return config().scope(owner.active().id); }
+    record Authority(HostRef host, UUID consoleSession, UUID selection, ControllerRole role, ItemStack wand) {}
 
-        boolean knowsScope(String id) { return GLOBAL.equals(id) || owner.byId(id) != null; }
+    record Context(ActiveGraph graph, Source source, ItemStack wand) {
+        LiveLineData data() { return graph.data(); }
+        PlayerLines owner() { return graph.owner(); }
+        LiveLineData.Line line() { return graph.line(); }
+        ProbeScope access() { return graph.scope(); }
+        Authority authority() { return new Authority(graph.hostRef(), graph.sessionId(), graph.selectionId(), graph.role(), wand); }
+        boolean writable() { return graph.role().canWrite(); }
+        boolean matches(Request request) {
+            return source == request.source() && graph.hostId().equals(request.host())
+                    && Objects.equals(graph.sessionId(), request.consoleSession());
+        }
+        Library library() { return owner().registrar; }
+        RegistrarConfig config() { return library().config(); }
+        String selected() { return config().scope(line().id); }
+
+        boolean knowsScope(String id) { return GLOBAL.equals(id) || owner().byId(id) != null; }
 
         void dirty() {
             library().touch();
-            data.setDirty();
+            data().setDirty();
+        }
+
+        RegistrarSnapshot.Authority rowsAuthority() {
+            return new RegistrarSnapshot.Authority(graph.hostId(), graph.hostRef().pos(), writable(), access().controllerRadius(), graph.sessionId());
         }
     }
 
     static String click(Context ctx, BlockPos pos, Direction side, boolean sneak, GraphWorkQueue.Compiler compiler) {
+        if (ctx == null || ctx.source() != Source.WAND || !ctx.writable()) return "denied";
         if (!ctx.library().storageAvailable()) return "registry_storage_limit";
         try {
             return editBinding(ctx, pos, side, sneak, compiler);
@@ -64,12 +84,11 @@ final class RegistrarService {
     }
 
     private static String editBinding(Context ctx, BlockPos pos, Direction face, boolean sneak, GraphWorkQueue.Compiler compiler) {
-        requireAvailable(ctx.access(), pos);
+        requireAvailable(ctx, pos);
         var level = ctx.access().level();
         var block = UniversalDeviceAdapter.blockId(level, pos);
         require(block != null, "unavailable");
-        var at = ctx.data().registrar.at(pos);
-        require(at == null || at.library() == ctx.library(), "occupied");
+        var at = ctx.library().at(pos);
         var found = at == null ? null : at.device();
         var config = ctx.config().state();
         var target = ctx.selected();
@@ -140,17 +159,18 @@ final class RegistrarService {
     }
 
     static String apply(ServerPlayer player, Context ctx, Request request, GraphWorkQueue.Compiler compiler) {
-        if (ctx == null) return "denied";
+        if (ctx == null || !ctx.matches(request)) return "denied";
         var op = request.op();
         if (op == Op.SYNC) return null;
+        if (!ctx.writable()) return "denied";
         if (!ctx.library().storageAvailable()) return "registry_storage_limit";
         var selected = ctx.selected();
         var target = request.scope().isEmpty() ? selected : request.scope();
         if (op == Op.SELECT_SCOPE && !request.value().isEmpty()) target = request.value();
         if (!ctx.knowsScope(target)) return "stale";
-        boolean canvas = op.canvasEdit() || (op == Op.COLOR || op == Op.ARRAY_CREATE) && target.equals(ctx.owner().active().id);
-        if (!canvas && !held(player)) return "denied";
-        if (canvas && !target.equals(ctx.owner().active().id)) return "stale";
+        boolean canvas = op.canvasEdit() || op == Op.COLOR || op == Op.ARRAY_CREATE;
+        if (canvas != (ctx.source() == Source.CONSOLE)) return "denied";
+        if (canvas && !target.equals(ctx.line().id)) return "stale";
         try {
             if (op.canvasEdit()) {
                 graphEdit(ctx, request, compiler);
@@ -249,14 +269,14 @@ final class RegistrarService {
     }
 
     private static void graphEdit(Context ctx, Request request, GraphWorkQueue.Compiler compiler) {
-        var line = ctx.owner().active();
+        var line = ctx.line();
         var batch = new RegistrarGraphEdits.Batch(ctx.owner(), compiler);
         Device removed = null;
         switch (request.op()) {
             case REFERENCE -> {
                 var device = device(ctx, request.value());
                 require(RegistrarGraphEdits.usableIn(device, line), "denied");
-                requireActive(ctx.access(), device);
+                requireActive(ctx, device);
                 requireFree(ctx, device.pos());
                 batch.attach(line, request.number(), device, false);
                 if (request.number() != -1) batch.validatePlacement(ctx.access(), device.id());
@@ -264,13 +284,13 @@ final class RegistrarService {
             case REMOVE -> {
                 removed = device(ctx, request.value());
                 require(RegistrarGraphEdits.usableIn(removed, line), "denied");
-                if (!removed.lost()) requireAvailable(ctx.access(), removed.pos());
+                if (!removed.lost()) requireAvailable(ctx, removed.pos());
                 batch.detach(line, removed);
             }
             case PORT -> {
                 var device = device(ctx, request.value());
                 require(RegistrarGraphEdits.usableIn(device, line), "denied");
-                requireActive(ctx.access(), device);
+                requireActive(ctx, device);
                 requireFree(ctx, device.pos());
                 int index = request.number() / RegistrarPorts.MODE_COUNT, mode = request.number() % RegistrarPorts.MODE_COUNT;
                 var media = RegistrarPorts.media(index);
@@ -282,7 +302,7 @@ final class RegistrarService {
                         if (binding.lost() || device.id().equals(binding.deviceId())) continue;
                         var other = ctx.library().device(binding.deviceId());
                         require(RegistrarGraphEdits.matches(other, binding) && RegistrarGraphEdits.usableIn(other, line), "stale");
-                        requireActive(ctx.access(), other);
+                        requireActive(ctx, other);
                         requireFree(ctx, other.pos());
                     }
                 }
@@ -298,9 +318,9 @@ final class RegistrarService {
 
     static CompoundTag snapshot(Context ctx) {
         if (ctx == null || !ctx.library().storageAvailable()) return RegistrarSnapshot.empty();
-        return RegistrarSnapshot.write(ctx.library(), lineNames(ctx), ctx.owner().active().id, ctx.access().level().dimension().location(),
+        return RegistrarSnapshot.write(ctx.library(), lineNames(ctx), ctx.line().id, ctx.access().level().dimension().location(),
                 device -> access(ctx.access(), device.pos()) == Availability.AVAILABLE,
-                device -> RegistrarGraphEdits.refs(ctx.owner(), device));
+                device -> RegistrarGraphEdits.refs(ctx.owner(), device), ctx.rowsAuthority());
     }
 
     static Map<String, String> lineNames(Context ctx) {
@@ -309,18 +329,12 @@ final class RegistrarService {
         return names;
     }
 
-    static boolean held(ServerPlayer player) {
-        return WAND.equals(BuiltInRegistries.ITEM.getKey(player.getMainHandItem().getItem()))
-                || WAND.equals(BuiltInRegistries.ITEM.getKey(player.getOffhandItem().getItem()));
-    }
-
-    static Context context(ServerPlayer player, boolean initialize) {
-        if (!ControllerAccess.canAct(player)) return null;
-        var target = ControllerAccess.activeGraph(player);
-        if (target.scope() == null) return null;
-        var owner = target.owner();
-        if (owner == null && initialize) owner = target.data().editLines(player.getUUID());
-        return owner == null ? null : new Context(target.data(), owner, target.scope());
+    static Context context(ServerPlayer player, Source source) {
+        var stack = source == Source.WAND ? DeviceRegistrar.held(player) : null;
+        var target = source == Source.WAND
+                ? ControllerAccess.boundReadGraph(player, DeviceRegistrar.binding(stack))
+                : ControllerAccess.activeGraph(player);
+        return target == null || target.scope() == null ? null : new Context(target, source, stack);
     }
 
     private static boolean visible(Context ctx, String scope, Device device) {
@@ -337,24 +351,34 @@ final class RegistrarService {
         return device;
     }
 
-    private static void requireActive(ProbeScope scope, Device device) {
-        requireAvailable(scope, device.pos());
-        require(!device.lost() && device.block().equals(UniversalDeviceAdapter.blockId(scope.level(), device.pos())), "unavailable");
+    private static void requireActive(Context ctx, Device device) {
+        requireAvailable(ctx, device.pos());
+        require(!device.lost() && device.block().equals(UniversalDeviceAdapter.blockId(ctx.access().level(), device.pos())),
+                "unavailable");
     }
 
     static Availability access(ProbeScope scope, BlockPos pos) {
         return UniversalDeviceAdapter.containerAccessQuietly(scope, pos);
     }
 
-    private static void requireAvailable(ProbeScope scope, BlockPos pos) {
+    private static void requireAvailable(Context ctx, BlockPos pos) {
+        var scope = ctx.access();
+        var anchor = ctx.graph().hostRef().pos();
+        int radius = scope.controllerRadius();
+        require(scope.canWrite(), "denied");
+        require(ControllerAccess.inRange(anchor, pos, radius), "outside_range");
+        if (scope.check(pos) == Availability.AVAILABLE) {
+            var partner = UniversalDeviceAdapter.connectedChestPartner(scope.level(), pos);
+            require(partner == null || ControllerAccess.inRange(anchor, partner, radius), "outside_range");
+        }
         var access = access(scope, pos);
         require(access == Availability.AVAILABLE, access == Availability.INACCESSIBLE ? "denied" : "unavailable");
     }
 
     private static void requireFree(Context ctx, BlockPos pos) {
-        require(!ctx.data().nativeBound(pos, null), "occupied");
+        require(!ctx.owner().nativeBound(pos, null), "occupied");
         var partner = UniversalDeviceAdapter.connectedChestPartner(ctx.access().level(), pos);
-        require(partner == null || ctx.data().registrar.at(partner) == null && !ctx.data().nativeBound(partner, null), "occupied");
+        require(partner == null || ctx.library().at(partner) == null && !ctx.owner().nativeBound(partner, null), "occupied");
     }
 
     private static void validateClick(RegistrarClick.Kind kind, Direction face, ResourceLocation block, ResourceLocation expected) {
@@ -378,12 +402,16 @@ final class RegistrarService {
     }
 
     static void feedback(ServerPlayer player, String key) {
+        feedback(player, key, ExecutionProfile.DEFAULT.controllerRadius());
+    }
+
+    static void feedback(ServerPlayer player, String key, int radius) {
         if (key == null) return;
         var translation = switch (key) {
             case "throttled", "edit_reply_unknown" -> "autoui.dag.status." + key;
             default -> "autoui.registrar.feedback." + key;
         };
-        var message = Component.translatable(translation);
+        var message = "outside_range".equals(key) ? Component.translatable(translation, radius) : Component.translatable(translation);
         if ("type_mismatch".equals(key) || "horizontal_only".equals(key)) message.withStyle(ChatFormatting.RED);
         player.displayClientMessage(message, true);
     }

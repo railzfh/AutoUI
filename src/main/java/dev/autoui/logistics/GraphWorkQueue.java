@@ -2,6 +2,7 @@ package dev.autoui.logistics;
 
 import com.mojang.logging.LogUtils;
 import dev.autoui.logistics.ControllerAccess.ActiveGraph;
+import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.WorkBudgetGovernor.Context;
 import dev.autoui.logistics.dag.CompileBudget;
@@ -13,6 +14,7 @@ import net.minecraft.server.level.ServerPlayer;
 import org.slf4j.Logger;
 
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.function.BooleanSupplier;
@@ -26,17 +28,20 @@ final class GraphWorkQueue {
 
     private GraphWorkQueue() {}
 
-    static void submit(ServerPlayer player, String line, UUID ticket, int estimate, int bytes, Supplier<String> currentError,
+    static void submit(ActiveGraph graph, String line, UUID ticket, int estimate, int bytes, Supplier<String> currentError,
                        Consumer<Compiler> execute, Consumer<String> refuse) {
-        var level = player.serverLevel();
+        var player = graph.scope().player();
+        var playerLevel = player.serverLevel();
+        var level = graph.scope().level();
         var server = level.getServer();
         var connection = player.connection;
         if (connection == null) return;
-        var context = context(level, player.getUUID(), line);
-        BooleanSupplier current = () -> player.connection == connection && player.serverLevel() == level
+        var context = context(graph.scope(), line);
+        BooleanSupplier current = () -> player.connection == connection && player.serverLevel() == playerLevel
                 && connection.getConnection().isConnected() && server.getPlayerList().getPlayer(player.getUUID()) == player;
         QUEUES.computeIfAbsent(server, key -> new Dispatcher(FactoryScheduler.workBudget(key)))
-                .submit(context, player, ticket, estimate, bytes, server.getTickCount(), current, currentError, execute, refuse);
+                .submit(context, player.getUUID(), player, ticket, estimate, bytes, server.getTickCount(), current,
+                        currentError, execute, refuse);
     }
 
     static boolean admit(WorkBudgetGovernor governor, Context context, int estimate, Runnable execute) {
@@ -61,7 +66,15 @@ final class GraphWorkQueue {
     }
 
     static Context context(ServerLevel level, UUID owner, String line) {
-        return new Context(owner, level.dimension().location().toString(), line);
+        return context(level, owner, null, line);
+    }
+
+    static Context context(ServerLevel level, UUID owner, UUID controllerId, String line) {
+        return new Context(owner, level.dimension().location().toString(), controllerId, line);
+    }
+
+    static Context context(ProbeScope scope, String line) {
+        return context(scope.level(), scope.owner(), scope.hostId(), line);
     }
 
     static void tick(MinecraftServer server) {
@@ -92,11 +105,16 @@ final class GraphWorkQueue {
 
         void submit(Context context, Object connection, UUID ticket, int estimate, int bytes, int tick,
                     BooleanSupplier connected, Supplier<String> currentError, Consumer<Compiler> execute, Consumer<String> refuse) {
+            submit(context, context.owner(), connection, ticket, estimate, bytes, tick, connected, currentError, execute, refuse);
+        }
+
+        void submit(Context context, UUID actor, Object connection, UUID ticket, int estimate, int bytes, int tick,
+                    BooleanSupplier connected, Supplier<String> currentError, Consumer<Compiler> execute, Consumer<String> refuse) {
             if (!connected.getAsBoolean()) return;
             governor.beginTick(tick);
             var compiler = new Compiler(governor, context);
             Consumer<String> reply = error -> { if (connected.getAsBoolean()) refuse.accept(error); };
-            entries.submit(new GraphWorkBacklog.Job(context.owner(), ticket, connection, bytes,
+            entries.submit(new GraphWorkBacklog.Job(actor, ticket, connection, bytes,
                     () -> {
                         if (!connected.getAsBoolean()) return "stale";
                         try {
@@ -125,9 +143,15 @@ final class GraphWorkQueue {
         Target(ActiveGraph graph) { this(graph, graph.line(), graph.line().graphRevision); }
 
         String error(ActiveGraph now, String stale) {
-            if (!graph.scope().sameAuthority(now.scope())) return "denied";
-            return now.data() == graph.data() && now.owner() == graph.owner() && now.line() == line
-                    && revision.equals(line.graphRevision) ? null : stale;
+            if (now == null || now.scope() == null) return "denied";
+            if (!sameTarget(now) || !revision.equals(line.graphRevision)) return stale;
+            return graph.scope().sameAuthority(now.scope()) ? null : "denied";
+        }
+
+        boolean sameTarget(ActiveGraph now) {
+            return now != null && Objects.equals(LiveLineNetwork.token(graph), LiveLineNetwork.token(now))
+                    && Objects.equals(graph.selectionId(), now.selectionId())
+                    && now.data() == graph.data() && now.owner() == graph.owner() && now.line() == line;
         }
     }
 
@@ -140,7 +164,7 @@ final class GraphWorkQueue {
 
         <T> T prepare(String line, CompileBudget budget, Function<CompileBudget, T> operation) {
             if (governor == null) return operation.apply(budget);
-            try (var work = governor.work(new Context(context.owner(), context.dimension(), line))) {
+            try (var work = governor.work(new Context(context.owner(), context.dimension(), context.controllerId(), line))) {
                 work.recordCompile(0); // Attribute the elapsed preparation to this graph, not the active canvas of a batch.
                 long before = budget.used();
                 try {

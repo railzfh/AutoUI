@@ -66,8 +66,7 @@ public final class DagExecutionGraphGameTests {
 
     @GameTest(template = "line_test")
     public static void twoRealChestsNeverBounceReturnedStockThroughAnotherFaceInOneTurn(GameTestHelper helper) {
-        var f = new Fixture(helper);
-        try {
+        try (var f = new Fixture(helper)) {
             f.container(f.base.source).clearContent();
             f.container(f.base.target).setItem(0, new ItemStack(Items.IRON_INGOT, 4));
             f.add(f.base.source, Direction.NORTH);
@@ -77,19 +76,14 @@ public final class DagExecutionGraphGameTests {
             var feedback = new Request(f.line.id, ADD_EDGE, 1, 0, ITEM, 0, 1, EdgeRole.FEEDBACK, 0, ThresholdRule.NONE);
             helper.assertValueEqual(GraphGameTestEdits.apply(f.base.owner, feedback).diagnostic(), "ok", "close explicit loop");
             f.edit(TOGGLE_LINE, 0, 0);
-            f.turn();
+            var scope = ControllerAccess.world(f.base.level, f.base.hostId, f.base.anchor);
+            long tick = f.base.level.getGameTime();
+            DagDispatch.run(scope, f.base.data, f.line, tick);
             helper.assertValueEqual(f.count(f.base.source, Items.IRON_INGOT), 4, "returned stock stays in the buffer");
             helper.assertValueEqual(f.count(f.base.target, Items.IRON_INGOT), 0, "nothing bounced back this turn");
-            helper.runAfterDelay(1, () -> {
-                try (f) {
-                    f.turn();
-                    helper.assertValueEqual(f.count(f.base.target, Items.IRON_INGOT), 4, "buffer is consumable next turn");
-                    helper.succeed();
-                }
-            });
-        } catch (RuntimeException | Error failure) {
-            f.close();
-            throw failure;
+            DagDispatch.run(scope, f.base.data, f.line, tick + f.line.profile.intervalTicks());
+            helper.assertValueEqual(f.count(f.base.target, Items.IRON_INGOT), 4, "buffer is consumable next turn");
+            helper.succeed();
         }
     }
 
@@ -254,7 +248,7 @@ public final class DagExecutionGraphGameTests {
             helper.assertValueEqual(fixture.count(fixture.base.source, Items.GOLD_INGOT), 0, "both gold batches are accounted for");
             helper.assertValueEqual(fixture.line.timingSnapshot().samples(), 3L, "missing relay still costs one timed line turn");
             helper.assertTrue(fixture.view().running(), "a missing relay does not stop the whole line");
-            helper.assertValueEqual(fixture.reload().find(fixture.base.owner.getUUID()).dag.graph, fixture.line.dag.graph,
+            helper.assertValueEqual(fixture.reload().find(fixture.base.hostId).dag.graph, fixture.line.dag.graph,
                     "v4 retains both relay bindings and the edge filter");
             helper.succeed();
         }
@@ -283,17 +277,13 @@ public final class DagExecutionGraphGameTests {
     public static void deviceAdmissionChecksOwnershipRangeLocksChunksAndFaces(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var guest = new FactoryControllerGameTests.Owner(fixture.base.level);
-            fixture.base.data.editLines(guest.getUUID());
+            helper.assertFalse(FactoryControllerGameTests.open(guest, fixture.base.anchor), "guest cannot open the owner's host");
             helper.assertValueEqual(GraphGameTestEdits.apply(guest, new Request(fixture.line.id, READ, 0, 0)).diagnostic(),
                     "denied", "another owner's line ID cannot authorize reads");
-            var outside = fixture.put(fixture.base.anchor.above(65), Blocks.BARREL);
-            var boundary = fixture.put(fixture.base.anchor.above(64), Blocks.BARREL);
+            var outside = fixture.put(fixture.base.anchor.above(17), Blocks.BARREL);
+            var boundary = fixture.put(fixture.base.anchor.above(16), Blocks.BARREL);
             fixture.aim(outside, Direction.NORTH);
-            helper.assertValueEqual(fixture.apply(ADD_NODE, 0, 0).diagnostic(), "denied", "65 is outside the controller radius");
-            var unloaded = new BlockPos(24_000_000, 64, 24_000_000);
-            fixture.aim(unloaded, Direction.NORTH);
-            helper.assertValueEqual(fixture.apply(ADD_NODE, 0, 0).diagnostic(), "unavailable", "unloaded binding rejected");
-            helper.assertFalse(fixture.base.level.hasChunkAt(unloaded), "edit did not generate a chunk");
+            helper.assertValueEqual(fixture.apply(ADD_NODE, 0, 0).diagnostic(), "denied", "17 is outside the controller radius");
             var locked = fixture.container(fixture.base.target);
             locked.lockKey = new LockCode("DAG Test Key");
             fixture.aim(fixture.base.target, Direction.NORTH);
@@ -310,28 +300,54 @@ public final class DagExecutionGraphGameTests {
             helper.assertValueEqual(fixture.count(fixture.base.source, Items.IRON_INGOT), 32, "lock is rechecked on dispatch");
             fixture.container(boundary).lockKey = LockCode.NO_LOCK;
             fixture.turn();
-            helper.assertValueEqual(fixture.count(boundary, Items.IRON_INGOT), 32, "exactly 64 blocks is authorized");
+            helper.assertValueEqual(fixture.count(boundary, Items.IRON_INGOT), 32, "exactly 16 blocks is authorized");
             helper.assertValueEqual(fixture.count(fixture.base.source, Items.IRON_INGOT), 0, "the unlocked delivery conserved stock");
             helper.succeed();
         }
     }
 
     @GameTest(template = "line_test")
-    public static void directOperatorBindingStillHonorsThe128BlockRadius(GameTestHelper helper) {
+    public static void deviceAdmissionDoesNotLoadAnUnloadedChunkInsideTheControllerCube(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var anchor = new BlockPos(24_000_007, 100, 24_000_007);
+        var unloaded = anchor.east(9);
+        level.getChunk(anchor);
+        var owner = new FactoryControllerGameTests.Owner(level);
+        var host = FactoryControllerGameTests.place(level, anchor, owner);
+        try {
+            helper.assertTrue(FactoryControllerGameTests.open(owner, anchor), "open a real controller near the chunk boundary");
+            helper.assertFalse(level.hasChunkAt(unloaded), "next chunk starts unloaded");
+            var line = LiveLineData.get(level).findController(host.controllerId()).active();
+            helper.assertValueEqual(FactoryControllerGameTests.add(owner, line, unloaded, Direction.NORTH), "unavailable",
+                    "unloaded in-range binding rejected");
+            helper.assertFalse(level.hasChunkAt(unloaded), "edit did not generate a chunk");
+            helper.succeed();
+        } finally {
+            level.removeBlock(anchor, false);
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void anOperatorNeedsAControllerAndUsesItsRange(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var operator = new FactoryControllerGameTests.Owner(fixture.base.level);
             operator.permission = 2;
-            var origin = fixture.base.anchor.above();
-            operator.setPos(origin.getX() + 0.5, origin.getY(), origin.getZ() + 0.5);
-            var line = fixture.base.data.editLines(operator.getUUID()).active();
-            var boundary = fixture.put(origin.above(128), Blocks.BARREL);
-            var outside = fixture.put(origin.above(129), Blocks.BARREL);
-            var add = new Request(line.id, ADD_NODE, 0, 0);
-            operator.aimed = new BlockHitResult(Vec3.atCenterOf(outside), Direction.NORTH, outside, false);
-            helper.assertValueEqual(GraphGameTestEdits.apply(operator, add).diagnostic(), "denied", "129 blocks is outside direct scope");
-            operator.aimed = new BlockHitResult(Vec3.atCenterOf(boundary), Direction.NORTH, boundary, false);
-            helper.assertValueEqual(GraphGameTestEdits.apply(operator, add).diagnostic(), "ok", "128 blocks is included without a controller");
-            helper.succeed();
+            helper.assertTrue(ControllerAccess.writableGraph(operator).scope() == null, "OP alone cannot write any factory");
+            var origin = fixture.base.anchor.south(2);
+            var host = FactoryControllerGameTests.place(fixture.base.level, origin, operator);
+            try {
+                helper.assertTrue(FactoryControllerGameTests.open(operator, origin), "OP can open their physical controller");
+                var line = fixture.base.data.findController(host.controllerId()).active();
+                var boundary = fixture.put(origin.above(16), Blocks.BARREL);
+                var outside = fixture.put(origin.above(17), Blocks.BARREL);
+                helper.assertValueEqual(FactoryControllerGameTests.add(operator, line, outside, Direction.NORTH), "denied",
+                        "17 blocks is outside the real controller's range even for an operator");
+                helper.assertValueEqual(FactoryControllerGameTests.add(operator, line, boundary, Direction.NORTH), "ok",
+                        "16 blocks is included");
+                helper.succeed();
+            } finally {
+                fixture.base.level.removeBlock(origin, false);
+            }
         }
     }
 
@@ -352,12 +368,20 @@ public final class DagExecutionGraphGameTests {
             helper.assertValueEqual(fixture.apply(REMOVE_EDGE, 0, 0).diagnostic(), "held", "cannot orphan buffered stock");
 
             var reloaded = fixture.reload();
-            var line = reloaded.find(fixture.base.owner.getUUID());
+            var line = reloaded.find(fixture.base.hostId);
             helper.assertFalse(line.running || line.desiredRunning, "non-resuming saved graph is paused");
             helper.assertValueEqual(line.pendingCount(), 32, "buffer survives saved-data reload");
-            helper.assertTrue(LiveLineService.recover(fixture.base.owner, reloaded, line), "paused owner can recover");
-            helper.assertFalse(LiveLineService.recover(fixture.base.owner, reloaded, line), "recovery is single-use");
-            var box = new AABB(fixture.base.owner.blockPosition()).inflate(2);
+            var storage = fixture.base.level.getDataStorage();
+            storage.set(LiveLineData.FILE_ID, reloaded);
+            LiveLineData.get(fixture.base.level);
+            try {
+                helper.assertTrue(LiveLineService.recover(fixture.base.owner, reloaded, line), "paused owner can recover");
+                helper.assertFalse(LiveLineService.recover(fixture.base.owner, reloaded, line), "recovery is single-use");
+            } finally {
+                storage.set(LiveLineData.FILE_ID, fixture.base.data);
+                LiveLineData.get(fixture.base.level);
+            }
+            var box = new AABB(fixture.base.anchor).inflate(2);
             var drops = fixture.base.level.getEntitiesOfClass(ItemEntity.class, box);
             helper.assertValueEqual(drops.stream().filter(drop -> drop.getItem().is(Items.IRON_INGOT))
                     .mapToInt(drop -> drop.getItem().getCount()).sum(), 32, "all held items recovered once");
@@ -398,15 +422,17 @@ public final class DagExecutionGraphGameTests {
             var reloaded = fixture.reload();
             var storage = fixture.base.level.getDataStorage();
             storage.set(LiveLineData.FILE_ID, reloaded);
+            LiveLineData.get(fixture.base.level);
             try {
                 FactoryScheduler.runInterval(fixture.base.level.getServer(), List.of());
                 helper.assertValueEqual(fixture.view().edges().getFirst().state(), "lost", "fault survives world-owned auto-resume");
-                helper.assertValueEqual(reloaded.find(fixture.base.owner.getUUID()).dag.edge(0).lost, 64, "saved loss is not charged twice");
+                helper.assertValueEqual(reloaded.find(fixture.base.hostId).dag.edge(0).lost, 64, "saved loss is not charged twice");
                 helper.assertValueEqual(fixture.count(fixture.base.source, Items.IRON_INGOT), 64, "damaged edge never retries");
                 helper.assertValueEqual(fixture.count(fixture.base.target, Items.GOLD_INGOT), 320, "healthy sibling resumes and delivers the rest");
                 helper.assertValueEqual(source.countItem(Items.GOLD_INGOT), 0, "all healthy stock remains accounted for");
             } finally {
                 storage.set(LiveLineData.FILE_ID, fixture.base.data);
+                LiveLineData.get(fixture.base.level);
             }
             helper.succeed();
         }
@@ -484,10 +510,11 @@ public final class DagExecutionGraphGameTests {
             helper.assertValueEqual(DagNetwork.handleRead(player, read).diagnostic(), "ok", "first read admitted");
             helper.assertValueEqual(DagNetwork.handleRead(player, add).diagnostic(), "invalid", "read channel cannot bypass versioned editing");
             var accepted = new CanvasPosition(100, 100);
-            var admitted = new CanvasEditNetwork.Request(java.util.UUID.randomUUID(), fixture.line.id, fixture.line.graphRevision,
+            var host = GraphGameTestEdits.token(player);
+            var admitted = new CanvasEditNetwork.Request(host, java.util.UUID.randomUUID(), fixture.line.id, fixture.line.graphRevision,
                     new CanvasEditNetwork.Move(0, accepted));
             helper.assertValueEqual(CanvasEditService.handle(player, admitted).view().diagnostic(), "ok", "first edit independently admitted");
-            var repeated = new CanvasEditNetwork.Request(java.util.UUID.randomUUID(), fixture.line.id, fixture.line.graphRevision,
+            var repeated = new CanvasEditNetwork.Request(host, java.util.UUID.randomUUID(), fixture.line.id, fixture.line.graphRevision,
                     new CanvasEditNetwork.Move(0, new CanvasPosition(200, 200)));
             helper.assertValueEqual(CanvasEditService.handle(player, repeated).view().diagnostic(), "throttled", "same-tick second edit refused");
             helper.assertValueEqual(DagNetwork.handleRead(player, read).diagnostic(), "throttled", "same-tick second read refused");
@@ -498,7 +525,7 @@ public final class DagExecutionGraphGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void corruptV4GraphStaysNonNullAndQuarantinesRecoverableTransit(GameTestHelper helper) {
+    public static void corruptV12GraphStaysNonNullAndQuarantinesRecoverableTransit(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             fixture.base.configure();
             fixture.base.enableResume(fixture.line);
@@ -511,9 +538,10 @@ public final class DagExecutionGraphGameTests {
             var data = LiveLineData.load(saved, registries);
             var storage = fixture.base.level.getDataStorage();
             storage.set(LiveLineData.FILE_ID, data);
+            LiveLineData.get(fixture.base.level);
             try {
                 fixture.turn();
-                var owner = data.findLines(fixture.base.owner.getUUID());
+                var owner = data.findController(fixture.base.hostId);
                 var snap = DagLineView.snapshot(fixture.base.owner, owner);
                 helper.assertValueEqual(fixture.count(fixture.base.source, Items.IRON_INGOT), 29, "a corrupt graph cannot transfer");
                 helper.assertTrue(owner.active().dag.graph.edges().isEmpty(), "broken bindings use a non-null empty graph");
@@ -524,6 +552,7 @@ public final class DagExecutionGraphGameTests {
                         "malformed explicit graph", "preserve marker and invalid data on subsequent saves");
             } finally {
                 storage.set(LiveLineData.FILE_ID, fixture.base.data);
+                LiveLineData.get(fixture.base.level);
             }
             helper.succeed();
         }
@@ -546,7 +575,7 @@ public final class DagExecutionGraphGameTests {
             target.lockKey = LockCode.NO_LOCK;
             fixture.connect(1, 2, Direction.NORTH, Direction.NORTH);
             helper.assertFalse(fixture.line.running || fixture.line.desiredRunning, "manual draft stays paused");
-            helper.assertValueEqual(fixture.reload().find(fixture.base.owner.getUUID()).dag.graph, fixture.line.dag.graph,
+            helper.assertValueEqual(fixture.reload().find(fixture.base.hostId).dag.graph, fixture.line.dag.graph,
                     "both explicit routes survive save and reload");
             helper.succeed();
         }
@@ -632,9 +661,10 @@ public final class DagExecutionGraphGameTests {
             fixture.edit(TOGGLE_LINE, 0, 0);
 
             var data = fixture.reload();
-            var owner = data.findLines(fixture.base.owner.getUUID());
+            var owner = data.findController(fixture.base.hostId);
             var storage = fixture.base.level.getDataStorage();
             storage.set(LiveLineData.FILE_ID, data);
+            LiveLineData.get(fixture.base.level);
             try {
                 target.lockKey = new LockCode("Temporarily unavailable after reload");
                 fixture.turn();
@@ -651,6 +681,7 @@ public final class DagExecutionGraphGameTests {
                 helper.assertValueEqual(fixture.count(fixture.base.source, Items.IRON_INGOT), 0, "resuming conserved the delivery");
             } finally {
                 storage.set(LiveLineData.FILE_ID, fixture.base.data);
+                LiveLineData.get(fixture.base.level);
             }
             helper.succeed();
         }
@@ -674,13 +705,13 @@ public final class DagExecutionGraphGameTests {
     }
 
     private static CompoundTag lineTag(CompoundTag saved, Fixture fixture) {
-        for (var raw : saved.getList("players", Tag.TAG_COMPOUND)) {
+        for (var raw : saved.getList("controllers", Tag.TAG_COMPOUND)) {
             var owner = (CompoundTag) raw;
-            if (owner.getUUID("owner").equals(fixture.base.owner.getUUID())) {
+            if (owner.getUUID("controller_id").equals(fixture.base.hostId)) {
                 return owner.getList("lines", Tag.TAG_COMPOUND).getCompound(0);
             }
         }
-        throw new IllegalStateException("fixture owner not saved");
+        throw new IllegalStateException("fixture host not saved");
     }
 
     private static final class Fixture implements AutoCloseable {

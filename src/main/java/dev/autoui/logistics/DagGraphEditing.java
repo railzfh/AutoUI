@@ -40,6 +40,11 @@ final class DagGraphEditing {
 
     static DagLineState edit(ProbeScope scope, ServerPlayer player, DagLineState current, Request request, ExecutionProfile profile,
                              CompileBudget budget) {
+        // An aimed binding must never interpret a hit from the actor's dimension in the factory's world.
+        if ((request.op() == Op.ADD_NODE || request.op() == Op.ADD_MEMBER)
+                && (player == null || scope == null || scope.player() != player || player.serverLevel() != scope.level())) {
+            throw new Refused("denied");
+        }
         budget.reserve(2 * GraphWorkQueue.geometry(current.graph) + current.graph.policies().size()
                 + current.graph.layout().size() + current.members.size());
         var nodes = new ArrayList<>(current.graph.nodes());
@@ -189,7 +194,7 @@ final class DagGraphEditing {
     static void requireRoute(ProbeScope scope, DagLineState dag, ExecutionProfile profile, Edge edge) {
         var from = dag.devices.get(edge.from());
         var to = dag.devices.get(edge.to());
-        int radius = scope.anchored() ? 2 * profile.controllerRadius() : profile.directRadius();
+        int radius = scope.linkRadius();
         if (!ControllerAccess.inRange(from.pos(), to.pos(), radius)) throw new Refused("invalid");
         requireAvailable(DagDeviceAccess.access(scope, from, dag));
         requireAvailable(DagDeviceAccess.access(scope, to, dag));

@@ -3,6 +3,7 @@ package dev.autoui.client.highlight;
 import dev.autoui.client.registrar.RegistrarClient;
 import dev.autoui.logistics.DagNetwork.MemberView;
 import dev.autoui.logistics.DagNetwork.NodeView;
+import dev.autoui.logistics.registry.RegistrarNetwork.Source;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -35,22 +36,22 @@ public final class CanvasLocator {
                     : "healthy".equals(member.status()) ? HighlightTarget.Kind.MACHINE : HighlightTarget.Kind.FAULT;
             locations.add(new NamedPosition(member.pos(), label, pin, kind));
         }
-        finish(client, locations);
+        finish(client, Source.CONSOLE, locations);
     }
 
     public static void locateBlock(Minecraft client, BlockPos pos, HighlightTarget.Kind kind, Component label) {
-        finish(client, List.of(new NamedPosition(pos, label, null, kind)));
+        finish(client, Source.CONSOLE, List.of(new NamedPosition(pos, label, null, kind)));
     }
 
-    public static void locateDevice(Minecraft client, WorldDeviceMark mark, Component label) {
-        finish(client, List.of(new NamedPosition(mark.pos(), label, mark, null)));
+    public static void locateDevice(Minecraft client, Source source, WorldDeviceMark mark, Component label) {
+        finish(client, source, List.of(new NamedPosition(mark.pos(), label, mark, null)));
     }
 
     /** A fresh peer diagnostic carries a server-authorized coordinate, but no UUID on v24. */
     public static void locatePeer(Minecraft client, String peerLine, int node, int member, BlockPos pos, Component label) {
         var marks = RegistrarClient.locateMarks(peerLine, node, member);
         var mark = marks.stream().filter(m -> m.pos().equals(pos)).findFirst().orElse(null);
-        finish(client, List.of(new NamedPosition(pos, label, mark, marks.isEmpty() ? HighlightTarget.Kind.FAULT : null)));
+        finish(client, Source.CONSOLE, List.of(new NamedPosition(pos, label, mark, marks.isEmpty() ? HighlightTarget.Kind.FAULT : null)));
     }
 
     static List<MemberView> membersFor(NodeView node, int memberId) {
@@ -69,7 +70,7 @@ public final class CanvasLocator {
                 .findFirst().orElse(null);
     }
 
-    private static void finish(Minecraft client, List<NamedPosition> locations) {
+    private static void finish(Minecraft client, Source source, List<NamedPosition> locations) {
         var player = client.player;
         var origin = player.position();
         var camera = client.gameRenderer.getMainCamera().getPosition();
@@ -92,7 +93,7 @@ public final class CanvasLocator {
                 remote++;
             }
         }
-        if (!pins.isEmpty()) WorldHighlighter.locateDevices(pins);
+        if (!pins.isEmpty()) WorldHighlighter.locateDevices(source, pins);
         var summary = locations.size() == 1 ? single : remote == 0
                 ? Component.translatable("autoui.locate.group", locations.size())
                 : Component.translatable("autoui.locate.group_remote", locations.size(), remote);

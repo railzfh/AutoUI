@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.UUID;
 
+import static dev.autoui.logistics.LiveLineProtocolTest.HOST;
 import static dev.autoui.logistics.dag.EdgeFilter.ComponentMode.EXACT_COMPONENTS;
 import static dev.autoui.logistics.dag.EdgeFilter.ComponentMode.IGNORE_COMPONENTS;
 import static dev.autoui.logistics.dag.EdgeFilter.Mode.ALLOWLIST;
@@ -73,7 +74,7 @@ class AdvancedFilterExchangeTest {
         var reply = new DagNetwork.Reply("line-1", false, nodes, List.of(edge), "ok",
                 ExecutionProfile.DEFAULT, -1, -1, -1, UUID.randomUUID());
         var source = new InventoryFilterSample.Source(12, -1, ResourceLocation.withDefaultNamespace("paper"), "0".repeat(64));
-        var edit = new DagFilterNetwork.Request(UUID.randomUUID(), reply.lineId(), 0, ITEM, reply.revision(),
+        var edit = new DagFilterNetwork.Request(HOST, UUID.randomUUID(), reply.lineId(), 0, ITEM, reply.revision(),
                 selection, false, source);
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
@@ -105,7 +106,7 @@ class AdvancedFilterExchangeTest {
     @Test
     void editPacketHasNoPatchPayloadAndRejectsTrailingBytesAndFe() {
         var selection = new Selection(DENYLIST, IGNORE_COMPONENTS, List.of("minecraft:water"));
-        var edit = new DagFilterNetwork.Request(UUID.randomUUID(), "line-2", 12, FLUID, UUID.randomUUID(), selection, false);
+        var edit = new DagFilterNetwork.Request(HOST, UUID.randomUUID(), "line-2", 12, FLUID, UUID.randomUUID(), selection, false);
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             DagFilterNetwork.Request.CODEC.encode(buf, edit);
@@ -116,7 +117,7 @@ class AdvancedFilterExchangeTest {
             assertThrows(DecoderException.class, () -> DagFilterNetwork.Request.CODEC.decode(buf));
             buf.clear();
             assertThrows(IllegalArgumentException.class, () -> DagFilterNetwork.Request.CODEC.encode(buf,
-                    new DagFilterNetwork.Request(edit.id(), edit.line(), 12, ENERGY, edit.expected(), selection, false)));
+                    new DagFilterNetwork.Request(HOST, edit.id(), edit.line(), 12, ENERGY, edit.expected(), selection, false)));
         } finally {
             buf.release();
         }
@@ -126,18 +127,18 @@ class AdvancedFilterExchangeTest {
     void inventorySampleRoundTripsOnlyForExactItemOrFluidRules() {
         var selection = new Selection(DENYLIST, EXACT_COMPONENTS, List.of("minecraft:water"));
         var source = new InventoryFilterSample.Source(34, 7, ResourceLocation.withDefaultNamespace("water"), "0".repeat(64));
-        var edit = new DagFilterNetwork.Request(UUID.randomUUID(), "line-2", 12, FLUID, UUID.randomUUID(), selection, false, source);
+        var edit = new DagFilterNetwork.Request(HOST, UUID.randomUUID(), "line-2", 12, FLUID, UUID.randomUUID(), selection, false, source);
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             DagFilterNetwork.Request.CODEC.encode(buf, edit);
             assertEquals(edit, DagFilterNetwork.Request.CODEC.decode(buf));
             buf.clear();
             assertThrows(IllegalArgumentException.class, () -> DagFilterNetwork.Request.CODEC.encode(buf,
-                    new DagFilterNetwork.Request(edit.id(), edit.line(), 12, ITEM, edit.expected(), selection, false, source)));
+                    new DagFilterNetwork.Request(HOST, edit.id(), edit.line(), 12, ITEM, edit.expected(), selection, false, source)));
             assertThrows(IllegalArgumentException.class, () -> DagFilterNetwork.Request.CODEC.encode(buf,
-                    new DagFilterNetwork.Request(edit.id(), edit.line(), 12, FLUID, edit.expected(), Selection.EMPTY, false, source)));
+                    new DagFilterNetwork.Request(HOST, edit.id(), edit.line(), 12, FLUID, edit.expected(), Selection.EMPTY, false, source)));
             assertThrows(IllegalArgumentException.class, () -> DagFilterNetwork.Request.CODEC.encode(buf,
-                    new DagFilterNetwork.Request(edit.id(), edit.line(), 12, FLUID, edit.expected(), selection, true, source)));
+                    new DagFilterNetwork.Request(HOST, edit.id(), edit.line(), 12, FLUID, edit.expected(), selection, true, source)));
         } finally {
             buf.release();
         }

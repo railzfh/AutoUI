@@ -30,6 +30,7 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 import java.util.List;
+import java.util.EnumMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -43,11 +44,23 @@ public final class RegistrarNetwork {
     private static final int MAX_PROJECTED_HEAP = 32 * 1024 * 1024;
     private static final int ALPHA_ONE_ROWS = 512;
     public static final UUID NO_VIEW = new UUID(0, 0);
-    private static Response latest;
-    private static boolean pendingOpen;
-    private static UUID consumedOpenIntent;
+    private static final Map<Source, ClientView> CLIENT = new EnumMap<>(Source.class);
 
     private RegistrarNetwork() {}
+
+    public enum Source {
+        CONSOLE(PagedWire.Kind.REGISTRAR), WAND(PagedWire.Kind.WAND);
+
+        private final PagedWire.Kind kind;
+        Source(PagedWire.Kind kind) { this.kind = kind; }
+        public PagedWire.Kind kind() { return kind; }
+    }
+
+    private static final class ClientView {
+        Response latest;
+        UUID consumedOpenIntent;
+        boolean pendingOpen;
+    }
 
     public enum Op {
         SELECT_SCOPE, TAG_CREATE, TAG_DELETE, TAG_TOGGLE, ARRAY_SELECT, REBIND_SELECT, HIGHLIGHT, FILTER, CLEAR,
@@ -56,22 +69,35 @@ public final class RegistrarNetwork {
         public boolean canvasEdit() { return this == REFERENCE || this == REMOVE || this == PORT; }
     }
 
-    public record Request(Op op, String scope, String value, int number, UUID view) implements CustomPacketPayload {
+    public record Request(Op op, String scope, String value, int number, UUID view, Source source, UUID host,
+                          UUID consoleSession) implements CustomPacketPayload {
         public static final Type<Request> ID = new Type<>(LiveLineNetwork.channel("registrar_request"));
         private static final Op[] OPS = Op.values();
         static final StreamCodec<FriendlyByteBuf, Request> CODEC = StreamCodec.of(
                 (buf, req) -> buf.writeByte(req.op.ordinal()).writeUtf(req.scope, LiveLineNetwork.MAX_LINE_ID_LENGTH)
-                        .writeUtf(req.value, MAX_VALUE).writeVarInt(req.number).writeUUID(req.view),
+                        .writeUtf(req.value, MAX_VALUE).writeVarInt(req.number).writeUUID(req.view)
+                        .writeByte(req.source.ordinal()).writeUUID(req.host)
+                        .writeUUID(req.consoleSession == null ? NO_VIEW : req.consoleSession),
                 buf -> DagNetwork.decodeBounded(buf, MAX_REQUEST_BYTES, "registrar request", in -> {
                     int op = in.readUnsignedByte();
                     if (op >= OPS.length) throw new IllegalArgumentException("Invalid registrar operation");
-                    return new Request(OPS[op], in.readUtf(LiveLineNetwork.MAX_LINE_ID_LENGTH), in.readUtf(MAX_VALUE),
-                            in.readVarInt(), in.readUUID());
+                    var scope = in.readUtf(LiveLineNetwork.MAX_LINE_ID_LENGTH);
+                    var value = in.readUtf(MAX_VALUE);
+                    int number = in.readVarInt();
+                    var view = in.readUUID();
+                    int source = in.readUnsignedByte();
+                    if (source >= Source.values().length) throw new IllegalArgumentException("Invalid registrar source");
+                    var host = in.readUUID();
+                    var session = in.readUUID();
+                    return new Request(OPS[op], scope, value, number, view, Source.values()[source], host,
+                            NO_VIEW.equals(session) ? null : session);
                 }));
 
         public Request {
             if (op == null || scope == null || !scope.isEmpty() && !RegistrarRegistry.validScope(scope)
-                    || value == null || value.length() > MAX_VALUE || view == null) {
+                    || value == null || value.length() > MAX_VALUE || view == null || source == null
+                    || host == null || NO_VIEW.equals(host) || NO_VIEW.equals(consoleSession)
+                    || (source == Source.CONSOLE) != (consoleSession != null)) {
                 throw new IllegalArgumentException("Invalid registrar request");
             }
             if (op == Op.PORT) {
@@ -85,7 +111,7 @@ public final class RegistrarNetwork {
         @Override public Type<Request> type() { return ID; }
     }
 
-    /** Optional peer capability; the existing v27 request and view page formats are unchanged. */
+    /** Opt-in for libraries that exceed the compact client row limit. */
     public record ExpandedRequest(Request request) implements CustomPacketPayload {
         public static final Type<ExpandedRequest> ID = new Type<>(LiveLineNetwork.channel("registrar_expanded_request"));
         static final StreamCodec<FriendlyByteBuf, ExpandedRequest> CODEC = Request.CODEC.map(ExpandedRequest::new, ExpandedRequest::request);
@@ -138,7 +164,19 @@ public final class RegistrarNetwork {
         return DagNetwork.readFlag(buf, "open intent") ? buf.readUUID() : null;
     }
 
-    public static Response received() { return latest; }
+    public static Response received(Source source) {
+        var view = CLIENT.get(source);
+        return view == null ? null : view.latest;
+    }
+
+    /** Whether the client should let an offhand tool intercept a normal main-hand block interaction. */
+    public static boolean writableWand(dev.autoui.logistics.ControllerAccess.HostRef ref) {
+        var response = received(Source.WAND);
+        if (response == null || NO_VIEW.equals(response.view)) return false;
+        var authority = RegistrarSnapshot.authority(response.state);
+        return authority != null && authority.writable() && authority.host().equals(ref.hostId())
+                && authority.anchor().equals(ref.pos()) && ref.dimension().location().toString().equals(response.state.getString("dimension"));
+    }
 
     public static boolean isFeedback(Component message) {
         return message.getContents() instanceof TranslatableContents text && text.getKey().startsWith("autoui.registrar.feedback.");
@@ -178,8 +216,9 @@ public final class RegistrarNetwork {
         }
 
         public static PageWriter start(boolean open, UUID view, UUID intent, Library library, Map<String, String> lines,
-                                       String active, ResourceLocation dimension, Function<Device, List<Ref>> references) {
-            var header = RegistrarSnapshot.header(library, lines, active, dimension, references);
+                                       String active, ResourceLocation dimension, Function<Device, List<Ref>> references,
+                                       RegistrarSnapshot.Authority authority) {
+            var header = RegistrarSnapshot.header(library, lines, active, dimension, references, authority);
             var writer = new PageWriter(header, RegistrarSnapshot.presets(header));
             try {
                 writer.start(open, view, intent);
@@ -238,21 +277,35 @@ public final class RegistrarNetwork {
 
     public static void receive(List<PagedWire.Page> pages, RegistryAccess registries) {
         var response = decodePages(pages, registries);
-        latest = response;
-        boolean open = response.openIntent == null ? response.open() : !response.openIntent.equals(consumedOpenIntent);
-        pendingOpen = !NO_VIEW.equals(response.view()) && (pendingOpen || open);
+        var first = pages.getFirst();
+        var source = first.kind() == PagedWire.Kind.WAND ? Source.WAND : Source.CONSOLE;
+        var client = CLIENT.computeIfAbsent(source, ignored -> new ClientView());
+        if (NO_VIEW.equals(response.view) && client.latest != null && !NO_VIEW.equals(client.latest.view)) {
+            var retained = RegistrarSnapshot.authority(client.latest.state);
+            if (!first.host().hostId().equals(retained.host())
+                    || source == Source.CONSOLE && !first.host().sessionId().equals(retained.consoleSession())) return;
+        }
+        client.latest = response;
+        client.pendingOpen = source == Source.WAND && !NO_VIEW.equals(response.view())
+                && (response.openIntent == null ? response.open() : !response.openIntent.equals(client.consumedOpenIntent));
     }
 
-    static Response decodePages(List<PagedWire.Page> pages, RegistryAccess registries) {
+    public static Response decodePages(List<PagedWire.Page> pages, RegistryAccess registries) {
         var reader = new Rows();
         PagedWire.requireComplete(pages);
         PagedWire.readRecords(pages, registries, reader::read);
         if (reader.header == null) throw new DecoderException("Missing registrar header");
         var first = pages.getFirst();
         var line = first.line();
-        if (first.kind() != PagedWire.Kind.REGISTRAR || !Objects.equals(line == null ? "" : line, reader.header.getString("line"))
+        var authority = RegistrarSnapshot.authority(reader.header);
+        boolean wand = first.kind() == PagedWire.Kind.WAND;
+        if (first.kind() != PagedWire.Kind.REGISTRAR && first.kind() != PagedWire.Kind.WAND
+                || !Objects.equals(line == null ? "" : line, reader.header.getString("line"))
                 || line != null && !first.dimension().equals(reader.header.getString("dimension"))
-                || (line == null) != NO_VIEW.equals(reader.view) || line == null && reader.open) {
+                || (line == null) != NO_VIEW.equals(reader.view) || line == null && (reader.open || authority != null)
+                || line != null && (authority == null || !first.host().hostId().equals(authority.host())
+                        || wand && (authority.consoleSession() != null || !first.host().sessionId().equals(reader.view))
+                        || !wand && (reader.open || reader.intent != null || !first.host().sessionId().equals(authority.consoleSession())))) {
             throw new DecoderException("Conflicting registrar identity");
         }
         reader.header.put("scopes", reader.scopes);
@@ -312,17 +365,16 @@ public final class RegistrarNetwork {
     }
 
     public static boolean takeOpen() {
-        if (!pendingOpen) return false;
-        pendingOpen = false;
-        if (latest.openIntent != null) consumedOpenIntent = latest.openIntent;
+        var client = CLIENT.get(Source.WAND);
+        if (client == null || !client.pendingOpen) return false;
+        client.pendingOpen = false;
+        if (client.latest.openIntent != null) client.consumedOpenIntent = client.latest.openIntent;
         return true;
     }
 
     public static void clear() {
-        latest = null;
-        pendingOpen = false;
-        PagedNetwork.cancel(PagedWire.Kind.REGISTRAR);
-        consumedOpenIntent = null;
+        CLIENT.clear();
+        for (var source : Source.values()) PagedNetwork.cancel(source.kind());
     }
 
     public static void register(PayloadRegistrar registrar, BiConsumer<ServerPlayer, Request> handler) {

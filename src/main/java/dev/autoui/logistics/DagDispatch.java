@@ -98,6 +98,7 @@ final class DagDispatch {
             dag.dispatchWork = Work.UNLIMITED;
             work.rechecking(false);
             dag.dispatching = false;
+            line.settleDismantle();
         }
     }
 
@@ -784,10 +785,10 @@ final class DagDispatch {
             int node = sourcePort ? edge.from() : edge.to();
             int member = sourcePort ? fromMember : toMember;
             // Providers can change a lock or replace a binding during another handler's callback.
-            return line.dag == dag && port != null && port.status() == Availability.AVAILABLE
+            return line.dismantle == null && line.dag == dag && port != null && port.status() == Availability.AVAILABLE
                     && current(port) && binding != null && dag.device(node, member) == binding
                     && DagDeviceAccess.access(scope, binding, dag) == Availability.AVAILABLE
-                    && line.dag == dag && current(port) && dag.device(node, member) == binding;
+                    && line.dismantle == null && line.dag == dag && current(port) && dag.device(node, member) == binding;
         }
 
         private TransferSlots.HintScope hintScope() {

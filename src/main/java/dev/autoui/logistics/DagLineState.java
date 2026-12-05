@@ -183,7 +183,7 @@ final class DagLineState {
         memberIds = new int[graph.nodes().size()][];
         memberStatuses = new String[memberIds.length][];
         var bindings = new HashMap<Integer, Map<Integer, Device>>();
-        int max = ExecutionProfile.DEFAULT.directRadius();
+        int max = ExecutionProfile.MAX_PORTABLE_POSITION_DELTA;
         for (int node : graph.nodes()) {
             var primary = devices.get(node);
             var policy = graph.policy(node);

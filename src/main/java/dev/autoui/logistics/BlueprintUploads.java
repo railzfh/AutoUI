@@ -27,7 +27,7 @@ import java.util.function.Function;
 
 /** The one opaque document on this protocol has a separate upload limit and one lease per connection. */
 final class BlueprintUploads {
-    static final int MAX_BYTES = 2 * 1024 * 1024, PAGE_BYTES = 24 * 1024, FRAGMENT_BYTES = PAGE_BYTES - 128;
+    static final int MAX_BYTES = 2 * 1024 * 1024, PAGE_BYTES = 24 * 1024, FRAGMENT_BYTES = PAGE_BYTES - 256;
     private static final int ASSEMBLY_BYTES = 16 * 1024 * 1024, IDLE_TICKS = 40, HARD_TICKS = 320, BURST = 8;
     private static final Map<MinecraftServer, QueuedFragments> fragmentQueues = new HashMap<>();
     private static final Map<MinecraftServer, LinkedHashMap<ServerPlayer, Incoming>> incoming = new HashMap<>();
@@ -48,7 +48,7 @@ final class BlueprintUploads {
     }
 
     static void send(ScanRequest scan) {
-        outgoing = new Outgoing(scan.requestId(), scan.expectedLine(), scan.blueprintJson().getBytes(StandardCharsets.UTF_8));
+        outgoing = new Outgoing(scan.host(), scan.requestId(), scan.expectedLine(), scan.blueprintJson().getBytes(StandardCharsets.UTF_8));
         clientTick();
     }
 
@@ -77,25 +77,27 @@ final class BlueprintUploads {
         var session = uploads.get(player);
         if (session == null || !session.matches(page)) {
             if (page.index() != 0 || !LineRequestLimits.admit(player, LineRequestLimits.Lane.BLUEPRINT_UPLOAD)) return;
-            drop(player);
-            PagedNetwork.cancelServer(player, PagedWire.Kind.BLUEPRINT);
-            var target = ControllerAccess.activeGraph(player);
-            Status denied = !ControllerAccess.canAct(player) ? Status.UNAUTHORIZED
-                    : target.owner() == null || !ControllerAccess.available(player.serverLevel(), player, target.owner().controllerPos)
-                            ? Status.CONTROLLER_REQUIRED
-                    : target.targetError(page.line()) != null ? Status.STALE_LINE : null;
-            if (denied != null || page.length() > ASSEMBLY_BYTES - reserved) {
-                BlueprintScanNetwork.sendStatus(player, page.request(), denied == null ? Status.THROTTLED : denied);
+            var target = ControllerAccess.writableGraph(player);
+            var error = LiveLineNetwork.targetError(target, page.host(), page.line());
+            if (error != null) {
+                BlueprintScanNetwork.sendStatus(player, page.host(), page.request(),
+                        "denied".equals(error) ? Status.UNAUTHORIZED : Status.STALE_LINE);
                 return;
             }
-            var guard = PagedNetwork.graphGuard(player, page.line(), target.line().graphRevision);
+            drop(player);
+            PagedNetwork.cancelServer(player, PagedWire.Kind.BLUEPRINT);
+            if (page.length() > ASSEMBLY_BYTES - reserved) {
+                BlueprintScanNetwork.sendStatus(player, page.host(), page.request(), Status.THROTTLED);
+                return;
+            }
+            var guard = PagedNetwork.graphGuard(player, page.host(), page.line(), target.line().graphRevision, true);
             session = new Incoming(page, now, guard);
             uploads.put(player, session);
             reserved += page.length();
         }
         if (!session.authorized.getAsBoolean() || !session.accept(page, now)) {
             drop(player);
-            BlueprintScanNetwork.sendStatus(player, page.request(), Status.STALE_PREVIEW);
+            BlueprintScanNetwork.sendStatus(player, page.host(), page.request(), Status.STALE_PREVIEW);
             return;
         }
         if (!session.done()) return;
@@ -104,11 +106,11 @@ final class BlueprintUploads {
         BlueprintScanService.enqueueScan(player, session);
     }
 
-    static void refuse(ServerPlayer player, UUID request) {
+    static void refuse(ServerPlayer player, HostToken host, UUID request) {
         var uploads = incoming.get(player.serverLevel().getServer());
         var upload = uploads == null ? null : uploads.get(player);
-        if (upload != null && upload.request.equals(request)) drop(player);
-        BlueprintScanNetwork.sendStatus(player, request, Status.THROTTLED);
+        if (upload != null && upload.host.equals(host) && upload.request.equals(request)) drop(player);
+        BlueprintScanNetwork.sendStatus(player, host, request, Status.THROTTLED);
     }
 
     static void expire(MinecraftServer server, int now, PagedNetwork.Outbox.Maintenance<ServerPlayer> maintenance) {
@@ -119,13 +121,13 @@ final class BlueprintUploads {
             var entry = uploads.firstEntry();
             var player = entry.getKey();
             var upload = entry.getValue();
-            if (!maintenance.run(player, upload.line, 1, () -> {
+            if (!maintenance.run(player, upload.host, upload.line, 1, () -> {
                 var status = upload.expired(now) ? Status.THROTTLED
                         : !upload.authorized.getAsBoolean() ? Status.STALE_PREVIEW : null;
                 if (uploads.get(player) != upload) return;
                 if (status != null) {
                     drop(player);
-                    BlueprintScanNetwork.sendStatus(player, upload.request, status);
+                    BlueprintScanNetwork.sendStatus(player, upload.host, upload.request, status);
                 } else {
                     uploads.putLast(player, upload);
                 }
@@ -269,13 +271,15 @@ final class BlueprintUploads {
     }
 
     static final class Outgoing {
+        private final HostToken host;
         private final UUID request;
         private final String line;
         private final byte[] bytes;
         private int index;
 
-        Outgoing(UUID request, String line, byte[] bytes) {
-            if (!valid(request, line, bytes.length, 0)) throw new IllegalArgumentException("Invalid blueprint upload");
+        Outgoing(HostToken host, UUID request, String line, byte[] bytes) {
+            if (host == null || !valid(request, line, bytes.length, 0)) throw new IllegalArgumentException("Invalid blueprint upload");
+            this.host = host;
             this.request = request;
             this.line = line;
             this.bytes = bytes;
@@ -284,7 +288,7 @@ final class BlueprintUploads {
         ScanPage next() {
             int offset = index * FRAGMENT_BYTES;
             int size = fragmentBytes(bytes.length, index);
-            return new ScanPage(request, line, bytes.length, index++, Arrays.copyOfRange(bytes, offset, offset + size));
+            return new ScanPage(host, request, line, bytes.length, index++, Arrays.copyOfRange(bytes, offset, offset + size));
         }
 
         boolean done() { return index == pages(bytes.length); }
@@ -293,6 +297,7 @@ final class BlueprintUploads {
     static final class Incoming {
         final byte[] bytes;
         final BooleanSupplier authorized;
+        final HostToken host;
         final UUID request;
         final String line;
         final int created;
@@ -301,12 +306,13 @@ final class BlueprintUploads {
         Incoming(ScanPage first, int now, BooleanSupplier authorized) {
             this.authorized = authorized;
             bytes = new byte[first.length()];
+            host = first.host();
             request = first.request();
             line = first.line();
             created = last = now;
         }
 
-        boolean matches(ScanPage page) { return request.equals(page.request()) && line.equals(page.line()); }
+        boolean matches(ScanPage page) { return host.equals(page.host()) && request.equals(page.request()) && line.equals(page.line()); }
 
         boolean accept(ScanPage page, int now) {
             if (!matches(page) || bytes.length != page.length() || index != page.index() || expired(now)) return false;

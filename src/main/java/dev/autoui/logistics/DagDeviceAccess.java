@@ -137,15 +137,18 @@ final class DagDeviceAccess {
         var id = device.deviceId();
         if (id == null) return device.block().equals(UniversalDeviceAdapter.blockId(level, device.pos()));
         var data = LiveLineData.existing(level);
-        var at = data == null ? null : data.registrar.at(device.pos());
-        if (RegistrarWorldEvents.brokenBeforeUse(level, data, at)) return false;
-        if (at != null && (!at.library().owner().equals(scope.owner()) || !RegistrarGraphEdits.matches(at.device(), device))) {
+        var host = data == null ? null : data.findController(scope.hostId());
+        if (host == null) return false;
+        var at = host.registrar.at(device.pos());
+        if (RegistrarWorldEvents.pendingLoss(level, at)) {
+            if (scope.canWrite()) RegistrarWorldEvents.recordLoss(level, data, at);
             return false;
         }
+        if (at != null && !RegistrarGraphEdits.matches(at.device(), device)) return false;
         // Only the blueprint preflight can inspect an unpublished UUID.
-        if (at == null && (scope.replacedLine == null || data == null || data.registrar.hasDevice(id))) return false;
+        if (at == null && (scope.replacedLine == null || data.registrar.hasDevice(id))) return false;
         if (device.block().equals(UniversalDeviceAdapter.blockId(level, device.pos()))) return true;
-        if (at != null) RegistrarWorldEvents.recordLoss(level, data, at);
+        if (at != null && scope.canWrite()) RegistrarWorldEvents.recordLoss(level, data, at);
         return false;
     }
 
@@ -155,8 +158,9 @@ final class DagDeviceAccess {
         var partner = UniversalDeviceAdapter.connectedChestPartner(scope.level(), pos);
         if (partner == null) return Availability.AVAILABLE;
         var data = LiveLineData.existing(scope.level());
-        // NeoForge exposes both halves through this port, including reservations of offline owners.
-        return bound.test(partner) || data != null && (data.registrar.at(partner) != null || data.nativeBound(partner, scope.replacedLine))
+        var host = data == null ? null : data.findController(scope.hostId());
+        // NeoForge exposes both halves through this port; prevent duplicate access within this host.
+        return bound.test(partner) || host != null && (host.registrar.at(partner) != null || host.nativeBound(partner, scope.replacedLine))
                 ? Availability.INACCESSIBLE : Availability.AVAILABLE;
     }
 

@@ -110,7 +110,7 @@ final class DagNodeInspector {
 
     boolean details() { return tab == Tab.DETAILS; }
 
-    void update(boolean ready, boolean canLocate) {
+    void update(boolean ready, boolean writable, boolean canLocate) {
         syncSelection();
         var node = editor.node();
         boolean showPeers = hasTabs() && tab == Tab.PEERS, showMembers = hasTabs() && tab == Tab.ARRAY;
@@ -122,7 +122,7 @@ final class DagNodeInspector {
         for (int i = 0; i < dispatch.size(); i++) {
             var button = dispatch.get(i);
             button.selected = showMembers && i == node.mode().ordinal();
-            button.show(showMembers, ready && editor.nodeRequest(Op.SET_DISPATCH, i) != null);
+            button.show(showMembers, writable && editor.nodeRequest(Op.SET_DISPATCH, i) != null);
         }
         peerRows = peers.update(showPeers ? node.peers() : List.of(), showPeers);
         memberRows = members.update(showMembers ? node.members() : List.of(), showMembers);
@@ -132,14 +132,14 @@ final class DagNodeInspector {
             var member = i < memberRows.size() ? memberRows.get(i) : null;
             locateButtons.get(i).show(member != null, canLocate && member != null && member.pos() != null);
             boolean registered = member != null && member.deviceId() != null;
-            removeButtons.get(i).show(member != null && (registered || member.id() != 0), ready && member != null
+            removeButtons.get(i).show(member != null && (registered || member.id() != 0), writable && member != null
                     && (registered ? RegistrarClient.available() : editor.nodeRequest(Op.REMOVE_MEMBER, member.id()) != null));
         }
         if (showPeers) toggle.setMessage(t(node.handoff() ? "handoff.disable" : "handoff.enable"));
-        toggle.show(showPeers, ready && editor.request(Op.TOGGLE_HANDOFF) != null);
+        toggle.show(showPeers, writable && editor.request(Op.TOGGLE_HANDOFF) != null);
         boolean canJoin = showMembers && DagEditor.registered(node)
                 && RegistrarClient.canvasArray(editor.expectedLine(), node.id()) >= 0;
-        add.show(canJoin, ready && RegistrarClient.available());
+        add.show(canJoin, writable && RegistrarClient.available());
         locateAll.show(showMembers && node.members().size() > 1, canLocate);
     }
 

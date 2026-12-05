@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.UUID;
 
+import static dev.autoui.logistics.LiveLineProtocolTest.HOST;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CanvasEditNetworkTest {
@@ -27,7 +28,7 @@ class CanvasEditNetworkTest {
         for (var edit : List.of(new Apply(new DagNetwork.Request(LINE, DagNetwork.Op.REMOVE_NODE, 1024, -1)),
                 new Move(Integer.MAX_VALUE, new CanvasPosition(4096, 0)), new AutoLayout(), new Copy(65_536), new Paste(1_000_000, TOKEN),
                 new Restore(TOKEN), new Run(false))) {
-            var request = new Request(CALL, LINE, VERSION, edit);
+            var request = new Request(HOST, CALL, LINE, VERSION, edit);
             var buffer = new FriendlyByteBuf(Unpooled.buffer());
             try {
                 Request.CODEC.encode(buffer, request);
@@ -41,7 +42,7 @@ class CanvasEditNetworkTest {
 
     @Test
     void rejectsOutOfBoundsCanvasCoordinatesAndTrailingClientData() {
-        var request = new Request(CALL, LINE, VERSION, new Move(0, new CanvasPosition(1, 0)));
+        var request = new Request(HOST, CALL, LINE, VERSION, new Move(0, new CanvasPosition(1, 0)));
         var buffer = new FriendlyByteBuf(Unpooled.buffer());
         try {
             Request.CODEC.encode(buffer, request);
@@ -58,7 +59,7 @@ class CanvasEditNetworkTest {
 
     @Test
     void rejectsAnInnerOperationAimedAtAnotherLine() {
-        assertThrows(IllegalArgumentException.class, () -> new Request(CALL, LINE, VERSION,
+        assertThrows(IllegalArgumentException.class, () -> new Request(HOST, CALL, LINE, VERSION,
                 new Apply(new DagNetwork.Request("line-5", DagNetwork.Op.REMOVE_NODE, 0, -1))));
     }
 
@@ -72,7 +73,7 @@ class CanvasEditNetworkTest {
                 ExecutionProfile.DEFAULT, -1, -1, -1, VERSION);
         var receipt = new Result(CALL, view, new Step(TOKEN, new UUID(7, 8)), null);
         var batch = DagGraphPages.reply(view, receipt);
-        var page = batch.page(PagedWire.Kind.EDIT, 1, "minecraft:overworld", LINE, VERSION, CALL, 0);
+        var page = batch.page(PagedWire.Kind.EDIT, 1, HOST, LINE, VERSION, CALL, 0);
         var decoded = DagGraphPages.decode(List.of(page), RegistryAccess.EMPTY).receipt();
         assertEquals(receipt, decoded);
         assertEquals(layout, decoded.view().graph().position(0));

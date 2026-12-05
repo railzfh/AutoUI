@@ -15,10 +15,15 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.saveddata.SavedData;
 import org.slf4j.Logger;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -27,20 +32,20 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.WeakHashMap;
-import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 public final class LiveLineData extends SavedData {
     static final String FILE_ID = "autoui_item_lines";
     static final int MAX_LINES = 8;
-    private static final int VERSION = 11;
+    private static final int VERSION = 12;
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Factory<LiveLineData> FACTORY = new Factory<>(LiveLineData::new, LiveLineData::load);
     // The diagnostics path must never load (and therefore migrate) a dormant dimension's table.
     private static final Map<ServerLevel, LiveLineData> ACTIVE = new WeakHashMap<>();
-    private final Map<UUID, PlayerLines> players = new HashMap<>();
-    private final Map<BlockPos, Set<Line>> nativePositions = new HashMap<>();
+    private final Map<UUID, PlayerLines> controllers = new HashMap<>();
+    private final Map<BlockPos, PlayerLines> controllerPositions = new HashMap<>();
+    private final ArrayDeque<DismantleDrop> drops = new ArrayDeque<>();
     final RegistrarRegistry registrar = new RegistrarRegistry();
     final ExecutionProfile profile;
 
@@ -56,35 +61,95 @@ public final class LiveLineData extends SavedData {
     static LiveLineData existing(ServerLevel level) { return ACTIVE.get(level); }
     static void forget(ServerLevel level) { ACTIVE.remove(level); }
 
-    void forEachOwner(BiConsumer<UUID, PlayerLines> visitor) { players.forEach(visitor); }
+    Collection<PlayerLines> controllers() { return Collections.unmodifiableCollection(controllers.values()); }
+    PlayerLines findController(UUID controllerId) { return controllers.get(controllerId); }
+    PlayerLines controllerAt(BlockPos pos) { return controllerPositions.get(pos); }
 
-    PlayerLines findLines(UUID player) { return players.get(player); }
-
-    PlayerLines editLines(UUID player) {
-        return players.computeIfAbsent(player, id -> {
-            setDirty();
-            return new PlayerLines(profile, registrar.library(id), nativePositions);
-        });
+    PlayerLines registerController(UUID controllerId, UUID ownerId, BlockPos pos) {
+        Objects.requireNonNull(controllerId);
+        Objects.requireNonNull(ownerId);
+        Objects.requireNonNull(pos);
+        var previous = findController(controllerId);
+        if (previous != null) return previous.matches(controllerId, ownerId, pos) ? previous : null;
+        if (controllerPositions.containsKey(pos) || !DagLineStore.validPosition(pos)) return null;
+        var hosted = new PlayerLines(profile, registrar.library(controllerId), controllerId, ownerId, pos);
+        controllers.put(controllerId, hosted);
+        controllerPositions.put(hosted.controllerPos, hosted);
+        setDirty();
+        return hosted;
     }
 
-    Line find(UUID player) {
-        var lines = findLines(player);
+    boolean removeController(PlayerLines hosted) {
+        if (controllerPositions.get(hosted.controllerPos) != hosted || !controllers.remove(hosted.controllerId, hosted)) return false;
+        controllerPositions.remove(hosted.controllerPos, hosted);
+        hosted.registrar.destroy();
+        hosted.permissions = ControllerAcl.EMPTY;
+        hosted.nativePositions.clear();
+        for (var line : hosted.lines) {
+            hosted.handoffs.remove(line, line.dag);
+            line.graphRevision = UUID.randomUUID();
+        }
+        setDirty();
+        return true;
+    }
+
+    private record DismantleDrop(BlockPos pos, ItemStack stack, UUID recoveryOwner) {
+        boolean pay(ServerLevel level) {
+            if (FactoryController.loadedChunk(level, pos) == null || ControllerLifecycle.capturing(level)) return false;
+            if (recoveryOwner != null) return returnToOriginalOwner(level);
+            var item = new ItemEntity(level, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, stack.copy());
+            item.setDefaultPickUpDelay();
+            return level.addFreshEntity(item);
+        }
+
+        private boolean returnToOriginalOwner(ServerLevel level) {
+            var player = level.getServer().getPlayerList().getPlayer(recoveryOwner);
+            if (!ControllerAccess.canAct(player) || player.serverLevel() != level
+                    || !ControllerAccess.inRange(pos, player.blockPosition(), 4)) return false;
+            var inventory = player.getInventory();
+            int slot = inventory.getSlotWithRemainingSpace(stack);
+            if (slot < 0) slot = inventory.getFreeSlot();
+            if (slot < 0) return false;
+            var existing = inventory.getItem(slot);
+            int count = Math.min(stack.getCount(), stack.getMaxStackSize() - existing.getCount());
+            if (count <= 0) return false;
+            inventory.setItem(slot, stack.copyWithCount(existing.getCount() + count));
+            inventory.setChanged();
+            stack.shrink(count);
+            return stack.isEmpty();
+        }
+    }
+
+    void dropAt(ServerLevel level, BlockPos pos, ItemStack stack, UUID recoveryOwner) {
+        var drop = new DismantleDrop(pos, stack, recoveryOwner);
+        if (!drop.pay(level)) {
+            // A canceled spawn or unloaded chunk does not destroy confirmed escrow.
+            drops.addLast(drop);
+            setDirty();
+        }
+    }
+
+    void retryDrops(ServerLevel level) {
+        for (int attempts = Math.min(drops.size(), 16); attempts > 0; attempts--) {
+            var drop = drops.removeFirst();
+            int before = drop.stack().getCount();
+            if (drop.pay(level)) {
+                setDirty();
+            } else {
+                drops.addLast(drop);
+                if (before != drop.stack().getCount()) setDirty();
+            }
+        }
+    }
+
+    Line find(UUID controllerId) {
+        var lines = findController(controllerId);
         return lines == null ? null : lines.active();
     }
 
-    Line find(UUID player, String id) {
-        var lines = findLines(player);
+    Line find(UUID controllerId, String id) {
+        var lines = findController(controllerId);
         return lines == null ? null : lines.byId(id);
-    }
-
-    boolean nativeBound(BlockPos pos, Line except) {
-        var lines = nativePositions.get(pos);
-        return lines != null && (lines.size() > 1 || !lines.contains(except));
-    }
-
-    List<UUID> ownersAt(BlockPos pos) {
-        return players.entrySet().stream().filter(entry -> pos.equals(entry.getValue().controllerPos))
-                .map(Map.Entry::getKey).toList();
     }
 
     static final class PlayerLines {
@@ -92,18 +157,28 @@ public final class LiveLineData extends SavedData {
         private final ArrayList<Line> lines = new ArrayList<>();
         final DagHandoffIndex handoffs = new DagHandoffIndex();
         final RegistrarRegistry.Library registrar;
-        private final Map<BlockPos, Set<Line>> nativePositions;
-        BlockPos controllerPos;
+        private final Map<BlockPos, Set<Line>> nativePositions = new HashMap<>();
+        final UUID controllerId, ownerId;
+        final BlockPos controllerPos;
+        ControllerAcl permissions = ControllerAcl.EMPTY;
         private int activeIndex;
         private long nextId = 1;
         private int cursor, freshCursor;
 
-        PlayerLines(ExecutionProfile profile, RegistrarRegistry.Library registrar, Map<BlockPos, Set<Line>> nativePositions) {
+        PlayerLines(ExecutionProfile profile, RegistrarRegistry.Library registrar, UUID controllerId, UUID ownerId, BlockPos pos) {
             this.profile = profile;
             this.registrar = registrar;
-            this.nativePositions = nativePositions;
+            this.controllerId = controllerId;
+            this.ownerId = ownerId;
+            this.controllerPos = pos.immutable();
             create();
         }
+
+        boolean matches(UUID id, UUID owner, BlockPos pos) {
+            return controllerId.equals(id) && ownerId.equals(owner) && controllerPos.equals(pos);
+        }
+
+        boolean nativeBound(BlockPos pos, Line except) { return bound(nativePositions, pos, except); }
 
         int size() { return lines.size(); }
         Line active() { return lines.get(activeIndex); }
@@ -143,19 +218,23 @@ public final class LiveLineData extends SavedData {
             return true;
         }
 
-        void deleteActive() {
-            var removed = lines.remove(activeIndex);
+        void deleteActive() { delete(active()); }
+
+        boolean delete(Line removed) {
+            int index = lines.indexOf(removed);
+            if (index < 0 || lines.size() == 1) return false;
+            lines.remove(index);
             registrar.removeLine(removed.id);
             RegistrarGraphEdits.dropUnreferencedLosses(this);
             handoffs.remove(removed, removed.dag);
             removed.indexNative(removed.dag, false);
             removed.releaseTiming();
-            if (activeIndex < cursor) cursor--;
+            if (index < cursor) cursor--;
             cursor %= size();
-            if (activeIndex < freshCursor) freshCursor--;
+            if (index < freshCursor) freshCursor--;
             freshCursor %= size();
-            activeIndex = Math.min(activeIndex, size() - 1);
-            active().graphRevision = UUID.randomUUID();
+            activeIndex = Math.min(activeIndex - (index < activeIndex ? 1 : 0), size() - 1);
+            return true;
         }
 
         private void activate(int index) {
@@ -187,6 +266,11 @@ public final class LiveLineData extends SavedData {
         List<Line> all() { return lines; }
     }
 
+    private static boolean bound(Map<BlockPos, Set<Line>> positions, BlockPos pos, Line except) {
+        var lines = positions.get(pos);
+        return lines != null && (lines.size() > 1 || !lines.contains(except));
+    }
+
     static final class Line {
         final String id;
         final ExecutionProfile profile;
@@ -199,6 +283,7 @@ public final class LiveLineData extends SavedData {
         LineTimingRegistry.Binding timing;
         long nextTurn;
         DagStart start;
+        ControllerLifecycle.Dismantle dismantle;
         boolean running, autoResume, desiredRunning;
 
         Line(long number, String name) { this(number, name, ExecutionProfile.DEFAULT); }
@@ -231,6 +316,10 @@ public final class LiveLineData extends SavedData {
         }
 
         Line detached() { return new Line(this); }
+
+        void settleDismantle() {
+            if (dismantle != null) dismantle.settle(this);
+        }
 
         int pendingCount() { return dag.pendingCount(); }
         boolean hasPendingItems() { return pendingCount() > 0 || dag.invalidTransit != null; }
@@ -298,19 +387,23 @@ public final class LiveLineData extends SavedData {
             return data;
         }
         var savedGraphs = new HashMap<Line, CompoundTag>();
-        for (var element : tag.getList("players", Tag.TAG_COMPOUND)) {
-            var playerTag = (CompoundTag) element;
-            if (!playerTag.hasUUID("owner")) continue;
-            var owner = playerTag.getUUID("owner");
-            if (data.players.containsKey(owner)) continue;
-            var owned = new PlayerLines(data.profile, data.registrar.library(owner), data.nativePositions);
-            if (playerTag.contains("controller_pos", Tag.TAG_LONG)) {
-                owned.controllerPos = BlockPos.of(playerTag.getLong("controller_pos"));
+        for (var element : tag.getList("controllers", Tag.TAG_COMPOUND)) {
+            var hostTag = (CompoundTag) element;
+            if (!hostTag.hasUUID("controller_id") || !hostTag.hasUUID("owner")
+                    || !hostTag.contains("controller_pos", Tag.TAG_LONG)) continue;
+            var controllerId = hostTag.getUUID("controller_id");
+            var owner = hostTag.getUUID("owner");
+            var pos = BlockPos.of(hostTag.getLong("controller_pos"));
+            if (data.controllers.containsKey(controllerId) || data.controllerPositions.containsKey(pos) || !DagLineStore.validPosition(pos)) {
+                LOGGER.warn("Ignoring conflicting AutoUI controller {} at {}", controllerId, pos);
+                continue;
             }
-            var saved = playerTag.getList("lines", Tag.TAG_COMPOUND);
+            var owned = new PlayerLines(data.profile, data.registrar.library(controllerId), controllerId, owner, pos);
+            owned.permissions = ControllerAcl.read(hostTag.getCompound("acl"));
+            var saved = hostTag.getList("lines", Tag.TAG_COMPOUND);
             if (!saved.isEmpty()) {
                 owned.lines.clear();
-                owned.nextId = Math.max(1, playerTag.getLong("next_id"));
+                owned.nextId = Math.max(1, hostTag.getLong("next_id"));
                 int count = Math.min(saved.size(), MAX_LINES);
                 for (int i = 0; i < count; i++) {
                     long id = readLineNumber(saved.getCompound(i).getString("id"));
@@ -324,7 +417,7 @@ public final class LiveLineData extends SavedData {
                         while (owned.byId("line-" + owned.nextId) != null) owned.nextId++;
                         id = owned.nextId++;
                     }
-                    var line = new Line(id, lineTag.getString("name"), data.profile, owned.handoffs, data.nativePositions);
+                    var line = new Line(id, lineTag.getString("name"), data.profile, owned.handoffs, owned.nativePositions);
                     line.installGraph(DagLineStore.read(lineTag, registries));
                     if (line.dag.valid() && !line.dag.devices.isEmpty()) savedGraphs.put(line, lineTag.getCompound("dag"));
                     line.autoResume = lineTag.getBoolean("auto_resume");
@@ -332,15 +425,16 @@ public final class LiveLineData extends SavedData {
                             && lineTag.getBoolean("desired_running");
                     owned.lines.add(line);
                 }
-                owned.activeIndex = Math.clamp(playerTag.getInt("active_index"), 0, owned.size() - 1);
+                owned.activeIndex = Math.clamp(hostTag.getInt("active_index"), 0, owned.size() - 1);
             }
-            owned.registrar.load(playerTag.getCompound("registrar"),
+            owned.registrar.load(hostTag.getCompound("registrar"),
                     owned.lines.stream().map(line -> line.id).collect(Collectors.toUnmodifiableSet()));
-            data.players.put(owner, owned);
+            data.controllers.put(controllerId, owned);
+            data.controllerPositions.put(pos, owned);
         }
-        data.players.forEach((id, owned) -> {
+        data.controllers.forEach((id, owned) -> {
             for (var line : owned.lines) {
-                if (savedGraphs.containsKey(line) && !RegistrarGraphEdits.savedBindingsValid(data, owned, line)) {
+                if (savedGraphs.containsKey(line) && !RegistrarGraphEdits.savedBindingsValid(owned, line)) {
                     LOGGER.warn("Quarantining AutoUI canvas {} with inconsistent registrar bindings for {}", line.id, id);
                     var quarantined = new DagLineState(savedGraphs.get(line), null);
                     quarantined.transit.putAll(line.dag.transit);
@@ -360,6 +454,16 @@ public final class LiveLineData extends SavedData {
                 }
             }
         });
+        for (var element : tag.getList("dismantle_drops", Tag.TAG_COMPOUND)) {
+            var row = (CompoundTag) element;
+            if (!row.contains("pos", Tag.TAG_LONG)) continue;
+            var pos = BlockPos.of(row.getLong("pos"));
+            if (!DagLineStore.validPosition(pos)) continue;
+            var stack = ItemStack.parseOptional(registries, row.getCompound("stack"));
+            if (row.contains("recovery_owner") && !row.hasUUID("recovery_owner")) continue;
+            var owner = row.hasUUID("recovery_owner") ? row.getUUID("recovery_owner") : null;
+            if (!stack.isEmpty()) data.drops.addLast(new DismantleDrop(pos, stack, owner));
+        }
         return data;
     }
 
@@ -376,20 +480,33 @@ public final class LiveLineData extends SavedData {
     @Override
     public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
         tag.putInt("version", VERSION);
-        var owners = new ListTag();
-        players.forEach((owner, lines) -> {
-            var playerTag = new CompoundTag();
-            playerTag.putUUID("owner", owner);
-            if (lines.controllerPos != null) playerTag.putLong("controller_pos", lines.controllerPos.asLong());
-            playerTag.putInt("active_index", lines.activeIndex);
-            playerTag.putLong("next_id", lines.nextId);
-            playerTag.put("registrar", lines.registrar.save());
+        var hosts = new ListTag();
+        controllers.forEach((id, lines) -> {
+            var hostTag = new CompoundTag();
+            hostTag.putUUID("controller_id", id);
+            hostTag.putUUID("owner", lines.ownerId);
+            hostTag.putLong("controller_pos", lines.controllerPos.asLong());
+            hostTag.putInt("active_index", lines.activeIndex);
+            hostTag.putLong("next_id", lines.nextId);
+            hostTag.put("acl", lines.permissions.save());
+            hostTag.put("registrar", lines.registrar.save());
             var saved = new ListTag();
             lines.lines.forEach(line -> saved.add(writeLine(line, registries)));
-            playerTag.put("lines", saved);
-            owners.add(playerTag);
+            hostTag.put("lines", saved);
+            hosts.add(hostTag);
         });
-        tag.put("players", owners);
+        tag.put("controllers", hosts);
+        if (!drops.isEmpty()) {
+            var pending = new ListTag();
+            for (var drop : drops) {
+                var row = new CompoundTag();
+                row.putLong("pos", drop.pos().asLong());
+                row.put("stack", drop.stack().saveOptional(registries));
+                if (drop.recoveryOwner() != null) row.putUUID("recovery_owner", drop.recoveryOwner());
+                pending.add(row);
+            }
+            tag.put("dismantle_drops", pending);
+        }
         return tag;
     }
 

@@ -19,12 +19,12 @@ class ExecutionProfileTest {
         assertTrue(ExecutionProfile.DEFAULT.allowCrossCanvasHandoff());
         var expected = new ExecutionProfile(Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE,
                 Set.of(ITEM, FLUID, ENERGY, CHEMICAL), true, true,
-                8, 256, 8000, 32768, 20, 64, 128, 16, 8, 8000, 8);
+                8, 256, 8000, 32768, 20, 16, 128, 16, 8, 8000, 8);
         assertEquals(expected, ExecutionProfile.DEFAULT);
         assertEquals(24, expected.maxPortsPerNode());
         var compatibilityConstructor = new ExecutionProfile(Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE,
                 Set.of(ITEM, FLUID, ENERGY, CHEMICAL), true, true,
-                8, 256, 8000, 32768, 20, 64, 128, 16, 8);
+                8, 256, 8000, 32768, 20, 16, 128, 16, 8);
         assertEquals(expected, compatibilityConstructor);
     }
 

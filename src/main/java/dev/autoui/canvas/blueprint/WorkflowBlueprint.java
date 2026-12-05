@@ -26,7 +26,7 @@ import java.util.Optional;
 /** Portable native graph with block and array layout hints, but without absolute bindings or run state. */
 public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> nodes,
                                 List<DagGraph.Edge> edges) {
-    public static final int SCHEMA_VERSION = 11;
+    public static final int SCHEMA_VERSION = 12;
     // Portable document budgets, not stable ID or execution graph limits.
     public static final int MAX_NODES = 4_096, MAX_EDGES = 16_384, MAX_BINDINGS = 4_096;
     public static final int MAX_SCAN_BINDINGS = 1_024;
@@ -40,12 +40,15 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
     /** Extra members use a signed offset from the primary of this node, in world-axis order. */
     public record MemberSpec(int id, BlockPos offset) {
         public MemberSpec {
-            int radius = ExecutionProfile.DEFAULT.directRadius();
             if (id <= 0 || id > NodePolicy.MAX_MEMBER_ID || offset == null || BlockPos.ZERO.equals(offset)
-                    || offset.distSqr(BlockPos.ZERO) > (double) radius * radius) {
+                    || outside(offset.getX()) || outside(offset.getY()) || outside(offset.getZ())) {
                 throw new IllegalArgumentException("Invalid member ID or relative offset");
             }
             offset = offset.immutable();
+        }
+        private static boolean outside(int value) {
+            int bound = ExecutionProfile.MAX_PORTABLE_POSITION_DELTA;
+            return value < -bound || value > bound;
         }
     }
 

@@ -30,7 +30,6 @@ import net.neoforged.neoforge.capabilities.BlockCapability;
 import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent;
 import net.neoforged.neoforge.energy.IEnergyStorage;
-import net.neoforged.neoforge.event.entity.player.PlayerEvent.PlayerLoggedOutEvent;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler;
 import net.neoforged.neoforge.gametest.GameTestHolder;
@@ -92,7 +91,7 @@ public final class DagEndpointBudgetGameTests {
             pair.source.probeNanos = pair.target.probeNanos = 650_000;
             var governor = f.schedulerBudget(4);
             for (int tick = 1; tick <= 16 && !f.line.running; tick++) {
-                FactoryScheduler.runTick(f.base.level.getServer(), List.of(), tick, governor);
+                FactoryScheduler.runTick(f.base.level.getServer(), tick, governor);
                 helper.assertTrue(governor.snapshot().current().probe().units() <= 4, "readiness respects the hard count");
             }
             helper.assertTrue(f.line.running && f.line.desiredRunning, "four individually fast FE reads prove readiness");
@@ -119,7 +118,7 @@ public final class DagEndpointBudgetGameTests {
 
                 var governor = f.schedulerBudget(5);
                 for (int tick = 1; tick <= 80 && !ui.line.running; tick++) {
-                    FactoryScheduler.runTick(f.base.level.getServer(), List.of(ui.player), tick, governor);
+                    FactoryScheduler.runTick(f.base.level.getServer(), tick, governor);
                     helper.assertTrue(governor.snapshot().current().probe().units() <= 5, "each tick has a hard probe cap");
                 }
                 helper.assertTrue(ui.line.running && ui.line.desiredRunning, "continues past the prefix to the valid pair");
@@ -139,13 +138,13 @@ public final class DagEndpointBudgetGameTests {
                 ui.line.autoResume = true;
                 var before = f.counts();
                 LiveLineNetwork.sendSnapshot(ui.player, ui.owned);
-                LiveLineNetwork.handleAction(ui.player, new LiveLineNetwork.Request(LiveLineNetwork.Action.START, ui.line.id));
+                ui.action(LiveLineNetwork.Action.START);
                 helper.assertValueEqual(f.counts(), before, "console status and Start perform no bulk synchronous probes");
                 helper.assertTrue(ui.line.start != null && !ui.line.desiredRunning, "the queued start is not saved as auto-resume intent");
-                LiveLineNetwork.handleAction(ui.player, new LiveLineNetwork.Request(LiveLineNetwork.Action.STOP, ui.line.id));
+                ui.action(LiveLineNetwork.Action.STOP);
                 helper.assertTrue(ui.line.start == null && !ui.line.running && !ui.line.desiredRunning, "Stop bypasses the Start lane");
                 for (int tick = 1; tick <= 8; tick++) {
-                    FactoryScheduler.runTick(f.base.level.getServer(), List.of(ui.player), tick, f.schedulerBudget(8));
+                    FactoryScheduler.runTick(f.base.level.getServer(), tick, f.schedulerBudget(8));
                 }
                 helper.assertValueEqual(f.counts(), before, "cancelled readiness was never resumed");
                 helper.succeed();
@@ -160,7 +159,7 @@ public final class DagEndpointBudgetGameTests {
             for (int i = 1; i < 6; i++) f.pair(ENERGY, 6, 6);
             f.install();
             try (var ui = new RunClient(f, false)) {
-                LiveLineNetwork.handleAction(ui.player, new LiveLineNetwork.Request(LiveLineNetwork.Action.START, ui.line.id));
+                ui.action(LiveLineNetwork.Action.START);
                 helper.assertTrue(ui.line.start == null && !ui.line.running && !ui.line.desiredRunning,
                         "unnegotiated peers cannot leave an invisible deferred start");
                 var refusal = ui.readControl();
@@ -173,7 +172,7 @@ public final class DagEndpointBudgetGameTests {
                 LiveLineService.replaceGraph(f.base.data, ui.line, new DagLineState(graph,
                         Map.of(edge.from(), f.devices.get(edge.from()), edge.to(), f.devices.get(edge.to()))));
                 LineRequestLimits.clear(ui.player);
-                LiveLineNetwork.handleAction(ui.player, new LiveLineNetwork.Request(LiveLineNetwork.Action.START, ui.line.id));
+                ui.action(LiveLineNetwork.Action.START);
                 helper.assertTrue(ui.line.running && ui.line.desiredRunning && ui.line.start == null,
                         "small authorized console start does not wait for a server tick");
                 LiveLineService.stop(f.base.data, ui.line);
@@ -197,7 +196,7 @@ public final class DagEndpointBudgetGameTests {
             f.line.desiredRunning = true;
             var governor = f.schedulerBudget(2);
             for (int tick = 1; tick <= 24 && !f.line.running; tick++) {
-                FactoryScheduler.runTick(f.base.level.getServer(), List.of(), tick, governor);
+                FactoryScheduler.runTick(f.base.level.getServer(), tick, governor);
                 helper.assertTrue(governor.snapshot().current().probe().units() <= 2, "hard counts never overrun");
             }
             helper.assertTrue(f.line.running && cheap.target.probes > 1, "the expensive pair did not starve its sibling");
@@ -207,29 +206,34 @@ public final class DagEndpointBudgetGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void deferredStartRejectsRevokedAuthoritySelectionAndRevision(GameTestHelper helper) {
-        for (var refusal : List.of("authority", "selection", "revision")) {
+    public static void deferredStartRejectsRevokedAuthoritySessionSelectionAndRevision(GameTestHelper helper) {
+        for (var refusal : List.of("authority", "session", "selection", "revision")) {
             try (var f = new Fixture(helper)) {
                 for (int i = 0; i < 6; i++) f.pair(ENERGY, 6, 6);
                 f.install();
                 var governor = f.schedulerBudget(8);
                 var outcomes = new ArrayList<String>();
-                helper.assertValueEqual(DagStart.request(ControllerAccess.activeGraph(f.base.owner), governor, 0,
+                helper.assertValueEqual(DagStart.request(ControllerAccess.writableGraph(f.base.owner), governor, 0,
                         true, outcomes::add), "resume_pending", "request was admitted for later evaluation");
                 helper.assertTrue(f.line.start != null && !f.line.desiredRunning, "request remains ephemeral");
                 switch (refusal) {
                     case "authority" -> f.base.owner.spectator = true;
-                    case "selection" -> f.base.owned.create();
+                    case "session" -> helper.assertTrue(FactoryControllerGameTests.open(f.base.owner, f.base.anchor),
+                            "reopening the same host creates a different session");
+                    case "selection" -> {
+                        f.base.createLine();
+                        helper.assertTrue(ControllerAccess.selectLine(f.base.owner, f.line.id),
+                                "returning to the same line only restores its ID, not the captured selection generation");
+                    }
                     case "revision" -> f.line.graphRevision = UUID.randomUUID();
                     default -> throw new AssertionError(refusal);
                 }
                 var before = f.counts();
                 for (int tick = 1; tick <= 8; tick++) {
-                    FactoryScheduler.runTick(f.base.level.getServer(), List.of(f.base.owner), tick, governor);
+                    FactoryScheduler.runTick(f.base.level.getServer(), tick, governor);
                 }
-                FactoryScheduler.logout(new PlayerLoggedOutEvent(f.base.owner));
                 helper.assertValueEqual(outcomes, List.of(refusal.equals("authority") ? "denied" : "edit_conflict"),
-                        "a revoked request receives exactly one refusal");
+                        refusal + " change produces exactly one refusal");
                 helper.assertTrue(f.line.start == null && !f.line.running && !f.line.desiredRunning, "no intent was published");
                 helper.assertValueEqual(f.counts(), before, "stale requests never open a device capability");
             }
@@ -248,20 +252,16 @@ public final class DagEndpointBudgetGameTests {
                 helper.assertTrue(work.probe(8), "reserve the request tick's physical probes");
             }
             var outcomes = new ArrayList<String>();
-            helper.assertValueEqual(DagStart.request(ControllerAccess.activeGraph(f.base.owner), governor, 0, true, outcomes::add),
+            helper.assertValueEqual(DagStart.request(ControllerAccess.writableGraph(f.base.owner), governor, 0, true, outcomes::add),
                     "resume_pending", "a small graph can also be deferred when the probe lane is spent");
             f.warm(pair);
             pair.target.afterEnergyReceiveCheck = () -> f.base.level.invalidateCapabilities(f.devices.get(pair.edge.from()).pos());
-            try {
-                FactoryScheduler.runTick(f.base.level.getServer(), List.of(f.base.owner), 1, governor);
-                helper.assertValueEqual(outcomes, List.of("denied"), "source generation must survive the last callback");
-                helper.assertTrue(f.line.start == null && !f.line.running && !f.line.desiredRunning,
-                        "the revoked pair cannot publish either intent");
-                helper.assertValueEqual(f.counts().commits(), 0, "no diagnostic read settles stock");
-                helper.succeed();
-            } finally {
-                FactoryScheduler.logout(new PlayerLoggedOutEvent(f.base.owner));
-            }
+            FactoryScheduler.runTick(f.base.level.getServer(), 1, governor);
+            helper.assertValueEqual(outcomes, List.of("denied"), "source generation must survive the last callback");
+            helper.assertTrue(f.line.start == null && !f.line.running && !f.line.desiredRunning,
+                    "the revoked pair cannot publish either intent");
+            helper.assertValueEqual(f.counts().commits(), 0, "no diagnostic read settles stock");
+            helper.succeed();
         }
     }
 
@@ -270,7 +270,8 @@ public final class DagEndpointBudgetGameTests {
         try (var f = new Fixture(helper)) {
             for (int i = 0; i < 20; i++) f.pair(ENERGY, 6, 6);
             f.install();
-            var control = DagLineView.control(f.base.owner, f.base.owned, f.scope, PagedWire.GraphState.PENDING, false);
+            var graph = ControllerAccess.activeGraph(f.base.owner);
+            var control = DagLineView.control(graph, PagedWire.GraphState.PENDING, false);
             var governor = new WorkBudgetGovernor(new WorkBudgetGovernor.Limits(0, 0, 0, 0, 1,
                     0, 0, 0, 0, 100, 750_000, 8, 8, 16), () -> 0);
             DagGraphPages.LiveDelivery delivery = null;
@@ -286,7 +287,7 @@ public final class DagEndpointBudgetGameTests {
             helper.assertTrue(delivery != null && delivery.bulk() != null, "read-only large projection eventually finishes");
             var pages = new ArrayList<PagedWire.Page>();
             for (int i = 0; i < delivery.bulk().size(); i++) {
-                pages.add(delivery.bulk().page(PagedWire.Kind.LIVE, 1, "minecraft:overworld", f.line.id,
+                pages.add(delivery.bulk().page(PagedWire.Kind.LIVE, 1, LiveLineNetwork.token(graph), f.line.id,
                         f.line.graphRevision, null, i));
             }
             var snapshot = DagGraphPages.decode(pages, f.base.level.registryAccess()).live();
@@ -804,6 +805,7 @@ public final class DagEndpointBudgetGameTests {
         final LiveLineData.PlayerLines owned;
         final LiveLineData.Line line;
         final EmbeddedChannel channel;
+        final HostToken host;
 
         RunClient(Fixture fixture, boolean upgraded) {
             this.fixture = fixture;
@@ -820,18 +822,21 @@ public final class DagEndpointBudgetGameTests {
             }
             ChannelAttributes.setPayloadSetup(player.connection.getConnection(),
                     new NetworkPayloadSetup(Map.of(ConnectionProtocol.PLAY, channels)));
-            var block = FactoryController.BLOCK.get();
-            base.level.removeBlock(base.anchor, false);
-            base.level.setBlockAndUpdate(base.anchor, block.defaultBlockState());
-            block.setPlacedBy(base.level, base.anchor, block.defaultBlockState(), player, new ItemStack(block));
-            owned = base.data.editLines(player.getUUID());
-            owned.controllerPos = base.anchor;
-            line = owned.active();
-            line.installGraph(fixture.line.dag);
+            base.helper.assertValueEqual(ControllerAccess.grant(base.owner, base.hostId, player.getUUID(), ControllerRole.COLLABORATOR),
+                    ControllerAccess.AclResult.APPLIED, "grant the connected client write access to the physical host");
+            base.helper.assertTrue(FactoryControllerGameTests.open(player, base.anchor), "the connected client has a live console session");
+            var graph = ControllerAccess.writableGraph(player);
+            owned = graph.owner();
+            line = graph.line();
+            host = LiveLineNetwork.token(graph);
+        }
+
+        void action(LiveLineNetwork.Action action) {
+            LiveLineNetwork.handleAction(player, new LiveLineNetwork.Request(host, action, line.id));
         }
 
         CanvasEditNetwork.Request canvas(boolean start) {
-            return new CanvasEditNetwork.Request(UUID.randomUUID(), line.id, line.graphRevision, new CanvasEditNetwork.Run(start));
+            return new CanvasEditNetwork.Request(host, UUID.randomUUID(), line.id, line.graphRevision, new CanvasEditNetwork.Run(start));
         }
 
         LiveLineNetwork.Snapshot readControl() {
@@ -848,7 +853,6 @@ public final class DagEndpointBudgetGameTests {
 
         @Override public void close() {
             LiveLineNetwork.dropRefresh(player);
-            FactoryScheduler.logout(new PlayerLoggedOutEvent(player));
             fixture.base.level.getServer().getPlayerList().remove(player);
             channel.finishAndReleaseAll();
         }
@@ -868,8 +872,8 @@ public final class DagEndpointBudgetGameTests {
         Fixture(GameTestHelper helper) {
             base = new FactoryControllerGameTests.Fixture(helper);
             line = base.owned.active();
-            scope = ControllerAccess.graph(base.owner, base.anchor);
-            context = new WorkBudgetGovernor.Context(base.owner.getUUID(), base.level.dimension().location().toString(), line.id);
+            scope = ControllerAccess.writableGraph(base.owner).scope();
+            context = GraphWorkQueue.context(scope, line.id);
         }
 
         Pair pair(MediaType media, int amount, int targetLimit) {
@@ -904,7 +908,7 @@ public final class DagEndpointBudgetGameTests {
 
         private void attach(int node, int face, Direction direction, MediaType media, Storage value) {
             var device = devices.computeIfAbsent(node, key -> {
-                var pos = base.anchor.above(2 + key);
+                var pos = base.anchor.offset(key / 10 - 1, 2 + key % 10, 1);
                 base.level.setBlockAndUpdate(pos, Blocks.OBSIDIAN.defaultBlockState());
                 return new DagLineState.Device(pos, Blocks.OBSIDIAN.builtInRegistryHolder().key().location(), SOUTH, NORTH);
             });
@@ -926,12 +930,13 @@ public final class DagEndpointBudgetGameTests {
         }
 
         CanvasEditNetwork.Ticket ticket() {
-            return new CanvasEditNetwork.Ticket(UUID.randomUUID(), line.id, line.graphRevision);
+            return new CanvasEditNetwork.Ticket(LiveLineNetwork.token(ControllerAccess.activeGraph(base.owner)),
+                    UUID.randomUUID(), line.id, line.graphRevision);
         }
 
         CanvasEditNetwork.Result canvas(CanvasEditNetwork.Change change) {
             var ticket = ticket();
-            return CanvasEditService.apply(base.owner, new CanvasEditNetwork.Request(ticket.id(), ticket.line(),
+            return CanvasEditService.apply(base.owner, new CanvasEditNetwork.Request(ticket.host(), ticket.id(), ticket.line(),
                     ticket.expectedRevision(), change));
         }
 

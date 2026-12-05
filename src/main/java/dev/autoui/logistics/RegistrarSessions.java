@@ -1,7 +1,9 @@
 package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
+import dev.autoui.item.DeviceRegistrar;
 import dev.autoui.logistics.RegistrarService.Context;
+import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
 import dev.autoui.logistics.model.Availability;
 import dev.autoui.logistics.registry.RegistrarNetwork;
 import dev.autoui.logistics.registry.RegistrarNetwork.Op;
@@ -9,6 +11,7 @@ import dev.autoui.logistics.registry.RegistrarNetwork.PageWriter;
 import dev.autoui.logistics.registry.RegistrarNetwork.ProjectedPages;
 import dev.autoui.logistics.registry.RegistrarNetwork.Request;
 import dev.autoui.logistics.registry.RegistrarNetwork.Response;
+import dev.autoui.logistics.registry.RegistrarNetwork.Source;
 import dev.autoui.logistics.registry.RegistrarRegistry.Device;
 import dev.autoui.logistics.registry.RegistrarSnapshot;
 import it.unimi.dsi.fastutil.longs.LongList;
@@ -20,6 +23,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -27,6 +31,7 @@ import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
+import java.util.EnumMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -38,7 +43,7 @@ import java.util.WeakHashMap;
 /** Connects each write to a recent view of the same dimension, scope and active graph. */
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class RegistrarSessions {
-    private static final Map<ServerPlayer, Session> SESSIONS = new WeakHashMap<>();
+    private static final Map<ServerPlayer, Map<Source, Session>> SESSIONS = new WeakHashMap<>();
     private static final Map<MinecraftServer, ProjectionQueue> PROJECTIONS = new WeakHashMap<>();
     // At most four partially encoded batches may hold a wire/NBT budget at once.
     private static final int ACTIVE_PROJECTIONS = 4, ROWS_PER_SLICE = 64, RETRY_TICKS = 100;
@@ -48,10 +53,24 @@ public final class RegistrarSessions {
 
     private RegistrarSessions() {}
 
+    private record Lane(ServerPlayer player, Source source) {
+        Context resolve() { return RegistrarService.context(player, source); }
+
+        Session session() {
+            var states = SESSIONS.get(player);
+            return states == null ? null : states.get(source);
+        }
+
+        Session startSession() {
+            return SESSIONS.computeIfAbsent(player, unused -> new EnumMap<>(Source.class))
+                    .computeIfAbsent(source, unused -> new Session());
+        }
+    }
+
     private static final class Session {
         View view;
+        HostToken redaction;
         UUID openIntent;
-        String openLine;
         Integer lastEdit, lastSync;
         Refused refused;
 
@@ -69,26 +88,34 @@ public final class RegistrarSessions {
         boolean current(LiveLineData.Line next) { return next == line && name.equals(next.name) && graph.equals(next.graphRevision); }
     }
 
-    private record View(UUID token, LiveLineData data, BlockPos anchor, UUID graph, long revision, List<LineStamp> lines) {
+    private record View(UUID token, LiveLineData data, RegistrarService.Authority authority,
+                        UUID graph, long revision, List<LineStamp> lines) {
         View(Context ctx) {
-            this(UUID.randomUUID(), ctx.data(), ctx.owner().controllerPos, ctx.owner().active().graphRevision,
+            this(UUID.randomUUID(), ctx.data(), ctx.authority(), ctx.line().graphRevision,
                     ctx.library().revision(), ctx.owner().all().stream().map(LineStamp::new).toList());
         }
 
+        boolean sameAuthority(Context ctx) {
+            return ctx != null && data == ctx.data() && authority.equals(ctx.authority());
+        }
+
+        HostToken wireToken() {
+            return new HostToken(authority.host().hostId(), authority.consoleSession() == null ? token : authority.consoleSession(),
+                    authority.host().dimension().location());
+        }
+
         boolean current(Context ctx) {
+            if (!sameAuthority(ctx) || !graph.equals(ctx.line().graphRevision) || revision != ctx.library().revision()) return false;
             var current = ctx.owner().all();
-            if (data != ctx.data() || !Objects.equals(anchor, ctx.owner().controllerPos)
-                    || !graph.equals(ctx.owner().active().graphRevision) || revision != ctx.library().revision()
-                    || current.size() != lines.size()) return false;
+            if (current.size() != lines.size()) return false;
             for (int i = 0; i < lines.size(); i++) if (!lines.get(i).current(current.get(i))) return false;
             return true;
         }
     }
 
-    private record Viewer(BlockPos directPosition, Component key) {
-        static Viewer of(ServerPlayer player, Context ctx) {
-            return new Viewer(ctx.access().anchored() ? null : player.blockPosition(),
-                    player.getMainHandItem().get(DataComponents.CUSTOM_NAME));
+    private record Viewer(Component key) {
+        static Viewer of(ServerPlayer player) {
+            return new Viewer(player.getMainHandItem().get(DataComponents.CUSTOM_NAME));
         }
     }
 
@@ -130,24 +157,25 @@ public final class RegistrarSessions {
         }
 
         boolean current(Context ctx, ServerPlayer player, Session session) {
-            return session != null && session.view == view && view.current(ctx) && viewer.equals(Viewer.of(player, ctx))
+            return session != null && session.view == view && view.current(ctx) && viewer.equals(Viewer.of(player))
                     && Objects.equals(session.openIntent, intent) && supportsLibrary(player, ctx);
         }
 
         void start(Context ctx) {
-            var line = ctx.owner().active();
+            var line = ctx.line();
             devices = ctx.library().devices().iterator();
             writer = PageWriter.start(open, view.token(), intent, ctx.library(), RegistrarService.lineNames(ctx),
-                    line.id, ctx.access().level().dimension().location(), device -> RegistrarGraphEdits.refs(ctx.owner(), device));
+                    line.id, ctx.access().level().dimension().location(), device -> RegistrarGraphEdits.refs(ctx.owner(), device),
+                    ctx.rowsAuthority());
         }
     }
 
     private static final class ProjectionQueue {
-        final LinkedHashMap<ServerPlayer, Projection> waiting = new LinkedHashMap<>();
-        final LinkedHashMap<ServerPlayer, Published> published = new LinkedHashMap<>();
+        final LinkedHashMap<Lane, Projection> waiting = new LinkedHashMap<>();
+        final LinkedHashMap<Lane, Published> published = new LinkedHashMap<>();
         int active;
 
-        void cancel(ServerPlayer player) { release(waiting.remove(player)); }
+        void cancel(Lane lane) { release(waiting.remove(lane)); }
 
         void release(Projection projection) {
             if (projection != null && projection.writer != null) {
@@ -160,12 +188,14 @@ public final class RegistrarSessions {
     }
 
     private static final class Published {
-        final String line;
+        final View view;
+        final WorkBudgetGovernor.Context metering;
         final LongList positions;
         int next, recheckAt, expireAt;
 
-        Published(String line, LongList positions, int now) {
-            this.line = line;
+        Published(View view, WorkBudgetGovernor.Context metering, LongList positions, int now) {
+            this.view = view;
+            this.metering = metering;
             this.positions = positions;
             checked(now);
         }
@@ -178,33 +208,76 @@ public final class RegistrarSessions {
         }
     }
 
-    public static void open(ServerPlayer player) {
-        if (!RegistrarService.held(player)) return;
-        var ctx = RegistrarService.context(player, true);
-        if (ctx == null) {
-            RegistrarService.feedback(player, "denied");
-            send(player, null, false);
+    public static void bind(ServerPlayer player, ItemStack wand, BlockPos pos) {
+        var level = player.serverLevel();
+        var host = ControllerAccess.hostAt(level, pos);
+        var graph = host == null ? null : ControllerAccess.boundGraph(player, host);
+        var lane = new Lane(player, Source.WAND);
+        if (wand.isEmpty() || wand != DeviceRegistrar.held(player) || pos == null || !player.canInteractWithBlock(pos, 1.0)
+                || graph == null || graph.scope() == null || !graph.role().canWrite()) {
+            RegistrarService.feedback(player, "wand_unavailable");
+            send(lane, null, false);
             return;
         }
-        if (ctx.config().deleting()) {
+        wand.set(DeviceRegistrar.HOST.get(), host);
+        send(lane, null, false);
+        player.displayClientMessage(Component.translatable("autoui.registrar.feedback.wand_bound",
+                pos.getX(), pos.getY(), pos.getZ()), true);
+    }
+
+    public static void open(ServerPlayer player) {
+        var lane = new Lane(player, Source.WAND);
+        var ctx = lane.resolve();
+        if (ctx == null) {
+            wandDenied(lane);
+            return;
+        }
+        if (ctx.writable() && ctx.config().deleting()) {
             ctx.config().opened();
             ctx.dirty();
         }
-        send(player, ctx, true);
+        send(lane, ctx, true);
+    }
+
+    private static void wandDenied(Lane lane) {
+        var player = lane.player();
+        var ref = DeviceRegistrar.binding(DeviceRegistrar.held(player));
+        RegistrarService.feedback(player, ref == null ? "wand_unbound"
+                : !ref.dimension().equals(player.serverLevel().dimension()) ? "wand_wrong_dimension" : "wand_unavailable");
+        send(lane, null, false);
+    }
+
+    public record DeviceRead(UUID host, UUID consoleSession, String line, UUID device) {}
+
+    /** Jade asks about only its current target, through the real actor's current source and physical access. */
+    public static DeviceRead deviceRead(ServerPlayer player, BlockPos pos) {
+        if (pos == null || !player.canInteractWithBlock(pos, 1.0)) return null;
+        var source = DeviceRegistrar.binding(DeviceRegistrar.held(player)) == null ? Source.CONSOLE : Source.WAND;
+        var ctx = RegistrarService.context(player, source);
+        if (ctx == null || ctx.access().level() != player.serverLevel() || !ctx.library().storageAvailable()) return null;
+        var at = ctx.library().at(pos);
+        if (at == null || RegistrarService.access(ctx.access(), pos) != Availability.AVAILABLE) return null;
+        var device = at.device();
+        if (!device.block().equals(UniversalDeviceAdapter.blockId(ctx.access().level(), pos))) return null;
+        return new DeviceRead(ctx.graph().hostId(), ctx.graph().sessionId(), ctx.line().id, device.id());
     }
 
     public static void click(ServerPlayer player, BlockPos pos, Direction side, boolean sneak) {
-        if (!RegistrarService.held(player)) return;
+        var lane = new Lane(player, Source.WAND);
+        var ctx = lane.resolve();
+        if (ctx == null) {
+            wandDenied(lane);
+            return;
+        }
+        if (!ctx.writable()) {
+            RegistrarService.feedback(player, "denied");
+            return;
+        }
         if (pos == null || !player.canInteractWithBlock(pos, 1.0)) {
             RegistrarService.feedback(player, "unavailable");
             return;
         }
-        var graph = ControllerAccess.activeGraph(player);
-        if (graph.scope() == null) {
-            RegistrarService.feedback(player, "denied");
-            return;
-        }
-        var level = player.serverLevel();
+        var level = ctx.access().level();
         var clicked = pos.immutable();
         int chunkX = SectionPos.blockToSectionCoord(clicked.getX()), chunkZ = SectionPos.blockToSectionCoord(clicked.getZ());
         var chunk = level.getChunkSource().getChunkNow(chunkX, chunkZ);
@@ -212,128 +285,142 @@ public final class RegistrarSessions {
             RegistrarService.feedback(player, "unavailable");
             return;
         }
-        var block = chunk.getBlockState(clicked).getBlock();
+        var block = chunk.getBlockState(clicked);
         var entity = chunk.getBlockEntities().get(clicked);
-        var owner = graph.owner();
-        var target = owner == null ? null : new GraphWorkQueue.Target(graph);
-        var revision = owner == null ? 0 : owner.registrar.revision();
-        var estimate = owner == null ? 64 : owner.all().stream()
+        var stamp = new View(ctx);
+        var owner = ctx.owner();
+        var estimate = owner.all().stream()
                 .mapToLong(line -> 3L * GraphWorkQueue.estimate(line.dag.graph)).sum();
-        GraphWorkQueue.submit(player, target == null ? null : target.line().id, UUID.randomUUID(),
+        GraphWorkQueue.submit(ctx.graph(), ctx.line().id, UUID.randomUUID(),
                 (int) Math.min(Integer.MAX_VALUE, estimate), 0, () -> {
-                    if (!RegistrarService.held(player) || !player.canInteractWithBlock(clicked, 1.0)) return "denied";
-                    var current = ControllerAccess.activeGraph(player);
-                    if (!graph.scope().sameAuthority(current.scope())) return "denied";
-                    if ((target != null && target.error(current, "stale") != null) || current.owner() != owner
-                            || owner != null && owner.registrar.revision() != revision
-                            || level.getChunkSource().getChunkNow(chunkX, chunkZ) != chunk || chunk.getBlockState(clicked).getBlock() != block
+                    if (!player.canInteractWithBlock(clicked, 1.0)) return "denied";
+                    var current = lane.resolve();
+                    if (!stamp.sameAuthority(current) || !current.writable()) return "denied";
+                    if (!stamp.current(current) || level.getChunkSource().getChunkNow(chunkX, chunkZ) != chunk
+                            || chunk.getBlockState(clicked) != block
                             || chunk.getBlockEntities().get(clicked) != entity) return "stale";
                     return null;
                 }, compiler -> {
-                    var ctx = RegistrarService.context(player, true);
-                    if (ctx == null) {
-                        RegistrarService.feedback(player, "denied");
-                        return;
-                    }
-                    var before = ctx.owner().active().graphRevision;
-                    RegistrarService.feedback(player, RegistrarService.click(ctx, clicked, side, sneak, compiler));
-                    send(player, ctx, false);
-                    syncChangedGraph(player, ctx, before);
-                }, diagnostic -> RegistrarService.feedback(player, diagnostic));
+                    var current = lane.resolve();
+                    if (!stamp.current(current)) return;
+                    var before = current.line().graphRevision;
+                    RegistrarService.feedback(player, RegistrarService.click(current, clicked, side, sneak, compiler),
+                            current.access().controllerRadius());
+                    send(lane, lane.resolve(), false);
+                    syncChangedGraph(player, current, before);
+                }, diagnostic -> {
+                    var current = lane.resolve();
+                    if (current == null) wandDenied(lane);
+                    else RegistrarService.feedback(player, diagnostic);
+                });
     }
 
     static void request(ServerPlayer player, Request request) {
-        var session = SESSIONS.computeIfAbsent(player, ignored -> new Session());
+        var lane = new Lane(player, request.source());
         boolean sync = request.op() == Op.SYNC;
+        var session = lane.startSession();
         if (!session.admit(player.serverLevel().getServer().getTickCount(), sync)) return;
-        var ctx = RegistrarService.context(player, false);
+        var ctx = lane.resolve();
         if (ctx == null) {
             if (!sync) RegistrarService.feedback(player, "denied");
-            send(player, null, false);
+            send(lane, null, false);
+            return;
+        }
+        if (!ctx.matches(request)) {
+            if (!sync) RegistrarService.feedback(player, "stale");
             return;
         }
         if (!sync && (session.view == null || !session.view.token().equals(request.view()) || !session.view.current(ctx))) {
             RegistrarService.feedback(player, "stale");
         } else if (request.op().canvasEdit()) {
+            if (lane.source() != Source.CONSOLE || !ctx.writable()) {
+                RegistrarService.feedback(player, "denied");
+                return;
+            }
             var view = session.view;
-            var line = ctx.owner().active();
+            var line = ctx.line();
             int estimate = (int) Math.min(Integer.MAX_VALUE, 2L * GraphWorkQueue.estimate(line.dag.graph));
-            GraphWorkQueue.submit(player, line.id, UUID.randomUUID(), estimate, 0, () -> {
-                var current = RegistrarService.context(player, false);
-                if (current == null || !ctx.access().sameAuthority(current.access())) return "denied";
-                return SESSIONS.get(player) == session && session.view == view && view.current(current) ? null : "stale";
+            GraphWorkQueue.submit(ctx.graph(), line.id, UUID.randomUUID(), estimate, 0, () -> {
+                var current = lane.resolve();
+                if (!view.sameAuthority(current) || !current.writable()) return "denied";
+                return lane.session() == session && session.view == view && view.current(current) ? null : "stale";
             }, compiler -> {
+                var current = lane.resolve();
+                if (lane.session() != session || session.view != view || !view.current(current)) return;
                 var before = line.graphRevision;
-                RegistrarService.feedback(player, RegistrarService.apply(player, ctx, request, compiler));
-                send(player, ctx, false);
-                syncChangedGraph(player, ctx, before);
+                RegistrarService.feedback(player, RegistrarService.apply(player, current, request, compiler),
+                        current.access().controllerRadius());
+                send(lane, lane.resolve(), false);
+                syncChangedGraph(player, current, before);
             }, diagnostic -> {
                 RegistrarService.feedback(player, diagnostic);
-                send(player, RegistrarService.context(player, false), false);
+                var current = lane.resolve();
+                if (view.sameAuthority(current) || current == null) send(lane, current, false);
             });
             return;
         } else {
-            var before = ctx.owner().active().graphRevision;
+            var before = ctx.line().graphRevision;
             RegistrarService.feedback(player, RegistrarService.apply(player, ctx, request));
             syncChangedGraph(player, ctx, before);
         }
-        if (!sync || !PagedNetwork.queued(player, PagedWire.Kind.REGISTRAR, ctx.owner().active().id,
-                ctx.owner().active().graphRevision)) send(player, ctx, false);
+        if (!sync || session.view == null || !session.view.current(ctx) || !PagedNetwork.queued(player, lane.source().kind(),
+                ctx.line().id, ctx.line().graphRevision)) send(lane, ctx, false);
     }
 
     private static void syncChangedGraph(ServerPlayer player, Context ctx, UUID before) {
-        if (!before.equals(ctx.owner().active().graphRevision)) GraphWorkQueue.refreshAfterReceipt(player);
+        if (before.equals(ctx.line().graphRevision)) return;
+        var console = ControllerAccess.activeGraph(player);
+        if (console != null && console.scope() != null && ctx.graph().hostId().equals(console.hostId())) {
+            GraphWorkQueue.refreshAfterReceipt(player);
+        }
     }
 
-    private static void send(ServerPlayer player, Context ctx, boolean open) {
+    private static void send(Lane lane, Context ctx, boolean open) {
+        var player = lane.player();
         if (!LiveLineNetwork.supports(player, PagedWire.Page.ID)) return;
-        var session = SESSIONS.computeIfAbsent(player, ignored -> new Session());
         var server = player.serverLevel().getServer();
-        var queue = PROJECTIONS.computeIfAbsent(server, unused -> new ProjectionQueue());
         if (ctx == null) {
-            queue.cancel(player);
-            session.view = null;
-            session.openIntent = null;
-            session.refused = null;
-            sendEmpty(player);
+            var queue = PROJECTIONS.get(server);
+            if (queue != null && lane.session() != null) retire(lane, queue, lane.session(), null);
             return;
         }
-        var line = ctx.owner().active();
-        if (open) {
-            session.openIntent = UUID.randomUUID();
-            session.openLine = line.id;
-        } else if (!line.id.equals(session.openLine) || !RegistrarService.held(player)) {
-            session.openIntent = null;
+        var session = lane.startSession();
+        var queue = PROJECTIONS.computeIfAbsent(server, unused -> new ProjectionQueue());
+        var previous = session.view != null ? session.view : session.refused == null ? null : session.refused.view();
+        if (previous != null && !previous.sameAuthority(ctx)) {
+            retire(lane, queue, session, null);
         }
-        var viewer = Viewer.of(player, ctx);
+        if (open) session.openIntent = UUID.randomUUID();
+        var viewer = Viewer.of(player);
         boolean compatible = supportsLibrary(player, ctx);
         var refused = session.refused;
         if (refused != null && (refused.reason != Unavailable.UPGRADE || !compatible)
                 && refused.waiting(ctx, viewer, server.getTickCount())) {
             if (open) player.displayClientMessage(refused.reason.feedback, true);
-            if (!refused.redacted && sendEmpty(player)) session.refused = refused.afterRedaction();
+            if (!refused.redacted && sendEmpty(lane, refused.view().wireToken())) session.refused = refused.afterRedaction();
             return;
         }
         if (session.view == null || !session.view.current(ctx)) session.view = new View(ctx);
         var view = session.view;
+        session.redaction = null;
         if (!compatible) {
-            queue.cancel(player);
-            refuse(player, session, view, viewer, Unavailable.UPGRADE, open);
+            queue.cancel(lane);
+            refuse(lane, session, view, viewer, Unavailable.UPGRADE, open);
             return;
         }
         if (!ctx.library().storageAvailable()) {
-            queue.cancel(player);
-            refuse(player, session, view, viewer, Unavailable.STORAGE, open);
+            queue.cancel(lane);
+            refuse(lane, session, view, viewer, Unavailable.STORAGE, open);
             return;
         }
-        var pending = queue.waiting.get(player);
+        var pending = queue.waiting.get(lane);
         if (pending != null && pending.current(ctx, player, session)) return;
-        queue.cancel(player);
+        queue.cancel(lane);
         if (queue.waiting.size() >= PagedWire.MAX_PENDING) {
-            refuse(player, session, view, viewer, Unavailable.BUSY, open);
+            refuse(lane, session, view, viewer, Unavailable.BUSY, open);
             return;
         }
-        queue.waiting.put(player, new Projection(view, viewer, open, session.openIntent));
+        queue.waiting.put(lane, new Projection(view, viewer, open, session.openIntent));
     }
 
     private static boolean supportsLibrary(ServerPlayer player, Context ctx) {
@@ -351,26 +438,29 @@ public final class RegistrarSessions {
         long start = System.nanoTime();
         for (int turns = queue.waiting.size(); turns > 0 && !queue.waiting.isEmpty(); turns--) {
             var entry = queue.waiting.pollFirstEntry();
-            var player = entry.getKey();
+            var lane = entry.getKey();
             var projection = entry.getValue();
-            if (advance(server, player, queue, projection, governor, start)) queue.waiting.put(player, projection);
+            if (advance(server, lane, queue, projection, governor, start)) queue.waiting.put(lane, projection);
             else queue.release(projection);
             if (System.nanoTime() - start >= SLICE_NANOS) break;
         }
     }
 
-    private static boolean advance(MinecraftServer server, ServerPlayer player, ProjectionQueue queue,
+    private static boolean advance(MinecraftServer server, Lane lane, ProjectionQueue queue,
                                    Projection projection, WorkBudgetGovernor governor, long start) {
+        var player = lane.player();
         if (server.getPlayerList().getPlayer(player.getUUID()) != player || !LiveLineNetwork.supports(player, PagedWire.Page.ID)) return false;
-        var session = SESSIONS.get(player);
-        var ctx = RegistrarService.context(player, false);
-        if (ctx == null || !projection.current(ctx, player, session)) {
-            if (session != null) send(player, ctx, false);
+        var session = lane.session();
+        var ctx = lane.resolve();
+        if (!projection.current(ctx, player, session)) {
+            if (session != null && session.view == projection.view) {
+                if (projection.view.sameAuthority(ctx)) send(lane, ctx, false);
+                else retire(lane, queue, session, null);
+            }
             return false;
         }
-        var line = ctx.owner().active();
-        var level = ctx.access().level();
-        var metering = GraphWorkQueue.context(level, player.getUUID(), line.id);
+        var line = ctx.line();
+        var metering = GraphWorkQueue.context(ctx.access(), line.id);
         try (var work = governor.work(metering)) {
             if (projection.writer == null) {
                 if (queue.active >= ACTIVE_PROJECTIONS || !work.maintenance(1)) return true;
@@ -389,39 +479,37 @@ public final class RegistrarSessions {
             if (!work.maintenance(1)) return true;
             var view = projection.view;
             var pages = projection.writer.finishProjection();
-            var sent = PagedNetwork.sendGuarded(player, PagedWire.Kind.REGISTRAR, line.id, view.graph, () -> {
-                var current = RegistrarService.context(player, false);
-                return current != null && projection.current(current, player, SESSIONS.get(player));
-            }, pages.batch(), page -> checkPage(player, governor, metering, pages, page), () -> {
-                if (pages.positions().isEmpty()) queue.published.remove(player);
-                else queue.published.put(player, new Published(line.id, pages.positions(), server.getTickCount()));
+            var sent = PagedNetwork.sendGuarded(player, lane.source().kind(), view.wireToken(), line.id, view.graph,
+                    () -> projection.current(lane.resolve(), player, lane.session()),
+                    pages.batch(), page -> checkPage(lane, view, governor, metering, pages, page), () -> {
+                queue.published.put(lane, new Published(view, metering, pages.positions(), server.getTickCount()));
             }, failure -> {
                 if (session.view != view) return;
                 if (failure == PagedNetwork.Failure.REVOKED) {
-                    retire(player, queue, session, RegistrarService.context(player, false));
-                } else if (queue.waiting.containsKey(player)) {
+                    var current = lane.resolve();
+                    retire(lane, queue, session, view.sameAuthority(current) ? current : null);
+                } else if (queue.waiting.containsKey(lane)) {
                     return;
                 } else if (failure == PagedNetwork.Failure.BUSY) {
-                    refuse(player, session, view, projection.viewer, Unavailable.BUSY, projection.open);
+                    refuse(lane, session, view, projection.viewer, Unavailable.BUSY, projection.open);
                 } else {
-                    session.view = null;
-                    sendEmpty(player);
+                    retire(lane, queue, session, null);
                 }
             });
             if (sent) session.refused = null;
-            else refuse(player, session, view, projection.viewer, Unavailable.BUSY, projection.open);
+            else refuse(lane, session, view, projection.viewer, Unavailable.BUSY, projection.open);
         } catch (IllegalArgumentException exceeded) {
-            refuse(player, session, projection.view, projection.viewer, Unavailable.LIMIT, projection.open);
+            refuse(lane, session, projection.view, projection.viewer, Unavailable.LIMIT, projection.open);
         }
         return false;
     }
 
-    private static PagedNetwork.PageGate checkPage(ServerPlayer player, WorkBudgetGovernor governor,
+    private static PagedNetwork.PageGate checkPage(Lane lane, View view, WorkBudgetGovernor governor,
                                                   WorkBudgetGovernor.Context metering, ProjectedPages pages, int page) {
         int start = pages.through(page - 1), end = pages.through(page);
         if (start == end) return PagedNetwork.PageGate.SEND;
-        var ctx = RegistrarService.context(player, false);
-        if (ctx == null) return PagedNetwork.PageGate.REVOKED;
+        var ctx = lane.resolve();
+        if (!view.current(ctx)) return PagedNetwork.PageGate.REVOKED;
         try (var work = governor.work(metering)) {
             // Never retain partial authorization: a deferred page starts fresh on its next send attempt.
             for (int i = start; i < end; i++) {
@@ -440,36 +528,38 @@ public final class RegistrarSessions {
         int now = server.getTickCount();
         var expired = queue.published.entrySet().stream().filter(entry -> now - entry.getValue().expireAt >= 0)
                 .map(Map.Entry::getKey).toList();
-        for (var player : expired) retire(player, queue, SESSIONS.get(player), null);
+        for (var lane : expired) retire(lane, queue, lane.session(), null);
         var governor = GraphWorkQueue.budget(server);
         long start = System.nanoTime();
         for (int turns = queue.published.size(); turns > 0 && !queue.published.isEmpty(); turns--) {
             var entry = queue.published.pollFirstEntry();
-            var player = entry.getKey();
+            var lane = entry.getKey();
+            var player = lane.player();
             var view = entry.getValue();
-            var session = SESSIONS.get(player);
+            var session = lane.session();
             if (session != null && server.getPlayerList().getPlayer(player.getUUID()) == player
-                    && (now - view.recheckAt < 0 || recheck(player, queue, session, view, governor, now, start))) {
-                queue.published.put(player, view);
+                    && (now - view.recheckAt < 0 || recheck(lane, queue, session, view, governor, now, start))) {
+                queue.published.put(lane, view);
             }
             if (System.nanoTime() - start >= RECHECK_SLICE_NANOS) break;
         }
     }
 
-    private static boolean recheck(ServerPlayer player, ProjectionQueue queue, Session session, Published view,
+    private static boolean recheck(Lane lane, ProjectionQueue queue, Session session, Published view,
                                    WorkBudgetGovernor governor, int now, long start) {
-        try (var work = governor.work(GraphWorkQueue.context(player.serverLevel(), player.getUUID(), view.line))) {
-            if (!work.maintenance(1)) return true;
-            var ctx = RegistrarService.context(player, false);
-            if (ctx == null) {
-                retire(player, queue, session, null);
+        try (var work = governor.work(view.metering)) {
+            if (!work.recheck(1)) return true;
+            var ctx = lane.resolve();
+            if (!view.view.sameAuthority(ctx)) {
+                // A delayed stream for one host must not bootstrap a view of the next host.
+                retire(lane, queue, session, null);
                 return false;
             }
             int end = Math.min(view.positions.size(), view.next + ROWS_PER_SLICE);
             for (; view.next < end; view.next++) {
                 if (System.nanoTime() - start >= RECHECK_SLICE_NANOS || !work.recheck(1)) return true;
                 if (!accessible(ctx, view.positions.getLong(view.next))) {
-                    retire(player, queue, session, ctx);
+                    retire(lane, queue, session, ctx);
                     return false;
                 }
             }
@@ -482,38 +572,51 @@ public final class RegistrarSessions {
         return RegistrarService.access(ctx.access(), BlockPos.of(pos)) == Availability.AVAILABLE;
     }
 
-    private static void retire(ServerPlayer player, ProjectionQueue queue, Session session, Context refresh) {
-        queue.cancel(player);
-        queue.published.remove(player);
+    private static void retire(Lane lane, ProjectionQueue queue, Session session, Context refresh) {
+        queue.cancel(lane);
+        var published = queue.published.remove(lane);
         if (session == null) return;
+        var view = session.view != null ? session.view : session.refused != null ? session.refused.view()
+                : published == null ? null : published.view;
+        if (view != null) session.redaction = view.wireToken();
+        PagedNetwork.cancelServer(lane.player(), lane.source().kind());
         session.view = null;
         session.refused = null;
-        sendEmpty(player);
-        if (refresh != null) send(player, refresh, false);
+        if (refresh == null) session.openIntent = null;
+        if (session.redaction != null) sendEmpty(lane, session.redaction);
+        if (refresh != null) send(lane, refresh, false);
     }
 
-    private static void refuse(ServerPlayer player, Session session, View view, Viewer viewer, Unavailable reason, boolean open) {
+    private static void refuse(Lane lane, Session session, View view, Viewer viewer, Unavailable reason, boolean open) {
+        var player = lane.player();
         var previous = session.refused;
         session.view = null;
         boolean notify = open || previous == null || previous.reason != reason;
         if (notify) player.displayClientMessage(reason.feedback, true);
-        boolean redacted = !notify && previous.redacted || sendEmpty(player);
+        boolean redacted = !notify && previous.redacted || sendEmpty(lane, view.wireToken());
         session.refused = new Refused(view, viewer, reason, player.serverLevel().getServer().getTickCount(), redacted);
     }
 
-    private static boolean sendEmpty(ServerPlayer player) {
+    private static boolean sendEmpty(Lane lane, HostToken host) {
+        var player = lane.player();
         var queue = PROJECTIONS.get(player.serverLevel().getServer());
-        if (queue != null) queue.published.remove(player);
+        if (queue != null) queue.published.remove(lane);
         var response = new Response(false, RegistrarNetwork.NO_VIEW, RegistrarSnapshot.empty());
-        PagedNetwork.cancelServer(player, PagedWire.Kind.REGISTRAR);
-        return PagedNetwork.sendCompact(player, PagedWire.Kind.REGISTRAR, null, RegistrarNetwork.pages(response));
+        PagedNetwork.cancelServer(player, lane.source().kind());
+        return PagedNetwork.sendCompact(player, lane.source().kind(), host, null, RegistrarNetwork.pages(response));
     }
 
-    private static void cancelProjection(ServerPlayer player) {
+    private static void forget(ServerPlayer player, boolean redact) {
         var queue = PROJECTIONS.get(player.serverLevel().getServer());
-        if (queue != null) {
-            queue.cancel(player);
-            queue.published.remove(player);
+        var sessions = SESSIONS.remove(player);
+        if (sessions == null || queue == null) return;
+        for (var source : sessions.keySet()) {
+            var lane = new Lane(player, source);
+            if (redact) retire(lane, queue, sessions.get(source), null);
+            else {
+                queue.cancel(lane);
+                queue.published.remove(lane);
+            }
         }
     }
 
@@ -521,37 +624,60 @@ public final class RegistrarSessions {
     public static void stopped(ServerStoppedEvent event) {
         var queue = PROJECTIONS.remove(event.getServer());
         if (queue != null) queue.waiting.values().forEach(queue::release);
+        SESSIONS.keySet().removeIf(player -> player.serverLevel().getServer() == event.getServer());
     }
 
-    static void refresh(ServerLevel level, UUID owner) {
-        var player = level.getServer().getPlayerList().getPlayer(owner);
-        if (player == null || player.serverLevel() != level || !SESSIONS.containsKey(player)) return;
-        var ctx = RegistrarService.context(player, false);
-        send(player, ctx, false);
-        if (ctx != null) LiveLineNetwork.syncActive(player);
+    public static void refresh(ServerLevel level, UUID host) {
+        for (var lane : lanes(level, host)) {
+            var ctx = lane.resolve();
+            if (ctx == null || !host.equals(ctx.graph().hostId())) send(lane, null, false);
+            else {
+                send(lane, ctx, false);
+                if (lane.source() == Source.CONSOLE) LiveLineNetwork.syncActive(lane.player());
+            }
+        }
+    }
+
+    public static void invalidateHost(ServerLevel level, UUID host) {
+        for (var lane : lanes(level, host)) send(lane, null, false);
+    }
+
+    public static void invalidateConsole(ServerPlayer player) {
+        send(new Lane(player, Source.CONSOLE), null, false);
+    }
+
+    static void supersedeWandOpen(ServerPlayer player) {
+        var lane = new Lane(player, Source.WAND);
+        var session = lane.session();
+        if (session == null || session.openIntent == null) return;
+        session.openIntent = null;
+        PagedNetwork.cancelServer(player, Source.WAND.kind());
+        send(lane, lane.resolve(), false);
+    }
+
+    private static List<Lane> lanes(ServerLevel level, UUID host) {
+        return SESSIONS.entrySet().stream().filter(entry -> entry.getKey().serverLevel().getServer() == level.getServer())
+                .flatMap(entry -> entry.getValue().entrySet().stream().filter(state -> {
+                    var session = state.getValue();
+                    var view = session.view != null ? session.view : session.refused == null ? null : session.refused.view();
+                    if (view == null) return false;
+                    var ref = view.authority().host();
+                    return ref.dimension().equals(level.dimension()) && ref.hostId().equals(host);
+                }).map(state -> new Lane(entry.getKey(), state.getKey()))).toList();
     }
 
     @SubscribeEvent
     public static void logout(PlayerEvent.PlayerLoggedOutEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player) {
-            cancelProjection(player);
-            SESSIONS.remove(player);
-        }
+        if (event.getEntity() instanceof ServerPlayer player) forget(player, false);
     }
 
     @SubscribeEvent
     public static void cloned(PlayerEvent.Clone event) {
-        if (event.getOriginal() instanceof ServerPlayer player) {
-            cancelProjection(player);
-            SESSIONS.remove(player);
-        }
+        if (event.getOriginal() instanceof ServerPlayer player) forget(player, false);
     }
 
     @SubscribeEvent
     public static void dimensionChanged(PlayerEvent.PlayerChangedDimensionEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player) {
-            cancelProjection(player);
-            if (SESSIONS.remove(player) != null && LiveLineNetwork.supports(player, PagedWire.Page.ID)) sendEmpty(player);
-        }
+        if (event.getEntity() instanceof ServerPlayer player) forget(player, true);
     }
 }

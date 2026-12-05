@@ -25,11 +25,9 @@ public final class PagedWire {
     static final int MAX_PAGES = 512;
     static final int MAX_BATCH_COST = 8 * 1024 * 1024;
     static final int MAX_CONTROL_BYTES = 2048;
-    private static final int MAX_CONTROL_BODY_BYTES = MAX_CONTROL_BYTES - 224; // Compact header fits in 203 bytes.
     static final int MAX_PENDING = 128, PER_PLAYER_TICK = 2, PER_SERVER_TICK = 16;
     static final int IDLE_TICKS = 48;
     private static final int MAX_CLIENT_COST = 12 * 1024 * 1024;
-    private static final int MAX_DIMENSION = 128;
     private static final int MAX_BODY_BYTES = MAX_PAGE_BYTES - 512;
     private static final int MAX_REVISIONS = 2 * LiveLineData.MAX_LINES;
     private PagedWire() {}
@@ -41,7 +39,7 @@ public final class PagedWire {
     }
 
     public enum Kind {
-        LIVE(false), READ(true), EDIT(true), JUMP(true), REGISTRAR(false), BLUEPRINT(true);
+        LIVE(false), READ(true), EDIT(true), JUMP(true), REGISTRAR(false), BLUEPRINT(true), WAND(false);
 
         private final boolean correlated;
         Kind(boolean correlated) { this.correlated = correlated; }
@@ -69,9 +67,9 @@ public final class PagedWire {
 
         public Control {
             if (page == null || graphState == null || page.total != 1 || page.entries != 1
-                    || page.body.length > MAX_CONTROL_BODY_BYTES
+                    || page.controlBytes() > MAX_CONTROL_BYTES
                     || graphState != GraphState.COMPLETE && (page.line == null
-                        || page.kind == Kind.REGISTRAR || page.kind == Kind.BLUEPRINT)) {
+                        || page.kind == Kind.REGISTRAR || page.kind == Kind.WAND || page.kind == Kind.BLUEPRINT)) {
                 throw new IllegalArgumentException("Invalid compact view");
             }
         }
@@ -81,32 +79,31 @@ public final class PagedWire {
         @Override public Type<Control> type() { return ID; }
     }
 
-    public record Page(Kind kind, long sequence, String dimension, String line, UUID revision, UUID request,
+    public record Page(Kind kind, long sequence, HostToken host, String line, UUID revision, UUID request,
                        int index, int total, int entries, byte[] body) implements CustomPacketPayload {
         public static final Type<Page> ID = new Type<>(LiveLineNetwork.channel("view_page"));
         static final StreamCodec<FriendlyByteBuf, Page> CODEC = StreamCodec.of(Page::write,
                 buf -> DagNetwork.decodeBounded(buf, MAX_PAGE_BYTES, "view page", Page::read));
 
         public Page {
-            if (!validHeader(kind, sequence, dimension, line, revision, request, index, total, entries)
+            if (!validHeader(kind, sequence, host, line, revision, request, index, total, entries)
                     || body == null || body.length < entries || body.length > MAX_BODY_BYTES) {
                 throw new IllegalArgumentException("Invalid view page");
             }
         }
 
-        private static boolean validHeader(Kind kind, long sequence, String dimension, String line, UUID revision,
+        private static boolean validHeader(Kind kind, long sequence, HostToken host, String line, UUID revision,
                                            UUID request, int index, int total, int entries) {
-            if (kind == null || sequence <= 0 || dimension == null || dimension.length() > MAX_DIMENSION
-                    || (line == null) != (revision == null) || line != null && !LiveLineNetwork.validLineId(line)
-                    || kind.correlated != (request != null)
-                    || total < 1 || total > MAX_PAGES || index < 0 || index >= total
-                    || entries < 1 || entries > MAX_PAGE_ENTRIES) return false;
-            var id = ResourceLocation.tryParse(dimension);
-            return id != null && dimension.equals(id.toString()) && !id.getPath().isEmpty();
+            return kind != null && sequence > 0 && host != null
+                    && (line == null) == (revision == null) && (line == null || LiveLineNetwork.validLineId(line))
+                    && kind.correlated == (request != null)
+                    && total >= 1 && total <= MAX_PAGES && index >= 0 && index < total
+                    && entries >= 1 && entries <= MAX_PAGE_ENTRIES;
         }
 
         private static void write(FriendlyByteBuf buf, Page page) {
-            buf.writeEnum(page.kind).writeLong(page.sequence).writeUtf(page.dimension, MAX_DIMENSION);
+            buf.writeEnum(page.kind).writeLong(page.sequence);
+            HostToken.CODEC.encode(buf, page.host);
             LiveLineNetwork.writeLineId(buf, page.line);
             writeUuid(buf, page.revision);
             writeUuid(buf, page.request);
@@ -116,21 +113,23 @@ public final class PagedWire {
         private static Page read(FriendlyByteBuf buf) {
             var kind = Kind.values()[DagNetwork.readRange(buf, 0, Kind.values().length - 1, "view kind")];
             long sequence = buf.readLong();
-            var dimension = buf.readUtf(MAX_DIMENSION);
+            var host = HostToken.CODEC.decode(buf);
             var line = LiveLineNetwork.readLineId(buf);
             var revision = readUuid(buf);
             var request = readUuid(buf);
             int index = DagNetwork.readCanonicalVarInt(buf), total = DagNetwork.readCanonicalVarInt(buf);
             int entries = DagNetwork.readCanonicalVarInt(buf);
             int bytes = buf.readableBytes();
-            if (!validHeader(kind, sequence, dimension, line, revision, request, index, total, entries)
+            if (!validHeader(kind, sequence, host, line, revision, request, index, total, entries)
                     || bytes < entries || bytes > MAX_BODY_BYTES) throw new DecoderException("Invalid view page geometry");
             var body = new byte[bytes];
             buf.readBytes(body);
-            return new Page(kind, sequence, dimension, line, revision, request, index, total, entries, body);
+            return new Page(kind, sequence, host, line, revision, request, index, total, entries, body);
         }
 
         @Override public Type<Page> type() { return ID; }
+
+        public String dimension() { return host.dimension().toString(); }
 
         private boolean sameBatch(Page other) {
             return total == other.total && samePublication(other);
@@ -138,9 +137,17 @@ public final class PagedWire {
 
         private boolean samePublication(Page other) {
             return kind == other.kind && sequence == other.sequence
-                    && dimension.equals(other.dimension) && Objects.equals(line, other.line)
+                    && host.equals(other.host) && Objects.equals(line, other.line)
                     && Objects.equals(revision, other.revision) && Objects.equals(request, other.request);
         }
+
+        private int controlBytes() {
+            // A compact page has single-byte enums and geometry; the line ID is bounded ASCII.
+            return 2 + Long.BYTES + host.wireBytes() + 1 + (line == null ? 0 : 1 + line.length())
+                    + uuidBytes(revision) + uuidBytes(request) + 3 + body.length;
+        }
+
+        private static int uuidBytes(UUID value) { return 1 + (value == null ? 0 : 2 * Long.BYTES); }
 
         int cost() { return cost(body.length, entries); }
         private static int cost(int bytes, int entries) { return bytes + 32 * entries + 128; }
@@ -226,7 +233,7 @@ public final class PagedWire {
             return 1 + part.writers.size() + Math.ceilDiv(part.bytes, 1024);
         }
 
-        Page page(Kind kind, long sequence, String dimension, String line, UUID revision, UUID request, int index) {
+        Page page(Kind kind, long sequence, HostToken host, String line, UUID revision, UUID request, int index) {
             var part = parts.get(index);
             var buf = new FriendlyByteBuf(Unpooled.buffer(part.bytes, part.bytes));
             try {
@@ -234,7 +241,7 @@ public final class PagedWire {
                 var body = new byte[part.bytes];
                 if (buf.readableBytes() != body.length) throw new IllegalArgumentException("View record size changed");
                 buf.readBytes(body);
-                return new Page(kind, sequence, dimension, line, revision, request, index, size(), part.writers.size(), body);
+                return new Page(kind, sequence, host, line, revision, request, index, size(), part.writers.size(), body);
             } finally {
                 buf.release();
             }
@@ -269,8 +276,9 @@ public final class PagedWire {
         enum ControlAcceptance { ACCEPT, STALE, IGNORE }
 
         private final EnumMap<Kind, Lane> lanes = new EnumMap<>(Kind.class);
-        private final LinkedHashMap<String, Stamp> revisions = new LinkedHashMap<>(16, 0.75f, true);
+        private final LinkedHashMap<GraphKey, Stamp> revisions = new LinkedHashMap<>(16, 0.75f, true);
         private long evictedSequence, selectionSequence;
+        private HostToken selectedHost;
         private String selectedLine;
         private int cost;
 
@@ -338,16 +346,22 @@ public final class PagedWire {
         }
 
         private boolean observeAuthority(Page page) {
-            if (page.line != null && page.sequence < selectionSequence && !page.line.equals(selectedLine)) return false;
+            if (page.kind == Kind.WAND || page.kind == Kind.REGISTRAR) return true;
+            if (page.line != null && page.sequence < selectionSequence
+                    && (!page.host.equals(selectedHost) || !page.line.equals(selectedLine))) return false;
             if (!observeRevision(page)) return false;
             if (page.kind == Kind.LIVE && (page.sequence > selectionSequence
                     || page.sequence == selectionSequence && page.line == null && selectedLine != null)) {
                 selectionSequence = page.sequence;
+                selectedHost = page.host;
                 selectedLine = page.line;
-                for (var other : lanes.values()) {
+                for (var entry : lanes.entrySet()) {
+                    if (entry.getKey() == Kind.WAND || entry.getKey() == Kind.REGISTRAR) continue;
+                    var other = entry.getValue();
                     var first = other.first();
                     if (first != null && other.sequence < selectionSequence
-                            && first.line != null && !Objects.equals(first.line, selectedLine)) discard(other);
+                            && first.line != null && (!first.host.equals(selectedHost)
+                            || !Objects.equals(first.line, selectedLine))) discard(other);
                 }
             }
             return true;
@@ -355,24 +369,27 @@ public final class PagedWire {
 
         private boolean observeRevision(Page page) {
             if (page.line == null) return true;
-            var stamp = revisions.get(page.line);
+            var key = new GraphKey(page.host, page.line);
+            var stamp = revisions.get(key);
             if (stamp == null) {
                 if (page.sequence <= evictedSequence) return false;
-                revisions.put(page.line, new Stamp(page.revision, page.sequence));
+                revisions.put(key, new Stamp(page.revision, page.sequence));
                 if (revisions.size() > MAX_REVISIONS) {
                     evictedSequence = Math.max(evictedSequence, revisions.pollFirstEntry().getValue().sequence);
                 }
                 return true;
             }
             if (stamp.revision.equals(page.revision)) {
-                if (page.sequence > stamp.sequence) revisions.put(page.line, new Stamp(page.revision, page.sequence));
+                if (page.sequence > stamp.sequence) revisions.put(key, new Stamp(page.revision, page.sequence));
                 return true;
             }
             if (page.sequence <= stamp.sequence) return false;
-            revisions.put(page.line, new Stamp(page.revision, page.sequence));
-            for (var lane : lanes.values()) {
+            revisions.put(key, new Stamp(page.revision, page.sequence));
+            for (var entry : lanes.entrySet()) {
+                if (entry.getKey() == Kind.WAND || entry.getKey() == Kind.REGISTRAR) continue;
+                var lane = entry.getValue();
                 var first = lane.first();
-                if (first != null && page.line.equals(first.line) && !page.revision.equals(first.revision)
+                if (first != null && page.host.equals(first.host) && page.line.equals(first.line) && !page.revision.equals(first.revision)
                         && lane.sequence < page.sequence) discard(lane);
             }
             return true;
@@ -409,6 +426,7 @@ public final class PagedWire {
             }
         }
 
+        private record GraphKey(HostToken host, String line) {}
         private record Stamp(UUID revision, long sequence) {}
         private static final class Lane {
             long sequence, provisionalAt;

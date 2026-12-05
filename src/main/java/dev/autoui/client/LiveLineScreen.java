@@ -1,8 +1,8 @@
 package dev.autoui.client;
 
 import dev.autoui.client.dag.DagText;
+import dev.autoui.client.highlight.HighlightTarget;
 import dev.autoui.logistics.DagNetwork.NodeView;
-import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.LiveLineNetwork.LineOverview;
@@ -12,7 +12,6 @@ import dev.autoui.logistics.dag.MediaType;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Tooltip;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
 
@@ -23,19 +22,19 @@ import java.util.Objects;
 
 import static dev.autoui.client.UiTheme.Color.*;
 
-abstract class LiveLineScreen extends Screen {
+abstract class LiveLineScreen extends ControllerScreen {
     private static final int PANEL_HEIGHT = 220, MARGIN = 10, BUTTON_HEIGHT = 18;
     private final LineOverviewOverlay overview = new LineOverviewOverlay();
     private final EnumMap<MediaType, Button> layerButtons = new EnumMap<>(MediaType.class);
     private List<UiTheme> themes;
     protected UiTheme theme;
     private Snapshot state;
-    private Button themeButton, previous, next, lineCounter, create, delete, rename;
+    private Button themeButton, permissions, previous, next, lineCounter, create, delete, rename;
     private Button dag, copy, scan, autoResume, locateController, run, recover, locateFault;
     private Component note;
     private int left, top, panelWidth, ticks, noteUntil;
 
-    LiveLineScreen() { super(t("title")); }
+    LiveLineScreen(ControllerScreenSession session) { super(t("title"), session); }
 
     protected abstract void copyBlueprint(Snapshot graph);
     protected abstract void openPreview(LineSelection line);
@@ -49,7 +48,11 @@ abstract class LiveLineScreen extends Screen {
         left = (width - panelWidth) / 2;
         top = Math.max(0, (height - PANEL_HEIGHT) / 2);
         int x = left + MARGIN, end = right();
-        themeButton = button(theme.name(), end - 104, 5, 104, this::cycleTheme);
+        int themeWidth = Math.min(104, (end - x) / 3);
+        themeButton = button(theme.name(), end - themeWidth, 5, themeWidth, this::cycleTheme);
+        permissions = button(ControllerPermissionsScreen.text("title"), themeButton.getX() - 86, 5, 82, () -> {
+            if (currentRole().canManage()) showChild(new ControllerPermissionsScreen(this, theme));
+        });
         previous = lineButton("<", "previous", x, Action.PREV_LINE);
         lineCounter = button(Component.empty(), x + 22, 24, 51, overview::open);
         next = lineButton(">", "next", x + 77, Action.NEXT_LINE);
@@ -58,7 +61,7 @@ abstract class LiveLineScreen extends Screen {
         delete.setTooltip(Tooltip.create(t("line.safe_delete")));
         rename = button(t("rename.button"), x + 172, 24, 56, () -> {
             var line = selection();
-            if (line != null) minecraft.setScreen(new RenameLineScreen(this, theme, line));
+            if (line != null && currentRole().canWrite()) showChild(new RenameLineScreen(this, theme, line));
         });
 
         int actionWidth = (end - x - 8) / 3;
@@ -66,14 +69,15 @@ abstract class LiveLineScreen extends Screen {
                 () -> AutoUiClient.openDag(this, selection()));
         copy = button(Component.translatable("autoui.blueprint.export_short"), x + actionWidth + 4, 46,
                 actionWidth, () -> {
-                    if (state != null && state.selection() != null && state.hasTopology()) copyBlueprint(state);
+                    var live = liveSnapshot();
+                    if (live != null && live.selection() != null && live.hasTopology()) copyBlueprint(live);
                 });
         copy.setTooltip(Tooltip.create(Component.translatable("autoui.blueprint.copy")));
         scan = button(t("scan_short"), x + 2 * (actionWidth + 4), 46, actionWidth, () -> openPreview(selection()));
         scan.setTooltip(Tooltip.create(BlueprintPreviewScreen.entryLabel()));
 
-        autoResume = button(ControllerUi.resume(null), end - 154, 75, 104, () -> ControllerUi.toggle(state));
-        locateController = button(ControllerUi.text("locate"), end - 46, 75, 46, () -> ControllerUi.locate(state));
+        autoResume = button(ControllerUi.resume(null), end - 154, 75, 104, () -> send(Action.TOGGLE_AUTO_RESUME));
+        locateController = button(ControllerUi.text("locate"), end - 46, 75, 46, this::locateController);
 
         int runWidth = (end - x - 8) / 3;
         run = button(t("start"), x, 141, runWidth, () -> {
@@ -91,7 +95,7 @@ abstract class LiveLineScreen extends Screen {
             layerButtons.put(type, button(DagText.media(type), x + offset + 4 * i, 179, layerWidth,
                     () -> AutoUiClient.openDag(this, selection(), -1, type)));
         }
-        AutoUiClient.send(Action.SYNC);
+        syncHost();
         updateButtons();
     }
 
@@ -123,7 +127,18 @@ abstract class LiveLineScreen extends Screen {
     private List<LineOverview> lines() { return state == null ? List.of() : state.overview(); }
 
     private void send(Action action) {
-        if (state != null) AutoUiClient.send(action, state.lineId());
+        if (state != null) sendAction(action, state.lineId());
+    }
+
+    private void selectLine(String id) {
+        if (currentRole().canRead()) AutoUiClient.selectLine(hostToken(), id);
+    }
+
+    private void locateController() {
+        var host = hostView();
+        if (host != null && canLocateInWorld()) {
+            AutoUiClient.locateBlock(hostToken(), host.pos(), HighlightTarget.Kind.CONTROLLER, ControllerUi.name(host));
+        }
     }
 
     private NodeView faultDevice() {
@@ -139,7 +154,7 @@ abstract class LiveLineScreen extends Screen {
             return;
         }
         var node = faultDevice();
-        if (node != null) AutoUiClient.locateGraphNode(state.lineId(), node, true);
+        if (node != null && canLocateInWorld()) AutoUiClient.locateGraphNode(hostToken(), state.lineId(), node, true);
     }
 
     private void cycleTheme() {
@@ -155,22 +170,26 @@ abstract class LiveLineScreen extends Screen {
 
     @Override
     public void tick() {
-        if (++ticks % 20 == 0) AutoUiClient.send(Action.SYNC);
+        super.tick();
+        ticks++;
         updateButtons();
     }
 
     private void updateButtons() {
-        var latest = LiveLineNetwork.snapshot();
+        var latest = liveSnapshot();
         if (state != null && !Objects.equals(state.lineId(), latest == null ? null : latest.lineId())) {
             overview.close();
             note = null;
         }
         state = latest;
+        var role = currentRole();
+        boolean writable = role.canWrite();
+        permissions.visible = permissions.active = role.canManage();
         var line = selection();
         previous.active = next.active = line != null && line.count() > 1;
-        create.active = line != null && line.canCreate();
-        delete.active = line != null && line.canDelete();
-        rename.active = line != null && AutoUiClient.canRenameLine();
+        create.active = writable && line != null && line.canCreate();
+        delete.active = writable && line != null && line.canDelete();
+        rename.active = writable && line != null && AutoUiClient.canRenameLine();
         lineCounter.active = !lines().isEmpty();
         lineCounter.setMessage(Component.literal(line == null ? "#-/-" : "#" + (line.index() + 1) + "/" + line.count()));
         lineCounter.setTooltip(Tooltip.create(line == null ? t("overview.title")
@@ -179,18 +198,21 @@ abstract class LiveLineScreen extends Screen {
         copy.active = line != null && state.hasTopology() && !state.nodes().isEmpty();
         var graphNotice = graphNotice();
         copy.setTooltip(Tooltip.create(graphNotice == null ? Component.translatable("autoui.blueprint.copy") : graphNotice));
-        scan.active = BlueprintPreviewScreen.canOpen(line);
-        autoResume.active = ControllerUi.canToggle(state);
+        scan.active = writable && BlueprintPreviewScreen.canOpen(line);
+        autoResume.active = writable && line != null;
         autoResume.setMessage(ControllerUi.resume(state));
         autoResume.setTooltip(ControllerUi.needsController(state) ? Tooltip.create(ControllerUi.required()) : null);
-        locateController.active = state != null && state.controllerPos() != null;
+        var host = hostView();
+        locateController.active = host != null && canLocateInWorld();
+        locateController.setTooltip(host == null ? null : Tooltip.create(ControllerUi.coordinates(host)));
         boolean running = state != null && state.running();
         boolean canStop = state != null && state.canStop();
-        run.active = line != null && (canStop || state.runnable());
+        run.active = writable && line != null && (canStop || state.runnable());
         run.setMessage(t(canStop ? "stop" : "start"));
         run.setTooltip(!running && hasBlocker() ? Tooltip.create(blockingMessage()) : null);
-        recover.active = line != null && state.pending() > 0 && !running;
-        locateFault.active = faultDevice() != null || state != null && state.blockedEdge() >= 0 && AutoUiClient.hasDag();
+        recover.active = writable && line != null && state.pending() > 0 && !running;
+        locateFault.active = faultDevice() != null && canLocateInWorld()
+                || state != null && state.blockedEdge() >= 0 && AutoUiClient.hasDag();
         updateLayerButtons();
     }
 
@@ -235,16 +257,14 @@ abstract class LiveLineScreen extends Screen {
         return message;
     }
 
-    @Override public boolean isPauseScreen() { return false; }
-    @Override public void removed() { overview.close(); }
+    @Override public void removed() {
+        overview.close();
+        super.removed();
+    }
     @Override public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float delta) {}
 
     @Override
     public boolean keyPressed(int key, int scanCode, int modifiers) {
-        if (AutoUiClient.matchesKey(key, scanCode)) {
-            onClose();
-            return true;
-        }
         if (overview.isOpen()) {
             if (key == GLFW.GLFW_KEY_ESCAPE) overview.close();
             return true;
@@ -254,7 +274,7 @@ abstract class LiveLineScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double x, double y, int button) {
-        return overview.click(lineCounter.getX(), top + 43, width, height, x, y, button, lines())
+        return overview.click(lineCounter.getX(), top + 43, width, height, x, y, button, lines(), this::selectLine)
                 || super.mouseClicked(x, y, button);
     }
 
@@ -269,14 +289,14 @@ abstract class LiveLineScreen extends Screen {
         int x = left + MARGIN, room = right() - x;
         p.rect(0, 0, width, height, c(BACKGROUND));
         p.frame(left, top, panelWidth, PANEL_HEIGHT, 8, c(LINE), c(PANEL));
-        p.textLine(getTitle(), x, top + 11, themeButton.getX() - x - 6, c(ACCENT), true);
+        p.textLine(getTitle(), x, top + 11, (permissions.visible ? permissions.getX() : themeButton.getX()) - x - 6, c(ACCENT), true);
         var line = selection();
         if (line != null) p.textLine(Component.literal(line.name()), rename.getX() + rename.getWidth() + 5, top + 29,
                 right() - rename.getX() - rename.getWidth() - 5, c(TEXT), true);
         int controllerWidth = autoResume.getX() - x - 5;
-        p.textLine(ControllerUi.status(state), x, top + 74, controllerWidth,
-                c(state != null && state.controllerAvailable() ? ACCENT : MUTED), true);
-        p.textLine(ControllerUi.position(state), x, top + 86, controllerWidth, c(TEXT), false);
+        var host = hostView();
+        p.textLine(ControllerUi.status(host), x, top + 74, controllerWidth, c(host == null ? MUTED : ACCENT), true);
+        p.textLine(ControllerUi.position(host), x, top + 86, controllerWidth, c(TEXT), false);
         Component tip = drawGraphSummary(p, x, room, mouseX, mouseY);
         p.rect(x, top + 164, room, 1, c(LINE));
         var graphNotice = graphNotice();

@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.stream.IntStream;
 
+import static dev.autoui.logistics.LiveLineProtocolTest.HOST;
 import static dev.autoui.logistics.dag.MediaType.*;
 import static net.minecraft.core.Direction.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -44,15 +45,15 @@ class BlueprintScanTest {
 
     @Test
     void packetsRoundTripGraphInAndServerCoordinatesOut() {
-        assertEquals("autoui:blueprint_scan_v27", BlueprintScanNetwork.ScanPage.ID.id().toString());
-        assertEquals("autoui:blueprint_confirm_v27", ConfirmRequest.ID.id().toString());
-        assertEquals("autoui:view_page_v27", PagedWire.Page.ID.id().toString());
+        assertEquals("autoui:blueprint_scan_v28", BlueprintScanNetwork.ScanPage.ID.id().toString());
+        assertEquals("autoui:blueprint_confirm_v28", ConfirmRequest.ID.id().toString());
+        assertEquals("autoui:view_page_v28", PagedWire.Page.ID.id().toString());
         var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Test", List.of(
                 new NodeSpec(1, CHEST, List.of(new DagGraph.Port(1, ITEM, 1)))), List.of());
-        var request = ScanRequest.forBlueprint(REQUEST, "line-3", blueprint);
+        var request = ScanRequest.forBlueprint(HOST, REQUEST, "line-3", blueprint);
         assertEquals(blueprint, WorkflowBlueprint.decode(request.blueprintJson()).blueprint());
         roundTripUpload(request);
-        roundTrip(ConfirmRequest.CODEC, new ConfirmRequest(REQUEST, "line-3", TOKEN));
+        roundTrip(ConfirmRequest.CODEC, new ConfirmRequest(HOST, REQUEST, "line-3", TOKEN));
         roundTrip(Reply.CODEC, new Reply(REQUEST, Status.INCOMPLETE, null, true, List.of(
                 new Slot(1, false, new Placement(new BlockPos(-123, 77, 3), CHEST,
                         List.of(new Need(ITEM, UP, true, false), new Need(ITEM, DOWN, false, true))), null),
@@ -65,20 +66,20 @@ class BlueprintScanTest {
 
     @Test
     void scanConfirmationAndPreviewRejectTrailingBytes() {
-        rejectsTrailing(ScanPage.CODEC, new ScanPage(REQUEST, "line-3", 2, 0, new byte[]{'{', '}'}));
-        rejectsTrailing(ConfirmRequest.CODEC, new ConfirmRequest(REQUEST, "line-3", TOKEN));
+        rejectsTrailing(ScanPage.CODEC, new ScanPage(HOST, REQUEST, "line-3", 2, 0, new byte[]{'{', '}'}));
+        rejectsTrailing(ConfirmRequest.CODEC, new ConfirmRequest(HOST, REQUEST, "line-3", TOKEN));
         rejectsTrailing(Reply.CODEC, new Reply(REQUEST, Status.APPLIED, null, false, List.of()));
     }
 
     @Test
-    void progressIsOnlyTheCorrelatedRequestId() {
-        var progress = new Progress(REQUEST);
+    void progressIsBoundToTheSameHostAndCorrelatedTicket() {
+        var progress = new Progress(HOST, REQUEST);
         roundTrip(Progress.CODEC, progress);
         rejectsTrailing(Progress.CODEC, progress);
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             Progress.CODEC.encode(buf, progress);
-            assertEquals(16, buf.readableBytes());
+            assertTrue(buf.readableBytes() <= HostToken.MAX_WIRE_BYTES + 16);
         } finally {
             buf.release();
         }
@@ -190,11 +191,12 @@ class BlueprintScanTest {
 
     @Test
     void malformedPacketEnvelopeFailsBeforeWorldAccess() {
-        assertFalse(new ScanRequest(REQUEST, "line-1\n", "{}").valid());
-        assertFalse(new ScanRequest(REQUEST, "line-1", "\u0800".repeat(BlueprintUploads.MAX_BYTES / 3 + 1)).valid());
-        assertFalse(new ScanRequest(REQUEST, "line-1", "").valid());
+        assertFalse(new ScanRequest(HOST, REQUEST, "line-1\n", "{}").valid());
+        assertFalse(new ScanRequest(HOST, REQUEST, "line-1", "\u0800".repeat(BlueprintUploads.MAX_BYTES / 3 + 1)).valid());
+        assertFalse(new ScanRequest(HOST, REQUEST, "line-1", "").valid());
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
+            HostToken.CODEC.encode(buf, HOST);
             buf.writeUUID(REQUEST).writeUtf("line-1").writeVarInt(BlueprintUploads.MAX_BYTES + 1).writeVarInt(0);
             assertThrows(DecoderException.class, () -> ScanPage.CODEC.decode(buf));
         } finally {
@@ -223,7 +225,7 @@ class BlueprintScanTest {
                     new ThresholdRule(ThresholdRule.Mode.SOURCE_ABOVE, ThresholdRule.Unit.ABSOLUTE, Integer.MAX_VALUE)));
         }
         var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Full graph", nodes, edges);
-        var request = ScanRequest.forBlueprint(REQUEST, "line-9223372036854775807", blueprint);
+        var request = ScanRequest.forBlueprint(HOST, REQUEST, "line-9223372036854775807", blueprint);
         assertTrue(request.blueprintJson().length() > 32_767, "covers the full graph beyond vanilla's unknown-payload cap");
         assertTrue(request.valid());
         roundTripUpload(request);
@@ -237,13 +239,32 @@ class BlueprintScanTest {
         assertFalse(BlueprintScanService.expired(Integer.MAX_VALUE - 10, Integer.MIN_VALUE + 20));
     }
 
+    @Test
+    void fragmentedUploadNeverConsumesBytesFromAnotherHostOrReopenedSession() {
+        byte[] bytes = new byte[BlueprintUploads.FRAGMENT_BYTES + 1];
+        var sender = new BlueprintUploads.Outgoing(HOST, REQUEST, "line-1", bytes);
+        var first = sender.next();
+        var incoming = new BlueprintUploads.Incoming(first, 0, () -> true);
+        assertTrue(incoming.accept(first, 0));
+        var suffix = sender.next();
+        for (var other : List.of(new HostToken(TOKEN, HOST.sessionId(), HOST.dimension()),
+                new HostToken(HOST.hostId(), TOKEN, HOST.dimension()))) {
+            assertFalse(incoming.accept(new ScanPage(other, REQUEST, "line-1", bytes.length, 1, new byte[]{1}), 1));
+            assertFalse(incoming.done());
+        }
+        assertTrue(incoming.accept(suffix, 2));
+        assertTrue(incoming.done());
+        assertArrayEquals(bytes, incoming.bytes);
+    }
+
     private static void roundTripUpload(ScanRequest request) {
-        var outgoing = new BlueprintUploads.Outgoing(request.requestId(), request.expectedLine(),
+        var outgoing = new BlueprintUploads.Outgoing(request.host(), request.requestId(), request.expectedLine(),
                 request.blueprintJson().getBytes(StandardCharsets.UTF_8));
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             ScanPage.CODEC.encode(buf, outgoing.next());
             var first = ScanPage.CODEC.decode(buf);
+            assertEquals(request.host(), first.host());
             var upload = new BlueprintUploads.Incoming(first, 0, () -> true);
             assertTrue(upload.accept(first, 0));
             int tick = 1;

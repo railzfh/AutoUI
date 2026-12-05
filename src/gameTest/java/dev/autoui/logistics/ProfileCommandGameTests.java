@@ -2,30 +2,49 @@ package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
 import dev.autoui.logistics.FactoryControllerGameTests.Fixture;
+import dev.autoui.logistics.dag.DagGraph;
 import net.minecraft.commands.CommandSource;
 import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
-import java.util.UUID;
+import java.util.stream.IntStream;
 
+import static dev.autoui.logistics.dag.MediaType.ITEM;
+import static dev.autoui.logistics.registry.RelativeFace.FRONT;
 @GameTestHolder(AutoUi.ID)
 @PrefixGameTestTemplate(false)
 public final class ProfileCommandGameTests {
     @GameTest(template = "line_test")
     public static void largeLineProfilePagesStoredEdgesWithoutDumpingTheWholeGraph(GameTestHelper helper) {
         try (var f = new Fixture(helper)) {
-            DagScaleGameTests.installScaleGraph(f, f.anchor.above(2));
             var line = f.owned.active();
-            var id = "\"" + f.level.dimension().location() + "/" + f.owner.getUUID() + "/" + line.id + "\"";
+            int face = FRONT.code();
+            var nodes = IntStream.range(0, 110).boxed().toList();
+            var edges = IntStream.range(0, 1000)
+                    .mapToObj(id -> new DagGraph.Edge(id, id / 100, 10 + id % 100, List.of(), true,
+                            DagGraph.NO_RELAY, ITEM, face, face)).toList();
+            var ports = nodes.stream().map(node -> new DagGraph.Port(node, ITEM, face)).toList();
+            var devices = new HashMap<Integer, DagLineState.Device>();
+            var barrel = BuiltInRegistries.BLOCK.getKey(Blocks.BARREL);
+            for (int node : nodes) {
+                var pos = f.anchor.offset(node % 11 - 5, 3 + node / 11, 1);
+                devices.put(node, new DagLineState.Device(pos, barrel, Direction.NORTH, Direction.NORTH));
+            }
+            line.installGraph(new DagLineState(new DagGraph(nodes, edges, ports), devices));
+            var id = "\"" + f.level.dimension().location() + "/" + f.hostId + "/" + line.id + "\"";
             var output = new Output();
             var operator = f.level.getServer().createCommandSourceStack().withLevel(f.level).withSource(output).withPermission(2);
             String first = command(operator, output, "line " + id);
@@ -49,7 +68,7 @@ public final class ProfileCommandGameTests {
             source.setItem(0, ItemStack.EMPTY);
             var server = f.level.getServer();
             for (int i = 0; i < 40 && line.dag.backoffMultiplier(0) != 8; i++) {
-                FactoryScheduler.runInterval(server, List.of(f.owner));
+                FactoryScheduler.runInterval(server);
             }
             helper.assertValueEqual(line.dag.backoffMultiplier(0), 8, "precondition: source inventory completed its scans");
 
@@ -71,10 +90,17 @@ public final class ProfileCommandGameTests {
                     && top.contains("active edges=") && top.contains("bottleneck=")
                     && top.contains("owner=") && top.contains("minecraft:overworld"), "top reports cost and location: " + top);
 
-            f.data.editLines(UUID.randomUUID());
-            var unqualified = command(operator, output, "line " + line.id);
-            helper.assertTrue(unqualified.contains("Ambiguous"), "duplicate line IDs are not silently resolved: " + unqualified);
-            var key = f.level.dimension().location() + "/" + f.owner.getUUID() + "/" + line.id;
+            var secondAnchor = f.anchor.above(2);
+            var secondHost = FactoryControllerGameTests.place(f.level, secondAnchor, f.owner);
+            try {
+                var unqualified = command(operator, output, "line " + line.id);
+                helper.assertTrue(unqualified.contains("Ambiguous") && unqualified.contains("controllerId")
+                        && unqualified.contains(f.hostId.toString()) && unqualified.contains(secondHost.controllerId().toString()),
+                        "duplicate line IDs from one owner are disambiguated by controller: " + unqualified);
+            } finally {
+                f.level.removeBlock(secondAnchor, false);
+            }
+            var key = f.level.dimension().location() + "/" + f.hostId + "/" + line.id;
             var detail = command(operator, output, "line \"" + key + "\"");
             helper.assertTrue(detail.contains("STARVED") && detail.contains("edge=0") && detail.contains("root=edge 0 node 0")
                     && detail.contains("8x") && !detail.contains("last attempt=not sampled") && detail.contains("last attempt="),
@@ -89,7 +115,7 @@ public final class ProfileCommandGameTests {
             helper.assertTrue(line.running && line.graphRevision.toString().equals(revision), "reset preserves runtime and graph");
             helper.assertValueEqual(List.of(source.countItem(Items.IRON_INGOT), target.countItem(Items.IRON_INGOT)),
                     List.of(2, 0), "command does not move or discard any stock");
-            FactoryScheduler.runInterval(server, List.of(f.owner));
+            FactoryScheduler.runInterval(server);
             helper.assertValueEqual(target.countItem(Items.IRON_INGOT), 0, "reset does not wake the resting edge");
             LiveLineData.forget(f.level);
             try {

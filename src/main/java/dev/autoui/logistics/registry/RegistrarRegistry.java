@@ -25,17 +25,18 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
-/** Dimension-local reservations and fair world checks; only the owner can read or edit their library. */
+/** Controller-local reservations with a dimension-local index for physical world observations. */
 public final class RegistrarRegistry {
     public static final String GLOBAL = "GLOBAL";
     public static final int MAX_TAGS = 12, MAX_DEVICE_TAGS = 20, MAX_ARRAYS = 16,
             MAX_SCOPES = 9, MAX_RESOURCE = 256;
     private static final int MAX_DEVICE_LIST_BYTES = 8 * 1024 * 1024, LIST_HEADER_BYTES = 1 + Integer.BYTES;
 
-    private final Map<BlockPos, Located> positions = new LinkedHashMap<>();
+    private final Map<BlockPos, Map<UUID, Located>> positions = new LinkedHashMap<>();
     private final Map<UUID, Library> ids = new LinkedHashMap<>();
-    private final LinkedHashSet<BlockPos> active = new LinkedHashSet<>();
+    private final LinkedHashSet<Reservation> active = new LinkedHashSet<>();
 
+    private record Reservation(UUID controllerId, BlockPos pos) {}
     public record Located(Library library, Device device) {}
     public record Ref(String line, int node, int member, int array) {}
 
@@ -98,8 +99,13 @@ public final class RegistrarRegistry {
         }
     }
 
-    public Library library(UUID owner) { return new Library(owner); }
-    public Located at(BlockPos pos) { return positions.get(pos); }
+    public Library library(UUID controllerId) { return new Library(controllerId); }
+
+    public List<Located> registrationsAt(BlockPos pos) {
+        var registrations = positions.get(pos);
+        return registrations == null ? List.of() : List.copyOf(registrations.values());
+    }
+
     public boolean hasDevice(UUID id) { return ids.containsKey(id); }
     public int activeCount() { return active.size(); }
 
@@ -107,7 +113,7 @@ public final class RegistrarRegistry {
         if (active.isEmpty()) return null;
         var first = active.removeFirst();
         active.addLast(first);
-        return positions.get(first);
+        return positions.get(first.pos()).get(first.controllerId());
     }
 
     public static boolean visibleIn(Device device, String scope, List<Ref> refs) {
@@ -115,23 +121,30 @@ public final class RegistrarRegistry {
     }
 
     public final class Library {
-        private final UUID owner;
+        private final UUID controllerId;
         private final Map<UUID, Device> devices = new LinkedHashMap<>();
         private final Map<String, RegistrarScope> scopes = new LinkedHashMap<>();
         private final RegistrarConfig config = new RegistrarConfig();
         private long deviceBytes = LIST_HEADER_BYTES;
         private CompoundTag quarantined;
         private long revision;
+        private boolean destroyed;
 
-        private Library(UUID owner) { this.owner = Objects.requireNonNull(owner); }
+        private Library(UUID controllerId) { this.controllerId = Objects.requireNonNull(controllerId); }
 
-        public UUID owner() { return owner; }
+        public UUID controllerId() { return controllerId; }
         public RegistrarConfig config() { return config; }
         public long revision() { return revision; }
         public void touch() { revision++; }
         public Device device(UUID id) { return devices.get(id); }
         public Collection<Device> devices() { return Collections.unmodifiableCollection(devices.values()); }
-        public boolean storageAvailable() { return quarantined == null; }
+        public boolean storageAvailable() { return !destroyed && quarantined == null; }
+
+        public Located at(BlockPos pos) {
+            var registrations = positions.get(pos);
+            var located = registrations == null ? null : registrations.get(controllerId);
+            return located != null && located.library() == this ? located : null;
+        }
 
         public RegistrarScope scope(String id) {
             if (!validScope(id) || !scopes.containsKey(id) && scopes.size() >= MAX_SCOPES) {
@@ -149,7 +162,8 @@ public final class RegistrarRegistry {
 
         private String bindingRejection(Device next) {
             var old = device(next.id());
-            var at = next.lost() ? null : positions.get(next.pos());
+            var registrations = next.lost() ? null : positions.get(next.pos());
+            var at = registrations == null ? null : registrations.get(controllerId);
             if (old != null && !old.block().equals(next.block())) return "invalid";
             if (ids.containsKey(next.id()) && ids.get(next.id()) != this
                     || at != null && (at.library() != this || !next.id().equals(at.device().id()))) return "occupied";
@@ -205,8 +219,9 @@ public final class RegistrarRegistry {
             var old = devices.put(next.id(), next);
             if (old != null && !old.lost() && (next.lost() || !old.pos().equals(next.pos()))) removePosition(old.pos());
             if (!next.lost()) {
-                positions.put(next.pos(), new Located(this, next));
-                active.add(next.pos());
+                positions.computeIfAbsent(next.pos(), ignored -> new LinkedHashMap<>())
+                        .put(controllerId, new Located(this, next));
+                active.add(new Reservation(controllerId, next.pos()));
             }
             ids.put(next.id(), this);
             if (!next.equals(old)) touch();
@@ -220,6 +235,28 @@ public final class RegistrarRegistry {
             if (!old.lost()) removePosition(old.pos());
             config.forgetDevice(id);
             touch();
+        }
+
+        public void destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            for (var device : devices.values()) {
+                ids.remove(device.id(), this);
+                if (!device.lost()) removePosition(device.pos());
+            }
+            devices.clear();
+            scopes.clear();
+            quarantined = null;
+            deviceBytes = LIST_HEADER_BYTES;
+            touch();
+        }
+
+        private void removePosition(BlockPos pos) {
+            var registrations = positions.get(pos);
+            if (registrations == null || at(pos) == null) return;
+            registrations.remove(controllerId);
+            if (registrations.isEmpty()) positions.remove(pos);
+            active.remove(new Reservation(controllerId, pos));
         }
 
         public void deleteTag(String scope, String tag) {
@@ -260,7 +297,7 @@ public final class RegistrarRegistry {
         }
 
         public void load(CompoundTag tag, Set<String> lines) {
-            if (!devices.isEmpty() || !scopes.isEmpty() || quarantined != null) {
+            if (!storageAvailable() || !devices.isEmpty() || !scopes.isEmpty()) {
                 throw new IllegalStateException("Registrar storage is already initialized");
             }
             var savedDevices = tag.getList("devices", Tag.TAG_COMPOUND);
@@ -323,7 +360,8 @@ public final class RegistrarRegistry {
         private void quarantine(CompoundTag original) {
             scopes.clear();
             quarantined = original;
-            LogUtils.getLogger().warn("AutoUI registry for {} exceeds the saved device byte budget; preserving the original data", owner);
+            LogUtils.getLogger().warn("AutoUI registry for controller {} exceeds the saved device byte budget; preserving the original data",
+                    controllerId);
         }
     }
 
@@ -358,11 +396,6 @@ public final class RegistrarRegistry {
         } catch (IOException error) {
             throw new UncheckedIOException(error);
         }
-    }
-
-    private void removePosition(BlockPos pos) {
-        positions.remove(pos);
-        active.remove(pos);
     }
 
     static CompoundTag writeTags(Map<String, List<String>> tags) {

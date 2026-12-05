@@ -13,7 +13,7 @@ final class DagHandoffView {
     private DagHandoffView() {}
 
     static List<DagHandoffIndex.Link> links(ProbeScope scope, PlayerLines owned, Line line, int node) {
-        if (scope == null || scope.player() == null || LiveLineData.get(scope.level()).findLines(scope.player().getUUID()) != owned) {
+        if (scope == null || scope.player() == null || LiveLineData.get(scope.level()).findController(scope.hostId()) != owned) {
             return List.of();
         }
         return owned.handoffs.peers(line, node, endpoint -> DagHandoffBuffer.probe(scope, endpoint));

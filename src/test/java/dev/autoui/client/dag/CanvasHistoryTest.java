@@ -1,9 +1,11 @@
 package dev.autoui.client.dag;
 
 import dev.autoui.logistics.DagNetwork;
+import dev.autoui.logistics.HostToken;
 import dev.autoui.logistics.PagedWire.GraphState;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.productivity.CanvasEditNetwork.*;
+import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -14,7 +16,17 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class CanvasHistoryTest {
     private static final String LINE = "line-1";
-    private final CanvasHistory history = new CanvasHistory();
+    private static final HostToken HOST = new HostToken(id(700), id(701), ResourceLocation.parse("minecraft:overworld"));
+    private final CanvasHistory history = new CanvasHistory(HOST);
+
+    @Test
+    void newEditsAndExternalFilterTicketsKeepTheScreenHost() {
+        history.observe(LINE, id(1));
+
+        assertEquals(HOST, history.begin(removeEdge()).host());
+        history.abandon();
+        assertEquals(HOST, history.beginExternal().host());
+    }
 
     @Test
     void rejectionCannotMoveTheUndoOrRedoCursor() {

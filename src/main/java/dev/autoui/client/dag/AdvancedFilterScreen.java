@@ -1,12 +1,13 @@
 package dev.autoui.client.dag;
 
 import dev.autoui.client.AutoUiClient;
+import dev.autoui.client.ControllerScreen;
 import dev.autoui.client.UiPainter;
 import dev.autoui.client.UiTheme;
 import dev.autoui.logistics.DagFilterNetwork;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.Reply;
-import dev.autoui.logistics.LiveLineNetwork;
+import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeFilter;
 import dev.autoui.logistics.dag.EdgeFilter.Mode;
@@ -37,7 +38,7 @@ import static dev.autoui.client.UiTheme.Color.*;
 import static dev.autoui.client.dag.DagText.*;
 
 /** The optional JEI plugin can see this screen and its ghost target, not its widgets or inventory. */
-public final class AdvancedFilterScreen extends Screen {
+public final class AdvancedFilterScreen extends ControllerScreen {
     private static final int PAGE_TIMEOUT = 60;
     private enum SampleAction { MATERIAL, TAG, NAMESPACE }
 
@@ -62,7 +63,7 @@ public final class AdvancedFilterScreen extends Screen {
     private String notice;
 
     AdvancedFilterScreen(DagScreen parent, UiTheme theme, Reply snapshot, EdgeView edge) {
-        super(t("advanced_filter.title", edge.id()));
+        super(t("advanced_filter.title", edge.id()), parent);
         this.parent = parent;
         this.theme = theme;
         this.snapshot = snapshot;
@@ -81,10 +82,12 @@ public final class AdvancedFilterScreen extends Screen {
         drawer = icon(right - 18, 4, 18, 16, drawerOpen ? "^" : "v", "drawer_tip", this::toggleDrawer);
         boolean chemical = edge.type() == MediaType.CHEMICAL;
         mode = button(FilterLayout.PAD, 21, chemical ? body : mid - 2, 17, Component.empty(), () -> {
+            if (!editable()) return;
             draft.flipMode();
             changed();
         });
         components = button(FilterLayout.PAD + mid + 2, 21, body - mid - 2, 17, Component.empty(), () -> {
+            if (!editable()) return;
             draft.flipComponents();
             changed();
         });
@@ -132,7 +135,7 @@ public final class AdvancedFilterScreen extends Screen {
         boolean editable = editable();
         boolean editing = editable && !picking();
         boolean modeLocked = !draft.canFlipMode();
-        drawer.active = waiting == null;
+        drawer.active = current() && waiting == null;
         mode.active = editing && !modeLocked;
         if (modeLocked && mode.getTooltip() == null) mode.setTooltip(Tooltip.create(label("veto_mode_tip")));
         else if (!modeLocked && mode.getTooltip() != null) mode.setTooltip(null);
@@ -151,8 +154,8 @@ public final class AdvancedFilterScreen extends Screen {
             tag.setTooltip(Tooltip.create(label(picking() ? "back" : "held_tags")));
         }
         previous.visible = next.visible = size() > FilterLayout.PAGE_SIZE;
-        previous.active = editable && offset > 0;
-        next.active = editable && offset + FilterLayout.PAGE_SIZE < size();
+        previous.active = current() && waiting == null && offset > 0;
+        next.active = current() && waiting == null && offset + FilterLayout.PAGE_SIZE < size();
         apply.active = editing && draft.ready();
         cancel.active = waiting == null;
     }
@@ -191,12 +194,15 @@ public final class AdvancedFilterScreen extends Screen {
     }
 
     private boolean current() {
-        var live = LiveLineNetwork.snapshot();
-        return minecraft != null && minecraft.level != null && minecraft.level == level && minecraft.player != null
-                && AutoUiClient.canEditFilters() && (live == null || snapshot.lineId().equals(live.lineId()));
+        var live = liveSnapshot();
+        return live != null && snapshot.lineId().equals(live.lineId());
     }
 
-    private boolean editable() { return waiting == null && !conflicted && current(); }
+    private boolean editable() {
+        return waiting == null && !conflicted && currentRole().canWrite() && AutoUiClient.canEditFilters() && current();
+    }
+
+    Snapshot submissionView(DagScreen sender) { return sender == parent && editable() ? liveSnapshot() : null; }
 
     /** Null means that JEI should not attach a sidebar to this screen. */
     public ScreenRectangle jeiBounds() {
@@ -215,7 +221,7 @@ public final class AdvancedFilterScreen extends Screen {
     }
 
     private void addManual() {
-        if (draft.add(manual.getValue())) {
+        if (editable() && draft.add(manual.getValue())) {
             manual.setValue("");
             changed();
         }
@@ -375,21 +381,45 @@ public final class AdvancedFilterScreen extends Screen {
     private void submit() {
         if (!apply.active || !editable()) return;
         if (draft.needsLegacyConfirmation()) {
-            minecraft.setScreen(new ConfirmScreen(replace -> {
-                minecraft.setScreen(this);
-                if (replace && editable()) applyDraft();
-            }, label("replace_legacy"), label("legacy_warning"), label("replace_legacy"), label("cancel")));
+            confirmLegacy();
         } else applyDraft();
     }
 
+    private void confirmLegacy() {
+        class Prompt {
+            ConfirmScreen screen;
+            boolean returning;
+
+            void finish(boolean replace) {
+                if (minecraft.screen != screen || !hasBoundToken()) return;
+                returning = true;
+                try {
+                    minecraft.setScreen(AdvancedFilterScreen.this);
+                } finally {
+                    returning = false;
+                }
+                if (replace && editable()) applyDraft();
+            }
+        }
+        var prompt = new Prompt();
+        prompt.screen = new ConfirmScreen(prompt::finish, label("replace_legacy"), label("legacy_warning"),
+                label("replace_legacy"), label("cancel")) {
+            @Override public boolean isPauseScreen() { return false; }
+            @Override public void removed() { if (!prompt.returning) closeSession(); }
+        };
+        showChild(prompt.screen);
+    }
+
     private void applyDraft() {
+        if (!editable()) return;
         var selection = draft.selection();
         var source = draft.source();
-        boolean sent = parent.submitExternal(ticket -> {
+        boolean sent = parent.submitExternal(this, ticket -> {
             if (!ticket.expectedRevision().equals(snapshot.revision())) return null;
-            waiting = ticket.id();
-            return new DagFilterNetwork.Request(ticket.id(), ticket.line(), edge.id(), edge.type(),
+            var request = new DagFilterNetwork.Request(ticket.host(), ticket.id(), ticket.line(), edge.id(), edge.type(),
                     ticket.expectedRevision(), selection, false, source);
+            waiting = ticket.id();
+            return request;
         });
         timeout = PAGE_TIMEOUT;
         conflicted = !sent;
@@ -399,9 +429,15 @@ public final class AdvancedFilterScreen extends Screen {
 
     @Override
     public void tick() {
-        if (minecraft.level != level) {
-            minecraft.setScreen(null);
+        super.tick();
+        if (!isSessionScreen()) {
+            abandon();
+            super.onClose();
             return;
+        }
+        if (!current()) {
+            abandon();
+            notice = "stale";
         }
         if (waiting != null) {
             var result = CanvasEditNetwork.take(waiting);
@@ -426,7 +462,7 @@ public final class AdvancedFilterScreen extends Screen {
     private void abandon() {
         if (waiting != null) {
             parent.finishExternalEdit(null);
-            CanvasEditNetwork.clear();
+            if (hasBoundToken()) CanvasEditNetwork.clear();
             waiting = null;
         }
     }
@@ -542,10 +578,13 @@ public final class AdvancedFilterScreen extends Screen {
 
     @Override protected void renderBlurredBackground(float dt) {}
     @Override public void renderBackground(GuiGraphics graphics, int x, int y, float dt) {}
-    @Override public boolean isPauseScreen() { return false; }
     @Override public boolean shouldCloseOnEsc() { return waiting == null; }
-    @Override public void onClose() { if (waiting == null) minecraft.setScreen(minecraft.level == level ? parent : null); }
-    @Override public void removed() { stopDrag(); abandon(); }
+    @Override public void onClose() { if (waiting == null) super.onClose(); }
+    @Override public void removed() {
+        stopDrag();
+        abandon();
+        super.removed();
+    }
 
     private final class FilterButton extends Button {
         FilterButton(int x, int y, int w, int h, Component text, Runnable action) {

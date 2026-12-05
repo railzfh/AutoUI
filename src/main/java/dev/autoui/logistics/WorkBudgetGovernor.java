@@ -27,8 +27,10 @@ public final class WorkBudgetGovernor {
         }
     }
 
-    /** Null fields are permitted for work not associated with a dimension, owner, or line. */
-    public record Context(UUID owner, String dimension, String line) {}
+    /** Null fields are permitted for work not associated with an owner, dimension, controller, or line. */
+    public record Context(UUID owner, String dimension, UUID controllerId, String line) {
+        public Context(UUID owner, String dimension, String line) { this(owner, dimension, null, line); }
+    }
 
     /** A previously authorized physical capability face, not a handler or block-entity reference. */
     public record Endpoint(String dimension, long position, int face, String media) {}

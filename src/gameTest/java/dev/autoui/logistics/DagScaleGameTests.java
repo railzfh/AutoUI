@@ -120,7 +120,7 @@ public final class DagScaleGameTests {
             var line = f.owned.active();
             var before = line.dag;
             var governor = new WorkBudgetGovernor(WorkBudgetGovernor.Limits.DEFAULT, () -> 0);
-            var context = GraphWorkQueue.context(f.level, f.owner.getUUID(), line.id);
+            var context = GraphWorkQueue.context(f.level, f.owner.getUUID(), f.hostId, line.id);
             var queue = new GraphWorkQueue.Dispatcher(governor);
             var results = new ArrayList<CanvasEditNetwork.Result>();
             exhaustCompile(governor, context);
@@ -156,7 +156,7 @@ public final class DagScaleGameTests {
             var before = line.dag;
             var revision = line.graphRevision;
             var governor = new WorkBudgetGovernor(WorkBudgetGovernor.Limits.DEFAULT, () -> 0);
-            var context = GraphWorkQueue.context(f.level, f.owner.getUUID(), line.id);
+            var context = GraphWorkQueue.context(f.level, f.owner.getUUID(), f.hostId, line.id);
             var queue = new GraphWorkQueue.Dispatcher(governor);
             var results = new ArrayList<CanvasEditNetwork.Result>();
             exhaustCompile(governor, context);
@@ -175,9 +175,9 @@ public final class DagScaleGameTests {
                                 WorkBudgetGovernor.Context context, CanvasPosition position,
                                 List<CanvasEditNetwork.Result> results) {
         var target = new GraphWorkQueue.Target(ControllerAccess.activeGraph(f.owner));
-        var ticket = ticket(target.line());
+        var ticket = ticket(f, target.line());
         int node = target.line().dag.devices.containsKey(SOURCE) ? SOURCE : 0;
-        var request = new CanvasEditNetwork.Request(ticket.id(), ticket.line(), ticket.expectedRevision(),
+        var request = new CanvasEditNetwork.Request(ticket.host(), ticket.id(), ticket.line(), ticket.expectedRevision(),
                 new CanvasEditNetwork.Move(node, position));
         queue.submit(context, f.owner, ticket.id(), GraphWorkQueue.estimate(target.line().dag.graph), 0, 1, () -> true,
                 () -> target.error(ControllerAccess.activeGraph(f.owner), "edit_conflict"),
@@ -199,10 +199,10 @@ public final class DagScaleGameTests {
             var line = f.owned.active();
             f.bindItems(line, f.source, f.target);
             var newer = new CanvasPosition(30, 40);
-            var outer = CanvasEditService.applyExternal(f.owner, ticket(line), (scope, current, profile) -> {
+            var outer = CanvasEditService.applyExternal(f.owner, ticket(f, line), (scope, current, profile) -> {
                 var stale = CanvasGraphEdits.move(current, profile, 0, new CanvasPosition(80, 90));
                 var inner = CanvasEditService.apply(f.owner, new CanvasEditNetwork.Request(
-                        UUID.randomUUID(), line.id, line.graphRevision, new CanvasEditNetwork.Move(0, newer)));
+                        GraphGameTestEdits.token(f.owner), UUID.randomUUID(), line.id, line.graphRevision, new CanvasEditNetwork.Move(0, newer)));
                 helper.assertValueEqual(inner.view().diagnostic(), "ok", "publish the revision observed by other edits");
                 return stale;
             });
@@ -219,7 +219,7 @@ public final class DagScaleGameTests {
             f.bindItems(line, f.source, f.target);
             var before = line.dag;
             var revision = line.graphRevision;
-            var result = CanvasEditService.applyExternal(f.owner, ticket(line), (scope, current, profile) -> {
+            var result = CanvasEditService.applyExternal(f.owner, ticket(f, line), (scope, current, profile) -> {
                 var next = CanvasGraphEdits.move(current, profile, 0, new CanvasPosition(60, 70));
                 f.owner.spectator = true;
                 return next;
@@ -241,7 +241,7 @@ public final class DagScaleGameTests {
             edit(f, TOGGLE_LINE, 0, "ok");
             var before = line.dag;
             var revision = line.graphRevision;
-            var result = CanvasEditService.applyExternal(f.owner, ticket(line), (scope, current, profile) -> {
+            var result = CanvasEditService.applyExternal(f.owner, ticket(f, line), (scope, current, profile) -> {
                 var graph = current.graph;
                 return new DagLineState(DagGraph.compileCandidate(graph.nodes(), graph.edges(), graph.ports(),
                         graph.policies(), Map.of(0, new CanvasPosition(10, 20)), profile, 0, TimeUnit.SECONDS.toNanos(1)),
@@ -269,7 +269,8 @@ public final class DagScaleGameTests {
                 var before = line.dag;
                 var diagnostics = new ArrayList<String>();
                 storage.onInsert = () -> diagnostics.add(CanvasEditService.apply(f.owner, new CanvasEditNetwork.Request(
-                        UUID.randomUUID(), line.id, line.graphRevision, new CanvasEditNetwork.Move(0, new CanvasPosition(20, 30))))
+                        GraphGameTestEdits.token(f.owner), UUID.randomUUID(), line.id, line.graphRevision,
+                        new CanvasEditNetwork.Move(0, new CanvasPosition(20, 30))))
                         .view().diagnostic());
                 turn(f);
                 helper.assertValueEqual(diagnostics, List.of("edit_conflict"), "a physical write owns its graph until accounted");
@@ -284,8 +285,8 @@ public final class DagScaleGameTests {
         }
     }
 
-    private static CanvasEditNetwork.Ticket ticket(LiveLineData.Line line) {
-        return new CanvasEditNetwork.Ticket(UUID.randomUUID(), line.id, line.graphRevision);
+    private static CanvasEditNetwork.Ticket ticket(FactoryControllerGameTests.Fixture f, LiveLineData.Line line) {
+        return new CanvasEditNetwork.Ticket(GraphGameTestEdits.token(f.owner), UUID.randomUUID(), line.id, line.graphRevision);
     }
 
     static void installScaleGraph(FactoryControllerGameTests.Fixture f, BlockPos stagedTarget) {
@@ -327,7 +328,7 @@ public final class DagScaleGameTests {
     }
 
     private static void turn(FactoryControllerGameTests.Fixture f) {
-        var scope = ControllerAccess.graph(f.owner, f.owned.controllerPos);
+        var scope = ControllerAccess.writableGraph(f.owner).scope();
         DagDispatch.run(scope, f.data, f.owned.active());
     }
 

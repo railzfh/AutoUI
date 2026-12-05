@@ -1,11 +1,13 @@
 package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
+import dev.autoui.item.DeviceRegistrar;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint;
 import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.registry.RegistrarNetwork;
+import dev.autoui.logistics.registry.RegistrarNetwork.Source;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -119,10 +121,12 @@ public final class DeviceRegistrarGameTests {
             helper.assertValueEqual((int) device(f, source).getByteArray("ports")[0], 2, "rejection left original draft intact");
             helper.assertTrue(f.owned.create(), "second canvas created");
             var b = f.owned.active();
+            helper.assertTrue(ControllerAccess.selectLine(f.owner, b.id), "second canvas selected in this console");
             helper.assertValueEqual((int) device(f, source).getByteArray("ports")[0], 0, "global drafts are canvas-local");
             apply(f, "PORT", b.id, source, 1);
             apply(f, "REFERENCE", b.id, source, -1);
             helper.assertTrue(f.owned.select(a.id), "return to first canvas");
+            helper.assertTrue(ControllerAccess.selectLine(f.owner, a.id), "first canvas selected in this console");
             helper.assertValueEqual((int) device(f, source).getByteArray("ports")[0], 2, "second canvas cannot rewrite the first port");
             helper.succeed();
         }
@@ -148,12 +152,13 @@ public final class DeviceRegistrarGameTests {
             old.dag.edge(edge.id()).pending = ((BaseContainerBlockEntity) f.level.getBlockEntity(f.source)).removeItem(0, 3);
             helper.assertTrue(f.owned.create(), "second canvas created");
             var keep = f.owned.active();
+            helper.assertTrue(ControllerAccess.selectLine(f.owner, keep.id), "second canvas selected in this console");
             apply(f, "REFERENCE", keep.id, live, -1);
             apply(f, "SELECT_SCOPE", keep.id, "", 0);
             apply(f, "TAG_CREATE", keep.id, "feed", 0);
             apply(f, "TAG_TOGGLE", keep.id, "feed", 0);
             click(f, f.source, EAST, false);
-            helper.assertValueEqual(f.data.registrar.at(f.source).device().id().toString(), live, "live identity still owns the physical position");
+            helper.assertValueEqual(f.owned.registrar.at(f.source).device().id().toString(), live, "live identity still owns the physical position");
             helper.assertValueEqual(device(f, live).getString("scope"), keep.id, "normal click changed the live library");
             helper.assertTrue(node(device(f, live), keep.id) >= 0, "still lawful reference kept its slot");
             var detached = old.dag.devices.get(edge.from());
@@ -161,6 +166,7 @@ public final class DeviceRegistrarGameTests {
             helper.assertValueEqual(old.pendingCount(), 3, "old line kept escrow");
             helper.assertValueEqual(old.dag.graph.edges().getFirst(), edge, "old filter and route are intact");
             helper.assertTrue(f.owned.select(old.id), "return to displaced line");
+            helper.assertTrue(ControllerAccess.selectLine(f.owner, old.id), "displaced line selected in this console");
             helper.assertValueEqual(registrarEdit(f.owner, "PORT", old.id, live, 3), "denied", "displaced canvas cannot configure live identity");
             helper.assertValueEqual(registrarEdit(f.owner, "REMOVE", old.id, detached.deviceId().toString(), 0),
                     "held", "removing a tombstone cannot discard the original route's escrow");
@@ -172,7 +178,7 @@ public final class DeviceRegistrarGameTests {
                     "tombstone still owns its old directional draft");
             var registries = f.level.registryAccess();
             var loaded = LiveLineData.load(f.data.save(new CompoundTag(), registries), registries);
-            var restored = loaded.findLines(f.owner.getUUID());
+            var restored = loaded.findController(f.owned.controllerId);
             helper.assertTrue(restored.registrar.device(detached.deviceId()).lost(), "the tombstone survives reload at the same position");
             helper.assertValueEqual(restored.byId(old.id).pendingCount() + count(f, f.source), 32, "reload retains one escrow stack");
             helper.succeed();
@@ -220,7 +226,7 @@ public final class DeviceRegistrarGameTests {
             var id = deviceAt(f, f.target).getString("id");
             f.level.removeBlock(f.target, false);
             observeMissing(f.level, f.target);
-            helper.assertTrue(find(f, id) == null && f.data.registrar.at(f.target) == null,
+            helper.assertTrue(find(f, id) == null && f.owned.registrar.at(f.target) == null,
                     "a broken library-only device does not create a lost row or keep a reservation");
             helper.succeed();
         }
@@ -305,12 +311,15 @@ public final class DeviceRegistrarGameTests {
                 wireFront(f, a, deviceAt(f, f.source), device(f, id));
                 helper.assertTrue(f.owned.create(), "second canvas created");
                 var b = f.owned.active();
+                helper.assertTrue(ControllerAccess.selectLine(f.owner, b.id), "second canvas selected in this console");
                 apply(f, "SELECT_SCOPE", b.id, "", 0);
                 apply(f, "REFERENCE", b.id, id, -1);
                 click(f, f.target, NORTH, false);
                 referenceAt(f, b, f.target);
                 wireFront(f, b, device(f, id), deviceAt(f, f.target));
+                helper.assertTrue(ControllerAccess.selectLine(f.owner, a.id), "first canvas selected for the start command");
                 f.start(a);
+                helper.assertTrue(ControllerAccess.selectLine(f.owner, b.id), "second canvas selected for the start command");
                 f.start(b);
                 turn(f, a);
                 turn(f, b);
@@ -382,11 +391,12 @@ public final class DeviceRegistrarGameTests {
             var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Two chests",
                     List.of(new WorkflowBlueprint.NodeSpec(first, block, List.of()),
                             new WorkflowBlueprint.NodeSpec(second, block, List.of())), List.of());
-            var request = BlueprintScanNetwork.ScanRequest.forBlueprint(UUID.randomUUID(), line.id, blueprint);
+            var host = GraphGameTestEdits.token(f.owner);
+            var request = BlueprintScanNetwork.ScanRequest.forBlueprint(host, UUID.randomUUID(), line.id, blueprint);
             var reply = BlueprintScanService.scan(f.owner, request);
             helper.assertValueEqual(reply.status(), BlueprintScanNetwork.Status.READY, "unchanged bindings can be previewed");
             helper.assertValueEqual(reply.slots().getFirst().placement().pos(), f.target, "nearest candidate cannot take another slot");
-            var result = BlueprintScanService.confirm(f.owner, new BlueprintScanNetwork.ConfirmRequest(UUID.randomUUID(), line.id, reply.token()));
+            var result = BlueprintScanService.confirm(f.owner, new BlueprintScanNetwork.ConfirmRequest(host, UUID.randomUUID(), line.id, reply.token()));
             helper.assertValueEqual(result.status(), BlueprintScanNetwork.Status.APPLIED, "an unchanged ready preview can be applied");
             helper.succeed();
         }
@@ -406,7 +416,7 @@ public final class DeviceRegistrarGameTests {
             var event = new PlayerInteractEvent.RightClickBlock(f.owner, InteractionHand.MAIN_HAND, f.target, hit);
             NeoForge.EVENT_BUS.post(event);
             helper.assertTrue(event.isCanceled() && event.getCancellationResult().consumesAction(), "offhand wand consumes the first interaction before a chest opens");
-            helper.assertTrue(f.data.registrar.at(f.target) == null, "disconnected fixture cannot schedule a production write");
+            helper.assertTrue(f.owned.registrar.at(f.target) == null, "disconnected fixture cannot schedule a production write");
             registrarClick(f, f.target, NORTH, false);
             var registered = deviceAt(f, f.target);
             helper.assertValueEqual(registered.getString("front"), "north", "side from the first packet registered once");
@@ -452,10 +462,11 @@ public final class DeviceRegistrarGameTests {
                 line.installGraph(new DagLineState(original, Map.of(0, new DagLineState.Device(far, chest, NORTH, NORTH))));
                 var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Native to handoff", List.of(new WorkflowBlueprint.NodeSpec(
                         0, chest, List.of(port), true, ParallelDispatchMode.ROUND_ROBIN, List.of())), List.of());
-                var reply = BlueprintScanService.scan(f.owner, BlueprintScanNetwork.ScanRequest.forBlueprint(UUID.randomUUID(), line.id, blueprint));
+                var host = GraphGameTestEdits.token(f.owner);
+                var reply = BlueprintScanService.scan(f.owner, BlueprintScanNetwork.ScanRequest.forBlueprint(host, UUID.randomUUID(), line.id, blueprint));
                 helper.assertValueEqual(reply.status(), BlueprintScanNetwork.Status.READY, "preview excludes only the native reservation it replaces");
                 helper.assertValueEqual(reply.slots().getFirst().placement().pos(), near, "closest half of same inventory was selected");
-                var result = BlueprintScanService.confirm(f.owner, new BlueprintScanNetwork.ConfirmRequest(UUID.randomUUID(), line.id, reply.token()));
+                var result = BlueprintScanService.confirm(f.owner, new BlueprintScanNetwork.ConfirmRequest(host, UUID.randomUUID(), line.id, reply.token()));
                 helper.assertValueEqual(result.status(), BlueprintScanNetwork.Status.APPLIED, "same exception applies to precommit readiness");
                 helper.succeed();
             } finally { f.level.removeBlock(far, false); }
@@ -561,8 +572,8 @@ public final class DeviceRegistrarGameTests {
     }
 
     private static void hold(FactoryControllerGameTests.Fixture f) {
-        var item = BuiltInRegistries.ITEM.getOptional(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "device_registrar")).orElseThrow();
-        f.owner.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(item));
+        HostBoundRegistrarGameTests.equip(f.owner, InteractionHand.MAIN_HAND);
+        HostBoundRegistrarGameTests.interact(f.owner, f.anchor, InteractionHand.MAIN_HAND, true);
         RegistrarSessions.open(f.owner);
     }
 
@@ -577,8 +588,9 @@ public final class DeviceRegistrarGameTests {
     }
 
     static void registrarClick(FactoryControllerGameTests.Fixture f, BlockPos pos, Direction face, boolean sneak) {
-        f.helper.assertTrue(RegistrarService.held(f.owner) && f.owner.canInteractWithBlock(pos, 1.0), "fixture can use wand at clicked block");
-        var context = RegistrarService.context(f.owner, true);
+        f.helper.assertTrue(DeviceRegistrar.binding(DeviceRegistrar.held(f.owner)) != null && f.owner.canInteractWithBlock(pos, 1.0),
+                "fixture can use its bound wand at the clicked block");
+        var context = RegistrarService.context(f.owner, Source.WAND);
         f.helper.assertTrue(context != null, "fixture retains graph authority");
         RegistrarService.feedback(f.owner, RegistrarService.click(context, pos, face, sneak, GraphWorkQueue.Compiler.DIRECT));
     }
@@ -589,22 +601,27 @@ public final class DeviceRegistrarGameTests {
     }
 
     static String registrarEdit(ServerPlayer player, String op, String scope, String value, int number) {
-        final RegistrarNetwork.Request request;
         try {
-            request = new RegistrarNetwork.Request(RegistrarNetwork.Op.valueOf(op), scope, value, number, RegistrarNetwork.NO_VIEW);
+            var operation = RegistrarNetwork.Op.valueOf(op);
+            var source = operation.canvasEdit() || operation == RegistrarNetwork.Op.COLOR || operation == RegistrarNetwork.Op.ARRAY_CREATE
+                    ? Source.CONSOLE : Source.WAND;
+            var ctx = RegistrarService.context(player, source);
+            if (ctx == null) return "denied";
+            var request = new RegistrarNetwork.Request(operation, scope, value, number, RegistrarNetwork.NO_VIEW,
+                    source, ctx.graph().hostId(), ctx.graph().sessionId());
+            return RegistrarService.apply(player, ctx, request);
         } catch (IllegalArgumentException invalid) {
             return "invalid";
         }
-        return RegistrarService.apply(player, RegistrarService.context(player, false), request);
     }
 
     private static void observeMissing(ServerLevel level, BlockPos pos) {
         var data = LiveLineData.get(level);
-        RegistrarWorldEvents.observe(level, data, data.registrar.at(pos), null);
+        data.registrar.registrationsAt(pos).forEach(row -> RegistrarWorldEvents.observe(level, data, row, null));
     }
 
     private static CompoundTag snapshot(FactoryControllerGameTests.Fixture f) {
-        return RegistrarService.snapshot(RegistrarService.context(f.owner, false));
+        return RegistrarService.snapshot(RegistrarService.context(f.owner, Source.WAND));
     }
     private static CompoundTag findAt(FactoryControllerGameTests.Fixture f, BlockPos pos) {
         var devices = snapshot(f).getList("devices", Tag.TAG_COMPOUND);
