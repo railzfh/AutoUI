@@ -214,6 +214,7 @@ public final class FactoryControllerGameTests {
             var reloaded = LiveLineData.load(saved, registries);
             var storage = fixture.level.getDataStorage();
             storage.set(LiveLineData.FILE_ID, reloaded);
+            LiveLineData.get(fixture.level);
             try {
                 var restored = reloaded.findController(fixture.hostId);
                 helper.assertValueEqual(restored.controllerPos, fixture.anchor, "the physical controller position persisted");
@@ -237,6 +238,7 @@ public final class FactoryControllerGameTests {
                 helper.assertValueEqual(fixture.to.fluid().getFluidAmount(), 0, "manually paused fluid stays paused independently");
             } finally {
                 storage.set(LiveLineData.FILE_ID, fixture.data);
+                LiveLineData.get(fixture.level);
             }
             helper.succeed();
         }
@@ -273,7 +275,7 @@ public final class FactoryControllerGameTests {
             var scope = ControllerAccess.world(fixture.level, fixture.hostId, fixture.anchor);
             helper.assertFalse(fixture.level.hasChunkAt(far), "far endpoint starts unloaded");
             helper.assertValueEqual(UniversalDeviceAdapter.probeContainer(scope, far, Direction.NORTH).status(),
-                    Availability.UNLOADED, "offline probe refuses unloaded endpoint");
+                    Availability.INACCESSIBLE, "the control cube denies a distant probe before checking its chunk");
             var missing = ControllerAccess.world(fixture.level, fixture.hostId, far);
             helper.assertFalse(UniversalDeviceAdapter.probeContainer(missing, fixture.source, Direction.NORTH).isAvailable(),
                     "an unloaded anchor gives no world access");
@@ -314,7 +316,8 @@ public final class FactoryControllerGameTests {
                 snapshot.encode(buf, empty);
                 helper.assertValueEqual(snapshot.decode(buf), empty, "absent controller position roundtrip");
                 buf.clear();
-                var request = new LiveLineNetwork.Request(Action.TOGGLE_AUTO_RESUME, line.id);
+                var token = LiveLineNetwork.token(ControllerAccess.activeGraph(fixture.owner));
+                var request = new LiveLineNetwork.Request(token, Action.TOGGLE_AUTO_RESUME, line.id);
                 LiveLineNetwork.Request.CODEC.encode(buf, request);
                 helper.assertValueEqual(LiveLineNetwork.Request.CODEC.decode(buf), request, "expected line ID and action roundtrip");
                 helper.assertValueEqual(buf.readableBytes(), 0, "payload is consumed exactly");
@@ -376,9 +379,14 @@ public final class FactoryControllerGameTests {
 
     static boolean startItems(Owner owner, LiveLineData data, LiveLineData.Line line) {
         var graph = ControllerAccess.activeGraph(owner);
-        var scope = graph.scope();
-        return scope != null && (graph.line() == line ? LiveLineService.start(scope, data, line)
-                : LiveLineService.resume(scope, data, line)).runnable();
+        if (graph.scope() == null || graph.owner().byId(line.id) != line) return false;
+        if (graph.line() == line) return LiveLineService.start(graph.scope(), data, line).runnable();
+        if (!ControllerAccess.selectLine(owner, line.id)) return false;
+        try {
+            return LiveLineService.start(ControllerAccess.activeGraph(owner).scope(), data, line).runnable();
+        } finally {
+            ControllerAccess.selectLine(owner, graph.line().id);
+        }
     }
 
     private static ChestBlockEntity chest(ServerLevel level, BlockPos pos) {

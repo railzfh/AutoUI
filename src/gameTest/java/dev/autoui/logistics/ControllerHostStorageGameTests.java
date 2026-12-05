@@ -19,6 +19,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -28,6 +29,7 @@ import net.minecraft.world.phys.AABB;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.common.util.BlockSnapshot;
 import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
 import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.gametest.GameTestHolder;
@@ -46,10 +48,17 @@ public final class ControllerHostStorageGameTests {
     private static final BlockPos HOST = new BlockPos(3, 1, 3);
     private static final ResourceLocation BARREL = ResourceLocation.withDefaultNamespace("barrel");
     private static BlockPos refuseDropsAt;
+    private static Runnable whenRecovering;
 
     @SubscribeEvent
     public static void denyFixtureDrops(EntityJoinLevelEvent event) {
-        if (event.getEntity() instanceof ItemEntity item && item.blockPosition().equals(refuseDropsAt)) event.setCanceled(true);
+        if (!(event.getEntity() instanceof ItemEntity item)) return;
+        if (item.blockPosition().equals(refuseDropsAt)) event.setCanceled(true);
+        if (whenRecovering != null && item.getTarget() != null) {
+            var callback = whenRecovering;
+            whenRecovering = null;
+            callback.run();
+        }
     }
 
     @GameTest(template = "line_test")
@@ -214,9 +223,10 @@ public final class ControllerHostStorageGameTests {
             helper.assertTrue(drops(level, pos).isEmpty(), "another mod may refuse the first spawn");
             var saved = data.save(new CompoundTag(), level.registryAccess());
             var reloaded = LiveLineData.load(saved, level.registryAccess()).save(new CompoundTag(), level.registryAccess());
-            var queued = reloaded.getList("dismantle_drops", Tag.TAG_COMPOUND);
+            var queued = reloaded.getList("dismantle_drops", Tag.TAG_COMPOUND).stream().map(CompoundTag.class::cast)
+                    .filter(row -> BlockPos.of(row.getLong("pos")).equals(pos)).toList();
             helper.assertValueEqual(queued.size(), 1, "escrow is saved independently of the removed program");
-            helper.assertValueEqual(BlockPos.of(queued.getCompound(0).getLong("pos")), pos, "the original position survives reload");
+            helper.assertFalse(queued.getFirst().contains("recovery_owner"), "public dismantle drop stays separate from private recovery");
         } finally {
             refuseDropsAt = null;
         }
@@ -269,6 +279,115 @@ public final class ControllerHostStorageGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void canceledBlockSnapshotRestoresIdentityPermissionsAndHeldStock(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var pos = helper.absolutePos(HOST);
+        var original = place(level, pos, new Actor(level, 0));
+        var data = LiveLineData.get(level);
+        var host = data.findController(original.controllerId());
+        var invited = UUID.randomUUID();
+        host.permissions = host.permissions.withExplicit(invited, ControllerRole.VIEWER);
+        host.active().dag.edge(0).pending = new ItemStack(Items.IRON_INGOT, 4);
+        try {
+            var snapshot = captureRemoval(level, pos);
+            helper.assertTrue(drops(level, pos).isEmpty(), "the tentative removal has not paid anything out");
+            level.restoringBlockSnapshots = true;
+            try {
+                helper.assertTrue(snapshot.restore(), "NeoForge rolls the removal back");
+            } finally {
+                level.restoringBlockSnapshots = false;
+            }
+            var restored = FactoryController.loaded(level, pos);
+            helper.assertValueEqual(restored.controllerId(), original.controllerId(), "rollback recovers the authoritative UUID");
+            helper.assertTrue(data.controllerAt(pos) == host, "rollback keeps the same factory table");
+            helper.assertValueEqual(host.permissions.explicitRoles().get(invited), ControllerRole.VIEWER, "rollback keeps permissions");
+            helper.assertValueEqual(host.active().pendingCount(), 4, "rollback keeps escrow in the original program");
+            helper.succeed();
+        } finally {
+            level.removeBlock(pos, false);
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void committedBlockSnapshotRetiresTheOriginalProgramAfterCaptureEnds(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var pos = helper.absolutePos(HOST);
+        var original = place(level, pos, new Actor(level, 0));
+        var data = LiveLineData.get(level);
+        data.findController(original.controllerId()).active().dag.edge(0).pending = new ItemStack(Items.IRON_INGOT, 4);
+        captureRemoval(level, pos);
+        helper.assertTrue(data.findController(original.controllerId()) != null && drops(level, pos).isEmpty(),
+                "snapshot transactions cannot retire or pay out until the next stable world observation");
+        helper.runAfterDelay(2, () -> {
+            helper.assertTrue(data.findController(original.controllerId()) == null, "the committed removal retires the saved host");
+            helper.assertValueEqual(drops(level, pos).stream().mapToInt(item -> item.getItem().getCount()).sum(), 4,
+                    "committed removal pays out exactly once");
+            helper.succeed();
+        });
+    }
+
+    @GameTest(template = "line_test")
+    public static void conflictingPhysicalOwnerCannotInheritTheRetiredHostOrItsEscrow(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var pos = helper.absolutePos(HOST);
+        var original = place(level, pos, new Actor(level, 0));
+        var data = LiveLineData.get(level);
+        data.findController(original.controllerId()).active().dag.edge(0).pending = new ItemStack(Items.GOLD_INGOT, 12);
+        try {
+            var registries = level.registryAccess();
+            var forgedOwner = UUID.randomUUID();
+            var tag = original.saveWithFullMetadata(registries);
+            tag.putUUID("owner", forgedOwner);
+            var replacement = (FactoryController.Entity) BlockEntity.loadStatic(pos, original.getBlockState(), tag, registries);
+            level.removeBlockEntity(pos);
+            level.setBlockEntity(replacement);
+            replacement.onLoad();
+            helper.assertFalse(replacement.controllerId().equals(original.controllerId()), "a conflicting physical identity cannot reuse the UUID");
+            helper.assertTrue(data.findController(original.controllerId()) == null, "the retired program cannot occupy the coordinate");
+            var fresh = data.controllerAt(pos);
+            helper.assertValueEqual(fresh.ownerId, forgedOwner, "the replacement has its own independent owner and empty program");
+            helper.assertValueEqual(fresh.active().pendingCount(), 0, "no escrow can be inherited");
+            helper.assertTrue(drops(level, pos).isEmpty(), "conflicting owner cannot take the original owner's escrow from the world");
+            var saved = data.save(new CompoundTag(), registries).getList("dismantle_drops", Tag.TAG_COMPOUND);
+            helper.assertTrue(saved.stream().map(CompoundTag.class::cast).anyMatch(row ->
+                            BlockPos.of(row.getLong("pos")).equals(pos) && row.getUUID("recovery_owner").equals(original.ownerId())),
+                    "only the original owner can receive the saved escrow");
+            helper.succeed();
+        } finally {
+            level.removeBlock(pos, false);
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void recoverUsesTheOriginalHostAndStopsAfterTheActorsSessionChanges(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var pos = helper.absolutePos(HOST);
+        var owner = new Actor(level, 0);
+        var original = place(level, pos, owner);
+        var other = pos.south(2);
+        place(level, other, owner);
+        var data = LiveLineData.get(level);
+        var line = data.findController(original.controllerId()).active();
+        line.dag.edge(0).pending = new ItemStack(Items.GOLD_INGOT, 5);
+        line.dag.edge(1).pending = new ItemStack(Items.IRON_INGOT, 7);
+        helper.assertTrue(ControllerAccess.openLocal(owner, level, pos), "owner has an authenticated session on the original host");
+        whenRecovering = () -> helper.assertTrue(ControllerAccess.openLocal(owner, level, other), "spawn callback opens another host");
+        try {
+            helper.assertTrue(LiveLineService.recover(owner, data, line), "the first escrow entry was authorized");
+            var dropped = drops(level, pos);
+            helper.assertValueEqual(dropped.size(), 1, "no second spawn from the now stale session");
+            helper.assertValueEqual(dropped.getFirst().getItem().getCount() + line.pendingCount(), 12, "recoverable stocks are conserved");
+            helper.assertValueEqual(dropped.getFirst().getTarget(), owner.getUUID(), "manual recovery targets the requester");
+            helper.assertTrue(drops(level, other).isEmpty(), "payout is at the host, not the player or new session");
+            helper.succeed();
+        } finally {
+            whenRecovering = null;
+            level.removeBlock(pos, false);
+            level.removeBlock(other, false);
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void onlyOwnerOrOperatorCanBreakTheController(GameTestHelper helper) {
         var level = helper.getLevel();
         var pos = helper.absolutePos(HOST);
@@ -282,9 +401,22 @@ public final class ControllerHostStorageGameTests {
                     "owner can dismantle the host");
             helper.assertFalse(NeoForge.EVENT_BUS.post(new BlockEvent.BreakEvent(level, pos, state, new Actor(level, 2))).isCanceled(),
                     "operator can dismantle the host");
+            helper.assertFalse(state.canEntityDestroy(level, pos, EntityType.WITHER.create(level)), "wither cannot bypass owner protection");
+            helper.assertFalse(state.canEntityDestroy(level, pos, EntityType.ENDER_DRAGON.create(level)),
+                    "dragon cannot bypass owner protection");
             helper.succeed();
         } finally {
             level.removeBlock(pos, false);
+        }
+    }
+
+    private static BlockSnapshot captureRemoval(ServerLevel level, BlockPos pos) {
+        level.captureBlockSnapshots = true;
+        try {
+            level.removeBlock(pos, false);
+            return level.capturedBlockSnapshots.removeLast();
+        } finally {
+            level.captureBlockSnapshots = false;
         }
     }
 

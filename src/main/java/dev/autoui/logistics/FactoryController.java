@@ -16,6 +16,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Explosion;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.BaseEntityBlock;
@@ -99,19 +100,30 @@ public final class FactoryController extends BaseEntityBlock {
         ControllerLifecycle.Dismantle dismantle = null;
         if (!state.is(replacement.getBlock()) && level instanceof ServerLevel serverLevel) {
             // The chunk changes its block state first, while the old block entity is still installed.
-            if (level.getBlockState(pos).is(this)) return;
-            var entity = level.getBlockEntity(pos);
-            if (entity != null && !(entity instanceof Entity)) return;
-            dismantle = ControllerLifecycle.detach(serverLevel, pos, (Entity) entity);
+            var chunk = loadedChunk(serverLevel, pos);
+            if (chunk != null) {
+                if (chunk.getBlockState(pos).is(this)) return;
+                var entity = chunk.getBlockEntities().get(pos);
+                if (entity != null && !(entity instanceof Entity)) return;
+                dismantle = ControllerLifecycle.detach(serverLevel, chunk, pos, (Entity) entity);
+            }
         }
-        super.onRemove(state, level, pos, replacement, moving);
-        if (dismantle != null) dismantle.finish();
+        try {
+            super.onRemove(state, level, pos, replacement, moving);
+        } finally {
+            if (dismantle != null) dismantle.finish();
+        }
     }
 
     @Override
     protected void onExplosionHit(BlockState state, Level level, BlockPos pos, Explosion explosion,
                                   BiConsumer<ItemStack, BlockPos> drops) {
         // Explosions are not an owner-authorized dismantle.
+    }
+
+    @Override
+    public boolean canEntityDestroy(BlockState state, BlockGetter level, BlockPos pos, net.minecraft.world.entity.Entity entity) {
+        return false;
     }
 
     public static Entity loaded(ServerLevel level, BlockPos pos) {
@@ -129,19 +141,25 @@ public final class FactoryController extends BaseEntityBlock {
         private static final String ID = "controller_id", OWNER = "owner";
         private UUID controllerId = UUID.randomUUID();
         private UUID ownerId;
-        private boolean identityLoaded, needsIdentitySave = true;
+        private boolean needsIdentitySave = true;
 
         Entity(BlockPos pos, BlockState state) { super(TYPE.get(), pos, state); }
         public UUID controllerId() { return controllerId; }
         public UUID ownerId() { return ownerId; }
         boolean ownedBy(UUID id) { return id.equals(ownerId); }
 
+        void renewIdentity() {
+            controllerId = UUID.randomUUID();
+            needsIdentitySave = true;
+            setChanged();
+        }
+
         private void claim(UUID owner) {
             if (ownerId != null) return;
             ownerId = owner;
             setChanged();
             trackController();
-            if (level instanceof ServerLevel server) {
+            if (level instanceof ServerLevel server && !ControllerLifecycle.capturing(server)) {
                 var state = getBlockState();
                 server.sendBlockUpdated(worldPosition, state, state, Block.UPDATE_CLIENTS);
             }
@@ -154,12 +172,16 @@ public final class FactoryController extends BaseEntityBlock {
                 if (tag.hasUUID(ID)) controllerId = tag.getUUID(ID);
                 return;
             }
-            if (identityLoaded) return;
-            if (tag.hasUUID(ID)) {
-                controllerId = tag.getUUID(ID);
+            var savedId = tag.hasUUID(ID) ? tag.getUUID(ID) : null;
+            var savedOwner = tag.hasUUID(OWNER) ? tag.getUUID(OWNER) : null;
+            if (level instanceof ServerLevel server
+                    && !ControllerLifecycle.restoringIdentity(server, worldPosition, savedId, savedOwner)) return;
+            if (savedId != null) {
+                controllerId = savedId;
                 needsIdentitySave = false;
             }
-            ownerId = tag.hasUUID(OWNER) ? tag.getUUID(OWNER) : null;
+            ownerId = savedOwner;
+            if (level instanceof ServerLevel server) ControllerLifecycle.deferRegistration(server, worldPosition);
         }
 
         @Override
@@ -191,7 +213,6 @@ public final class FactoryController extends BaseEntityBlock {
 
         @Override
         public void onLoad() {
-            identityLoaded = true;
             if (level instanceof ServerLevel && needsIdentitySave) {
                 setChanged();
                 needsIdentitySave = false;
@@ -199,10 +220,32 @@ public final class FactoryController extends BaseEntityBlock {
             trackController();
         }
 
-        private void trackController() {
-            if (level instanceof ServerLevel server && ownerId != null
-                    && LiveLineData.get(server).registerController(controllerId, ownerId, worldPosition) != null) {
+        void trackController() {
+            if (!(level instanceof ServerLevel server) || ownerId == null) return;
+            if (ControllerLifecycle.capturing(server) || loadedChunk(server, worldPosition) == null) {
+                ControllerLifecycle.deferRegistration(server, worldPosition);
+                return;
+            }
+            if (loaded(server, worldPosition) != this) return;
+            var data = LiveLineData.get(server);
+            var existing = data.findController(controllerId);
+            if (existing != null && !existing.matches(controllerId, ownerId, worldPosition)) {
+                renewIdentity();
+            }
+            var atPosition = data.controllerAt(worldPosition);
+            if (atPosition != null && !atPosition.matches(controllerId, ownerId, worldPosition)) {
+                var retired = ControllerLifecycle.retire(server, data, atPosition, true);
+                if (retired != null) retired.finish();
+            }
+            if (loaded(server, worldPosition) == this && LiveLineData.existing(server) == data
+                    && data.registerController(controllerId, ownerId, worldPosition) != null) {
                 FactoryScheduler.track(server, worldPosition, controllerId);
+                if (needsIdentitySave) {
+                    needsIdentitySave = false;
+                    setChanged();
+                    var state = getBlockState();
+                    server.sendBlockUpdated(worldPosition, state, state, Block.UPDATE_CLIENTS);
+                }
             }
         }
 

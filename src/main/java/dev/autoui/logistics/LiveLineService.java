@@ -366,24 +366,26 @@ final class LiveLineService {
     }
 
     static boolean recover(ServerPlayer player, LiveLineData data, Line line) {
-        var owned = data.findLines(player.getUUID());
-        if (line.running || line.dag.dispatching || owned == null || owned.active() != line
-                || ControllerAccess.graph(player, owned.controllerPos) == null) {
-            return false;
-        }
+        var graph = ControllerAccess.writableGraph(player);
+        if (graph.scope() == null || graph.data() != data || graph.line() != line || line.running || line.dag.dispatching) return false;
+        var target = new GraphWorkQueue.Target(graph);
+        var level = graph.scope().level();
+        var pos = graph.hostRef().pos();
         var dag = line.dag;
         dag.dispatching = true;
         boolean recovered = false;
         try {
             for (var transit : dag.transit.values()) {
                 if (transit.pending.isEmpty()) continue;
-                var entity = new ItemEntity(player.serverLevel(), player.getX(), player.getY(), player.getZ(), transit.pending.copy());
+                if (line.dismantle != null || line.running || ControllerLifecycle.capturing(level)) break;
+                var entity = new ItemEntity(level, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, transit.pending.copy());
                 entity.setTarget(player.getUUID());
-                if (player.serverLevel().addFreshEntity(entity)) {
+                if (target.error(ControllerAccess.writableGraph(player), "stale") != null
+                        || line.dismantle != null || line.running || ControllerLifecycle.capturing(level)) break;
+                if (level.addFreshEntity(entity)) {
                     transit.pending = ItemStack.EMPTY;
                     recovered = true;
                 }
-                if (line.dismantle != null) break;
             }
         } finally {
             dag.dispatching = false;

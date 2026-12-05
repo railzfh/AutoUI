@@ -94,18 +94,36 @@ public final class LiveLineData extends SavedData {
         return true;
     }
 
-    private record DismantleDrop(BlockPos pos, ItemStack stack) {
-        boolean spawn(ServerLevel level) {
-            if (!level.hasChunkAt(pos) || level.restoringBlockSnapshots) return false;
+    private record DismantleDrop(BlockPos pos, ItemStack stack, UUID recoveryOwner) {
+        boolean pay(ServerLevel level) {
+            if (FactoryController.loadedChunk(level, pos) == null || ControllerLifecycle.capturing(level)) return false;
+            if (recoveryOwner != null) return returnToOriginalOwner(level);
             var item = new ItemEntity(level, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, stack.copy());
             item.setDefaultPickUpDelay();
             return level.addFreshEntity(item);
         }
+
+        private boolean returnToOriginalOwner(ServerLevel level) {
+            var player = level.getServer().getPlayerList().getPlayer(recoveryOwner);
+            if (!ControllerAccess.canAct(player) || player.serverLevel() != level
+                    || !ControllerAccess.inRange(pos, player.blockPosition(), 4)) return false;
+            var inventory = player.getInventory();
+            int slot = inventory.getSlotWithRemainingSpace(stack);
+            if (slot < 0) slot = inventory.getFreeSlot();
+            if (slot < 0) return false;
+            var existing = inventory.getItem(slot);
+            int count = Math.min(stack.getCount(), stack.getMaxStackSize() - existing.getCount());
+            if (count <= 0) return false;
+            inventory.setItem(slot, stack.copyWithCount(existing.getCount() + count));
+            inventory.setChanged();
+            stack.shrink(count);
+            return stack.isEmpty();
+        }
     }
 
-    void dropAt(ServerLevel level, BlockPos pos, ItemStack stack) {
-        var drop = new DismantleDrop(pos, stack);
-        if (!drop.spawn(level)) {
+    void dropAt(ServerLevel level, BlockPos pos, ItemStack stack, UUID recoveryOwner) {
+        var drop = new DismantleDrop(pos, stack, recoveryOwner);
+        if (!drop.pay(level)) {
             // A canceled spawn or unloaded chunk does not destroy confirmed escrow.
             drops.addLast(drop);
             setDirty();
@@ -115,8 +133,13 @@ public final class LiveLineData extends SavedData {
     void retryDrops(ServerLevel level) {
         for (int attempts = Math.min(drops.size(), 16); attempts > 0; attempts--) {
             var drop = drops.removeFirst();
-            if (drop.spawn(level)) setDirty();
-            else drops.addLast(drop);
+            int before = drop.stack().getCount();
+            if (drop.pay(level)) {
+                setDirty();
+            } else {
+                drops.addLast(drop);
+                if (before != drop.stack().getCount()) setDirty();
+            }
         }
     }
 
@@ -447,7 +470,9 @@ public final class LiveLineData extends SavedData {
             var pos = BlockPos.of(row.getLong("pos"));
             if (!DagLineStore.validPosition(pos)) continue;
             var stack = ItemStack.parseOptional(registries, row.getCompound("stack"));
-            if (!stack.isEmpty()) data.drops.addLast(new DismantleDrop(pos, stack));
+            if (row.contains("recovery_owner") && !row.hasUUID("recovery_owner")) continue;
+            var owner = row.hasUUID("recovery_owner") ? row.getUUID("recovery_owner") : null;
+            if (!stack.isEmpty()) data.drops.addLast(new DismantleDrop(pos, stack, owner));
         }
         return data;
     }
@@ -487,6 +512,7 @@ public final class LiveLineData extends SavedData {
                 var row = new CompoundTag();
                 row.putLong("pos", drop.pos().asLong());
                 row.put("stack", drop.stack().saveOptional(registries));
+                if (drop.recoveryOwner() != null) row.putUUID("recovery_owner", drop.recoveryOwner());
                 pending.add(row);
             }
             tag.put("dismantle_drops", pending);

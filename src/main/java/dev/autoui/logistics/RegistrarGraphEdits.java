@@ -282,8 +282,9 @@ final class RegistrarGraphEdits {
 
         boolean commit(ProbeScope scope) {
             if (scope != null) {
-                var target = ControllerAccess.activeGraph(scope.player());
-                if (target.owner() != owner || !scope.sameAuthority(target.scope())) throw new Rejected("denied");
+                if (!scope.canWrite()) throw new Rejected("denied");
+                var data = LiveLineData.existing(scope.level());
+                if (data == null || data.findController(scope.hostId()) != owner) throw new Rejected("denied");
             }
             requireCurrent();
             validateRegistryWrites();
