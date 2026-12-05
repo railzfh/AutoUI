@@ -4,7 +4,6 @@ import com.mojang.authlib.GameProfile;
 import dev.autoui.logistics.dag.ExecutionProfile;
 import dev.autoui.logistics.model.Availability;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.SectionPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
@@ -12,7 +11,6 @@ import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.chunk.LevelChunk;
 
 import java.util.Objects;
 import java.util.UUID;
@@ -240,7 +238,7 @@ public final class ControllerAccess {
     }
 
     private static LoadedHost resolve(ServerLevel level, BlockPos pos, UUID expected) {
-        var entity = loadedEntity(level, pos);
+        var entity = FactoryController.loaded(level, pos);
         if (entity == null || entity.ownerId() == null || expected != null && !entity.controllerId().equals(expected)) return null;
         var data = LiveLineData.existing(level);
         var lines = data == null ? null : data.findController(entity.controllerId());
@@ -248,21 +246,9 @@ public final class ControllerAccess {
         return new LoadedHost(level, new HostRef(level.dimension(), pos, entity.controllerId()), entity.ownerId(), data, lines);
     }
 
-    private static FactoryController.Entity loadedEntity(ServerLevel level, BlockPos pos) {
-        if (level == null || pos == null || !level.isInWorldBounds(pos)) return null;
-        var chunk = loadedChunk(level, pos);
-        return chunk != null && chunk.getBlockEntities().get(pos) instanceof FactoryController.Entity entity && !entity.isRemoved()
-                && chunk.getBlockState(pos).is(FactoryController.BLOCK.get()) ? entity : null;
-    }
-
-    private static LevelChunk loadedChunk(ServerLevel level, BlockPos pos) {
-        return level.getChunkSource().getChunkNow(SectionPos.blockToSectionCoord(pos.getX()),
-                SectionPos.blockToSectionCoord(pos.getZ()));
-    }
-
     private record LoadedHost(ServerLevel level, HostRef ref, UUID ownerId, LiveLineData data, LiveLineData.PlayerLines lines) {
         boolean current() {
-            var entity = loadedEntity(level, ref.pos());
+            var entity = FactoryController.loaded(level, ref.pos());
             return entity != null && ref.hostId().equals(entity.controllerId()) && ownerId.equals(entity.ownerId())
                     && level.getServer().getLevel(ref.dimension()) == level
                     && LiveLineData.existing(level) == data && data.findController(ref.hostId()) == lines;
@@ -341,9 +327,9 @@ public final class ControllerAccess {
             if (!contains(pos)) return Availability.INACCESSIBLE;
             if (!level.isInWorldBounds(pos)) return Availability.MISSING;
             if (!anchorAvailable()) return Availability.INACCESSIBLE;
-            if (loadedChunk(level, pos) == null) return Availability.UNLOADED;
+            if (FactoryController.loadedChunk(level, pos) == null) return Availability.UNLOADED;
             if (!mayInteract(pos) || player != null && !actorCurrent()) return Availability.INACCESSIBLE;
-            return player != null && loadedChunk(level, pos) == null ? Availability.UNLOADED : Availability.AVAILABLE;
+            return player != null && FactoryController.loadedChunk(level, pos) == null ? Availability.UNLOADED : Availability.AVAILABLE;
         }
 
         public boolean anchorAvailable() {
