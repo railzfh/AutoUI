@@ -91,6 +91,6 @@ Wave 24 的 `Budget tick=` 报告最近观测的服务器 tick。`probe` 是常�
 
 `Slow` 行给出维度、坐标、面、介质、慢探测或写入的最近耗时、峰值及多久后重试。总览显示全服样本，`top` 和 `line` 中的端点归属最近一次慢调用的产线。查看大图用 `/autoui profile line "维度/玩家 UUID/lineId" 2` 翻页；每页最多 50 条边，大图只读本页的本地观测，不临时遍历整图追根。判断服务器是否掉 tick 要看整服 MSPT 分位数，不能把 AutoUI 自身的耗时当成整服耗时。
 
-Wave 17 的命令需要权限等级 2，设计基准见 [ADR-028](./DECISIONS.md#adr-028可选化学品有界探测与空闲退避)。先运行 `/autoui profile` 查看总开销和最耗时的五条产线，再用 `/autoui profile top 10` 对比平均与峰值。产线 ID 属于玩家和维度；有重名时，复制 Top 列表里的完整标识，用双引号包住 `维度/玩家 UUID/lineId`。对可疑产线运行 `/autoui profile line <lineId>`，区分缺料、拒收、阈值待机和故障，并检查空闲边当前的退避倍数。`/autoui profile reset` 用于开始新的采样区间，不清空设备或暂停产线。
+Wave 17 的命令需要权限等级 2，设计基准见 [ADR-028](./DECISIONS.md#adr-028可选化学品有界探测与空闲退避)。先运行 `/autoui profile` 查看总开销和最耗时的五条产线，再用 `/autoui profile top 10` 对比平均与峰值。产线 ID 属于玩家和维度；有重名时，复制 Top 列表里的完整标识，用双引号包住 `维度/玩家 UUID/lineId`。对可疑产线运行 `/autoui profile line <lineId>`，区分缺料、拒收、阈值待机和故障，并检查空闲边当前的退避倍数。`/autoui profile reset` 重置产线调度耗时样本；不重置调度器累计工作量、现有冷却或排队请求，也不清空设备或暂停产线。
 
 单次执行耗时（μs/轮）和摊到每个服务器 tick 的耗时（μs/tick）是不同指标。后者除以 50,000 μs 才是 20 TPS 目标的预算占比；不代表整台服务器的 MSPT。
