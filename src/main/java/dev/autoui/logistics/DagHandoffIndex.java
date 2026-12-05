@@ -70,12 +70,16 @@ final class DagHandoffIndex {
     void remove(Line line, DagLineState graph) {
         for (int node : graph.graph.nodes()) {
             if (!graph.graph.policy(node).handoff()) continue;
-            var pos = graph.devices.get(node).pos();
-            var bucket = positions.get(pos);
-            if (bucket == null) continue;
-            bucket.remove(line);
-            if (bucket.isEmpty()) positions.remove(pos);
+            removeNode(line, node, graph.devices.get(node).pos());
         }
+    }
+
+    void removeNode(Line line, int node, BlockPos pos) {
+        var bucket = positions.get(pos);
+        var endpoint = bucket == null ? null : bucket.get(line);
+        if (endpoint == null || endpoint.node() != node) return;
+        bucket.remove(line);
+        if (bucket.isEmpty()) positions.remove(pos);
     }
 
     void written(ProbeScope scope, Line writer, Edge edge, long tick) {

@@ -96,8 +96,8 @@ final class DagLineState {
     }
 
     final DagGraph graph;
-    Map<Integer, Device> devices;
-    Map<Integer, Map<Integer, Device>> members;
+    BindingSnapshot<Device> devices;
+    BindingSnapshot<Map<Integer, Device>> members;
     private final Set<BlockPos> positions;
     private final Map<UUID, RegistrarGraphEdits.Slot> registeredSlots;
     private final int[][] memberIds;
@@ -230,8 +230,8 @@ final class DagLineState {
         }
         incident.replaceAll((node, edges) -> List.copyOf(edges));
         this.graph = graph;
-        this.devices = Map.copyOf(devices);
-        this.members = Map.copyOf(bindings);
+        this.devices = new BindingSnapshot<>(devices);
+        this.members = new BindingSnapshot<>(bindings);
         this.positions = positions;
         this.registeredSlots = Map.copyOf(slots);
         this.incidentEdges = Map.copyOf(incident);
@@ -273,8 +273,8 @@ final class DagLineState {
 
     DagLineState(Tag invalidGraph, Tag invalidTransit) {
         graph = EMPTY_GRAPH;
-        devices = Map.of();
-        members = Map.of();
+        devices = new BindingSnapshot<>(Map.of());
+        members = new BindingSnapshot<>(Map.of());
         positions = Set.of();
         registeredSlots = Map.of();
         incidentEdges = Map.of();
@@ -326,15 +326,11 @@ final class DagLineState {
         var lost = new Device(before.pos(), before.block(), before.input(), before.output(),
                 before.deviceId(), before.frontFace(), true, before.shared());
         if (member == 0) {
-            var next = new HashMap<>(devices);
-            next.put(node, lost);
-            devices = Map.copyOf(next);
+            devices = devices.with(node, lost);
         } else {
-            var next = new HashMap<>(members);
             var group = new HashMap<>(members.get(node));
             group.put(member, lost);
-            next.put(node, Map.copyOf(group));
-            members = Map.copyOf(next);
+            members = members.with(node, Map.copyOf(group));
         }
     }
 

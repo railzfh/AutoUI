@@ -41,6 +41,32 @@ class DagHandoffIndexTest {
     }
 
     @Test
+    void losingMultipleUnrelatedBindingsKeepsPeerIndexAndOldBindingViews() {
+        var owner = new LiveLineData().editLines(VIEWER);
+        var writer = bind(owner, BUFFER, ITEM, true, false, false);
+        var reader = bind(owner, BUFFER, ITEM, false, true, true);
+        var nodes = new ArrayList<>(reader.dag.graph.nodes());
+        var bindings = new HashMap<>(reader.dag.devices);
+        for (int i = 0; i < 500; i++) {
+            int id = Integer.MAX_VALUE - i;
+            nodes.add(id);
+            bindings.put(id, new DagLineState.Device(BUFFER.above(i+1), ResourceLocation.withDefaultNamespace("barrel"),
+                    new UUID(0, id), Direction.NORTH, false, false));
+        }
+        var oldGraph = reader.dag.graph;
+        reader.installGraph(new DagLineState(new DagGraph(nodes, oldGraph.edges(), oldGraph.ports(), oldGraph.policies(),
+                reader.profile), bindings));
+        var peer = visible(owner, writer).getFirst().endpoint();
+        var before = reader.dag.devices;
+        for (int i = 0; i < 128; i++) reader.markLost(Integer.MAX_VALUE - i, 0);
+        assertSame(peer, visible(owner, writer).getFirst().endpoint(), "loss must not rebuild unaffected handoff rows");
+        assertEquals(128, reader.dag.devices.values().stream().filter(DagLineState.Device::lost).count());
+        assertEquals(0, before.values().stream().filter(DagLineState.Device::lost).count(), "detached history stays immutable");
+        assertFalse(reader.dag.bound(BUFFER.above(128)));
+        assertTrue(reader.dag.bound(BUFFER.above(129)));
+    }
+
+    @Test
     void directionDependsOnOppositePortsOfTheSameMediumAtTheSamePosition() {
         var data = new LiveLineData();
         var owned = data.editLines(VIEWER);

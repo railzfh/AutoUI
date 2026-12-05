@@ -234,9 +234,8 @@ public final class LiveLineData extends SavedData {
         }
 
         void markLost(int node, int member) {
-            if (handoffs != null) handoffs.remove(this, dag);
+            if (member == 0 && handoffs != null) handoffs.removeNode(this, node, dag.devices.get(node).pos());
             dag.markLost(node, member);
-            if (handoffs != null) handoffs.add(this, dag);
             graphRevision = UUID.randomUUID();
         }
 
