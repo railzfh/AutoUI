@@ -344,7 +344,7 @@ final class DagEditor {
         boolean allowed = switch (op) {
             case TOGGLE_HANDOFF -> profile.allowCrossCanvasHandoff();
             case REMOVE_MEMBER -> !registered(node) && argument > 0 && node.members().stream().anyMatch(m -> m.id() == argument);
-            case SET_DISPATCH -> profile.maxParallelMembersPerNode() > 1 && argument >= 0
+            case SET_DISPATCH -> argument >= 0
                     && argument < ParallelDispatchMode.values().length && argument != node.mode().ordinal();
             default -> false;
         };

@@ -121,11 +121,31 @@ class DagGraphCodecTest {
     }
 
     @Test
+    void upgradeFromShippingV12PreservesOrderAndCanStoreSixtyFourMembersUnderTheBaseProfile() {
+        byte[] shipping = hex("""
+                0c 00000001 00000005 00000000 00000000
+                00000001 00000005 00 01 0f 0f0102030405060708090a0b0c0d0e
+                00000000
+                """);
+        var original = DagGraphCodec.decode(shipping);
+        assertEquals(List.of(15, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14), original.policy(5).members());
+        var upgraded = new ArrayList<>(original.policy(5).members());
+        IntStream.rangeClosed(16, 63).forEach(upgraded::add);
+        var policy = new NodePolicy(false, ParallelDispatchMode.PRIORITY_FILL, upgraded);
+        var wide = new DagGraph(original.nodes(), original.edges(), original.ports(), Map.of(5, policy),
+                ExecutionProfile.DEFAULT);
+
+        assertEquals(policy, DagGraphCodec.decode(DagGraphCodec.encode(wide)).policy(5));
+        assertThrows(IllegalArgumentException.class,
+                () -> new NodePolicy(false, ParallelDispatchMode.ROUND_ROBIN, List.of(63, 63)));
+    }
+
+    @Test
     void refusesMalformedNodePolicies() {
         var lonePort = "0c 00000001 00000005 00000001 00000005 00 02 03 00000000 ";
         for (String suffix : List.of(
                 "00000001 00000004 01 00 00", "00000001 00000005 02 00 00", "00000001 00000005 00 ff 00",
-                "00000001 00000005 00 00 10", "00000001 00000005 00 00 01 00", "00000001 00000005 00 00 01 10",
+                "00000001 00000005 00 00 40", "00000001 00000005 00 00 01 00", "00000001 00000005 00 00 01 40",
                 "00000001 00000005 00 00 02 0303", "00000002 00000005 01 00 00 00000005 00 01 01 03")) {
             assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(hex(lonePort + suffix + " 00000000")));
         }

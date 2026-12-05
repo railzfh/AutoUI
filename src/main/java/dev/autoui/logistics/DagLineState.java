@@ -62,7 +62,8 @@ final class DagLineState {
         final ParallelDispatch dispatch = new ParallelDispatch();
         private final TransferSlots.TargetCursor mainTarget = new TransferSlots.TargetCursor();
         private TransferSlots.TargetCursor[] extraTargets;
-        private ChemicalTransfer.Cursor[] chemicalPairs;
+        private ChemicalTransfer.Cursor primaryChemicalPair;
+        private Map<Integer, ChemicalTransfer.Cursor> extraChemicalPairs;
         ItemStack pending = ItemStack.EMPTY;
         String fault;
         int lost;
@@ -86,13 +87,14 @@ final class DagLineState {
             return extraTargets[member];
         }
 
-        ChemicalTransfer.Cursor chemicalPair(int sourceMember, int targetMember, boolean array) {
-            int width = array ? MAX_PARALLEL_MEMBERS_PER_NODE : 1;
-            if (chemicalPairs == null) chemicalPairs = new ChemicalTransfer.Cursor[width * width];
-            int pair = sourceMember * width + targetMember;
-            var cursor = chemicalPairs[pair];
-            if (cursor == null) cursor = chemicalPairs[pair] = new ChemicalTransfer.Cursor();
-            return cursor;
+        ChemicalTransfer.Cursor chemicalPair(int sourceMember, int targetMember) {
+            if (sourceMember == 0 && targetMember == 0) {
+                if (primaryChemicalPair == null) primaryChemicalPair = new ChemicalTransfer.Cursor();
+                return primaryChemicalPair;
+            }
+            if (extraChemicalPairs == null) extraChemicalPairs = new HashMap<>();
+            int pair = sourceMember * MAX_PARALLEL_MEMBERS_PER_NODE + targetMember;
+            return extraChemicalPairs.computeIfAbsent(pair, ignored -> new ChemicalTransfer.Cursor());
         }
     }
 

@@ -90,7 +90,7 @@ class WorkflowBlueprintTest {
     void rejectsMalformedOrDuplicateMemberOffsetsBeforeAnyScan() {
         for (var members : List.of(
                 "[{\"id\":0,\"offset\":[1,0,0]}]",
-                "[{\"id\":16,\"offset\":[1,0,0]}]",
+                "[{\"id\":64,\"offset\":[1,0,0]}]",
                 "[{\"id\":1,\"offset\":[0,0,0]}]",
                 "[{\"id\":1,\"offset\":[1,0]}]",
                 "[{\"id\":1,\"offset\":[1,0,0,0]}]",

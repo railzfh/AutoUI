@@ -369,9 +369,7 @@ final class DagGraphCompiler {
             var policy = policies.get(id);
             if (policy == null) continue;
             found++;
-            if (policy.members().size() >= profile.maxParallelMembersPerNode()) {
-                throw new IllegalArgumentException("Parallel member count exceeds limit " + profile.maxParallelMembersPerNode());
-            }
+            // NodePolicy enforces the format ceiling. A host's enrollment cap cannot invalidate retained topology.
             if (policy.handoff() && (!profile.allowCrossCanvasHandoff() || profile.maxHandoffPeersPerBuffer() == 0)) {
                 throw new IllegalArgumentException("Handoff not allowed by the execution profile");
             }

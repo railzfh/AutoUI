@@ -16,7 +16,8 @@ public record ExecutionProfile(int maxNodes, int maxEdges, int maxDepth, Set<Med
     private static final int MAX_EDGE_ATTEMPTS = 8, MAX_ITEMS = 256, MAX_FLUID = 8_000, MAX_ENERGY = 32_768;
     private static final int MAX_CHEMICAL = 8_000, MAX_BACKOFF = 8;
     private static final int MIN_INTERVAL = 20, MAX_CONTROLLER_RADIUS = 64;
-    public static final int MAX_PARALLEL_MEMBERS_PER_NODE = 16, MAX_HANDOFF_PEERS_PER_BUFFER = 8;
+    public static final int BASIC_PARALLEL_MEMBERS_PER_NODE = 16, MAX_PARALLEL_MEMBERS_PER_NODE = 64;
+    public static final int MAX_HANDOFF_PEERS_PER_BUFFER = 8;
     public static final int UNLIMITED = Integer.MAX_VALUE;
     public static final int BASIC_CONTROLLER_RADIUS = 16;
     public static final int MAX_PORTABLE_POSITION_DELTA = 128;
@@ -24,7 +25,7 @@ public record ExecutionProfile(int maxNodes, int maxEdges, int maxDepth, Set<Med
     public static final ExecutionProfile DEFAULT = new ExecutionProfile(UNLIMITED, UNLIMITED,
             UNLIMITED, EnumSet.allOf(MediaType.class), true, true, MAX_EDGE_ATTEMPTS, MAX_ITEMS,
             MAX_FLUID, MAX_ENERGY, MIN_INTERVAL, BASIC_CONTROLLER_RADIUS, MAX_PORTABLE_POSITION_DELTA,
-            MAX_PARALLEL_MEMBERS_PER_NODE, MAX_HANDOFF_PEERS_PER_BUFFER, MAX_CHEMICAL, MAX_BACKOFF);
+            BASIC_PARALLEL_MEMBERS_PER_NODE, MAX_HANDOFF_PEERS_PER_BUFFER, MAX_CHEMICAL, MAX_BACKOFF);
 
     public ExecutionProfile(int maxNodes, int maxEdges, int maxDepth, Set<MediaType> allowedMedia,
                             boolean allowFeedbackEdges, boolean allowCrossCanvasHandoff,
@@ -42,7 +43,7 @@ public record ExecutionProfile(int maxNodes, int maxEdges, int maxDepth, Set<Med
                             int intervalTicks, int controllerRadius, int directRadius) {
         this(maxNodes, maxEdges, maxDepth, allowedMedia, allowFeedbackEdges, allowCrossCanvasHandoff,
                 maxEdgeAttempts, maxItems, maxFluid, maxEnergy, intervalTicks, controllerRadius, directRadius,
-                allowCrossCanvasHandoff ? MAX_PARALLEL_MEMBERS_PER_NODE : 1,
+                allowCrossCanvasHandoff ? BASIC_PARALLEL_MEMBERS_PER_NODE : 1,
                 allowCrossCanvasHandoff ? MAX_HANDOFF_PEERS_PER_BUFFER : 0);
     }
 

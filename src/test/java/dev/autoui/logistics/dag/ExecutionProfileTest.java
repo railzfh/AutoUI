@@ -46,8 +46,7 @@ class ExecutionProfileTest {
         var single = new DagGraph(nodes, List.of(), List.of(), Map.of(), profile);
         assertEquals(NodePolicy.DEFAULT, single.policy(0));
         var two = new NodePolicy(false, ParallelDispatchMode.ROUND_ROBIN, List.of(1));
-        assertThrows(IllegalArgumentException.class,
-                () -> new DagGraph(nodes, List.of(), List.of(), Map.of(0, two), profile));
+        assertEquals(two, new DagGraph(nodes, List.of(), List.of(), Map.of(0, two), profile).policy(0));
         var handoff = new NodePolicy(true, ParallelDispatchMode.ROUND_ROBIN, List.of());
         var buffer = new DagGraph(nodes, List.of(), List.of(), Map.of(0, handoff), ExecutionProfile.DEFAULT);
         assertThrows(IllegalArgumentException.class, () -> buffer.validate(profile));
@@ -57,7 +56,7 @@ class ExecutionProfileTest {
     void graphHostCannotSetImpossibleArrayOrPeerLimits() {
         assertAll(
                 () -> assertThrows(IllegalArgumentException.class, () -> arrayLimits(0, 0)),
-                () -> assertThrows(IllegalArgumentException.class, () -> arrayLimits(17, 0)),
+                () -> assertThrows(IllegalArgumentException.class, () -> arrayLimits(65, 0)),
                 () -> assertThrows(IllegalArgumentException.class, () -> arrayLimits(1, -1)),
                 () -> assertThrows(IllegalArgumentException.class, () -> arrayLimits(16, 9)));
     }

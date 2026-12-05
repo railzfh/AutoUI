@@ -648,7 +648,7 @@ final class DagDispatch {
                     case CHEMICAL -> {
                         var handler = reuse == null ? (ChemicalPort) source.handler() : reuse.chemical();
                         var result = ChemicalTransfer.step(handler, chemicalTarget, budget,
-                                chemicalRoute, observation.chemicalPair(from, to, array), edge.threshold(), mediaAccess, mediaCommits);
+                                chemicalRoute, observation.chemicalPair(from, to), edge.threshold(), mediaAccess, mediaCommits);
                         if (result.unobserved()) {
                             observation.partialScan = true;
                             yield 0;
