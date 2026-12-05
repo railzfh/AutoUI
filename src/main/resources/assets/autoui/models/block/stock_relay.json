@@ -1,8 +1,9 @@
 {
-  "parent": "minecraft:block/cube_bottom_top",
+  "parent": "minecraft:block/orientable_with_bottom",
   "textures": {
-    "top": "minecraft:block/redstone_lamp",
-    "side": "minecraft:block/smooth_stone_slab_side",
-    "bottom": "minecraft:block/smooth_stone"
+    "front": "autoui:block/stock_relay_front",
+    "top": "autoui:block/stock_relay_top",
+    "side": "autoui:block/stock_relay_side",
+    "bottom": "autoui:block/stock_relay_bottom"
   }
 }

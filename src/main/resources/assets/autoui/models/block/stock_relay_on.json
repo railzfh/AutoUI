@@ -1,0 +1,9 @@
+{
+  "parent": "minecraft:block/orientable_with_bottom",
+  "textures": {
+    "front": "autoui:block/stock_relay_front_on",
+    "top": "autoui:block/stock_relay_top_on",
+    "side": "autoui:block/stock_relay_side",
+    "bottom": "autoui:block/stock_relay_bottom"
+  }
+}

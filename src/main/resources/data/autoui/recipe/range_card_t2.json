@@ -1,0 +1,11 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": ["GRG", "PEP", "GRG"],
+  "key": {
+    "G": { "item": "minecraft:gold_ingot" },
+    "R": { "item": "minecraft:redstone" },
+    "P": { "item": "minecraft:paper" },
+    "E": { "item": "minecraft:ender_eye" }
+  },
+  "result": { "id": "autoui:range_card_t2", "count": 1 }
+}

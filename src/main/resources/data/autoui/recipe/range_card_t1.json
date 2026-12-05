@@ -1,0 +1,11 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": ["CRC", "PMP", "CRC"],
+  "key": {
+    "C": { "item": "minecraft:copper_ingot" },
+    "R": { "item": "minecraft:redstone" },
+    "P": { "item": "minecraft:paper" },
+    "M": { "item": "minecraft:compass" }
+  },
+  "result": { "id": "autoui:range_card_t1", "count": 1 }
+}

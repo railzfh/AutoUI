@@ -1,6 +1,7 @@
 package dev.autoui;
 
 import dev.autoui.item.DeviceRegistrar;
+import dev.autoui.item.FactoryUpgrades;
 import dev.autoui.logistics.AutoUiCreativeTabs;
 import dev.autoui.logistics.FactoryController;
 import dev.autoui.logistics.FactoryServerConfig;
@@ -18,6 +19,7 @@ public final class AutoUi {
         StockRelay.register(modBus);
         FactoryController.register(modBus);
         DeviceRegistrar.register(modBus);
+        FactoryUpgrades.register(modBus);
         AutoUiCreativeTabs.register(modBus);
     }
 }
