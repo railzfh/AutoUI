@@ -283,7 +283,7 @@ public final class MediaTransportGameTests {
             f.start();
             var snapshot = f.apply(READ, -1, -1);
             var selection = new Selection(ALLOWLIST, IGNORE_COMPONENTS, List.of("#minecraft:water"));
-            var request = filterEdit(snapshot, 0, selection, false);
+            var request = filterEdit(f.player, snapshot, 0, selection, false);
             f.player.denied = f.target();
             helper.assertValueEqual(DagFilterNetwork.apply(f.player, request).view().diagnostic(), "denied", "protected endpoint veto");
             f.player.denied = null;
@@ -298,15 +298,15 @@ public final class MediaTransportGameTests {
             f.start();
             helper.assertValueEqual(DagFilterNetwork.apply(f.player, request).view().diagnostic(), "edit_conflict", "old edge is stale");
             var invalid = new Selection(DENYLIST, IGNORE_COMPONENTS, List.of("#autoui:missing"));
-            var invalidEdit = filterEdit(f.apply(READ, -1, -1), 0, invalid, false);
+            var invalidEdit = filterEdit(f.player, f.apply(READ, -1, -1), 0, invalid, false);
             helper.assertValueEqual(DagFilterNetwork.apply(f.player, invalidEdit).view().diagnostic(), "filter_invalid", "unknown tag");
             helper.assertTrue(f.line().running && f.edge(0).filter().selection().equals(selection), "invalid draft keeps live ownership");
             var undone = CanvasEditService.apply(f.player, new dev.autoui.logistics.productivity.CanvasEditNetwork.Request(
-                    UUID.randomUUID(), snapshot.lineId(), installed.view().revision(),
+                    GraphGameTestEdits.token(f.player), UUID.randomUUID(), snapshot.lineId(), installed.view().revision(),
                     new dev.autoui.logistics.productivity.CanvasEditNetwork.Restore(installed.step().before())));
             helper.assertTrue("ok".equals(undone.view().diagnostic()) && f.edge(0).filter().isEmpty(), "undo removes rule");
             var redone = CanvasEditService.apply(f.player, new dev.autoui.logistics.productivity.CanvasEditNetwork.Request(
-                    UUID.randomUUID(), snapshot.lineId(), undone.view().revision(),
+                    GraphGameTestEdits.token(f.player), UUID.randomUUID(), snapshot.lineId(), undone.view().revision(),
                     new dev.autoui.logistics.productivity.CanvasEditNetwork.Restore(installed.step().after())));
             helper.assertTrue("ok".equals(redone.view().diagnostic()) && f.edge(0).filter().selection().equals(selection),
                     "redo restores full selector configuration through the server checkpoint");
@@ -326,14 +326,15 @@ public final class MediaTransportGameTests {
         return CustomData.of(data);
     }
 
-    private static DagFilterNetwork.Request filterEdit(DagNetwork.Reply snapshot, int edge, Selection selection, boolean capture) {
+    private static DagFilterNetwork.Request filterEdit(ServerPlayer actor, DagNetwork.Reply snapshot, int edge,
+                                                       Selection selection, boolean capture) {
         var target = snapshot.edges().stream().filter(value -> value.id() == edge).findFirst().orElseThrow();
-        return new DagFilterNetwork.Request(UUID.randomUUID(), snapshot.lineId(), edge, target.type(),
+        return new DagFilterNetwork.Request(GraphGameTestEdits.token(actor), UUID.randomUUID(), snapshot.lineId(), edge, target.type(),
                 snapshot.revision(), selection, capture);
     }
 
     private static void applyFilter(Fixture fixture, int edge, Selection selection, boolean capture) {
-        var request = filterEdit(fixture.apply(READ, -1, -1), edge, selection, capture);
+        var request = filterEdit(fixture.player, fixture.apply(READ, -1, -1), edge, selection, capture);
         fixture.helper.assertValueEqual(DagFilterNetwork.apply(fixture.player, request).view().diagnostic(), "ok", "filter edit");
     }
 
@@ -438,7 +439,7 @@ public final class MediaTransportGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void savedV4WorldBindingsAndFiltersReloadPausedWithoutObservations(GameTestHelper helper) {
+    public static void savedV12WorldBindingsAndFiltersReloadPausedWithoutObservations(GameTestHelper helper) {
         try (var fixture = new Fixture(helper, battery(5000), new EnergyStorage(10000),
                 tank(4000, Fluids.WATER, 2000), new FluidTank(4000))) {
             fixture.bind(ENERGY);
@@ -449,8 +450,8 @@ public final class MediaTransportGameTests {
 
             var registries = helper.getLevel().registryAccess();
             var tag = fixture.data.save(new CompoundTag(), registries);
-            helper.assertValueEqual(tag.getInt("version"), 11, "saved port graph uses v11");
-            var loaded = LiveLineData.load(tag, registries).find(fixture.player.getUUID());
+            helper.assertValueEqual(tag.getInt("version"), 12, "saved port graph uses v12");
+            var loaded = LiveLineData.load(tag, registries).find(fixture.hostId);
             helper.assertValueEqual(loaded.dag.graph, fixture.line().dag.graph, "both ports and the exact filter persisted");
             helper.assertValueEqual(loaded.dag.devices, fixture.line().dag.devices, "world positions, block identity and faces persisted");
             helper.assertTrue(loaded.dag.graph.edges().getLast().allow().getFirst().matches("minecraft:water#[0-9a-f]{64}"),
@@ -459,13 +460,13 @@ public final class MediaTransportGameTests {
             helper.assertTrue(loaded.dag.transit.isEmpty(), "transient movement is not reloaded");
             helper.assertValueEqual(loaded.timingSnapshot().samples(), 0L, "profiler history is not persisted");
             tag.putInt("version", 6);
-            helper.assertTrue(LiveLineData.load(tag, registries).find(fixture.player.getUUID()) == null, "reject the old sidecar table");
+            helper.assertTrue(LiveLineData.load(tag, registries).find(fixture.hostId) == null, "reject the old sidecar table");
             helper.succeed();
         }
     }
 
     @GameTest(template = "line_test")
-    public static void typedV20RoundTripRejectsMalformedAndStaleWrites(GameTestHelper helper) {
+    public static void typedV28RoundTripRejectsMalformedAndStaleWrites(GameTestHelper helper) {
         try (var fixture = new Fixture(helper, battery(5000), new EnergyStorage(10000),
                 tank(4000, Fluids.WATER, 2000), new FluidTank(4000))) {
             fixture.bind(ENERGY);
@@ -478,9 +479,11 @@ public final class MediaTransportGameTests {
             var reply = GraphGameTestEdits.apply(fixture.player, new Request(line.id, READ, -1, -1));
             var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), fixture.level().registryAccess());
             try {
-                var snapshot = fixture.snapshot();
+                var graph = ControllerAccess.activeGraph(fixture.player);
+                var snapshot = fixture.snapshot().withHost(new LiveLineNetwork.HostView(GraphGameTestEdits.token(fixture.player),
+                        fixture.anchor, FactoryController.BLOCK.get().getName().getString(), graph.role()));
                 LiveLineNetwork.Snapshot.CODEC.encode(buf, snapshot);
-                helper.assertValueEqual(LiveLineNetwork.Snapshot.CODEC.decode(buf), snapshot, "v20 snapshot roundtrip");
+                helper.assertValueEqual(LiveLineNetwork.Snapshot.CODEC.decode(buf), snapshot, "v28 host and snapshot roundtrip");
                 helper.assertValueEqual(buf.readableBytes(), 0, "snapshot consumed exactly");
                 buf.clear();
                 DagNetwork.Reply.CODEC.encode(buf, reply);
@@ -506,7 +509,7 @@ public final class MediaTransportGameTests {
             } finally {
                 buf.release();
             }
-            fixture.owned().create();
+            fixture.createLine();
             helper.assertValueEqual(GraphGameTestEdits.apply(fixture.player, request).diagnostic(), "stale", "old line cannot edit new line");
             helper.assertTrue(fixture.line().dag.graph.edges().isEmpty() && line.running, "neither graph changed");
             helper.succeed();
@@ -520,8 +523,10 @@ public final class MediaTransportGameTests {
         try (var fixture = new Fixture(helper, from, to, null, null)) {
             fixture.bind(ENERGY);
             helper.assertValueEqual(fixture.connect(ENERGY, 0, 0, NORTH, NORTH), "cycle", "cannot link one world node to itself");
-            helper.assertValueEqual(fixture.add(fixture.player, fixture.source().above(130), SOUTH, ENERGY), "denied",
-                    "distant loaded device cannot be added");
+            var outside = fixture.anchor.above(17);
+            fixture.port(outside, SOUTH, new EnergyStorage(100), null, null);
+            helper.assertValueEqual(fixture.add(fixture.player, outside, SOUTH, ENERGY), "denied",
+                    "a loaded device outside the controller cube cannot be added");
             fixture.start();
             fixture.cycle();
             helper.assertValueEqual(from.getEnergyStored(), 4904, "only the receiver's capacity was extracted");
@@ -551,13 +556,12 @@ public final class MediaTransportGameTests {
         };
         var fluid = new FluidTank(4000);
         try (var fixture = new Fixture(helper, from, to, tank(4000, Fluids.WATER, 3000), fluid)) {
-            fixture.anchor();
             fixture.bind(ENERGY);
             fixture.bind(FLUID);
             fixture.enableResume();
             fixture.start();
             var damaged = fixture.line();
-            fixture.owned().create();
+            fixture.createLine();
             fixture.cycle();
             fixture.cycle();
             helper.assertValueEqual(from.getEnergyStored(), 7232, "only one full allowance was drained before shutdown");
@@ -572,11 +576,12 @@ public final class MediaTransportGameTests {
             var restored = fixture.reload();
             var storage = fixture.level().getDataStorage();
             storage.set(LiveLineData.FILE_ID, restored);
+            LiveLineData.get(fixture.level());
             try {
-                var owned = restored.findLines(fixture.player.getUUID());
-                LiveLineService.selectLine(restored, owned, damaged.id);
-                FactoryScheduler.runInterval(fixture.level().getServer(), List.of());
-                var line = owned.active();
+                var owned = restored.findController(fixture.hostId);
+                helper.assertTrue(ControllerAccess.selectLine(fixture.player, damaged.id), "select the damaged saved line");
+                FactoryScheduler.runInterval(fixture.level().getServer());
+                var line = owned.byId(damaged.id);
                 var snapshot = DagLineView.snapshot(fixture.player, owned);
                 helper.assertTrue(line.autoResume && !line.running && !line.desiredRunning, "loss prevents offline auto-resume");
                 helper.assertValueEqual(snapshot.blockingReason(), BlockingReason.EDGE_FAULT, "manual start also fails closed");
@@ -587,6 +592,7 @@ public final class MediaTransportGameTests {
                 helper.assertValueEqual(fluid.getFluidAmount(), 0, "other media remains stopped after reload");
             } finally {
                 storage.set(LiveLineData.FILE_ID, fixture.data);
+                LiveLineData.get(fixture.level());
             }
             helper.succeed();
         }
@@ -801,7 +807,7 @@ public final class MediaTransportGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void eightMixedLineTurnsRotateByOwnerWithoutMultiplyingBudgets(GameTestHelper helper) {
+    public static void eightMixedLineTurnsRotateByControllerWithoutMultiplyingBudgets(GameTestHelper helper) {
         var from = new EnergyStorage(200000, 200000, 200000, 200000);
         var to = new EnergyStorage(200000);
         try (var budgets = GameTestBudgets.limit(helper, Map.of(ITEM, 8, ENERGY, 4096));
@@ -812,23 +818,23 @@ public final class MediaTransportGameTests {
             var output = new ItemStackHandler(4);
             fixture.port(fixture.source(), NORTH, from, null, input);
             fixture.port(fixture.target(), SOUTH, to, null, output);
-            var players = new ArrayList<ServerPlayer>();
-            players.add(fixture.player);
-            for (int i = 0; i < 8; i++) players.add(fixture.playerAtSource());
-            for (var player : players) fixture.bindMixedAndStart((MediaPlayer) player);
-            fixture.owned().create();
-            fixture.bindMixedAndStart(fixture.player);
-            var extra = fixture.line();
-            var last = fixture.data.find(players.getLast().getUUID());
+            LiveLineData.Line last = fixture.bindMixedAndStart(fixture.player);
+            for (int i = 0; i < 8; i++) {
+                var actor = new MediaPlayer(fixture.level());
+                fixture.placeHost(actor, fixture.anchor.east(i + 1));
+                last = fixture.bindMixedAndStart(actor);
+            }
+            fixture.createLine();
+            var extra = fixture.bindMixedAndStart(fixture.player);
 
-            FactoryScheduler.runInterval(fixture.level().getServer(), players);
-            helper.assertValueEqual(to.getEnergyStored(), 8 * 4096, "eight shared turns across all owners");
+            FactoryScheduler.runInterval(fixture.level().getServer());
+            helper.assertValueEqual(to.getEnergyStored(), 8 * 4096, "eight shared turns across all controllers");
             helper.assertValueEqual(output.getStackInSlot(0).getCount(), 64, "FE transport did not consume the item budget");
-            helper.assertValueEqual(input.getStackInSlot(1).getCount(), 64, "deferred owners still have a full item batch");
-            helper.assertTrue(extra.dag.transit.isEmpty() && last.dag.transit.isEmpty(), "ninth owner and extra line were deferred");
-            FactoryScheduler.runInterval(fixture.level().getServer(), players);
+            helper.assertValueEqual(input.getStackInSlot(1).getCount(), 64, "deferred controllers still have a full item batch");
+            helper.assertTrue(extra.dag.transit.isEmpty() && last.dag.transit.isEmpty(), "ninth controller and extra line were deferred");
+            FactoryScheduler.runInterval(fixture.level().getServer());
             helper.assertValueEqual(extra.dag.transit.get(1).moved, 4096, "deferred second line received a turn");
-            helper.assertValueEqual(last.dag.transit.get(1).moved, 4096, "last owner received a turn");
+            helper.assertValueEqual(last.dag.transit.get(1).moved, 4096, "last controller received a turn");
             helper.assertValueEqual(to.getEnergyStored(), 16 * 4096, "the second cycle respected the same cap");
             helper.assertValueEqual(output.getStackInSlot(1).getCount(), 64, "both cycles delivered eight items per line");
             helper.assertTrue(input.getStackInSlot(0).isEmpty() && input.getStackInSlot(1).isEmpty(), "both item batches are conserved");
@@ -838,43 +844,52 @@ public final class MediaTransportGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void permissionAndLifecycleChangesPauseMediaWithoutLoadingChunks(GameTestHelper helper) {
+    public static void permissionAndLifecycleChangesRevokeMediaAccessWithoutLoadingChunks(GameTestHelper helper) {
         var from = battery(15000);
-        try (var fixture = new Fixture(helper, from, new EnergyStorage(20000), null, null)) {
-            var unloaded = new BlockPos(19000000, fixture.level().getSeaLevel(), 19000000);
+        var level = helper.getLevel();
+        var source = new BlockPos(19_000_001, 100, 19_000_001);
+        level.getChunk(source);
+        try (var fixture = new Fixture(helper, from, new EnergyStorage(20000), null, null, source, source.east(6))) {
+            var unloaded = source.east(15);
             helper.assertFalse(fixture.level().hasChunkAt(unloaded), "endpoint starts unloaded");
             helper.assertValueEqual(fixture.add(fixture.player, unloaded, NORTH, ENERGY), "unavailable", "reject an unloaded edit");
             fixture.bind(ENERGY);
             fixture.start();
             fixture.player.denied = fixture.target();
-            fixture.cycle();
+            DagDispatch.run(ControllerAccess.writableGraph(fixture.player).scope(), fixture.data, fixture.line());
             helper.assertValueEqual(fixture.edge(0).state(), "denied", "mayInteract is mandatory");
             helper.assertValueEqual(from.getEnergyStored(), 15000, "denied target never consumes energy");
             fixture.player.denied = null;
             var first = fixture.line();
-            fixture.owned().create();
+            fixture.createLine();
             fixture.bind(ENERGY);
             fixture.start();
-            helper.assertFalse(fixture.owned().selection().canDelete(), "running media-only graph cannot be deleted");
-            fixture.player.permission = 0;
+            helper.assertFalse(fixture.snapshot().selection().canDelete(), "running media-only graph cannot be deleted");
+            fixture.player.spectator = true;
             helper.assertValueEqual(fixture.apply(TOGGLE_LINE, -1, -1).diagnostic(), "denied", "unprivileged write refused");
-            fixture.cycle();
-            helper.assertFalse(first.running || fixture.line().running, "revoked authority pauses both graphs");
-            fixture.player.permission = 2;
-            fixture.start();
+            helper.assertTrue(first.running && fixture.line().running, "revoked actor authority does not stop either graph");
+            fixture.player.spectator = false;
+            fixture.open();
             NeoForge.EVENT_BUS.post(new PlayerEvent.PlayerLoggedOutEvent(fixture.player));
-            helper.assertFalse(fixture.line().running, "logout pauses transport");
-            fixture.start();
-            NeoForge.EVENT_BUS.post(new PlayerEvent.Clone(new MediaPlayer(fixture.level()), fixture.player, true));
-            helper.assertTrue(!fixture.line().running && fixture.line().dag.devices.size() == 2, "death preserves both bindings");
-            fixture.start();
-            NeoForge.EVENT_BUS.post(new PlayerEvent.PlayerRespawnEvent(fixture.player, false));
-            helper.assertFalse(fixture.line().running, "respawn pauses transport");
-            fixture.start();
+            fixture.assertClosedAndRunning("logout");
+            fixture.open();
+            var respawned = new MediaPlayer(level, fixture.player.getGameProfile());
+            NeoForge.EVENT_BUS.post(new PlayerEvent.Clone(respawned, fixture.player, true));
+            fixture.assertClosedAndRunning("death");
+            helper.assertValueEqual(fixture.line().dag.devices.size(), 2, "death preserves both bindings");
+            NeoForge.EVENT_BUS.post(new PlayerEvent.PlayerRespawnEvent(respawned, false));
+            helper.assertTrue(ControllerAccess.activeGraph(respawned).scope() == null && fixture.line().running,
+                    "the new actor has no console and the factory continues");
+            fixture.open();
             var nether = fixture.level().getServer().getLevel(Level.NETHER);
-            NeoForge.EVENT_BUS.post(new PlayerEvent.PlayerChangedDimensionEvent(new MediaPlayer(nether, fixture.player.getGameProfile()),
-                    fixture.level().dimension(), Level.NETHER));
-            helper.assertFalse(fixture.line().running, "dimension change pauses the old world's graph");
+            fixture.player.setServerLevel(nether);
+            try {
+                NeoForge.EVENT_BUS.post(new PlayerEvent.PlayerChangedDimensionEvent(fixture.player, level.dimension(), Level.NETHER));
+                fixture.assertClosedAndRunning("dimension change");
+            } finally {
+                fixture.player.setServerLevel(level);
+            }
+            fixture.open();
 
             var binding = new DagLineState.Device(unloaded, ResourceLocation.withDefaultNamespace("iron_block"), NORTH, NORTH);
             var other = new DagLineState.Device(unloaded.east(), binding.block(), SOUTH, SOUTH);
@@ -972,7 +987,7 @@ public final class MediaTransportGameTests {
         var fallback = new FluidTank(20_000);
         var f = new Fixture(helper, null, null, source, reserved);
         // Exercise the cache's world clock independently of the server's global line quota.
-        Runnable dispatch = () -> DagDispatch.run(ControllerAccess.graph(f.player, null), f.data, f.line());
+        Runnable dispatch = () -> DagDispatch.run(ControllerAccess.writableGraph(f.player).scope(), f.data, f.line());
         try {
             var accepted = new LegacyProbe("selected");
             var other = new LegacyProbe("other");
@@ -994,10 +1009,12 @@ public final class MediaTransportGameTests {
             helper.assertValueEqual(reserved.getFluidAmount(), selected, "same Java hash does not make another patch selected");
             helper.assertValueEqual(fallback.getFluidAmount(), 0, "an unresolved patch cannot escape via fallback");
 
+            LiveLineService.stop(f.data, f.line());
             helper.runAfterDelay(3, () -> {
                 try (f) {
                     // Other GameTests may use the codec while this test is waiting.
                     int encodes = legacyPatchEncodes;
+                    f.start();
                     dispatch.run();
                     helper.assertValueEqual(legacyPatchEncodes - encodes, 1, "the changed patch is resolved once");
                     helper.assertValueEqual(reserved.getFluidAmount(), selected, "the changed patch never entered the reserved tank");
@@ -1112,7 +1129,6 @@ public final class MediaTransportGameTests {
         };
         var energy = new EnergyStorage(10000);
         try (var fixture = new Fixture(helper, battery(9000), energy, from, to)) {
-            fixture.anchor();
             fixture.bind(FLUID);
             fixture.bind(ENERGY);
             fixture.enableResume();
@@ -1123,7 +1139,7 @@ public final class MediaTransportGameTests {
             helper.assertValueEqual(energy.getEnergyStored(), 0, "fluid loss stopped later energy in the same turn");
             helper.assertValueEqual(fixture.edge(0).state(), "lost", "edge reports unrecoverable fluid");
             helper.assertValueEqual(fixture.line().dag.edge(0).lost, 7700, "all missing fluid is charged exactly once");
-            var reloaded = fixture.reload().find(fixture.player.getUUID());
+            var reloaded = fixture.reload().find(fixture.hostId);
             helper.assertFalse(reloaded.running || reloaded.desiredRunning, "restart cannot reactivate the graph");
             helper.assertValueEqual(reloaded.dag.edge(0).lost, 7700, "the saved fault retains the exact mB count");
             helper.succeed();
@@ -1137,7 +1153,6 @@ public final class MediaTransportGameTests {
         var sourceEnergy = battery(9000);
         var sourceFluid = tank(4000, Fluids.WATER, 2000);
         try (var fixture = new Fixture(helper, sourceEnergy, energy, sourceFluid, fluid)) {
-            fixture.anchor();
             fixture.bind(ENERGY);
             fixture.bind(FLUID);
             fixture.enableResume();
@@ -1145,15 +1160,16 @@ public final class MediaTransportGameTests {
             var reloaded = fixture.reload();
             var storage = fixture.level().getDataStorage();
             storage.set(LiveLineData.FILE_ID, reloaded);
+            LiveLineData.get(fixture.level());
             try {
                 fixture.set(fixture.target(), Blocks.AIR);
-                var line = reloaded.find(fixture.player.getUUID());
-                FactoryScheduler.runInterval(fixture.level().getServer(), List.of());
+                var line = reloaded.find(fixture.hostId);
+                FactoryScheduler.runInterval(fixture.level().getServer());
                 helper.assertTrue(line.desiredRunning && !line.running, "missing target preserves postponed intent");
                 helper.assertValueEqual(energy.getEnergyStored(), 0, "no FE while waiting");
                 helper.assertValueEqual(fluid.getFluidAmount(), 0, "no fluid while waiting");
                 fixture.port(fixture.target(), SOUTH, energy, fluid, null);
-                FactoryScheduler.runInterval(fixture.level().getServer(), List.of());
+                FactoryScheduler.runInterval(fixture.level().getServer());
                 helper.assertTrue(line.running, "restored capability allows an offline resume");
                 helper.assertValueEqual(energy.getEnergyStored(), 9000, "FE resumes with the entire seeded charge");
                 helper.assertValueEqual(fluid.getFluidAmount(), 2000, "fluid resumes with the same intent");
@@ -1162,6 +1178,7 @@ public final class MediaTransportGameTests {
                 helper.assertValueEqual(line.timingSnapshot().samples(), 1L, "blocked resume is not a transfer sample");
             } finally {
                 storage.set(LiveLineData.FILE_ID, fixture.data);
+                LiveLineData.get(fixture.level());
             }
             helper.succeed();
         }
@@ -1206,14 +1223,14 @@ public final class MediaTransportGameTests {
         try (var fixture = new Fixture(helper, sourceEnergy, targetEnergy, sourceFluid, targetFluid)) {
             fixture.port(fixture.source(), NORTH, sourceEnergy, sourceFluid, items);
             fixture.port(fixture.target(), SOUTH, targetEnergy, targetFluid, received);
-            var distant = fixture.player.blockPosition().above(9);
-            fixture.set(distant, Blocks.BARREL);
-            helper.assertValueEqual(fixture.add(fixture.player, distant, NORTH, ITEM), "denied", "profile's direct radius");
+            ControllerAccess.close(fixture.player);
+            helper.assertValueEqual(fixture.add(fixture.player, fixture.source(), NORTH, ITEM), "denied",
+                    "a configured profile does not grant scope without a session");
+            fixture.open();
             fixture.bind(ITEM);
             fixture.bind(FLUID);
             fixture.bind(ENERGY);
-            fixture.anchor();
-            var anchor = fixture.owned().controllerPos;
+            var anchor = fixture.anchor;
             fixture.set(anchor.above(13), Blocks.BARREL);
             helper.assertValueEqual(fixture.add(fixture.player, anchor.above(13), NORTH, ITEM), "denied", "profile's controller radius");
             fixture.set(anchor.above(12), Blocks.BARREL);
@@ -1318,7 +1335,7 @@ public final class MediaTransportGameTests {
     private static final class MediaPlayer extends ServerPlayer {
         private BlockHitResult hit;
         BlockPos denied;
-        int permission = 2;
+        boolean spectator;
 
         MediaPlayer(ServerLevel level) { this(level, new GameProfile(UUID.randomUUID(), "media-fixture")); }
         MediaPlayer(ServerLevel level, GameProfile profile) {
@@ -1326,7 +1343,7 @@ public final class MediaTransportGameTests {
         }
         void aim(BlockPos pos, Direction side) { hit = new BlockHitResult(Vec3.atCenterOf(pos), side, pos, false); }
         @Override public HitResult pick(double distance, float partialTick, boolean fluids) { return hit; }
-        @Override protected int getPermissionLevel() { return permission; }
+        @Override public boolean isSpectator() { return spectator; }
         @Override public boolean mayInteract(Level level, BlockPos pos) { return !pos.equals(denied) && super.mayInteract(level, pos); }
     }
 
@@ -1334,32 +1351,43 @@ public final class MediaTransportGameTests {
         final GameTestHelper helper;
         final MediaPlayer player;
         final LiveLineData data;
+        final BlockPos source, target, anchor;
+        final UUID hostId;
         final List<BlockPos> blocks = new ArrayList<>();
 
         Fixture(GameTestHelper helper, IEnergyStorage energyFrom, IEnergyStorage energyTo,
                 IFluidHandler fluidFrom, IFluidHandler fluidTo) {
+            this(helper, energyFrom, energyTo, fluidFrom, fluidTo, helper.absolutePos(SOURCE), helper.absolutePos(TARGET));
+        }
+
+        Fixture(GameTestHelper helper, IEnergyStorage energyFrom, IEnergyStorage energyTo,
+                IFluidHandler fluidFrom, IFluidHandler fluidTo, BlockPos source, BlockPos target) {
             this.helper = helper;
-            player = playerAtSource();
+            this.source = source;
+            this.target = target;
+            anchor = source.above(5).south();
+            player = new MediaPlayer(level());
             data = LiveLineData.get(level());
-            data.editLines(player.getUUID());
+            hostId = placeHost(player, anchor);
             port(source(), NORTH, energyFrom, fluidFrom, null);
             port(target(), SOUTH, energyTo, fluidTo, null);
         }
 
-        MediaPlayer playerAtSource() {
-            var actor = new MediaPlayer(level());
-            actor.setPos(source().getX() + 0.5, source().getY() + 1, source().getZ() + 0.5);
-            return actor;
+        UUID placeHost(MediaPlayer actor, BlockPos pos) {
+            var host = FactoryControllerGameTests.place(level(), pos, actor);
+            blocks.add(pos);
+            helper.assertTrue(FactoryControllerGameTests.open(actor, pos), "actor opens a real controller");
+            return host.controllerId();
         }
 
         ServerLevel level() { return helper.getLevel(); }
-        BlockPos source() { return helper.absolutePos(SOURCE); }
-        BlockPos target() { return helper.absolutePos(TARGET); }
-        LiveLineData.PlayerLines owned() { return data.findLines(player.getUUID()); }
+        BlockPos source() { return source; }
+        BlockPos target() { return target; }
+        LiveLineData.PlayerLines owned() { return data.findController(hostId); }
         LiveLineData.Line line() { return owned().active(); }
         LiveLineNetwork.Snapshot snapshot() { return DagLineView.snapshot(player, owned()); }
         EdgeView edge(int id) { return apply(READ, -1, -1).edges().stream().filter(edge -> edge.id() == id).findFirst().orElseThrow(); }
-        void cycle() { FactoryScheduler.runInterval(level().getServer(), List.of(player)); }
+        void cycle() { FactoryScheduler.runInterval(level().getServer()); }
         LiveLineData reload() { return LiveLineData.load(data.save(new CompoundTag(), level().registryAccess()), level().registryAccess()); }
 
         void set(BlockPos position, Block block) {
@@ -1374,12 +1402,15 @@ public final class MediaTransportGameTests {
                 level().invalidateCapabilities(pos);
             }
         }
-        void anchor() {
-            var pos = source().above(5).south();
-            var controller = FactoryController.BLOCK.get();
-            set(pos, controller);
-            controller.setPlacedBy(level(), pos, level().getBlockState(pos), player, new ItemStack(controller));
-            ControllerLifecycle.activate(player, pos);
+        void open() {
+            helper.assertTrue(FactoryControllerGameTests.open(player, anchor), "the owner can reopen their host");
+        }
+        void createLine() {
+            helper.assertTrue(owned().create() && ControllerAccess.selectLine(player, line().id), "create and select another canvas");
+        }
+        void assertClosedAndRunning(String event) {
+            helper.assertTrue(ControllerAccess.activeGraph(player).scope() == null, event + " closes the console");
+            helper.assertTrue(line().running && line().desiredRunning, event + " does not stop the world-owned graph");
         }
         void enableResume() {
             helper.assertTrue(LiveLineService.toggleAutoResume(player, data, line().id) == null, "owner can opt in");
@@ -1393,8 +1424,9 @@ public final class MediaTransportGameTests {
 
         String add(MediaPlayer actor, BlockPos pos, Direction side, MediaType type) {
             actor.aim(pos, side);
-            var line = data.editLines(actor.getUUID()).active();
-            return GraphGameTestEdits.apply(actor, new Request(line.id, ADD_NODE, -1, -1, type, -1, -1)).diagnostic();
+            var selected = ControllerAccess.activeGraph(actor).line();
+            return GraphGameTestEdits.apply(actor,
+                    new Request(selected == null ? line().id : selected.id, ADD_NODE, -1, -1, type, -1, -1)).diagnostic();
         }
         void addPort(BlockPos pos, Direction side, MediaType type) {
             helper.assertValueEqual(add(player, pos, side, type), "ok", "add port " + type);
@@ -1424,8 +1456,8 @@ public final class MediaTransportGameTests {
             player.setItemInHand(InteractionHand.MAIN_HAND, stack);
             edit(SET_HELD, edge, -1);
         }
-        void bindMixedAndStart(MediaPlayer actor) {
-            var line = data.editLines(actor.getUUID()).active();
+        LiveLineData.Line bindMixedAndStart(MediaPlayer actor) {
+            var line = ControllerAccess.writableGraph(actor).line();
             for (var type : List.of(ITEM, ENERGY)) {
                 helper.assertValueEqual(add(actor, source(), NORTH, type), "ok", "bind mixed source");
                 helper.assertValueEqual(add(actor, target(), SOUTH, type), "ok", "bind mixed target");
@@ -1434,6 +1466,7 @@ public final class MediaTransportGameTests {
             }
             helper.assertValueEqual(GraphGameTestEdits.apply(actor, new Request(line.id, TOGGLE_LINE, -1, -1)).diagnostic(),
                     "ok", "start a mixed graph");
+            return line;
         }
         DagNetwork.Reply apply(Op op, int a, int b) { return GraphGameTestEdits.apply(player, new Request(line().id, op, a, b)); }
         void edit(Op op, int a, int b) { helper.assertValueEqual(apply(op, a, b).diagnostic(), "ok", op.name()); }

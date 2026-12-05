@@ -1,5 +1,6 @@
 package dev.autoui.logistics;
 
+import com.mojang.authlib.GameProfile;
 import dev.autoui.AutoUi;
 import dev.autoui.logistics.DagNetwork.JumpRequest;
 import dev.autoui.logistics.DagNetwork.Op;
@@ -40,7 +41,10 @@ import net.neoforged.neoforge.items.ItemStackHandler;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
+import static dev.autoui.logistics.FactoryControllerGameTests.open;
+import static dev.autoui.logistics.GraphGameTestEdits.token;
 import static dev.autoui.logistics.EdgeDiagnostic.State.BACKPRESSURED;
 import static dev.autoui.logistics.EdgeDiagnostic.State.STARVED;
 import static dev.autoui.logistics.dag.MediaType.ENERGY;
@@ -87,8 +91,7 @@ public final class DagHandoffStorageGameTests {
                 var writer = f.owned.active();
                 bind(f, writer, f.source, NORTH, buffer, NORTH, ITEM);
                 expect(f, writer, Op.TOGGLE_HANDOFF, 1);
-                helper.assertTrue(f.owned.create(), "reader canvas created");
-                var reader = f.owned.active();
+                var reader = f.createLine();
                 bind(f, reader, buffer, SOUTH, f.target, NORTH, ITEM);
                 expect(f, reader, Op.TOGGLE_HANDOFF, 0);
                 f.start(writer);
@@ -104,21 +107,20 @@ public final class DagHandoffStorageGameTests {
                 f.level.invalidateCapabilities(buffer);
                 SOUTH_LOOKUPS.put(buffer, 0);
                 var governor = new WorkBudgetGovernor(WorkBudgetGovernor.Limits.DEFAULT, () -> 0);
-                var scope = ControllerAccess.graph(f.owner, f.anchor);
-                String dimension = f.level.dimension().location().toString();
+                var scope = ControllerAccess.world(f.level, f.hostId, f.anchor);
                 governor.beginTick(40);
-                try (var work = governor.work(new WorkBudgetGovernor.Context(f.owner.getUUID(), dimension, writer.id))) {
+                try (var work = governor.work(GraphWorkQueue.context(scope, writer.id))) {
                     helper.assertTrue(DagDispatch.resume(scope, f.data, writer, 40, work, 64, null), "writer settled");
                 }
                 helper.assertValueEqual(shared.items().getStackInSlot(0).getCount(), 2, "writer delivered to the actual north store");
                 helper.assertValueEqual(SOUTH_LOOKUPS.get(buffer), 0, "no unmetered cross-face call in the writer's work");
-                try (var work = governor.work(new WorkBudgetGovernor.Context(f.owner.getUUID(), dimension, reader.id))) {
+                try (var work = governor.work(GraphWorkQueue.context(scope, reader.id))) {
                     DagDispatch.resume(scope, f.data, reader, 40, work, 64, null);
                 }
                 f.assertStock(0, 0);
                 helper.assertValueEqual(shared.items().getStackInSlot(0).getCount(), 2, "same-tick reader does not consume the hint");
                 governor.beginTick(41);
-                try (var work = governor.work(new WorkBudgetGovernor.Context(f.owner.getUUID(), dimension, reader.id))) {
+                try (var work = governor.work(GraphWorkQueue.context(scope, reader.id))) {
                     DagDispatch.resume(scope, f.data, reader, 41, work, 64, null);
                 }
                 f.assertDelivery(0, 0);
@@ -141,14 +143,13 @@ public final class DagHandoffStorageGameTests {
                 var upstream = f.owned.active();
                 bind(f, upstream, f.source, NORTH, buffer, NORTH, ITEM, FLUID, ENERGY);
                 expect(f, upstream, Op.TOGGLE_HANDOFF, 1);
-                helper.assertTrue(f.owned.create(), "downstream canvas created");
-                var downstream = f.owned.active();
+                var downstream = f.createLine();
                 bind(f, downstream, buffer, SOUTH, f.target, NORTH, ITEM, FLUID, ENERGY);
                 expect(f, downstream, Op.TOGGLE_HANDOFF, 0);
                 f.start(upstream);
                 f.start(downstream);
                 assertHidden(f, f.owner, downstream, 0, upstream, 1);
-                LiveLineService.selectLine(f.data, f.owned, upstream.id);
+                helper.assertTrue(ControllerAccess.selectLine(f.owner, upstream.id), "select upstream");
                 assertHidden(f, f.owner, upstream, 1, downstream, 0);
                 helper.succeed();
             } finally {
@@ -213,8 +214,7 @@ public final class DagHandoffStorageGameTests {
                 helper.assertValueEqual(FactoryControllerGameTests.connect(f.owner, first, 0, 1, FLUID, NORTH, SOUTH)
                         .diagnostic(), "ok", "separate input edge");
                 expect(f, first, Op.TOGGLE_HANDOFF, 1);
-                helper.assertTrue(f.owned.create(), "peer canvas created");
-                var second = f.owned.active();
+                var second = f.createLine();
                 bind(f, second, buffer, NORTH, f.target, NORTH, FLUID);
                 expect(f, second, Op.TOGGLE_HANDOFF, 0);
                 f.start(first);
@@ -250,8 +250,7 @@ public final class DagHandoffStorageGameTests {
                 var upstream = f.owned.active();
                 bind(f, upstream, f.source, NORTH, buffer, NORTH, ITEM, FLUID, ENERGY);
                 expect(f, upstream, Op.TOGGLE_HANDOFF, 1);
-                helper.assertTrue(f.owned.create(), "downstream canvas created");
-                var downstream = f.owned.active();
+                var downstream = f.createLine();
                 bind(f, downstream, buffer, SOUTH, f.target, NORTH, ITEM, FLUID, ENERGY);
                 expect(f, downstream, Op.TOGGLE_HANDOFF, 0);
                 helper.assertValueEqual(peers(f, f.owner, 0).getFirst().state(), "PAUSED", "verified paused peer is visible");
@@ -276,8 +275,7 @@ public final class DagHandoffStorageGameTests {
                 var upstream = f.owned.active();
                 bind(f, upstream, f.source, NORTH, buffer, NORTH, ITEM);
                 expect(f, upstream, Op.TOGGLE_HANDOFF, 1);
-                helper.assertTrue(f.owned.create(), "downstream canvas created");
-                var downstream = f.owned.active();
+                var downstream = f.createLine();
                 bind(f, downstream, buffer, SOUTH, f.target, NORTH, ITEM);
                 expect(f, downstream, Op.TOGGLE_HANDOFF, 0);
                 f.start(upstream);
@@ -306,14 +304,13 @@ public final class DagHandoffStorageGameTests {
                 var upstream = f.owned.active();
                 bind(f, upstream, f.source, NORTH, buffer, NORTH, ITEM);
                 expect(f, upstream, Op.TOGGLE_HANDOFF, 1);
-                helper.assertTrue(f.owned.create(), "downstream canvas created");
-                var downstream = f.owned.active();
+                var downstream = f.createLine();
                 bind(f, downstream, buffer, NORTH, f.target, NORTH, ITEM);
                 bind(f, downstream, buffer, SOUTH, f.target, NORTH, ITEM);
                 expect(f, downstream, Op.TOGGLE_HANDOFF, 0);
                 expect(f, downstream, Op.TOGGLE_EDGE, 0);
                 f.start(downstream);
-                LiveLineService.selectLine(f.data, f.owned, upstream.id);
+                helper.assertTrue(ControllerAccess.selectLine(f.owner, upstream.id), "select upstream");
                 var peer = peers(f, f.owner, 1).getFirst();
                 helper.assertValueEqual(List.of(peer.state(), peer.reason()), List.of("BLOCKED", "NO_ENABLED_EDGE"),
                         "the consumer runs only on a different compartment");
@@ -336,14 +333,16 @@ public final class DagHandoffStorageGameTests {
                 var upstream = f.owned.active();
                 bind(f, upstream, f.source, NORTH, buffer, NORTH, ITEM);
                 expect(f, upstream, Op.TOGGLE_HANDOFF, 1);
-                helper.assertTrue(f.owned.create(), "downstream canvas created");
-                var downstream = f.owned.active();
+                var downstream = f.createLine();
                 bind(f, downstream, buffer, SOUTH, f.target, NORTH, ITEM);
                 expect(f, downstream, Op.TOGGLE_HANDOFF, 0);
                 helper.assertValueEqual(peers(f, f.owner, 0).getFirst().state(), "PAUSED", "joined chest spans the two faces");
 
                 var viewer = new RestrictedViewer(f, otherHalf);
-                var scope = ControllerAccess.graph(viewer, f.anchor);
+                helper.assertValueEqual(ControllerAccess.grant(f.owner, f.hostId, viewer.getUUID(), ControllerRole.VIEWER),
+                        ControllerAccess.AclResult.APPLIED, "grant the restricted connection a real viewer role");
+                helper.assertTrue(open(viewer, f.anchor), "restricted viewer opens the real controller");
+                var scope = ControllerAccess.activeGraph(viewer).scope();
                 helper.assertValueEqual(scope.check(buffer), Availability.AVAILABLE, "bound half remains allowed");
                 helper.assertValueEqual(scope.check(otherHalf), Availability.INACCESSIBLE, "partner half crosses the permission point");
                 assertHidden(f, viewer, downstream, 0, upstream, 1);
@@ -366,41 +365,43 @@ public final class DagHandoffStorageGameTests {
         var level = helper.getLevel();
         var buffer = new BlockPos(2_400_007, 100, 2_400_007);
         var stock = buffer.west();
-        var unloaded = buffer.east(32);
+        var anchor = buffer.north();
+        var unloaded = buffer.east(9);
         level.getChunk(buffer);
         level.setBlockAndUpdate(buffer, Blocks.BARREL.defaultBlockState());
         level.setBlockAndUpdate(stock, Blocks.BARREL.defaultBlockState());
+        var owner = new FactoryControllerGameTests.Owner(level);
+        var host = FactoryControllerGameTests.place(level, anchor, owner);
         try {
             helper.assertFalse(level.hasChunkAt(unloaded), "neighbor chunk starts unloaded");
-            var owner = new FactoryControllerGameTests.Owner(level);
-            owner.permission = 2;
-            owner.setPos(buffer.getX() + 0.5, buffer.getY() + 1, buffer.getZ() + 0.5);
+            helper.assertTrue(open(owner, anchor), "survival owner opens the real host");
             var data = LiveLineData.get(level);
-            var owned = data.editLines(owner.getUUID());
+            var owned = data.findController(host.controllerId());
             var upstream = owned.active();
             upstream.installGraph(savedItemEdge(stock, buffer, 1));
             helper.assertTrue(owned.create(), "downstream canvas created");
             var downstream = owned.active();
             downstream.installGraph(savedItemEdge(buffer, unloaded, 0));
             downstream.desiredRunning = true;
-            LiveLineService.selectLine(data, owned, upstream.id);
+            helper.assertTrue(ControllerAccess.selectLine(owner, upstream.id), "select the upstream graph");
 
             var visible = peers(owned, owner, 1).getFirst();
             helper.assertValueEqual(List.of(visible.state(), visible.reason()), List.of("BLOCKED", "UNLOADED"),
                     "an authorized peer can report an unloaded edge, not a denial");
-            var jump = new JumpRequest(upstream.id, 1, downstream.id, 0);
+            var jump = new JumpRequest(token(owner), UUID.randomUUID(), upstream.id, 1, downstream.id, 0);
             helper.assertValueEqual(CanvasEditService.jump(owner, jump).lineId(), downstream.id,
                     "the shared barrel itself is verified");
 
             upstream.installGraph(savedItemEdge(stock, unloaded, 1));
             downstream.installGraph(savedItemEdge(unloaded, buffer, 0));
-            LiveLineService.selectLine(data, owned, upstream.id);
+            helper.assertTrue(ControllerAccess.selectLine(owner, upstream.id), "reselect upstream after the successful jump");
             helper.assertTrue(peers(owned, owner, 1).isEmpty(), "unloaded storage cannot establish a visible match");
             helper.assertValueEqual(CanvasEditService.jump(owner, jump).diagnostic(), "denied", "unverified jump is denied");
-            helper.assertTrue(owned.active() == upstream, "unverified jump leaves selection unchanged");
+            helper.assertTrue(ControllerAccess.activeGraph(owner).line() == upstream, "unverified jump leaves selection unchanged");
             helper.assertFalse(level.hasChunkAt(unloaded), "summary and jump did not load the chunk");
             helper.succeed();
         } finally {
+            level.removeBlock(anchor, false);
             level.removeBlock(buffer, false);
             level.removeBlock(stock, false);
         }
@@ -422,7 +423,7 @@ public final class DagHandoffStorageGameTests {
     }
 
     private static Map<Integer, EdgeDiagnostic> xrayTurn(FactoryControllerGameTests.Fixture f, LiveLineData.Line line) {
-        LiveLineService.selectLine(f.data, f.owned, line.id);
+        f.helper.assertTrue(ControllerAccess.selectLine(f.owner, line.id), "select the graph before projecting xray");
         DagDispatch.run(ControllerAccess.graph(f.owner, f.anchor), f.data, line);
         return GraphGameTestEdits.apply(f.owner, new Request(line.id, Op.READ, -1, -1)).xray();
     }
@@ -459,15 +460,17 @@ public final class DagHandoffStorageGameTests {
     private static void assertHidden(FactoryControllerGameTests.Fixture f, ServerPlayer viewer, LiveLineData.Line from,
                                      int node, LiveLineData.Line to, int peerNode) {
         var summary = peers(f, viewer, node);
-        var reply = CanvasEditService.jump(viewer, new JumpRequest(from.id, node, to.id, peerNode));
+        var reply = CanvasEditService.jump(viewer, new JumpRequest(token(viewer), UUID.randomUUID(), from.id, node, to.id, peerNode));
         f.helper.assertValueEqual(List.of(summary.size(), reply.diagnostic()), List.of(0, "denied"), "peer count and jump stay private");
-        f.helper.assertTrue(reply.lineId() == null && f.owned.active() == from, "denial does not disclose or select the target");
+        f.helper.assertTrue(reply.lineId() == null && ControllerAccess.activeGraph(viewer).line() == from,
+                "denial does not disclose or select the target");
     }
 
     private static void assertJump(FactoryControllerGameTests.Fixture f, ServerPlayer viewer, LiveLineData.Line from,
                                    int node, LiveLineData.Line to, int peerNode) {
-        var reply = CanvasEditService.jump(viewer, new JumpRequest(from.id, node, to.id, peerNode));
-        f.helper.assertTrue(to.id.equals(reply.lineId()) && f.owned.active() == to, "verified peer can be selected");
+        var reply = CanvasEditService.jump(viewer, new JumpRequest(token(viewer), UUID.randomUUID(), from.id, node, to.id, peerNode));
+        f.helper.assertTrue(to.id.equals(reply.lineId()) && ControllerAccess.activeGraph(viewer).line() == to,
+                "verified peer can be selected");
         f.helper.assertValueEqual(reply.focusedNode(), peerNode, "jump focuses the verified shared node");
     }
 
@@ -480,7 +483,7 @@ public final class DagHandoffStorageGameTests {
         private final BlockPos denied;
 
         RestrictedViewer(FactoryControllerGameTests.Fixture f, BlockPos denied) {
-            super(f.level.getServer(), f.level, f.owner.getGameProfile(), ClientInformation.createDefault());
+            super(f.level.getServer(), f.level, new GameProfile(UUID.randomUUID(), "restricted-viewer"), ClientInformation.createDefault());
             this.denied = denied;
         }
 

@@ -32,6 +32,7 @@ import static dev.autoui.logistics.DagNetwork.Op.*;
 import static dev.autoui.logistics.FactoryControllerGameTests.add;
 import static dev.autoui.logistics.FactoryControllerGameTests.connect;
 import static dev.autoui.logistics.FactoryControllerGameTests.edit;
+import static dev.autoui.logistics.GraphGameTestEdits.token;
 import static dev.autoui.logistics.dag.EdgeFilter.ComponentMode.IGNORE_COMPONENTS;
 import static dev.autoui.logistics.dag.EdgeFilter.Mode.ALLOWLIST;
 import static dev.autoui.logistics.dag.MediaType.ITEM;
@@ -172,14 +173,15 @@ public final class CanvasFilterAuthorizationGameTests {
 
         Result filter(int edge) {
             var result = DagFilterNetwork.apply(base.owner,
-                    new DagFilterNetwork.Request(UUID.randomUUID(), line.id, edge, ITEM, line.graphRevision, IRON, false));
+                    new DagFilterNetwork.Request(token(base.owner), UUID.randomUUID(), line.id, edge, ITEM,
+                            line.graphRevision, IRON, false));
             helper.assertValueEqual(result.view().diagnostic(), "ok", "authorized direct filter edit");
             return result;
         }
 
         Result canvas(Change change) {
             return CanvasEditService.apply(base.owner,
-                    new CanvasEditNetwork.Request(UUID.randomUUID(), line.id, line.graphRevision, change));
+                    new CanvasEditNetwork.Request(token(base.owner), UUID.randomUUID(), line.id, line.graphRevision, change));
         }
 
         void assertUnchanged(Change change, String diagnostic) {

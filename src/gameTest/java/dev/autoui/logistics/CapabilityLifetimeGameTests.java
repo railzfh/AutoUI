@@ -164,12 +164,21 @@ public final class CapabilityLifetimeGameTests {
                 DagCapabilityCache.unload(new LevelEvent.Unload(f.level));
                 helper.assertFalse(DagDeviceAccess.generationCurrent(warm), "level teardown revokes outstanding tokens");
 
-                var far = f.source.offset(8192, 0, 8192);
-                var binding = new DagLineState.Device(far, BuiltInRegistries.BLOCK.getKey(Blocks.CHEST), NORTH, NORTH);
-                var dag = new DagLineState(new DagGraph(List.of(0), List.of()), Map.of(0, binding));
-                helper.assertFalse(f.level.hasChunkAt(far), "the test position starts unloaded");
-                helper.assertValueEqual(port(scope, dag, ITEM, NORTH).status(), UNLOADED, "the world probe refuses unloaded ports");
-                helper.assertFalse(f.level.hasChunkAt(far), "a capability query did not load the chunk");
+                var anchor = new BlockPos(2_500_007, 100, 2_500_007);
+                var far = anchor.east(9);
+                f.level.getChunk(anchor);
+                var actor = new FactoryControllerGameTests.Owner(f.level);
+                var host = FactoryControllerGameTests.place(f.level, anchor, actor);
+                try {
+                    var world = ControllerAccess.world(f.level, host.controllerId(), anchor);
+                    var binding = new DagLineState.Device(far, BuiltInRegistries.BLOCK.getKey(Blocks.CHEST), NORTH, NORTH);
+                    var dag = new DagLineState(new DagGraph(List.of(0), List.of()), Map.of(0, binding));
+                    helper.assertFalse(f.level.hasChunkAt(far), "the position inside the second controller's cube starts unloaded");
+                    helper.assertValueEqual(port(world, dag, ITEM, NORTH).status(), UNLOADED, "the world probe refuses unloaded ports");
+                    helper.assertFalse(f.level.hasChunkAt(far), "a capability query did not load the chunk");
+                } finally {
+                    f.level.removeBlock(anchor, false);
+                }
                 helper.succeed();
             } finally {
                 clear(f);

@@ -1,15 +1,22 @@
 package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
+import dev.autoui.item.DeviceRegistrar;
 import dev.autoui.logistics.DagNetwork.JumpRequest;
 import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.Request;
+import dev.autoui.logistics.FactoryControllerGameTests.Owner;
+import dev.autoui.logistics.dag.DagGraph.Port;
 import dev.autoui.logistics.dag.ParallelDispatchMode;
+import dev.autoui.logistics.registry.RegistrarNetwork;
+import dev.autoui.logistics.registry.RegistrarNetwork.Source;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.LockCode;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
@@ -19,6 +26,7 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent;
+import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import net.neoforged.neoforge.items.ItemStackHandler;
@@ -26,6 +34,13 @@ import net.neoforged.neoforge.items.ItemStackHandler;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+
+import static dev.autoui.logistics.FactoryControllerGameTests.add;
+import static dev.autoui.logistics.FactoryControllerGameTests.edit;
+import static dev.autoui.logistics.FactoryControllerGameTests.open;
+import static dev.autoui.logistics.FactoryControllerGameTests.place;
+import static dev.autoui.logistics.GraphGameTestEdits.token;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 @GameTestHolder(AutoUi.ID)
@@ -53,8 +68,7 @@ public final class DagHandoffGameTests {
                 var upstream = f.owned.active();
                 f.bindItems(upstream, f.source, buffer);
                 expect(f, upstream, Op.TOGGLE_HANDOFF, 1, -1, "ok");
-                helper.assertTrue(f.owned.create(), "separate consumer canvas");
-                var downstream = f.owned.active();
+                var downstream = f.createLine();
                 f.bindItems(downstream, buffer, f.target);
                 expect(f, downstream, Op.TOGGLE_HANDOFF, 0, -1, "ok");
 
@@ -62,12 +76,13 @@ public final class DagHandoffGameTests {
                 turn(f);
                 assertStocks(f, buffer, 320, 256, 0);
                 assertPeer(f, 0, upstream.id, "UPSTREAM", "RUNNING", "NONE");
-                var back = new JumpRequest(downstream.id, 0, upstream.id, 1);
-                var wrongNode = new JumpRequest(downstream.id, 0, upstream.id, 0);
+                var host = token(f.owner);
+                var back = new JumpRequest(host, UUID.randomUUID(), downstream.id, 0, upstream.id, 1);
+                var wrongNode = new JumpRequest(host, UUID.randomUUID(), downstream.id, 0, upstream.id, 0);
                 helper.assertTrue(CanvasEditService.jump(f.owner, wrongNode).lineId() == null
-                        && f.owned.active() == downstream, "a forged endpoint cannot select a canvas");
+                        && ControllerAccess.activeGraph(f.owner).line() == downstream, "a forged endpoint cannot select a canvas");
                 var selected = CanvasEditService.jump(f.owner, back);
-                helper.assertTrue(f.owned.active() == upstream && upstream.id.equals(selected.lineId()),
+                helper.assertTrue(ControllerAccess.activeGraph(f.owner).line() == upstream && upstream.id.equals(selected.lineId()),
                         "the checked target becomes active");
                 helper.assertValueEqual(selected.focusedNode(), 1, "jump locates the shared node, not the source chest");
                 assertPeer(f, 1, downstream.id, "DOWNSTREAM", "PAUSED", "NONE");
@@ -80,37 +95,128 @@ public final class DagHandoffGameTests {
                 LiveLineService.stop(f.data, upstream);
                 turn(f);
                 assertStocks(f, buffer, 64, 0, 512);
-                LiveLineService.selectLine(f.data, f.owned, downstream.id);
+                helper.assertTrue(ControllerAccess.selectLine(f.owner, downstream.id), "select consumer");
                 assertPeer(f, 0, upstream.id, "UPSTREAM", "PAUSED", "NONE");
-                LiveLineService.selectLine(f.data, f.owned, upstream.id);
+                helper.assertTrue(ControllerAccess.selectLine(f.owner, upstream.id), "select producer");
                 var target = container(f, f.target);
                 target.lockKey = new LockCode("handoff test lock");
                 assertPeer(f, 1, downstream.id, "DOWNSTREAM", "BLOCKED", "INACCESSIBLE");
                 target.lockKey = LockCode.NO_LOCK;
 
-                var forward = new JumpRequest(upstream.id, 1, downstream.id, 0);
+                var forward = new JumpRequest(host, UUID.randomUUID(), upstream.id, 1, downstream.id, 0);
                 f.owner.spectator = true;
                 helper.assertTrue(CanvasEditService.jump(f.owner, forward).lineId() == null,
                         "jump gets no target after viewer access is revoked");
                 f.owner.spectator = false;
-                helper.assertTrue(f.owned.active() == upstream, "denied jump does not select another canvas");
+                helper.assertTrue(open(f.owner, f.anchor) && ControllerAccess.selectLine(f.owner, upstream.id),
+                        "restore the previously selected producer after revocation");
                 f.owner.permission = 2;
-                f.owned.controllerPos = null;
+                ControllerAccess.close(f.owner);
                 f.owner.setPos(f.anchor.getX() + 256.5, f.anchor.getY() + 1, f.anchor.getZ() + 0.5);
-                helper.assertTrue(DagLineView.snapshot(f.owner, f.owned).nodes().stream().allMatch(n -> n.peers().isEmpty()),
-                        "direct access outside the buffer's range discloses no peer count or details");
-                helper.assertTrue(CanvasEditService.jump(f.owner, forward).lineId() == null && f.owned.active() == upstream,
-                        "the range check is repeated even for direct access");
-                f.owned.controllerPos = f.anchor;
+                helper.assertTrue(DagLineView.snapshot(f.owner, f.owned).nodes().isEmpty(),
+                        "an operator without a console session gets no buffer or peer details");
+                helper.assertTrue(CanvasEditService.jump(f.owner, forward).lineId() == null,
+                        "an operator cannot jump to a peer after the console session closes");
                 f.owner.permission = 0;
                 moveOwner(f);
+                helper.assertTrue(open(f.owner, f.anchor) && ControllerAccess.selectLine(f.owner, upstream.id),
+                        "owner can reopen and select the original line");
                 expect(f, upstream, Op.TOGGLE_HANDOFF, 1, -1, "ok");
-                helper.assertTrue(CanvasEditService.jump(f.owner, forward).lineId() == null,
+                var fresh = new JumpRequest(token(f.owner), UUID.randomUUID(), upstream.id, 1, downstream.id, 0);
+                helper.assertTrue(CanvasEditService.jump(f.owner, fresh).lineId() == null,
                         "a stale jump is denied after the source is unmarked");
                 helper.succeed();
             } finally {
                 f.level.removeBlock(buffer, false);
             }
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void overlappingControllersCanSendBothWaysThroughOneRegisteredBarrel(GameTestHelper helper) {
+        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var other = new Owner(f.level);
+            var otherPos = f.anchor.south(2);
+            var buffer = f.anchor.east();
+            var otherHost = place(f.level, otherPos, other).controllerId();
+            f.level.setBlockAndUpdate(buffer, Blocks.BARREL.defaultBlockState());
+            try {
+                helper.assertTrue(open(other, otherPos), "second survival owner can open their own controller");
+                var right = f.data.findController(otherHost);
+                var a = f.owned.active();
+                var b = right.active();
+                helper.assertFalse(f.hostId.equals(otherHost), "the overlapping factories have different host IDs");
+                helper.assertValueEqual(a.id, b.id, "line IDs are local to each controller");
+
+                var leftDevice = registerBuffer(f, f.owner, f.anchor, f.owned, a, buffer);
+                var rightDevice = registerBuffer(f, other, otherPos, right, b, buffer);
+                helper.assertFalse(leftDevice.equals(rightDevice), "both registrations keep distinct identities");
+                helper.assertValueEqual(f.data.registrar.registrationsAt(buffer).size(), 2, "one barrel, two host-local reservations");
+                helper.assertValueEqual(add(f.owner, a, f.source, Direction.NORTH), "ok", "left endpoint");
+                helper.assertValueEqual(add(other, b, f.target, Direction.NORTH), "ok", "right endpoint");
+                connectBuffer(helper, f.owner, a, 1, 0);
+                connectBuffer(helper, other, b, 0, 1);
+
+                f.start(a);
+                FactoryScheduler.runInterval(f.level.getServer());
+                assertStocks(f, buffer, 0, 32, 0);
+                helper.assertTrue(FactoryControllerGameTests.startItems(other, f.data, b), "right controller starts");
+                FactoryScheduler.runInterval(f.level.getServer());
+                assertStocks(f, buffer, 0, 0, 32);
+                helper.assertValueEqual(a.pendingCount() + b.pendingCount(), 0, "no forward escrow remains");
+
+                helper.assertValueEqual(edit(f.owner, a, Op.REMOVE_EDGE, 0, -1).diagnostic(), "ok", "remove left outbound route");
+                helper.assertValueEqual(edit(other, b, Op.REMOVE_EDGE, 0, -1).diagnostic(), "ok", "remove right inbound route");
+                connectBuffer(helper, f.owner, a, 0, 1);
+                connectBuffer(helper, other, b, 1, 0);
+                helper.assertTrue(FactoryControllerGameTests.startItems(other, f.data, b), "right controller sends in reverse");
+                FactoryScheduler.runInterval(f.level.getServer());
+                assertStocks(f, buffer, 0, 32, 0);
+                f.start(a);
+                FactoryScheduler.runInterval(f.level.getServer());
+                assertStocks(f, buffer, 32, 0, 0);
+                helper.assertValueEqual(a.pendingCount() + b.pendingCount(), 0, "no return escrow remains");
+                helper.succeed();
+            } finally {
+                f.level.removeBlock(otherPos, false);
+                f.level.removeBlock(buffer, false);
+            }
+        }
+    }
+
+    private static UUID registerBuffer(FactoryControllerGameTests.Fixture f, Owner owner, BlockPos anchor,
+                                       LiveLineData.PlayerLines host, LiveLineData.Line line, BlockPos buffer) {
+        var hand = InteractionHand.MAIN_HAND;
+        var wand = new ItemStack(DeviceRegistrar.ITEM.get());
+        owner.setItemInHand(hand, wand);
+        owner.setPos(anchor.getX() + 0.5, anchor.getY() + 1, anchor.getZ() - 1.5);
+        owner.setShiftKeyDown(true);
+        var hit = new BlockHitResult(Vec3.atCenterOf(anchor), Direction.NORTH, anchor, false);
+        DeviceRegistrar.useOnBlock(new PlayerInteractEvent.RightClickBlock(owner, hand, anchor, hit));
+        owner.setShiftKeyDown(false);
+        var binding = DeviceRegistrar.binding(wand);
+        f.helper.assertTrue(binding != null && binding.hostId().equals(host.controllerId), "wand is bound to its actual controller");
+        f.helper.assertValueEqual(RegistrarService.click(RegistrarService.context(owner, Source.WAND), buffer,
+                Direction.NORTH, false, GraphWorkQueue.Compiler.DIRECT), "registered", "physical buffer registration");
+        var row = host.registrar.at(buffer);
+        f.helper.assertTrue(row != null, "successful registration is indexed under this host");
+        var device = row.device().id();
+        var context = RegistrarService.context(owner, Source.CONSOLE);
+        var session = token(owner);
+        var reference = new RegistrarNetwork.Request(RegistrarNetwork.Op.REFERENCE, line.id, device.toString(), -1,
+                RegistrarNetwork.NO_VIEW, Source.CONSOLE, session.hostId(), session.sessionId());
+        f.helper.assertTrue(RegistrarService.apply(owner, context, reference) == null, "reference the buffer into this host's line");
+        var frontBoth = new RegistrarNetwork.Request(RegistrarNetwork.Op.PORT, line.id, device.toString(), Port.BOTH,
+                RegistrarNetwork.NO_VIEW, Source.CONSOLE, session.hostId(), session.sessionId());
+        f.helper.assertTrue(RegistrarService.apply(owner, RegistrarService.context(owner, Source.CONSOLE), frontBoth) == null,
+                "configure the registered front as an item input and output");
+        return device;
+    }
+
+    private static void connectBuffer(GameTestHelper helper, Owner owner, LiveLineData.Line line, int from, int to) {
+        helper.assertValueEqual(edit(owner, line, Op.ADD_EDGE, from, to).diagnostic(), "ok", "wire a route through the shared barrel");
+        if (!line.dag.graph.policy(0).handoff()) {
+            helper.assertValueEqual(edit(owner, line, Op.TOGGLE_HANDOFF, 0, -1).diagnostic(), "ok", "mark the registered barrel as a buffer");
         }
     }
 
@@ -157,8 +263,10 @@ public final class DagHandoffGameTests {
                 expect(f, line, Op.ADD_MEMBER, 0, -1, "unavailable");
                 aim(f, f.target, Direction.NORTH);
                 expect(f, line, Op.ADD_MEMBER, 0, -1, "invalid");
-                aim(f, f.anchor.east(1024), Direction.NORTH);
-                expect(f, line, Op.ADD_MEMBER, 0, -1, "unavailable");
+                var outside = f.anchor.east(1024);
+                aim(f, outside, Direction.NORTH);
+                expect(f, line, Op.ADD_MEMBER, 0, -1, "denied");
+                helper.assertFalse(f.level.hasChunkAt(outside), "reject the out-of-range member without loading its chunk");
                 f.level.setBlockAndUpdate(candidate, Blocks.CHEST.defaultBlockState());
                 container(f, candidate).lockKey = new LockCode("member test lock");
                 aim(f, candidate, Direction.NORTH);

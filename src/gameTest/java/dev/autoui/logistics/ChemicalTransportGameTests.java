@@ -66,9 +66,13 @@ public final class ChemicalTransportGameTests {
                         "unavailable", "an unexposed face cannot use another face's tank");
                 f.bindMedia(line, CHEMICAL);
                 applyFilter(f, line, UUID.randomUUID(), Selection.EMPTY, true, "edit_conflict");
+                var capture = new DagFilterNetwork.Request(GraphGameTestEdits.token(f.owner), UUID.randomUUID(), line.id, 0,
+                        CHEMICAL, line.graphRevision, Selection.EMPTY, true);
                 f.owner.spectator = true;
-                applyFilter(f, line, line.graphRevision, Selection.EMPTY, true, "denied");
+                helper.assertValueEqual(DagFilterNetwork.apply(f.owner, capture).view().diagnostic(), "denied",
+                        "an otherwise valid capture cannot sample after the actor loses authorization");
                 f.owner.spectator = false;
+                helper.assertTrue(FactoryControllerGameTests.open(f.owner, f.anchor), "owner reopens the revoked console");
                 helper.assertValueEqual(bridge.itemProbes, 0, "stale packets cannot sample the held capability");
                 applyFilter(f, line, line.graphRevision, Selection.EMPTY, true, "ok");
                 helper.assertValueEqual(line.dag.graph.edges().getFirst().filter().selection().selectors(),
@@ -246,8 +250,7 @@ public final class ChemicalTransportGameTests {
                 helper.assertValueEqual(List.of(from.stack.amount(), buffer.stack.amount(), to.stack.amount()),
                         List.of(2000L, 8000L, 0L), "producer delivers only to the physical buffer");
                 LiveLineService.stop(f.data, first);
-                helper.assertTrue(f.owned.create(), "second canvas");
-                var second = f.owned.active();
+                var second = f.createLine();
                 add(f, second, bufferPos);
                 add(f, second, f.target);
                 expect(f, FactoryControllerGameTests.connect(f.owner, second, 0, 1, CHEMICAL, NORTH, NORTH));
@@ -285,7 +288,8 @@ public final class ChemicalTransportGameTests {
 
     private static void applyFilter(FactoryControllerGameTests.Fixture f, LiveLineData.Line line, UUID expected,
                                     Selection selection, boolean capture, String diagnostic) {
-        var request = new DagFilterNetwork.Request(UUID.randomUUID(), line.id, 0, CHEMICAL, expected, selection, capture);
+        var request = new DagFilterNetwork.Request(GraphGameTestEdits.token(f.owner), UUID.randomUUID(), line.id, 0,
+                CHEMICAL, expected, selection, capture);
         f.helper.assertTrue(request.valid(), "valid chemical filter request");
         f.helper.assertValueEqual(DagFilterNetwork.apply(f.owner, request).view().diagnostic(), diagnostic, "filter edit");
     }

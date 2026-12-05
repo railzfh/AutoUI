@@ -212,13 +212,14 @@ public final class ConfiguredDeviceFacesGameTests {
                         List.of(new WorkflowBlueprint.NodeSpec(0, source.block(), source.ports(line.id).project(0)),
                                 new WorkflowBlueprint.NodeSpec(1, target.block(), target.ports(line.id).project(1))),
                         List.of(new DagGraph.Edge(0, 0, 1, List.of(), true, DagGraph.NO_RELAY, ITEM, 0, 0)));
-                var preview = BlueprintScanService.scan(f.owner, ScanRequest.forBlueprint(UUID.randomUUID(), line.id, blueprint));
+                var token = GraphGameTestEdits.token(f.owner);
+                var preview = BlueprintScanService.scan(f.owner, ScanRequest.forBlueprint(token, UUID.randomUUID(), line.id, blueprint));
                 helper.assertValueEqual(preview.status(), Status.READY, "the actual empty horizontal interface matches");
                 helper.assertValueEqual(preview.slots().getFirst().placement().ports(), List.of(new Need(ITEM, EAST, false, true)),
                         "the registered front resolves to the selected world face");
 
                 expose(f, machine, EAST, new ItemStackHandler(0));
-                var changed = BlueprintScanService.confirm(f.owner, new ConfirmRequest(UUID.randomUUID(), line.id, preview.token()));
+                var changed = BlueprintScanService.confirm(f.owner, new ConfirmRequest(token, UUID.randomUUID(), line.id, preview.token()));
                 helper.assertValueEqual(changed.status(), Status.DEVICE_CHANGED, "confirmation rechecks that exact face");
                 helper.assertTrue(line.dag.graph.edges().isEmpty(), "the still-available vanilla sides cannot substitute");
                 helper.succeed();
@@ -243,7 +244,8 @@ public final class ConfiguredDeviceFacesGameTests {
     }
 
     private static CanvasEditNetwork.Result canvas(Fixture f, Line line, CanvasEditNetwork.Change change) {
-        return CanvasEditService.apply(f.owner, new CanvasEditNetwork.Request(UUID.randomUUID(), line.id, line.graphRevision, change));
+        return CanvasEditService.apply(f.owner, new CanvasEditNetwork.Request(GraphGameTestEdits.token(f.owner),
+                UUID.randomUUID(), line.id, line.graphRevision, change));
     }
 
     private static BaseContainerBlockEntity container(Fixture f, BlockPos pos) {

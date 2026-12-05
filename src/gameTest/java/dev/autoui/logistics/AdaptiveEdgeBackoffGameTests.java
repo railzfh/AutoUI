@@ -12,7 +12,6 @@ import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -29,6 +28,9 @@ import java.util.List;
 import java.util.Map;
 
 import static dev.autoui.logistics.DagNetwork.Op.*;
+import static dev.autoui.logistics.FactoryControllerGameTests.open;
+import static dev.autoui.logistics.FactoryControllerGameTests.place;
+import static dev.autoui.logistics.FactoryControllerGameTests.startItems;
 import static dev.autoui.logistics.dag.MediaType.ITEM;
 import static net.minecraft.core.Direction.NORTH;
 
@@ -51,7 +53,7 @@ public final class AdaptiveEdgeBackoffGameTests {
     @GameTest(template = "line_test")
     public static void aPowerPulseOutsideTheControllerRadiusCannotWakeOrLeakThroughTheRelay(GameTestHelper helper) {
         try (var f = new Fixture(helper)) {
-            var relay = f.anchor.above(64);
+            var relay = f.anchor.above(16);
             var outside = relay.above();
             var oldRelay = f.level.getBlockState(relay);
             var oldOutside = f.level.getBlockState(outside);
@@ -79,43 +81,57 @@ public final class AdaptiveEdgeBackoffGameTests {
     @GameTest(template = "line_test")
     public static void sixtyFourLinesCutRealCapabilityLookupsWithoutSlowingBusyLines(GameTestHelper helper) {
         try (var f = new Fixture(helper)) {
-            f.owner.permission = 2;
-            var scope = ControllerAccess.graph(f.owner, null);
-            var lines = new ArrayList<Line>();
+            var anchors = new ArrayList<BlockPos>();
+            var positions = new ArrayList<BlockPos>();
+            var lines = new ArrayList<HostedLine>();
             var block = Blocks.GOLD_BLOCK.builtInRegistryHolder().key().location();
             var graph = new DagGraph(List.of(0, 1), List.of(new DagGraph.Edge(47, 0, 1, List.of(), true, -1, ITEM,
                     0, 0)), List.of(new DagGraph.Port(0, ITEM, 0), new DagGraph.Port(1, ITEM, 0)));
             try {
-                for (int i = 0; i < 64; i++) {
-                    var from = f.anchor.above(i + 2);
-                    var to = from.east();
-                    f.level.setBlockAndUpdate(from, Blocks.GOLD_BLOCK.defaultBlockState());
-                    f.level.setBlockAndUpdate(to, Blocks.GOLD_BLOCK.defaultBlockState());
-                    STORAGE.put(from, new ItemStackHandler(1) {
-                        @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
-                            if (simulate) stockProbes++;
-                            return super.extractItem(slot, amount, simulate);
+                for (int row = 0; row < 8; row++) {
+                    var actor = new Owner(f.level);
+                    var anchor = f.anchor.south(2).above(row + 1);
+                    var host = place(f.level, anchor, actor);
+                    anchors.add(anchor);
+                    helper.assertTrue(open(actor, anchor), "open each physical controller");
+                    var owned = f.data.findController(host.controllerId());
+                    var scope = ControllerAccess.world(f.level, host.controllerId(), anchor);
+                    for (int slot = 0; slot < LiveLineData.MAX_LINES; slot++) {
+                        if (slot > 0) helper.assertTrue(owned.create(), "create another line on this controller");
+                        var line = owned.active();
+                        helper.assertTrue(ControllerAccess.selectLine(actor, line.id), "select each hosted line before starting");
+                        var from = f.anchor.offset(slot * 2 - 8, row + 2, 4);
+                        var to = from.east();
+                        for (var pos : List.of(from, to)) {
+                            f.level.setBlockAndUpdate(pos, Blocks.GOLD_BLOCK.defaultBlockState());
+                            positions.add(pos);
                         }
-                    });
-                    STORAGE.put(to, new ItemStackHandler(1));
-                    var line = new Line(i + 1, "");
-                    line.installGraph(new DagLineState(graph, Map.of(0, new DagLineState.Device(from, block, NORTH, NORTH),
-                            1, new DagLineState.Device(to, block, NORTH, NORTH))));
-                    line.running = true;
-                    lines.add(line);
+                        STORAGE.put(from, new ItemStackHandler(1) {
+                            @Override public ItemStack extractItem(int index, int amount, boolean simulate) {
+                                if (simulate) stockProbes++;
+                                return super.extractItem(index, amount, simulate);
+                            }
+                        });
+                        STORAGE.put(to, new ItemStackHandler(1));
+                        line.installGraph(new DagLineState(graph, Map.of(0, new DagLineState.Device(from, block, NORTH, NORTH),
+                                1, new DagLineState.Device(to, block, NORTH, NORTH))));
+                        helper.assertTrue(startItems(actor, f.data, line), "two real in-range ports allow this line to start");
+                        lines.add(new HostedLine(line, scope));
+                    }
                 }
 
+                positions.forEach(f.level::invalidateCapabilities);
                 lookups = 0;
                 stockProbes = 0;
-                runLoadRound(f, scope, lines, 20);
+                runLoadRound(f, lines, 20);
                 helper.assertValueEqual(lookups, 68, "all 64 source capabilities and four busy targets are queried initially");
                 helper.assertValueEqual(stockProbes, 64, "every cold line actually probes its source inventory");
-                for (int i = 2; i <= 8; i++) runLoadRound(f, scope, lines, 20L * i);
+                for (int i = 2; i <= 8; i++) runLoadRound(f, lines, 20L * i);
                 lookups = 0;
                 stockProbes = 0;
                 for (int i = 0; i < 64; i++) {
                     int before = stockProbes;
-                    runLoadRound(f, scope, lines, 20L * (i + 9));
+                    runLoadRound(f, lines, 20L * (i + 9));
                     helper.assertTrue(stockProbes - before <= 64, "no round exceeds the cold source-probe bound");
                 }
                 int baseline = 64 * 64;
@@ -124,14 +140,13 @@ public final class AdaptiveEdgeBackoffGameTests {
                 helper.assertTrue(stockProbes * 10 <= baseline * 3, "actual inventory probes fall by at least 70%");
                 helper.assertValueEqual(stockProbes, 4 * 64 + 60 * 8, "busy lines probe every turn and idle lines once every eight");
                 helper.assertValueEqual(lookups, 0, "warm bindings do not need new capability lookups");
-                assertServerBudget(f, lines);
+                assertServerBudget(f, lines.stream().map(HostedLine::line).toList());
                 helper.succeed();
             } finally {
-                for (var line : lines) {
-                    for (var device : line.dag.devices.values()) {
-                        STORAGE.remove(device.pos());
-                        f.level.removeBlock(device.pos(), false);
-                    }
+                anchors.forEach(pos -> f.level.removeBlock(pos, false));
+                for (var pos : positions) {
+                    STORAGE.remove(pos);
+                    f.level.removeBlock(pos, false);
                 }
             }
         }
@@ -220,8 +235,7 @@ public final class AdaptiveEdgeBackoffGameTests {
                 var writer = f.owned.active();
                 f.bindItems(writer, f.source, buffer);
                 edit(f, writer, TOGGLE_HANDOFF, 1, -1);
-                f.owned.create();
-                var reader = f.owned.active();
+                var reader = f.createLine();
                 helper.assertValueEqual(FactoryControllerGameTests.add(f.owner, reader, buffer, Direction.SOUTH), "ok", "other buffer face");
                 add(f, reader, f.target);
                 helper.assertValueEqual(FactoryControllerGameTests.connect(f.owner, reader, 0, 1, ITEM, Direction.SOUTH, NORTH)
@@ -242,7 +256,7 @@ public final class AdaptiveEdgeBackoffGameTests {
                 reader.dag.resetBackoff();
                 reader.dag.quietSchedule.add(0);
                 container(f, f.source).setItem(0, new ItemStack(Items.IRON_INGOT, 1));
-                var scope = ControllerAccess.graph(f.owner, f.anchor);
+                var scope = ControllerAccess.world(f.level, f.hostId, f.anchor);
                 DagDispatch.run(scope, f.data, writer, 10_000);
                 helper.assertValueEqual(count(f, buffer), 1, "writer committed into the shared barrel");
                 helper.assertTrue(reader.dag.backoff.begin(10_020).get(0), "a quiet 1x consumer receives the next-round wake");
@@ -280,80 +294,64 @@ public final class AdaptiveEdgeBackoffGameTests {
         }
     }
 
-    private static void assertServerBudget(Fixture f, List<Line> templates) {
-        var players = new ArrayList<ServerPlayer>();
-        var running = new ArrayList<Line>();
+    private static void assertServerBudget(Fixture f, List<Line> running) {
         var server = f.level.getServer();
-        try {
-            for (var template : templates) {
-                if (running.size() % LiveLineData.MAX_LINES == 0) {
-                    var player = new Owner(f.level);
-                    player.permission = 2;
-                    player.setPos(f.anchor.getX(), f.anchor.getY(), f.anchor.getZ());
-                    players.add(player);
-                }
-                var owned = f.data.editLines(players.getLast().getUUID());
-                if (running.size() % LiveLineData.MAX_LINES != 0) owned.create();
-                var line = owned.active();
-                line.installGraph(new DagLineState(template.dag.graph, template.dag.devices));
-                line.running = true;
-                running.add(line);
-            }
-            lookups = 0;
-            int peak = 0;
-            for (int i = 1; i <= 8; i++) {
-                int before = lookups;
-                FactoryScheduler.runInterval(server, players);
-                peak = Math.max(peak, lookups - before);
-                long samples = running.stream().mapToLong(line -> line.timingSnapshot().samples()).sum();
-                f.helper.assertValueEqual(samples, 8L * i, "the global scheduler admits only eight total line turns");
-            }
-            f.helper.assertTrue(peak <= 16, "at most two capability lookups per admitted single-edge line");
-            f.helper.assertTrue(running.stream().allMatch(line -> line.timingSnapshot().sampled()), "all 64 lines reached by the rotation");
-            LogUtils.getLogger().info("AutoUI 64-line global budget: peak {} capability lookups and 8 dispatched lines per round", peak);
-            // Keep every port productive and exercise the actual eight-line global turn limit.
-            var cost = new dev.autoui.logistics.profiling.LineProfiler();
-            for (var line : running) line.dag.resetBackoff();
-            for (int round = 0; round < 40; round++) {
-                for (var line : running) {
-                    STORAGE.get(line.dag.devices.get(0).pos()).setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 16));
-                    STORAGE.get(line.dag.devices.get(1).pos()).setStackInSlot(0, ItemStack.EMPTY);
-                }
-                int before = lookups;
-                int beforeProbes = stockProbes;
-                long start = System.nanoTime();
-                FactoryScheduler.runInterval(server, players);
-                long elapsed = System.nanoTime() - start;
-                f.helper.assertValueEqual(stockProbes - beforeProbes, 8, "eight busy lines probe exactly eight source inventories");
-                int delivered = running.stream().mapToInt(line ->
-                        STORAGE.get(line.dag.devices.get(1).pos()).getStackInSlot(0).getCount()).sum();
-                f.helper.assertValueEqual(delivered, 8 * 16, "eight busy lines deliver their full seeded load");
-                if (round >= 8) f.helper.assertValueEqual(lookups - before, 0, "warm busy lines reuse their source and receiver handles");
-                else f.helper.assertTrue(lookups - before <= 16, "cold busy lines resolve at most one source and receiver each");
-                if (round >= 8) cost.recordNanos(elapsed);
-            }
-            var measured = cost.snapshot();
-            LogUtils.getLogger().info("AutoUI 64 busy lines / 32 measured rounds: avg {} us, p95 {} us, peak {} us per scheduler round",
-                    measured.avgMicros(), measured.p95Micros(), measured.maxMicros());
-            f.helper.assertTrue(measured.p95Micros() < 50_000, "warm scheduler p95 fits one 50 ms tick: " + measured);
-        } finally {
-            for (var line : running) {
-                LiveLineService.stop(f.data, line);
-                line.releaseTiming();
-            }
+        for (var line : running) {
+            line.dag.resetBackoff();
+            line.dag.devices.values().forEach(device -> f.level.invalidateCapabilities(device.pos()));
         }
+        lookups = 0;
+        int peak = 0;
+        for (int i = 1; i <= 8; i++) {
+            int before = lookups;
+            FactoryScheduler.runInterval(server);
+            peak = Math.max(peak, lookups - before);
+            long samples = running.stream().mapToLong(line -> line.timingSnapshot().samples()).sum();
+            f.helper.assertValueEqual(samples, 8L * i, "the global scheduler admits only eight total line turns");
+        }
+        f.helper.assertTrue(peak <= 16, "at most two capability lookups per admitted single-edge line");
+        f.helper.assertTrue(running.stream().allMatch(line -> line.timingSnapshot().sampled()), "all 64 lines reached by the rotation");
+        LogUtils.getLogger().info("AutoUI 64-line global budget: peak {} capability lookups and 8 dispatched lines per round", peak);
+        // Keep every port productive and exercise the actual eight-line global turn limit.
+        var cost = new dev.autoui.logistics.profiling.LineProfiler();
+        for (var line : running) line.dag.resetBackoff();
+        for (int round = 0; round < 40; round++) {
+            for (var line : running) {
+                STORAGE.get(line.dag.devices.get(0).pos()).setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 16));
+                STORAGE.get(line.dag.devices.get(1).pos()).setStackInSlot(0, ItemStack.EMPTY);
+            }
+            int before = lookups;
+            int beforeProbes = stockProbes;
+            long start = System.nanoTime();
+            FactoryScheduler.runInterval(server);
+            long elapsed = System.nanoTime() - start;
+            f.helper.assertValueEqual(stockProbes - beforeProbes, 8, "eight busy lines probe exactly eight source inventories");
+            int delivered = running.stream().mapToInt(line ->
+                    STORAGE.get(line.dag.devices.get(1).pos()).getStackInSlot(0).getCount()).sum();
+            f.helper.assertValueEqual(delivered, 8 * 16, "eight busy lines deliver their full seeded load");
+            if (round >= 8) f.helper.assertValueEqual(lookups - before, 0, "warm busy lines reuse their source and receiver handles");
+            else f.helper.assertTrue(lookups - before <= 16, "cold busy lines resolve at most one source and receiver each");
+            if (round >= 8) cost.recordNanos(elapsed);
+        }
+        var measured = cost.snapshot();
+        LogUtils.getLogger().info("AutoUI 64 busy lines / 32 measured rounds: avg {} us, p95 {} us, peak {} us per scheduler round",
+                measured.avgMicros(), measured.p95Micros(), measured.maxMicros());
+        f.helper.assertTrue(measured.p95Micros() < 50_000, "warm scheduler p95 fits one 50 ms tick: " + measured);
     }
 
-    private static void runLoadRound(Fixture f, ControllerAccess.ProbeScope scope, List<Line> lines, long tick) {
+    private record HostedLine(Line line, ControllerAccess.ProbeScope scope) {}
+
+    private static void runLoadRound(Fixture f, List<HostedLine> lines, long tick) {
         for (int i = 0; i < lines.size(); i++) {
-            var line = lines.get(i);
+            var hosted = lines.get(i);
+            var line = hosted.line();
             var from = STORAGE.get(line.dag.devices.get(0).pos());
             var to = STORAGE.get(line.dag.devices.get(1).pos());
             if (i < 4) {
                 from.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 16));
                 to.setStackInSlot(0, ItemStack.EMPTY);
             }
-            DagDispatch.run(scope, f.data, line, tick);
+            DagDispatch.run(hosted.scope(), f.data, line, tick);
             if (i < 4) {
                 f.helper.assertValueEqual(from.getStackInSlot(0).getCount(), 0, "busy source delivers its whole seeded stack");
                 f.helper.assertValueEqual(to.getStackInSlot(0).getCount(), 16, "busy destination receives every turn");
@@ -374,7 +372,7 @@ public final class AdaptiveEdgeBackoffGameTests {
         f.helper.assertValueEqual(line.dag.backoffMultiplier(edge), 8, "precondition: the edge really reached its longest sleep");
     }
 
-    private static void turn(Fixture f) { FactoryScheduler.runInterval(f.level.getServer(), List.of(f.owner)); }
+    private static void turn(Fixture f) { FactoryScheduler.runInterval(f.level.getServer()); }
 
     private static BaseContainerBlockEntity container(Fixture f, BlockPos pos) {
         return (BaseContainerBlockEntity) f.level.getBlockEntity(pos);

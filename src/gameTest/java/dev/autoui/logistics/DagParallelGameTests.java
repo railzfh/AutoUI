@@ -80,14 +80,16 @@ public final class DagParallelGameTests {
                 from.put(member, f.port(2 + member, new Ports(member == 6 ? donor : new ItemStackHandler(), null, null)));
                 var output = member == 6 ? receiver : new ItemStackHandler();
                 if (member != 6) output.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 64));
-                to.put(member, f.port(12 + member, new Ports(output, null, null)));
+                to.put(member, f.port(f.base.anchor.above(12 + member % 4).east(1 + member / 4),
+                        new Ports(output, null, null)));
             }
             var edge = edge(71, 0, 1, ITEM);
             f.install(ITEM, List.of(edge), Map.of(0, primarySource, 1, primaryTarget), Map.of(0, from, 1, to), PRIORITY_FILL);
             f.start();
             var governor = new WorkBudgetGovernor(new WorkBudgetGovernor.Limits(11, 0, 2, 0, 0,
                     1, 0, 1, 0, 0, 1, 2, 2, 2), () -> 0);
-            var context = new WorkBudgetGovernor.Context(f.base.owner.getUUID(), f.base.level.dimension().location().toString(), f.line.id);
+            var context = new WorkBudgetGovernor.Context(f.base.owner.getUUID(), f.base.level.dimension().location().toString(),
+                    f.base.hostId, f.line.id);
             var dag = f.line.dag;
             for (int tick = 1; tick <= 24 && receiver.getStackInSlot(0).isEmpty(); tick++) {
                 governor.beginTick(tick);
@@ -118,7 +120,8 @@ public final class DagParallelGameTests {
             f.start();
             var governor = new WorkBudgetGovernor(new WorkBudgetGovernor.Limits(
                     256, 0, 2, 0, 64, 100, 0, 100, 0, 100, 10, 4, 4, 4), () -> 0);
-            var context = new WorkBudgetGovernor.Context(f.base.owner.getUUID(), f.base.level.dimension().location().toString(), f.line.id);
+            var context = new WorkBudgetGovernor.Context(f.base.owner.getUUID(), f.base.level.dimension().location().toString(),
+                    f.base.hostId, f.line.id);
             for (int tick = 1; tick <= 2; tick++) {
                 governor.beginTick(tick);
                 try (var work = governor.work(context)) {
@@ -242,6 +245,7 @@ public final class DagParallelGameTests {
                     "revoked authority cannot publish run intent");
             armed[0] = false;
             f.base.owner.spectator = false;
+            helper.assertTrue(FactoryControllerGameTests.open(f.base.owner, f.base.anchor), "reopen after the revocation closed the old session");
             f.start();
             helper.succeed();
         }
@@ -850,36 +854,35 @@ public final class DagParallelGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void readinessDoesNotOfferAStartWhenOnlyAnOutOfRangeMemberPairSurvives(GameTestHelper helper) {
+    public static void readinessDoesNotOfferAStartWhenOnlyAnOutOfRangeReceiverSurvives(GameTestHelper helper) {
         try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
-            var center = f.base.anchor.above(40);
+            var center = f.base.anchor.above(2);
             var stock = new ItemStackHandler(1);
             stock.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 8));
             var receiver = new ItemStackHandler(1);
             var s0 = f.port(center.west(5), new Ports(new ItemStackHandler(1), null, null));
-            var t0 = f.port(center.east(5), new Ports(new ItemStackHandler(1), null, null));
-            var s1 = f.port(center.west(100), new Ports(stock, null, null));
-            var t1 = f.port(center.east(100), new Ports(receiver, null, null));
+            var localReceiver = new ItemStackHandler(1);
+            var t0 = f.port(center.east(17), new Ports(receiver, null, null));
+            var s1 = f.port(center.west(16), new Ports(stock, null, null));
+            var t1 = f.port(center.east(5), new Ports(localReceiver, null, null));
             f.install(ITEM, List.of(edge(0, 0, 1, ITEM)), Map.of(0, s0, 1, t0), Map.of(0, Map.of(1, s1), 1, Map.of(1, t1)));
             var owner = f.base.owner;
-            owner.permission = 2;
-            owner.setPos(center.getX() + 0.5, center.getY(), center.getZ() + 0.5);
-            f.base.owned.controllerPos = null;
-            var direct = ControllerAccess.graph(owner, null);
-            helper.assertTrue(LiveLineService.start(direct, f.base.data, f.line).runnable(), "the nearby primaries admit a start");
+            helper.assertTrue(LiveLineService.start(f.scope(), f.base.data, f.line).runnable(), "an in-range target member admits a start");
 
             f.base.level.removeBlock(s0, false);
-            f.base.level.removeBlock(t0, false);
-            DagDispatch.run(direct, f.base.data, f.line);
-            helper.assertValueEqual(stock.getStackInSlot(0).getCount(), 8, "execution cannot use the 200-block pair");
+            f.base.level.removeBlock(t1, false);
+            DagDispatch.run(f.scope(), f.base.data, f.line);
+            helper.assertValueEqual(stock.getStackInSlot(0).getCount(), 8, "the receiver beyond the host boundary cannot debit stock");
             helper.assertTrue(receiver.getStackInSlot(0).isEmpty(), "the out-of-range receiver received nothing");
             var snapshot = DagLineView.snapshot(owner, f.base.owned);
-            helper.assertFalse(snapshot.runnable(), "readiness must agree with the execution pair range");
-            helper.assertValueEqual(snapshot.blockingReason(), INACCESSIBLE, "both surviving ports are individually accessible");
+            helper.assertFalse(snapshot.runnable(), "readiness must agree with execution about the host boundary");
+            helper.assertValueEqual(snapshot.blockingReason(), INACCESSIBLE, "the surviving receiver is outside the host cube");
             helper.assertValueEqual(snapshot.blockedEdge(), 0, "the unpairable edge is reported");
 
-            f.base.level.setBlockAndUpdate(t0, Blocks.GOLD_BLOCK.defaultBlockState());
-            helper.assertTrue(DagLineView.snapshot(owner, f.base.owned).runnable(), "one nearby cross-member pair suffices");
+            f.base.level.setBlockAndUpdate(t1, Blocks.GOLD_BLOCK.defaultBlockState());
+            helper.assertTrue(DagLineView.snapshot(owner, f.base.owned).runnable(), "one in-range cross-member pair suffices");
+            DagDispatch.run(f.scope(), f.base.data, f.line);
+            helper.assertValueEqual(localReceiver.getStackInSlot(0).getCount(), 8, "only the authorized receiver gets the stock");
             helper.succeed();
         }
     }

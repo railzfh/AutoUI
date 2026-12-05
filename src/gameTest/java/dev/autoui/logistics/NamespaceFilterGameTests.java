@@ -38,12 +38,12 @@ public final class NamespaceFilterGameTests {
                 helper.assertValueEqual(add(f.owner, line, spare, NORTH), "ok", "register fallback");
                 helper.assertValueEqual(connect(f.owner, line, 0, 2, ITEM, NORTH, NORTH).diagnostic(), "ok", "connect fallback");
                 var selection = new Selection(DENYLIST, IGNORE_COMPONENTS, List.of("@autoui"));
-                var request = new DagFilterNetwork.Request(UUID.randomUUID(), line.id, 0, ITEM, line.graphRevision,
+                var request = new DagFilterNetwork.Request(GraphGameTestEdits.token(f.owner), UUID.randomUUID(), line.id, 0, ITEM, line.graphRevision,
                         selection, false);
                 helper.assertValueEqual(DagFilterNetwork.apply(f.owner, request).view().diagnostic(), "ok", "install denylist");
                 var registries = f.level.registryAccess();
                 var restored = LiveLineData.load(f.data.save(new CompoundTag(), registries), registries)
-                        .findLines(f.owner.getUUID()).active();
+                        .findController(f.hostId).active();
                 helper.assertValueEqual(restored.dag.graph.edges().getFirst().filter().selection(), selection, "saved world rule");
 
                 var modItem = StockRelay.BLOCK.get().asItem();

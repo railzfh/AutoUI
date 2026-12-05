@@ -38,7 +38,8 @@ public final class InventoryFilterGameTests {
             var reference = sample.reference(12, registries);
             var selection = new Selection(ALLOWLIST, EXACT_COMPONENTS, List.of("minecraft:paper"));
             var before = line.graphRevision;
-            var request = new DagFilterNetwork.Request(UUID.randomUUID(), line.id, 0, ITEM, before, selection, false, reference);
+            var request = new DagFilterNetwork.Request(GraphGameTestEdits.token(f.owner), UUID.randomUUID(), line.id, 0,
+                    ITEM, before, selection, false, reference);
 
             var barrel = (BaseContainerBlockEntity) f.level.getBlockEntity(f.target);
             barrel.lockKey = new LockCode("inventory_filter_test");

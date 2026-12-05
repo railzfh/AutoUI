@@ -170,8 +170,7 @@ public final class MekanismChemicalBridgeGameTests {
                         "ok", "connect writer");
                 helper.assertValueEqual(FactoryControllerGameTests.edit(f.owner, writer, TOGGLE_HANDOFF, 1, -1).diagnostic(),
                         "ok", "mark writer buffer");
-                helper.assertTrue(f.owned.create(), "create reader canvas");
-                var reader = f.owned.active();
+                var reader = f.createLine();
                 add(f, reader, buffer, SOUTH);
                 add(f, reader, f.target, NORTH);
                 helper.assertValueEqual(FactoryControllerGameTests.connect(f.owner, reader, 0, 1, CHEMICAL, SOUTH, NORTH).diagnostic(),
@@ -290,8 +289,7 @@ public final class MekanismChemicalBridgeGameTests {
             f.level.setBlockAndUpdate(otherTarget, Blocks.BARREL.defaultBlockState());
             try {
                 expose(otherTarget, NORTH, List.of(tank(null)));
-                helper.assertTrue(f.owned.create(), "a second canvas can use healthy endpoints");
-                var healthy = f.owned.active();
+                var healthy = f.createLine();
                 add(f, healthy, f.source, NORTH);
                 add(f, healthy, otherTarget, NORTH);
                 helper.assertValueEqual(FactoryControllerGameTests.connect(f.owner, healthy, 0, 1, CHEMICAL, NORTH, NORTH)

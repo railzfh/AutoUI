@@ -174,7 +174,7 @@ public final class DagXrayGameTests {
                 helper.assertValueEqual(empty.cause().node(), 0, "trace starts at the source");
                 helper.assertValueEqual(empty.backoffMultiplier(), 2, "the live snapshot exposes the current idle tier");
                 var saved = f.data.save(new CompoundTag(), f.level.registryAccess());
-                var restored = LiveLineData.load(saved, f.level.registryAccess()).find(f.owner.getUUID(), line.id);
+                var restored = LiveLineData.load(saved, f.level.registryAccess()).find(f.hostId, line.id);
                 helper.assertValueEqual(restored.dag.backoffMultiplier(0), 1, "the SavedData does not restore a runtime tier");
 
                 container(f, f.source).lockKey = new LockCode("xray_test_key");
@@ -202,8 +202,7 @@ public final class DagXrayGameTests {
                 var upstream = f.owned.active();
                 f.bindItems(upstream, f.source, buffer);
                 helper.assertValueEqual(edit(f.owner, upstream, TOGGLE_HANDOFF, 1, -1).diagnostic(), "ok", "mark upstream");
-                helper.assertTrue(f.owned.create(), "create downstream line");
-                var downstream = f.owned.active();
+                var downstream = f.createLine();
                 f.bindItems(downstream, buffer, f.target);
                 helper.assertValueEqual(edit(f.owner, downstream, TOGGLE_HANDOFF, 0, -1).diagnostic(), "ok", "mark downstream");
                 f.start(upstream);
@@ -212,7 +211,7 @@ public final class DagXrayGameTests {
                 fill(f, f.target);
                 scanBlockedChest(f, downstream);
                 scanBlockedChest(f, upstream);
-                LiveLineService.selectLine(f.data, f.owned, upstream.id);
+                helper.assertTrue(ControllerAccess.selectLine(f.owner, upstream.id), "select upstream line");
 
                 var visible = view(f, upstream).xray().get(0);
                 helper.assertValueEqual(visible.cause().handoff().pos(), f.target, "authorized downstream headroom is the root");
@@ -247,8 +246,7 @@ public final class DagXrayGameTests {
                 var upstream = f.owned.active();
                 f.bindMedia(upstream, MediaType.ENERGY);
                 helper.assertValueEqual(edit(f.owner, upstream, TOGGLE_HANDOFF, 1, -1).diagnostic(), "ok", "producer gateway");
-                helper.assertTrue(f.owned.create(), "consumer canvas created");
-                var downstream = f.owned.active();
+                var downstream = f.createLine();
                 helper.assertValueEqual(add(f.owner, downstream, f.target, NORTH, MediaType.ENERGY), "ok", "shared input");
                 helper.assertValueEqual(add(f.owner, downstream, primary, NORTH, MediaType.ENERGY), "ok", "primary receiver");
                 helper.assertValueEqual(connect(f.owner, downstream, 0, 1, MediaType.ENERGY, NORTH, NORTH)
@@ -279,7 +277,7 @@ public final class DagXrayGameTests {
 
                 f.to.energy().receiveEnergy(20_000, false);
                 turn(f, upstream);
-                LiveLineService.selectLine(f.data, f.owned, upstream.id);
+                helper.assertTrue(ControllerAccess.selectLine(f.owner, upstream.id), "select upstream line");
                 var root = view(f, upstream).xray().get(0).cause();
                 helper.assertValueEqual(root.handoff().pos(), member, "the actual receiver, not the full primary");
                 helper.assertValueEqual(root.member(), 7, "the peer forwards the same member ID");
@@ -289,9 +287,12 @@ public final class DagXrayGameTests {
                         return !member.equals(pos) && super.mayInteract(level, pos);
                     }
                 };
+                helper.assertTrue(FactoryControllerGameTests.open(denied, f.anchor)
+                        && ControllerAccess.selectLine(denied, upstream.id), "restricted connection opens the same host and line");
                 var hidden = GraphGameTestEdits.apply(denied, new Request(upstream.id, READ, -1, -1)).xray().get(0).cause();
                 helper.assertTrue(hidden.handoff() == null, "the same owner can no longer receive that peer root");
-                var jumped = CanvasEditService.jump(denied, new JumpRequest(upstream.id, 1, downstream.id, 0));
+                var jumped = CanvasEditService.jump(denied, new JumpRequest(GraphGameTestEdits.token(denied),
+                        java.util.UUID.randomUUID(), upstream.id, 1, downstream.id, 0));
                 helper.assertValueEqual(jumped.diagnostic(), "ok", "the independent gateway can still be opened");
                 helper.assertValueEqual(jumped.xray().get(0).cause().member(), -1, "revoked access suppresses the location");
                 helper.succeed();
