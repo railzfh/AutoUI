@@ -151,9 +151,12 @@ public final class FactoryScheduler {
                 var scope = candidate.scope();
                 // A visited host pays idle even between transfers. Skipped or unloaded ticks do not accrue debt.
                 boolean readyForPower = admitHostIdle(candidate, tick);
-                var line = candidate.owned().nextLine(attempted, item -> !intervalFixture && item.start != null
-                        || (item.running || item.desiredRunning && (item.powerPaused ? readyForPower : item.autoResume))
-                        && (tick >= item.nextTurn || !intervalFixture && (item.dag.turn != null || item.dag.resume != null)), first);
+                var line = candidate.owned().nextLine(attempted, item -> {
+                    if (!intervalFixture && item.start != null) return true;
+                    if (item.powerPaused) return item.desiredRunning && readyForPower;
+                    return (item.running || item.desiredRunning && item.autoResume && readyForPower)
+                            && (tick >= item.nextTurn || item.dag.turn != null || !intervalFixture && item.dag.resume != null);
+                }, first);
                 if (line == null) {
                     idle++;
                     continue;
@@ -161,12 +164,10 @@ public final class FactoryScheduler {
                 attempted.add(line);
                 idle = 0;
                 if (intervalFixture) {
-                    if (!readyForPower) {
-                        LiveLineService.pauseForPower(line, tick);
-                        continue;
-                    }
-                    line.nextTurn = tick + line.profile.intervalTicks();
+                    if (line.powerPaused && !LiveLineService.resumeFromPower(scope, line, candidate.controller(), tick)) continue;
+                    if (!turnDue(line, tick)) continue;
                     if (line.running || LiveLineService.resume(scope, candidate.data(), line, tick).runnable()) {
+                        if (line.dag.turn == null) line.nextTurn = tick + line.profile.intervalTicks();
                         rotation.timings.bind(line, host.dimension);
                         dispatchNanos += timedDispatch(line, () -> DagDispatch.run(scope, candidate.data(), line, tick));
                     }
@@ -178,14 +179,12 @@ public final class FactoryScheduler {
                         line.start.tick(scope, work, tick, LINE_QUANTUM);
                         continue;
                     }
+                    if (line.powerPaused && !LiveLineService.resumeFromPower(scope, line, candidate.controller(), tick)) continue;
                     if (!line.running) {
-                        if (!readyForPower) {
-                            LiveLineService.pauseForPower(line, tick);
-                            continue;
-                        }
                         resume(scope, candidate.data(), line, work, tick);
                         continue;
                     }
+                    if (!turnDue(line, tick)) continue;
                     if (line.dag.turn == null) line.nextTurn = tick + line.profile.intervalTicks();
                     rotation.timings.bind(line, host.dimension);
                     dispatchNanos += timedDispatch(line,
@@ -217,7 +216,7 @@ public final class FactoryScheduler {
             if (!line.running || line.dag.dispatching) continue;
             if (energy.admitIdle(tick)) return true;
             for (var member : candidate.owned().all()) {
-                if (member.running && !member.dag.dispatching) LiveLineService.pauseForPower(member, tick);
+                if (member.running && !member.dag.dispatching) LiveLineService.pauseForPower(member);
             }
             return false;
         }
@@ -225,8 +224,12 @@ public final class FactoryScheduler {
     }
 
     private static void pauseIfStarved(Candidate candidate, Line line, long tick) {
-        if (line.running && !candidate.controller().energy().canRun(tick)
-                && FactoryEnergy.controller(candidate.scope()) == candidate.controller()) LiveLineService.pauseForPower(line, tick);
+        if (line.running && !line.dag.dispatching && !candidate.controller().energy().canRun(tick)
+                && FactoryEnergy.controller(candidate.scope()) == candidate.controller()) LiveLineService.pauseForPower(line);
+    }
+
+    private static boolean turnDue(Line line, long tick) {
+        return tick >= line.nextTurn || line.dag.turn != null;
     }
 
     private static void resume(ProbeScope scope, LiveLineData data, Line line, Work work, long tick) {
@@ -235,7 +238,7 @@ public final class FactoryScheduler {
         var cursor = dag.resume;
         var revision = line.graphRevision;
         BooleanSupplier current = () -> line.dag == dag && revision.equals(line.graphRevision)
-                && dag.resume == cursor && (line.autoResume || line.powerPaused) && line.desiredRunning;
+                && dag.resume == cursor && line.autoResume && line.desiredRunning;
         var ready = LiveLineService.resume(scope, data, line, () -> {
             var result = cursor.probe(scope, line, work, LINE_QUANTUM, current);
             return current.getAsBoolean() ? result
@@ -243,7 +246,7 @@ public final class FactoryScheduler {
         }, tick);
         if (ready != null) {
             dag.resume = null;
-            line.nextTurn = line.running ? tick : tick + line.profile.intervalTicks();
+            if (!line.powerPaused) line.nextTurn = line.running ? tick : tick + line.profile.intervalTicks();
         }
     }
 

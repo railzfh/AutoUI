@@ -81,7 +81,7 @@ final class DagDispatch {
                                   EdgeStep transfer) {
         var dag = line.dag;
         var work = slice.work;
-        if (dag.dispatching) return false;
+        if (dag.dispatching || line.powerPaused) return false;
         if (!line.running || dag.ordered.isEmpty() || line.profile.maxEdgeAttempts() == 0) {
             dag.turn = null;
             return true;
@@ -163,14 +163,15 @@ final class DagDispatch {
             if (maxBackoff > 0) dag.backoff.advance(tick);
         }
 
-        private boolean valid(Line line, ProbeScope scope) {
-            return line.running && line.dag == dag && dag.turn == this && (scope == null || !scope.profilePending());
+        private boolean current(Line line, ProbeScope scope) {
+            return line.dag == dag && dag.turn == this && (scope == null || !scope.profilePending());
         }
 
         boolean run(ProbeScope scope, LiveLineData data, Line line, long tick, Slice slice, EdgeStep transfer) {
             if (mediaMask == 0) return true;
             if (!prepared && !prepare(scope, slice)) return false;
-            if (!valid(line, scope)) return true;
+            if (!current(line, scope)) return true;
+            if (!line.running) return !line.powerPaused;
             while (attempts > 0) {
                 if (bucket == DagGraph.SCHEDULE_BUCKETS) {
                     if (pass != 0 || !excludedQuiet) return true;
@@ -195,8 +196,9 @@ final class DagDispatch {
                     }
                     if (!slice.getAsBoolean()) return false;
                     if (!visit(scope, data, line, tick, at, slice, transfer)) return false;
-                    if (!valid(line, scope)) return true;
                     slot++;
+                    if (!current(line, scope)) return true;
+                    if (!line.running) return !line.powerPaused;
                 }
                 startWindow();
             }
@@ -376,7 +378,8 @@ final class DagDispatch {
             edgeSpent += spent;
             edgeMoved += moved;
             remaining[media] = Math.max(0, remaining[media] - spent);
-            boolean paused = slice.work.paused() && edgeSpent < allowance && valid(line, scope) && observation.fault == null;
+            boolean paused = (line.powerPaused || line.running && slice.work.paused()) && edgeSpent < allowance
+                    && current(line, scope) && observation.fault == null;
             if (paused && spent == 0 && moved == 0) {
                 observation.moved = edgeMoved;
                 observation.state = before;
@@ -602,7 +605,7 @@ final class DagDispatch {
 
         private ParallelDispatch.Outcome settlePairVisit(int from, int to) {
             var result = tryPair(from, to);
-            if (result == DEFERRED || (spent > 0 && work.paused() && observation.fault == null)) {
+            if (result == DEFERRED || (spent > 0 && (line.powerPaused || work.paused()) && observation.fault == null)) {
                 observation.committedDuringPause |= spent > 0;
                 return DEFERRED;
             }
@@ -684,9 +687,8 @@ final class DagDispatch {
                     }
                 };
             } catch (MediaCommitAccess.Deferred deferred) {
-                if (deferred == MediaCommitAccess.Deferred.NO_POWER || deferred == MediaCommitAccess.Deferred.CANCELLED) {
-                    return STOP;
-                }
+                if (deferred == MediaCommitAccess.Deferred.NO_POWER) return DEFERRED;
+                if (deferred == MediaCommitAccess.Deferred.CANCELLED) return STOP;
                 observation.partialScan = deferred == MediaCommitAccess.Deferred.BUDGET;
                 observation.state = observation.partialScan ? "waiting" : "unavailable";
                 if (!observation.partialScan) pointToAccessedMember();
@@ -851,7 +853,7 @@ final class DagDispatch {
                         || !revision.equals(line.graphRevision) || FactoryEnergy.controller(scope) != controller
                         || !current(source) || !current(target)) throw MediaCommitAccess.Deferred.CANCELLED;
                 if (!controller.energy().admitOperation(tick)) {
-                    LiveLineService.pauseForPower(line, tick);
+                    LiveLineService.pauseForPower(line);
                     throw MediaCommitAccess.Deferred.NO_POWER;
                 }
                 // The same reservation owns delivery/refund, even if its first provider stops the line.

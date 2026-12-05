@@ -178,6 +178,101 @@ public final class FactoryEnergyGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void trickleRefillsSettleAllFourMediaInOneLogicalTurn(GameTestHelper helper) {
+        try (var power = new Config(true, 9, 2, 7); var f = new FactoryControllerGameTests.Fixture(helper, 80_000, 16_000)) {
+            f.seedItems(1024);
+            var from = new Tank(50);
+            var to = new Tank(0);
+            ChemicalCapabilities.withBridge(new ChemicalCapabilities.Bridge() {
+                @Override public ChemicalPort block(Level level, BlockPos pos, Direction face) {
+                    if (f.level != level || face != Direction.NORTH) return null;
+                    return pos.equals(f.source) ? from : pos.equals(f.target) ? to : null;
+                }
+                @Override public ChemicalPort item(ItemStack stack) { return null; }
+            }, () -> {
+                var line = f.configure();
+                f.bindMedia(line, CHEMICAL);
+                var storage = input(f);
+                storage.receiveEnergy(9, false);
+                f.start(line);
+                var governor = budget(256, 4096);
+                // Four 64-item packets, then one operation for each of the three other media.
+                for (long time = 1; time <= 7; time++) {
+                    storage.receiveEnergy(9, false);
+                    for (int slice = 0; slice < 4; slice++) tick(f, time, governor);
+                }
+                f.assertDelivery(768, 32_768);
+                helper.assertValueEqual(f.from.fluid().getFluidAmount(), 8_000, "one fluid allowance extracted");
+                helper.assertValueEqual(f.to.fluid().getFluidAmount(), 8_000, "one fluid allowance delivered");
+                helper.assertTrue(from.contents(0).isEmpty(), "chemical source was served");
+                helper.assertValueEqual(to.contents(0).amount(), 50L, "the chemical move was conserved");
+                helper.assertFalse(line.dag.hasFault(), "power suspension was not a write fault");
+                helper.assertValueEqual(storage.getEnergyStored(), 0, "each refill paid for one committed operation");
+            });
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void equalPriorityDisjointRoutesBothKeepTheirTrickleFedTurnShare(GameTestHelper helper) {
+        try (var power = new Config(true, 9, 2, 7); var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var anotherSource = f.source.south(2);
+            var anotherTarget = f.target.south(2);
+            f.level.setBlockAndUpdate(anotherSource, Blocks.CHEST.defaultBlockState());
+            f.level.setBlockAndUpdate(anotherTarget, Blocks.CHEST.defaultBlockState());
+            try {
+                f.seedItems(512);
+                var second = f.level.getBlockEntity(anotherSource, BlockEntityType.CHEST).orElseThrow();
+                for (int slot = 0; slot < 8; slot++) second.setItem(slot, new ItemStack(Items.IRON_INGOT, 64));
+                var line = f.owned.active();
+                f.bindItems(line, f.source, f.target);
+                helper.assertValueEqual(FactoryControllerGameTests.add(f.owner, line, anotherSource, Direction.NORTH),
+                        "ok", "second edge uses a distinct source buffer");
+                helper.assertValueEqual(FactoryControllerGameTests.add(f.owner, line, anotherTarget, Direction.NORTH),
+                        "ok", "second edge uses a distinct target buffer");
+                helper.assertValueEqual(FactoryControllerGameTests.edit(f.owner, line, DagNetwork.Op.ADD_EDGE, 2, 3)
+                        .diagnostic(), "ok", "second edge has the same default priority");
+                var storage = input(f);
+                storage.receiveEnergy(9, false);
+                f.start(line);
+                var governor = budget(256, 4096);
+                for (long time : new long[]{1, 2, 3, 4, 21, 22, 23, 24}) {
+                    storage.receiveEnergy(9, false);
+                    for (int slice = 0; slice < 4; slice++) tick(f, time, governor);
+                }
+                f.assertDelivery(256, 0);
+                helper.assertValueEqual(second.countItem(Items.IRON_INGOT), 256, "the second source was served in both turns");
+                helper.assertValueEqual(f.level.getBlockEntity(anotherTarget, BlockEntityType.CHEST).orElseThrow()
+                        .countItem(Items.IRON_INGOT), 256, "both peers got the same share of the two item allowances");
+                helper.assertValueEqual(storage.getEnergyStored(), 0, "all refills funded real item packets");
+                helper.succeed();
+            } finally {
+                f.level.removeBlock(anotherSource, false);
+                f.level.removeBlock(anotherTarget, false);
+            }
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void aTrickleFedSingleRouteCannotStartAnotherTurnBeforeItsSpeedInterval(GameTestHelper helper) {
+        try (var power = new Config(true, 9, 2, 7); var f = new FactoryControllerGameTests.Fixture(helper)) {
+            f.seedItems(1024);
+            var line = f.owned.active();
+            f.bindItems(line, f.source, f.target);
+            var storage = input(f);
+            storage.receiveEnergy(9, false);
+            f.start(line);
+            var governor = budget(256, 4096);
+            for (long time = 1; time <= 21; time++) {
+                storage.receiveEnergy(9, false);
+                for (int slice = 0; slice < 4; slice++) tick(f, time, governor);
+                f.assertDelivery(1024 - 64 * (time == 21 ? 5 : Math.min((int) time, 4)), 0);
+            }
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void escrowDeliveryPaysOnceAndStopCancelsLaterRefills(GameTestHelper helper) {
         try (var power = new Config(true, 100, 2, 7); var f = new FactoryControllerGameTests.Fixture(helper)) {
             f.seedItems(0);

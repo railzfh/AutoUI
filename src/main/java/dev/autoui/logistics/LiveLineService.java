@@ -360,6 +360,7 @@ final class LiveLineService {
     }
 
     static Readiness publishStart(LiveLineData data, Line line, FactoryController.Entity controller, long tick) {
+        if (line.powerPaused) return Readiness.NO_POWER;
         line.dag.resetBackoff();
         line.desiredRunning = true;
         line.powerPaused = controller != null && !controller.energy().canRun(tick);
@@ -369,13 +370,20 @@ final class LiveLineService {
         return line.powerPaused ? Readiness.NO_POWER : Readiness.READY;
     }
 
-    static void pauseForPower(Line line, long tick) {
+    static void pauseForPower(Line line) {
         if (!line.desiredRunning || line.powerPaused) return;
         line.running = false;
         line.powerPaused = true;
-        line.dag.turn = null;
-        line.dag.resume = null;
-        line.nextTurn = tick;
+    }
+
+    static boolean resumeFromPower(ProbeScope scope, Line line, FactoryController.Entity controller, long tick) {
+        // This was already an authorized Start. Dispatch reacquires each endpoint before writing.
+        if (!line.powerPaused || !line.desiredRunning || line.dismantle != null
+                || !scope.anchorAvailable() || !scope.profileCurrent() || scope.profilePending()
+                || !controller.energy().admitIdle(tick)) return false;
+        line.powerPaused = false;
+        line.running = true;
+        return true;
     }
 
     static void stop(LiveLineData data, Line line) {
