@@ -16,6 +16,7 @@ public final class ControllerAcl {
 
     private final Map<UUID, ControllerRole> explicitRoles;
     private final ControllerRole teamRole;
+    private final UUID revision = UUID.randomUUID();
 
     private ControllerAcl(Map<UUID, ControllerRole> explicitRoles, ControllerRole teamRole) {
         this.explicitRoles = Map.copyOf(explicitRoles);
@@ -24,6 +25,7 @@ public final class ControllerAcl {
 
     public Map<UUID, ControllerRole> explicitRoles() { return explicitRoles; }
     public ControllerRole teamRole() { return teamRole; }
+    public UUID revision() { return revision; }
 
     ControllerRole role(UUID ownerId, UUID actorId, boolean remoteOperator, BooleanSupplier sameParty) {
         if (ownerId == null || actorId == null) return ControllerRole.DENIED;
