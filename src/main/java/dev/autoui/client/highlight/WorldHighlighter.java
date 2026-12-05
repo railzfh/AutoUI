@@ -40,7 +40,7 @@ public final class WorldHighlighter {
     private static ControllerMark controllerMark;
     private static HostToken legacyHost;
 
-    private record ControllerMark(HostRef ref, FactoryController.Entity entity, int radius, boolean outline, boolean range) {}
+    private record ControllerMark(HostRef ref, int radius, boolean outline, boolean range) {}
 
     private WorldHighlighter() {}
 
@@ -74,9 +74,7 @@ public final class WorldHighlighter {
     public static void showController(HostRef ref, int radius, boolean outline, boolean range) {
         inCurrentWorld(() -> {
             controllerMark = ref != null && (outline || range) && ref.dimension().equals(lastLevel.dimension())
-                    && lastLevel.hasChunkAt(ref.pos()) && lastLevel.getBlockEntity(ref.pos()) instanceof FactoryController.Entity entity
-                    && ref.hostId().equals(entity.controllerId())
-                    ? new ControllerMark(ref, entity, radius, outline, range) : null;
+                    ? new ControllerMark(ref, radius, outline, range) : null;
         });
     }
 
@@ -146,8 +144,9 @@ public final class WorldHighlighter {
         var mark = controllerMark;
         boolean bound = mark != null && player != null && RegistrarClient.worldViewCurrent(Source.WAND)
                 && mark.ref().equals(DeviceRegistrar.binding(DeviceRegistrar.held(player)))
-                && level.hasChunkAt(mark.ref().pos()) && level.getBlockEntity(mark.ref().pos()) == mark.entity()
-                && mark.ref().hostId().equals(mark.entity().controllerId());
+                && level.hasChunkAt(mark.ref().pos())
+                && level.getBlockEntity(mark.ref().pos()) instanceof FactoryController.Entity entity
+                && mark.ref().hostId().equals(entity.controllerId());
         boolean outline = bound && mark.outline() && visible.test(mark.ref().pos())
                 && DeviceHighlights.withinDistance(mark.ref().pos(), camera, distance);
         boolean range = bound && mark.range() && event.getFrustum().isVisible(new AABB(mark.ref().pos()).inflate(mark.radius()))

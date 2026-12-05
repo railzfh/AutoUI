@@ -290,7 +290,7 @@ public final class RegistrarNetwork {
                 && (response.openIntent == null ? response.open() : !response.openIntent.equals(client.consumedOpenIntent));
     }
 
-    static Response decodePages(List<PagedWire.Page> pages, RegistryAccess registries) {
+    public static Response decodePages(List<PagedWire.Page> pages, RegistryAccess registries) {
         var reader = new Rows();
         PagedWire.requireComplete(pages);
         PagedWire.readRecords(pages, registries, reader::read);

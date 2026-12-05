@@ -46,6 +46,12 @@ public final class RegistrarJadePlugin implements IWailaPlugin {
         public ResourceLocation getUid() { return ID; }
 
         @Override
+        public boolean shouldRequestData(BlockAccessor target) {
+            return !target.isFakeBlock() && (target.getBlock() instanceof FactoryController
+                    || !target.getLevel().isClientSide() || RegistrarClient.hudContextReady());
+        }
+
+        @Override
         public void appendServerData(CompoundTag tag, BlockAccessor target) {
             if (target.isFakeBlock() || !(target.getPlayer() instanceof ServerPlayer actor)) return;
             var level = actor.serverLevel();

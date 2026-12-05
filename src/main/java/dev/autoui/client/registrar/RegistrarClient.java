@@ -214,6 +214,8 @@ public final class RegistrarClient {
 
     public static boolean showInspection(Source source) { return source == displaySource(Minecraft.getInstance()); }
 
+    public static boolean hudContextReady() { return view(displaySource(Minecraft.getInstance())) != null; }
+
     private static void refreshMarks(Source source) {
         var lane = lane(source);
         var snapshot = view(source);

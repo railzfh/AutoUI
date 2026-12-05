@@ -10,7 +10,6 @@ import dev.autoui.logistics.model.Availability;
 import dev.autoui.logistics.registry.RegistrarRegistry;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.nbt.CompoundTag;
@@ -73,19 +72,18 @@ public final class RegistrarRuntimeGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void joinedTargetCannotWriteIntoOfflineNativeReservation(GameTestHelper helper) {
-        joinedTargetCannotWriteIntoOfflineReservation(helper, true);
+    public static void joinedTargetCannotWriteIntoSameHostNativeReservation(GameTestHelper helper) {
+        joinedTargetCannotWriteIntoSameHostReservation(helper, true);
     }
 
     @GameTest(template = "line_test")
-    public static void joinedTargetCannotWriteIntoOfflineGlobalReservation(GameTestHelper helper) {
-        joinedTargetCannotWriteIntoOfflineReservation(helper, false);
+    public static void joinedTargetCannotWriteIntoSameHostGlobalReservation(GameTestHelper helper) {
+        joinedTargetCannotWriteIntoSameHostReservation(helper, false);
     }
 
-    private static void joinedTargetCannotWriteIntoOfflineReservation(GameTestHelper helper, boolean nativeBinding) {
+    private static void joinedTargetCannotWriteIntoSameHostReservation(GameTestHelper helper, boolean nativeBinding) {
         try (var f = new Fixture(helper)) {
             var partner = f.target.south();
-            var offline = f.data.editLines(UUID.randomUUID());
             var id = UUID.randomUUID();
             f.level.setBlockAndUpdate(partner, Blocks.CHEST.defaultBlockState());
             try {
@@ -97,10 +95,11 @@ public final class RegistrarRuntimeGameTests {
                 f.start(line);
 
                 if (nativeBinding) {
-                    offline.active().installGraph(new DagLineState(new DagGraph(List.of(0), List.of()),
+                    helper.assertTrue(f.owned.create(), "the same host owns both canvases");
+                    f.owned.active().installGraph(new DagLineState(new DagGraph(List.of(0), List.of()),
                             Map.of(0, new DagLineState.Device(partner, CHEST, NORTH, NORTH))));
                 } else {
-                    offline.registrar.put(new RegistrarRegistry.Device(id, GLOBAL, partner, NORTH, CHEST, false, Map.of()));
+                    f.owned.registrar.put(new RegistrarRegistry.Device(id, GLOBAL, partner, NORTH, CHEST, false, Map.of()));
                 }
                 for (int i = 0; i < box(f, f.target).getContainerSize(); i++) {
                     box(f, f.target).setItem(i, new ItemStack(Items.COBBLESTONE, 64));
@@ -109,12 +108,11 @@ public final class RegistrarRuntimeGameTests {
 
                 turn(f, line);
                 helper.assertValueEqual(List.of(iron(f, f.source), iron(f, partner)), List.of(32, 0),
-                        "a full target cannot overflow into an offline owner's reserved half");
+                        "a full target cannot overflow into a reserved half on the same host");
                 helper.assertValueEqual(line.dag.edge(0).state, "denied", "the merged target is inaccessible");
                 helper.succeed();
             } finally {
-                offline.active().installGraph(DagLineState.empty());
-                offline.registrar.remove(id);
+                f.owned.registrar.remove(id);
                 f.level.removeBlock(partner, false);
             }
         }
@@ -164,6 +162,7 @@ public final class RegistrarRuntimeGameTests {
                 var b = lines.downstream();
                 helper.assertTrue(f.owned.create(), "third canvas created");
                 var c = f.owned.active();
+                helper.assertTrue(ControllerAccess.selectLine(f.owner, c.id), "third canvas selected in this console");
                 var other = register(f, c.id, primary);
                 var array = f.owned.registrar.scope(c.id).createArray("Barrels");
                 var batch = new RegistrarGraphEdits.Batch(f.owned);
@@ -198,7 +197,7 @@ public final class RegistrarRuntimeGameTests {
                 helper.assertFalse(binding(c, other).lost(), "the healthy array primary is unchanged");
                 var registries = f.level.registryAccess();
                 var restored = LiveLineData.load(f.data.save(new CompoundTag(), registries), registries);
-                var owner = restored.findLines(f.owner.getUUID());
+                var owner = restored.findController(f.owned.controllerId);
                 helper.assertTrue(owner.registrar.device(lost.id()).lost(), "restored library retained the lost UUID");
                 for (var line : List.of(a, b, c)) {
                     helper.assertTrue(binding(owner.byId(line.id), lost.id()).lost(), "restored reference in " + line.id);
@@ -213,7 +212,7 @@ public final class RegistrarRuntimeGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void unloadedRegisteredBindingIsNotLostOrForceLoaded(GameTestHelper helper) {
+    public static void outOfRangeUnloadedBindingIsNotLostOrForceLoaded(GameTestHelper helper) {
         try (var f = new Fixture(helper)) {
             var pos = new BlockPos(27_100_039, f.source.getY(), 27_100_007);
             helper.assertFalse(f.level.hasChunkAt(pos), "fixture binding's chunk is unloaded");
@@ -227,7 +226,7 @@ public final class RegistrarRuntimeGameTests {
                 f.data.setDirty(false);
                 var binding = binding(line, device.id());
                 var port = DagDeviceAccess.port(ControllerAccess.graph(f.owner, f.anchor), binding, ITEM, NORTH, true, line.dag);
-                helper.assertValueEqual(port.status(), Availability.UNLOADED, "an unloaded device is only temporarily unavailable");
+                helper.assertValueEqual(port.status(), Availability.INACCESSIBLE, "the host range rejects the device before any world read");
                 helper.assertFalse(f.owned.registrar.device(device.id()).lost() || line.dag.device(0, 0).lost() || f.data.isDirty(),
                         "an unloaded probe did not persist a loss");
                 helper.assertFalse(f.level.hasChunkAt(pos), "the probe did not load the chunk");
@@ -251,6 +250,7 @@ public final class RegistrarRuntimeGameTests {
         f.start(a);
         f.helper.assertTrue(f.owned.create(), "second canvas created");
         var b = f.owned.active();
+        f.helper.assertTrue(ControllerAccess.selectLine(f.owner, b.id), "second canvas selected in this console");
         var target = register(f, b.id, f.target);
         apply(f, "REFERENCE", b.id, global.toString(), -1);
         wire(f, b, global, target, ThresholdRule.NONE);
@@ -259,8 +259,8 @@ public final class RegistrarRuntimeGameTests {
     }
 
     private static void hold(Fixture f) {
-        var wand = BuiltInRegistries.ITEM.get(ResourceLocation.fromNamespaceAndPath(AutoUi.ID, "device_registrar"));
-        f.owner.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(wand));
+        HostBoundRegistrarGameTests.equip(f.owner, InteractionHand.MAIN_HAND);
+        HostBoundRegistrarGameTests.interact(f.owner, f.anchor, InteractionHand.MAIN_HAND, true);
         RegistrarSessions.open(f.owner);
     }
 
@@ -270,8 +270,8 @@ public final class RegistrarRuntimeGameTests {
         f.owner.setPos(hit.x, hit.y - f.owner.getEyeHeight(), hit.z - 2);
         f.owner.aimed = new BlockHitResult(hit, NORTH, pos, false);
         DeviceRegistrarGameTests.registrarClick(f, pos, NORTH, false);
-        var at = f.data.registrar.at(pos);
-        f.helper.assertTrue(at != null && at.library() == f.owned.registrar && at.device().scope().equals(scope),
+        var at = f.owned.registrar.at(pos);
+        f.helper.assertTrue(at != null && at.device().scope().equals(scope),
                 "registration for " + pos + " failed: " + f.owner.message);
         return at.device().id();
     }

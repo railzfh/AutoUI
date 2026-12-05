@@ -317,8 +317,10 @@ public final class RegistrarSessions {
 
     static void request(ServerPlayer player, Request request) {
         var lane = new Lane(player, request.source());
-        var ctx = lane.resolve();
         boolean sync = request.op() == Op.SYNC;
+        var session = lane.startSession();
+        if (!session.admit(player.serverLevel().getServer().getTickCount(), sync)) return;
+        var ctx = lane.resolve();
         if (ctx == null) {
             if (!sync) RegistrarService.feedback(player, "denied");
             send(lane, null, false);
@@ -328,8 +330,6 @@ public final class RegistrarSessions {
             if (!sync) RegistrarService.feedback(player, "stale");
             return;
         }
-        var session = lane.startSession();
-        if (!session.admit(player.serverLevel().getServer().getTickCount(), sync)) return;
         if (!sync && (session.view == null || !session.view.token().equals(request.view()) || !session.view.current(ctx))) {
             RegistrarService.feedback(player, "stale");
         } else if (request.op().canvasEdit()) {
@@ -548,7 +548,7 @@ public final class RegistrarSessions {
     private static boolean recheck(Lane lane, ProjectionQueue queue, Session session, Published view,
                                    WorkBudgetGovernor governor, int now, long start) {
         try (var work = governor.work(view.metering)) {
-            if (!work.maintenance(1)) return true;
+            if (!work.recheck(1)) return true;
             var ctx = lane.resolve();
             if (!view.view.sameAuthority(ctx)) {
                 // A delayed stream for one host must not bootstrap a view of the next host.
