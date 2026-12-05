@@ -63,6 +63,7 @@ public final class RegistrarJadePlugin implements IWailaPlugin {
                 if (read == null) return;
                 row.putUUID("host", read.host());
                 row.putUUID("device", read.device());
+                row.putString("line", read.line());
                 if (read.consoleSession() != null) row.putUUID("session", read.consoleSession());
             }
             row.putUUID("actor", actor.getUUID());
@@ -87,7 +88,8 @@ public final class RegistrarJadePlugin implements IWailaPlugin {
                 return;
             }
             if (!row.hasUUID("device")) return;
-            var proof = new DeviceRead(row.getUUID("host"), row.hasUUID("session") ? row.getUUID("session") : null, row.getUUID("device"));
+            var proof = new DeviceRead(row.getUUID("host"), row.hasUUID("session") ? row.getUUID("session") : null,
+                    row.getString("line"), row.getUUID("device"));
             var device = RegistrarClient.hudDevice(target.getLevel(), target.getPosition(),
                     BuiltInRegistries.BLOCK.getKey(target.getBlock()), proof);
             if (device == null) return;

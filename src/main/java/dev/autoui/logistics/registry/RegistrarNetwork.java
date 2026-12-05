@@ -169,6 +169,15 @@ public final class RegistrarNetwork {
         return view == null ? null : view.latest;
     }
 
+    /** Whether the client should let an offhand tool intercept a normal main-hand block interaction. */
+    public static boolean writableWand(dev.autoui.logistics.ControllerAccess.HostRef ref) {
+        var response = received(Source.WAND);
+        if (response == null || NO_VIEW.equals(response.view)) return false;
+        var authority = RegistrarSnapshot.authority(response.state);
+        return authority != null && authority.writable() && authority.host().equals(ref.hostId())
+                && authority.anchor().equals(ref.pos()) && ref.dimension().location().toString().equals(response.state.getString("dimension"));
+    }
+
     public static boolean isFeedback(Component message) {
         return message.getContents() instanceof TranslatableContents text && text.getKey().startsWith("autoui.registrar.feedback.");
     }

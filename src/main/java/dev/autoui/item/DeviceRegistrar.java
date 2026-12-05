@@ -3,8 +3,10 @@ package dev.autoui.item;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import dev.autoui.AutoUi;
 import dev.autoui.logistics.ControllerAccess.HostRef;
+import dev.autoui.logistics.ControllerAccess;
 import dev.autoui.logistics.FactoryController;
 import dev.autoui.logistics.RegistrarSessions;
+import dev.autoui.logistics.registry.RegistrarNetwork;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.UUIDUtil;
@@ -89,6 +91,12 @@ public final class DeviceRegistrar extends Item {
         boolean controller = level.hasChunkAt(pos) && level.getBlockState(pos).getBlock() instanceof FactoryController;
         boolean sneak = actor.isShiftKeyDown();
         if (controller && !sneak) return;
+        if (event.getHand() == InteractionHand.MAIN_HAND && wand == actor.getOffhandItem() && !controller) {
+            var ref = binding(wand);
+            if (ref == null || !level.dimension().equals(ref.dimension())) return;
+            if (actor instanceof ServerPlayer player ? !ControllerAccess.boundGraph(player, ref).role().canWrite()
+                    : !RegistrarNetwork.writableWand(ref)) return;
+        }
 
         // Client consumption stops vanilla from falling through to item use; the hit packet still reaches the server.
         event.setCancellationResult(InteractionResult.sidedSuccess(level.isClientSide()));

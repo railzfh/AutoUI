@@ -513,6 +513,7 @@ public final class LiveLineNetwork {
         var graph = ControllerAccess.activeGraph(player);
         var host = describe(graph);
         if (host == null || !supports(player, OpenConsolePayload.ID)) return;
+        RegistrarSessions.supersedeWandOpen(player);
         dropRefresh(player);
         CanvasEditService.clear(player);
         BlueprintUploads.drop(player);
@@ -666,10 +667,14 @@ public final class LiveLineNetwork {
     private static ActiveGraph acceptConsoleRequest(ServerPlayer player, LineRequestLimits.Lane lane,
                                                      HostToken host, String line, boolean write) {
         if (host == null || !supports(player, PagedWire.Page.ID) || !LineRequestLimits.admit(player, lane)) return null;
-        var target = write ? ControllerAccess.writableGraph(player) : ControllerAccess.activeGraph(player);
+        var target = ControllerAccess.activeGraph(player);
         var error = targetError(target, host, line);
+        if (error == null && write && !target.role().canWrite()) {
+            feedback(player, "read_only");
+            return null;
+        }
         if (error == null) return target;
-        if (lane != CONSOLE_SYNC) feedback(player, "denied".equals(error) ? "unauthorized" : "line_changed");
+        if (lane != CONSOLE_SYNC) feedback(player, host.equals(token(target)) ? "line_changed" : "session_expired");
         var opened = OPENED.get(player);
         if (opened != null && opened.token().equals(host)) syncActive(player);
         return null;

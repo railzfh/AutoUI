@@ -622,5 +622,7 @@
   "autoui.controller.command.empty": "No loaded controllers on this page.",
   "autoui.controller.command.next": "Next page",
   "autoui.controller.command.previous": "Previous page",
-  "autoui.controller.command.open_hint": "Open controller"
+  "autoui.controller.command.open_hint": "Open controller",
+  "autoui.live.feedback.read_only": "Observer access is read-only.",
+  "autoui.live.feedback.session_expired": "This controller session has expired. Open the controller again."
 }

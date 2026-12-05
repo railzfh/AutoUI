@@ -146,7 +146,8 @@ public final class RegistrarClient {
         liveLine = line;
         if (lineChanged) console.reads.request();
         if (consoleChanged || lineChanged) arrayNames = console.view == null ? Map.of() : console.view.arrayNames(console.view.line());
-        if (view(Source.WAND) != null && RegistrarNetwork.takeOpen()) client.setScreen(new DeviceRegistrarScreen());
+        if (RegistrarNetwork.takeOpen() && client.screen == null && view(Source.WAND) != null)
+            client.setScreen(new DeviceRegistrarScreen());
 
         var source = displaySource(client);
         if (consoleChanged || console.markedView != view(Source.CONSOLE)) refreshMarks(Source.CONSOLE);
@@ -271,6 +272,8 @@ public final class RegistrarClient {
         if (proof == null || snapshot == null || tooltipLevel != level || !level.hasChunkAt(pos)
                 || !snapshot.authority().host().equals(proof.host())
                 || !Objects.equals(snapshot.authority().consoleSession(), proof.consoleSession())
+                || !snapshot.line().equals(proof.line())
+                || proof.consoleSession() != null && !snapshot.line().equals(currentLine())
                 || !level.dimension().location().toString().equals(snapshot.dimension())) return null;
         var row = snapshot.activeAt(snapshot.dimension(), pos, block);
         if (row == null || !row.id().equals(proof.device().toString())) return null;

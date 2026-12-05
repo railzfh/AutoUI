@@ -622,5 +622,7 @@
   "autoui.controller.command.empty": "本页没有已加载的中控台。",
   "autoui.controller.command.next": "下一页",
   "autoui.controller.command.previous": "上一页",
-  "autoui.controller.command.open_hint": "打开中控台"
+  "autoui.controller.command.open_hint": "打开中控台",
+  "autoui.live.feedback.read_only": "观察者只能查看，不能编辑或启停产线。",
+  "autoui.live.feedback.session_expired": "中控会话已失效，请重新打开中控台。"
 }

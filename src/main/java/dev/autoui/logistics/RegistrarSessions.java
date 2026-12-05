@@ -247,7 +247,7 @@ public final class RegistrarSessions {
         send(lane, null, false);
     }
 
-    public record DeviceRead(UUID host, UUID consoleSession, UUID device) {}
+    public record DeviceRead(UUID host, UUID consoleSession, String line, UUID device) {}
 
     /** Jade asks about only its current target, through the real actor's current source and physical access. */
     public static DeviceRead deviceRead(ServerPlayer player, BlockPos pos) {
@@ -259,7 +259,7 @@ public final class RegistrarSessions {
         if (at == null || RegistrarService.access(ctx.access(), pos) != Availability.AVAILABLE) return null;
         var device = at.device();
         if (!device.block().equals(UniversalDeviceAdapter.blockId(ctx.access().level(), pos))) return null;
-        return new DeviceRead(ctx.graph().hostId(), ctx.graph().sessionId(), device.id());
+        return new DeviceRead(ctx.graph().hostId(), ctx.graph().sessionId(), ctx.line().id, device.id());
     }
 
     public static void click(ServerPlayer player, BlockPos pos, Direction side, boolean sneak) {
@@ -644,6 +644,15 @@ public final class RegistrarSessions {
 
     public static void invalidateConsole(ServerPlayer player) {
         send(new Lane(player, Source.CONSOLE), null, false);
+    }
+
+    static void supersedeWandOpen(ServerPlayer player) {
+        var lane = new Lane(player, Source.WAND);
+        var session = lane.session();
+        if (session == null || session.openIntent == null) return;
+        session.openIntent = null;
+        PagedNetwork.cancelServer(player, Source.WAND.kind());
+        send(lane, lane.resolve(), false);
     }
 
     private static List<Lane> lanes(ServerLevel level, UUID host) {
