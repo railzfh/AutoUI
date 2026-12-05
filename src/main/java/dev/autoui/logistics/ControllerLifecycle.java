@@ -30,11 +30,37 @@ final class ControllerLifecycle {
         boolean matches(UUID id, UUID ownerId) { return id != null && id.equals(controller) && Objects.equals(owner, ownerId); }
     }
 
+    enum PendingDismantle {
+        NONE(""), WORLD("world"), OWNER_ONLY("owner_only");
+
+        final String tag;
+
+        PendingDismantle(String tag) { this.tag = tag; }
+
+        static PendingDismantle read(String value) {
+            return switch (value) {
+                case "world" -> WORLD;
+                case "owner_only" -> OWNER_ONLY;
+                default -> NONE;
+            };
+        }
+    }
+
     static boolean capturing(ServerLevel level) { return level.captureBlockSnapshots || level.restoringBlockSnapshots; }
 
     static void deferRegistration(ServerLevel level, BlockPos pos) {
-        PENDING.computeIfAbsent(level, ignored -> new LinkedHashMap<>())
-                .putIfAbsent(pos.immutable(), new Pending(null, null, null));
+        positions(level).putIfAbsent(pos.immutable(), new Pending(null, null, null));
+    }
+
+    static boolean deferPendingDismantle(ServerLevel level, LiveLineData.PlayerLines hosted) {
+        if (hosted.pendingDismantle == PendingDismantle.NONE) return false;
+        positions(level).compute(hosted.controllerPos, (ignored, previous) -> previous != null && previous.hosted() == hosted
+                ? previous : new Pending(hosted.controllerId, hosted.ownerId, hosted));
+        return true;
+    }
+
+    private static LinkedHashMap<BlockPos, Pending> positions(ServerLevel level) {
+        return PENDING.computeIfAbsent(level, ignored -> new LinkedHashMap<>());
     }
 
     static boolean restoringIdentity(ServerLevel level, BlockPos pos, UUID id, UUID owner) {
@@ -53,8 +79,14 @@ final class ControllerLifecycle {
         if (capturing(level)) {
             var id = removed != null ? removed.controllerId() : owned == null ? null : owned.controllerId;
             var owner = removed != null ? removed.ownerId() : owned == null ? null : owned.ownerId;
-            PENDING.computeIfAbsent(level, ignored -> new LinkedHashMap<>()).compute(pos.immutable(),
+            var pending = positions(level).compute(pos.immutable(),
                     (ignored, earlier) -> earlier != null && earlier.controller() != null ? earlier : new Pending(id, owner, owned));
+            if (owned != null && pending.hosted() == owned && owned.pendingDismantle == PendingDismantle.NONE) {
+                // A level may save and unload before the first stable post-tick observation.
+                owned.pendingDismantle = pending.matches(owned.controllerId, owned.ownerId)
+                        ? PendingDismantle.WORLD : PendingDismantle.OWNER_ONLY;
+                data.setDirty();
+            }
             return null;
         }
         return retire(level, data, owned, conflicting);
@@ -62,7 +94,8 @@ final class ControllerLifecycle {
 
     static Dismantle retire(ServerLevel level, LiveLineData data, LiveLineData.PlayerLines owned, boolean conflicting) {
         if (owned == null || !data.removeController(owned)) return null;
-        var dismantle = new Dismantle(level, data, owned, conflicting ? owned.ownerId : null);
+        boolean ownerOnly = conflicting || owned.pendingDismantle == PendingDismantle.OWNER_ONLY;
+        var dismantle = new Dismantle(level, data, owned, ownerOnly ? owned.ownerId : null);
         for (var line : owned.all()) line.dismantle = dismantle;
         LiveLineService.pause(data, owned, false);
         FactoryScheduler.untrack(level, owned.controllerPos, owned.controllerId);
@@ -76,10 +109,10 @@ final class ControllerLifecycle {
             // Only this retired host owns the card; relinquish it before any callback can reenter.
             var card = hosted.upgrades.takeCard();
             try {
-                if (!card.isEmpty()) data.dropAt(level, hosted.controllerPos, card, recoveryOwner);
+                RegistrarSessions.invalidateHost(level, hosted.controllerId);
             } finally {
                 try {
-                    RegistrarSessions.invalidateHost(level, hosted.controllerId);
+                    if (!card.isEmpty()) data.dropAt(level, hosted.controllerPos, card, recoveryOwner);
                 } finally {
                     for (var line : hosted.all()) settle(line);
                 }
@@ -102,19 +135,24 @@ final class ControllerLifecycle {
         for (int attempts = Math.min(positions.size(), 32); attempts > 0 && !positions.isEmpty(); attempts--) {
             var entry = positions.pollFirstEntry();
             var pos = entry.getKey();
-            if (FactoryController.loadedChunk(level, pos) == null) {
+            var chunk = FactoryController.loadedChunk(level, pos);
+            var current = chunk == null ? null : FactoryController.loaded(level, pos);
+            if (chunk == null || (current == null && chunk.getBlockState(pos).is(FactoryController.BLOCK.get()))) {
                 positions.put(pos, entry.getValue());
                 continue;
             }
-            var previous = entry.getValue();
-            var current = FactoryController.loaded(level, pos);
-            if (previous.hosted() != null && (current == null || !previous.matches(current.controllerId(), current.ownerId()))) {
-                var former = previous.hosted();
-                boolean collides = current != null && former.controllerId.equals(current.controllerId());
-                if (collides) current.renewIdentity();
-                var removed = retire(level, LiveLineData.get(level), former,
-                        collides || !previous.matches(former.controllerId, former.ownerId));
-                if (removed != null) removed.finish();
+            var former = entry.getValue().hosted();
+            var data = LiveLineData.existing(level);
+            if (former != null && data != null && data.controllerAt(pos) == former) {
+                if (current != null && former.matches(current.controllerId(), current.ownerId(), pos)) {
+                    former.pendingDismantle = PendingDismantle.NONE;
+                    data.setDirty();
+                } else {
+                    boolean collides = current != null && former.controllerId.equals(current.controllerId());
+                    var removed = retire(level, data, former, collides);
+                    if (collides && FactoryController.loaded(level, pos) == current) current.renewIdentity();
+                    if (removed != null) removed.finish();
+                }
             }
             if (current != null) current.trackController();
         }
@@ -134,7 +172,9 @@ final class ControllerLifecycle {
     @SubscribeEvent
     public static void loadRecoveryQueue(LevelEvent.Load event) {
         // The last controller in a dimension may have been dismantled before the next save.
-        if (event.getLevel() instanceof ServerLevel level) LiveLineData.get(level);
+        if (event.getLevel() instanceof ServerLevel level) {
+            for (var hosted : LiveLineData.get(level).controllers()) deferPendingDismantle(level, hosted);
+        }
     }
 
     @SubscribeEvent

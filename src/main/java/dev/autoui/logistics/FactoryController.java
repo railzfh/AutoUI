@@ -297,11 +297,14 @@ public final class FactoryController extends BaseEntityBlock {
             }
             if (loaded(server, worldPosition) != this) return;
             var data = LiveLineData.get(server);
+            var atPosition = data.controllerAt(worldPosition);
+            if (atPosition != null && !atPosition.matches(controllerId, ownerId, worldPosition)
+                    && ControllerLifecycle.deferPendingDismantle(server, atPosition)) return;
             var existing = data.findController(controllerId);
             if (existing != null && !existing.matches(controllerId, ownerId, worldPosition)) {
                 renewIdentity();
             }
-            var atPosition = data.controllerAt(worldPosition);
+            atPosition = data.controllerAt(worldPosition);
             if (atPosition != null && !atPosition.matches(controllerId, ownerId, worldPosition)) {
                 var retired = ControllerLifecycle.retire(server, data, atPosition, true);
                 if (retired != null) retired.finish();

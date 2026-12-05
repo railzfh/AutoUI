@@ -179,6 +179,7 @@ public final class LiveLineData extends SavedData {
         final BlockPos controllerPos;
         final ControllerUpgrades.Stored upgrades = new ControllerUpgrades.Stored();
         ControllerAcl permissions = ControllerAcl.EMPTY;
+        ControllerLifecycle.PendingDismantle pendingDismantle = ControllerLifecycle.PendingDismantle.NONE;
         private int activeIndex;
         private long nextId = 1;
         private int cursor, freshCursor;
@@ -428,6 +429,7 @@ public final class LiveLineData extends SavedData {
             }
             var owned = new PlayerLines(data.profile, data.registrar.library(controllerId), controllerId, owner, pos);
             owned.upgrades.load(hostTag.getCompound("upgrades"), registries);
+            owned.pendingDismantle = ControllerLifecycle.PendingDismantle.read(hostTag.getString("pending_dismantle"));
             owned.permissions = ControllerAcl.read(hostTag.getCompound("acl"));
             var saved = hostTag.getList("lines", Tag.TAG_COMPOUND);
             if (!saved.isEmpty()) {
@@ -520,6 +522,8 @@ public final class LiveLineData extends SavedData {
             hostTag.putInt("active_index", lines.activeIndex);
             hostTag.putLong("next_id", lines.nextId);
             hostTag.put("upgrades", lines.upgrades.save(registries));
+            if (lines.pendingDismantle != ControllerLifecycle.PendingDismantle.NONE)
+                hostTag.putString("pending_dismantle", lines.pendingDismantle.tag);
             hostTag.put("acl", lines.permissions.save());
             hostTag.put("registrar", lines.registrar.save());
             var saved = new ListTag();

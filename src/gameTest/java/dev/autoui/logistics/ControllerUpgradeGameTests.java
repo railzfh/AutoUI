@@ -38,6 +38,8 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.common.util.BlockSnapshot;
 import net.neoforged.neoforge.common.util.FakePlayer;
 import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
+import net.neoforged.neoforge.event.level.LevelEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
@@ -262,21 +264,9 @@ public final class ControllerUpgradeGameTests {
             helper.assertTrue(ControllerAccess.openLocal(owner, level, pos), "owner opens host");
             var card = installNamedCard(helper, owner, original);
             data.controllerAt(pos).active().dag.edge(0).pending = new ItemStack(Items.IRON_INGOT, 4);
-            level.captureBlockSnapshots = true;
-            BlockSnapshot snapshot;
-            try {
-                level.removeBlock(pos, false);
-                snapshot = level.capturedBlockSnapshots.removeLast();
-            } finally {
-                level.captureBlockSnapshots = false;
-            }
+            var snapshot = captureRemoval(level, pos);
             helper.assertTrue(drops(level, pos).isEmpty(), "tentative removal has no payout");
-            level.restoringBlockSnapshots = true;
-            try {
-                helper.assertTrue(snapshot.restore(), "NeoForge rolls back the removal");
-            } finally {
-                level.restoringBlockSnapshots = false;
-            }
+            restoreRemoval(helper, level, snapshot);
             var restored = FactoryController.loaded(level, pos);
             helper.assertValueEqual(restored.upgrades(), new State(Levels.ZERO, 1, 1), "rollback still has exactly one installed card");
             var registries = level.registryAccess();
@@ -309,6 +299,66 @@ public final class ControllerUpgradeGameTests {
             refuseDropsAt = null;
             duringPayout = null;
             level.removeBlock(pos, false);
+        }
+    }
+
+    @GameTest(template = "line_test", batch = "upgradeRestart")
+    public static void snapshotDismantleRecoversOnceAfterLevelRestartButNeverForcesAChunk(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var pos = helper.absolutePos(HOST);
+        var rolledBackPos = pos.south(2);
+        var unloadedPos = pos.east(4096);
+        var owner = new Actor(level, 0);
+        var original = place(level, pos, owner);
+        var rolledBack = place(level, rolledBackPos, owner);
+        var data = LiveLineData.get(level);
+        var storage = level.getDataStorage();
+        var unloadedId = UUID.randomUUID();
+        try {
+            helper.assertTrue(ControllerAccess.openLocal(owner, level, pos), "owner opens the soon-removed host");
+            var card = installNamedCard(helper, owner, original);
+            data.controllerAt(pos).active().dag.edge(0).pending = new ItemStack(Items.IRON_INGOT, 4);
+            helper.assertTrue(ControllerAccess.openLocal(owner, level, rolledBackPos), "owner opens the rolled-back host");
+            installNamedCard(helper, owner, rolledBack);
+            captureRemoval(level, pos);
+            restoreRemoval(helper, level, captureRemoval(level, rolledBackPos));
+            helper.assertTrue(drops(level, pos).isEmpty() && drops(level, rolledBackPos).isEmpty(), "no post-tick payout yet");
+
+            helper.assertTrue(FactoryController.loadedChunk(level, unloadedPos) == null, "far fixture chunk starts unloaded");
+            data.registerController(unloadedId, owner.getUUID(), unloadedPos);
+            var registries = level.registryAccess();
+            var saved = data.save(new CompoundTag(), registries);
+            hostTag(saved, unloadedId).putString("pending_dismantle", "world");
+            ControllerLifecycle.unload(new LevelEvent.Unload(level));
+            var reloaded = LiveLineData.load(saved, registries);
+            storage.set(LiveLineData.FILE_ID, reloaded);
+            ControllerLifecycle.loadRecoveryQueue(new LevelEvent.Load(level));
+            for (int i = 0; i < 2; i++) {
+                ControllerLifecycle.settleWorldChanges(new ServerTickEvent.Post(() -> true, level.getServer()));
+            }
+
+            helper.assertTrue(reloaded.findController(original.controllerId()) == null, "committed removal recovered after restart");
+            var payout = drops(level, pos);
+            helper.assertValueEqual(payout.size(), 2, "restarted teardown pays the card and escrow once");
+            helper.assertTrue(payout.stream().anyMatch(stack -> ItemStack.matches(stack, card)), "restarted payout keeps the exact card");
+            helper.assertTrue(payout.stream().anyMatch(stack -> stack.is(Items.IRON_INGOT) && stack.getCount() == 4), "escrow is also conserved");
+            helper.assertTrue(drops(level, rolledBackPos).isEmpty(), "matching physical rollback must not pay");
+            var retained = FactoryController.loaded(level, rolledBackPos);
+            helper.assertValueEqual(retained.upgrades(), new State(Levels.ZERO, 1, 1), "rollback keeps the installed card");
+            helper.assertFalse(hostTag(reloaded.save(new CompoundTag(), registries), retained.controllerId()).contains("pending_dismantle"),
+                    "matching rollback clears its saved pending marker");
+            helper.assertTrue(FactoryController.loadedChunk(level, unloadedPos) == null && reloaded.findController(unloadedId) != null,
+                    "unloaded removal remains pending without loading terrain");
+            helper.succeed();
+        } finally {
+            ControllerLifecycle.unload(new LevelEvent.Unload(level));
+            storage.set(LiveLineData.FILE_ID, data);
+            var committed = data.findController(original.controllerId());
+            if (committed != null) data.removeController(committed);
+            var unloaded = data.findController(unloadedId);
+            if (unloaded != null) data.removeController(unloaded);
+            ControllerLifecycle.loadRecoveryQueue(new LevelEvent.Load(level));
+            level.removeBlock(rolledBackPos, false);
         }
     }
 
@@ -371,6 +421,25 @@ public final class ControllerUpgradeGameTests {
     private static List<CompoundTag> queuedAt(CompoundTag data, BlockPos pos) {
         return data.getList("dismantle_drops", Tag.TAG_COMPOUND).stream().map(CompoundTag.class::cast)
                 .filter(row -> row.getLong("pos") == pos.asLong()).toList();
+    }
+
+    private static BlockSnapshot captureRemoval(ServerLevel level, BlockPos pos) {
+        level.captureBlockSnapshots = true;
+        try {
+            level.removeBlock(pos, false);
+            return level.capturedBlockSnapshots.removeLast();
+        } finally {
+            level.captureBlockSnapshots = false;
+        }
+    }
+
+    private static void restoreRemoval(GameTestHelper helper, ServerLevel level, BlockSnapshot snapshot) {
+        level.restoringBlockSnapshots = true;
+        try {
+            helper.assertTrue(snapshot.restore(), "NeoForge rolls back the removal");
+        } finally {
+            level.restoringBlockSnapshots = false;
+        }
     }
 
     private static BlockHitResult hit(BlockPos pos) { return new BlockHitResult(Vec3.atCenterOf(pos), Direction.UP, pos, false); }
