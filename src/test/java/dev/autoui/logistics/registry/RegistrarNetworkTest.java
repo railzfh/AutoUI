@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class RegistrarNetworkTest {
     private static final UUID VIEW = new UUID(1, 2);
+    private static final UUID HOST = new UUID(3, 4), SESSION = new UUID(5, 6);
 
     @Test
     void compileBudgetStatusIsAcceptedAsRegistrarFeedback() {
@@ -31,17 +32,19 @@ class RegistrarNetworkTest {
     }
 
     @Test
-    void v27RequestRejectsStaleFormatTrailingBytesAndUnknownOperations() {
+    void v28RequestCarriesHostAndSessionAndRejectsStaleFormat() {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             var device = new UUID(0, 9).toString();
-            var request = new RegistrarNetwork.Request(RegistrarNetwork.Op.PORT, "line-7", device, 95, VIEW);
-            assertEquals("autoui:registrar_request_v27", request.type().id().toString());
+            var request = new RegistrarNetwork.Request(RegistrarNetwork.Op.PORT, "line-7", device, 95, VIEW,
+                    RegistrarNetwork.Source.CONSOLE, HOST, SESSION);
+            assertEquals("autoui:registrar_request_v28", request.type().id().toString());
             var codec = RegistrarNetwork.Request.CODEC;
             codec.encode(buf, request);
             assertEquals(request, codec.decode(buf));
             for (int bad : new int[]{-1, 96}) {
-                buf.writeByte(RegistrarNetwork.Op.PORT.ordinal()).writeUtf("line-7").writeUtf(device).writeVarInt(bad).writeUUID(VIEW);
+                buf.writeByte(RegistrarNetwork.Op.PORT.ordinal()).writeUtf("line-7").writeUtf(device).writeVarInt(bad)
+                        .writeUUID(VIEW).writeByte(RegistrarNetwork.Source.CONSOLE.ordinal()).writeUUID(HOST).writeUUID(SESSION);
                 assertThrows(DecoderException.class, () -> codec.decode(buf));
                 buf.clear();
             }
@@ -63,15 +66,24 @@ class RegistrarNetworkTest {
     }
 
     @Test
+    void wandProofCannotBePresentedAsAConsoleSession() {
+        assertThrows(IllegalArgumentException.class, () -> new RegistrarNetwork.Request(RegistrarNetwork.Op.SYNC,
+                "line-1", "", 0, VIEW, RegistrarNetwork.Source.CONSOLE, HOST, null));
+        assertThrows(IllegalArgumentException.class, () -> new RegistrarNetwork.Request(RegistrarNetwork.Op.SYNC,
+                "line-1", "", 0, VIEW, RegistrarNetwork.Source.WAND, HOST, SESSION));
+    }
+
+    @Test
     void alphaOnePeerDoesNotGetExpandedLibrariesAndTheOptionalRequestRetainsTheSameValidation() {
         assertTrue(RegistrarNetwork.supportsLibrary(512, false));
         assertFalse(RegistrarNetwork.supportsLibrary(513, false));
         assertTrue(RegistrarNetwork.supportsLibrary(1121, true));
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
-            var request = new RegistrarNetwork.Request(RegistrarNetwork.Op.SYNC, "line-7", "", 0, VIEW);
+            var request = new RegistrarNetwork.Request(RegistrarNetwork.Op.SYNC, "line-7", "", 0, VIEW,
+                    RegistrarNetwork.Source.WAND, HOST, null);
             var expanded = new RegistrarNetwork.ExpandedRequest(request);
-            assertEquals("autoui:registrar_expanded_request_v27", expanded.type().id().toString());
+            assertEquals("autoui:registrar_expanded_request_v28", expanded.type().id().toString());
             RegistrarNetwork.ExpandedRequest.CODEC.encode(buf, expanded);
             assertEquals(request, RegistrarNetwork.Request.CODEC.decode(buf));
             RegistrarNetwork.Request.CODEC.encode(buf, request);
@@ -92,7 +104,7 @@ class RegistrarNetworkTest {
             codec.encode(buf, response);
             assertEquals(response, codec.decode(buf));
             snapshot.putString("highlight", "not a boolean");
-            buf.writeBoolean(false).writeUUID(VIEW).writeNbt(snapshot);
+            buf.writeBoolean(false).writeUUID(VIEW).writeBoolean(false).writeNbt(snapshot);
             assertThrows(DecoderException.class, () -> codec.decode(buf));
             buf.clear();
             buf.writeZero(1024 * 1024);
@@ -123,13 +135,13 @@ class RegistrarNetworkTest {
             var malformed = RegistrarSnapshot.pack(state);
             var live = malformed.getList("devices", Tag.TAG_COMPOUND).getCompound(1);
             live.putByteArray("ports", new byte[23]);
-            buf.writeBoolean(false).writeUUID(VIEW).writeNbt(malformed);
+            buf.writeBoolean(false).writeUUID(VIEW).writeBoolean(false).writeNbt(malformed);
             assertThrows(DecoderException.class, () -> codec.decode(buf));
             buf.clear();
             var bytes = new byte[24];
             bytes[6] = 4;
             live.putByteArray("ports", bytes);
-            buf.writeBoolean(false).writeUUID(VIEW).writeNbt(malformed);
+            buf.writeBoolean(false).writeUUID(VIEW).writeBoolean(false).writeNbt(malformed);
             assertThrows(DecoderException.class, () -> codec.decode(buf));
         } finally {
             buf.release();

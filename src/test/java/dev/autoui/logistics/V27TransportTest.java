@@ -440,6 +440,8 @@ class V27TransportTest {
     @Test
     void registrarPagesCarryOnlyCompleteRowsAndKeepTheCurrentViewToken() {
         var registry = new RegistrarRegistry().library(REQUEST);
+        var wandHost = new HostToken(REQUEST, REQUEST, ResourceLocation.parse(WORLD));
+        var authority = new RegistrarSnapshot.Authority(wandHost.hostId(), BlockPos.ZERO, true, 16, null);
         for (int i = 1; i <= 1121; i++) {
             var row = new RegistrarRegistry.Device(new UUID(0, i), LINE, new BlockPos(i, 64, 1), Direction.NORTH,
                     BARREL, i == 1121, Map.of());
@@ -447,11 +449,12 @@ class V27TransportTest {
         }
         var hidden = new UUID(0, 1120).toString();
         var state = RegistrarSnapshot.write(registry, Map.of(LINE, "Main"), LINE, ResourceLocation.parse(WORLD),
-                device -> !device.id().toString().equals(hidden), device -> List.of(new RegistrarRegistry.Ref(LINE, 5, 13, -1)));
+                device -> !device.id().toString().equals(hidden), device -> List.of(new RegistrarRegistry.Ref(LINE, 5, 13, -1)),
+                authority);
         var response = new RegistrarNetwork.Response(true, REQUEST, state);
         Batch batch;
         try (var writer = RegistrarNetwork.PageWriter.start(true, REQUEST, null, registry, Map.of(LINE, "Main"),
-                LINE, ResourceLocation.parse(WORLD), device -> List.of(new RegistrarRegistry.Ref(LINE, 5, 13, -1)))) {
+                LINE, ResourceLocation.parse(WORLD), device -> List.of(new RegistrarRegistry.Ref(LINE, 5, 13, -1)), authority)) {
             for (var row : registry.devices()) {
                 if (!row.id().toString().equals(hidden)) writer.device(row, List.of(new RegistrarRegistry.Ref(LINE, 5, 13, -1)));
             }
@@ -459,9 +462,9 @@ class V27TransportTest {
         }
         assertTrue(batch.size() > 1);
         try {
-            RegistrarNetwork.receive(roundTrip(batch, REGISTRAR, LINE, REV, null), RegistryAccess.EMPTY);
-            assertEquals(response, RegistrarNetwork.received());
-            var devices = RegistrarNetwork.received().state().getList("devices", Tag.TAG_COMPOUND);
+            RegistrarNetwork.receive(roundTrip(batch, Kind.WAND, LINE, REV, null, wandHost), RegistryAccess.EMPTY);
+            assertEquals(response, RegistrarNetwork.received(RegistrarNetwork.Source.WAND));
+            var devices = RegistrarNetwork.received(RegistrarNetwork.Source.WAND).state().getList("devices", Tag.TAG_COMPOUND);
             assertEquals(1120, devices.size());
             assertTrue(devices.stream().noneMatch(row -> ((CompoundTag) row).getString("id").equals(hidden)));
             assertEquals(new UUID(0, 513).toString(), devices.getCompound(512).getString("id"));
@@ -475,7 +478,7 @@ class V27TransportTest {
             var intent = UUID.randomUUID();
             // Only the replacement batch completes: it carries the original open intent without repeating it later.
             var replacement = RegistrarNetwork.pages(new RegistrarNetwork.Response(false, REQUEST, state, intent));
-            var pages = roundTrip(replacement, REGISTRAR, LINE, REV, null);
+            var pages = roundTrip(replacement, Kind.WAND, LINE, REV, null, wandHost);
             RegistrarNetwork.receive(pages, RegistryAccess.EMPTY);
             assertTrue(RegistrarNetwork.takeOpen());
             RegistrarNetwork.receive(pages, RegistryAccess.EMPTY);
@@ -486,7 +489,8 @@ class V27TransportTest {
                     end.revision(), end.request(), end.index(), end.total(), end.entries(), new byte[end.entries()]));
             assertThrows(DecoderException.class, () -> RegistrarNetwork.receive(malformed, RegistryAccess.EMPTY));
             assertThrows(DecoderException.class, () -> RegistrarNetwork.receive(pages.subList(0, pages.size() - 1), RegistryAccess.EMPTY));
-            assertEquals(intent, RegistrarNetwork.received().openIntent(), "a rejected late row must not clear or replace the prior view");
+            assertEquals(intent, RegistrarNetwork.received(RegistrarNetwork.Source.WAND).openIntent(),
+                    "a rejected late row must not clear or replace the prior view");
         } finally {
             RegistrarNetwork.clear();
         }
@@ -494,14 +498,15 @@ class V27TransportTest {
 
     @Test
     void registrarRedactionPreservesAnUnconsumedOpenIntentButDoesNotReopenAConsumedOne() {
-        var library = new RegistrarRegistry().library(UUID.randomUUID());
+        var wandHost = new HostToken(UUID.randomUUID(), REQUEST, ResourceLocation.parse(WORLD));
+        var library = new RegistrarRegistry().library(wandHost.hostId());
         var state = RegistrarSnapshot.write(library, Map.of(LINE, "Main"), LINE, ResourceLocation.parse(WORLD),
-                row -> true, row -> List.of());
+                row -> true, row -> List.of(), new RegistrarSnapshot.Authority(wandHost.hostId(), BlockPos.ZERO, true, 16, null));
         var intent = UUID.randomUUID();
         var allowed = roundTrip(RegistrarNetwork.pages(new RegistrarNetwork.Response(false, REQUEST, state, intent)),
-                REGISTRAR, LINE, REV, null);
+                Kind.WAND, LINE, REV, null, wandHost);
         var redacted = roundTrip(RegistrarNetwork.pages(new RegistrarNetwork.Response(false,
-                RegistrarNetwork.NO_VIEW, RegistrarSnapshot.empty())), REGISTRAR, null, null, null);
+                RegistrarNetwork.NO_VIEW, RegistrarSnapshot.empty())), Kind.WAND, null, null, null, wandHost);
         try {
             RegistrarNetwork.receive(allowed, RegistryAccess.EMPTY);
             RegistrarNetwork.receive(redacted, RegistryAccess.EMPTY);
@@ -517,16 +522,43 @@ class V27TransportTest {
         }
     }
 
+    @Test
+    void wandPagesCannotReplaceTheConsoleOrPublishMismatchedHostMetadata() {
+        var console = LiveLineProtocolTest.HOST;
+        var wand = new HostToken(UUID.randomUUID(), REQUEST, console.dimension());
+        var library = new RegistrarRegistry().library(wand.hostId());
+        var state = RegistrarSnapshot.write(library, Map.of(LINE, "Read Only Factory"), LINE, wand.dimension(),
+                row -> true, row -> List.of(), new RegistrarSnapshot.Authority(wand.hostId(), BlockPos.ZERO, false, 16, null));
+        var batch = RegistrarNetwork.pages(new RegistrarNetwork.Response(false, REQUEST, state));
+        try {
+            assertThrows(DecoderException.class, () -> RegistrarNetwork.receive(roundTrip(batch, REGISTRAR, LINE, REV, null, console),
+                    RegistryAccess.EMPTY));
+            assertThrows(DecoderException.class, () -> RegistrarNetwork.receive(roundTrip(batch, Kind.WAND, LINE, REV, null, console),
+                    RegistryAccess.EMPTY));
+            RegistrarNetwork.receive(roundTrip(batch, Kind.WAND, LINE, REV, null, wand), RegistryAccess.EMPTY);
+            var retiredOtherHost = RegistrarNetwork.pages(new RegistrarNetwork.Response(false, RegistrarNetwork.NO_VIEW, RegistrarSnapshot.empty()));
+            RegistrarNetwork.receive(roundTrip(retiredOtherHost, Kind.WAND, null, null, null, console), RegistryAccess.EMPTY);
+            assertEquals(REQUEST, RegistrarNetwork.received(RegistrarNetwork.Source.WAND).view());
+            assertNull(RegistrarNetwork.received(RegistrarNetwork.Source.CONSOLE));
+        } finally {
+            RegistrarNetwork.clear();
+        }
+    }
+
     private static DagGraphPages.Decoded graph(Batch batch, Kind kind) {
         assertTrue(batch.size() > 1);
         return DagGraphPages.decode(roundTrip(batch, kind, LINE, REV, kind == LIVE ? null : REQUEST), RegistryAccess.EMPTY);
     }
 
     private static List<Page> roundTrip(Batch batch, Kind kind, String line, UUID rev, UUID request) {
+        return roundTrip(batch, kind, line, rev, request, LiveLineProtocolTest.HOST);
+    }
+
+    private static List<Page> roundTrip(Batch batch, Kind kind, String line, UUID rev, UUID request, HostToken host) {
         var inbox = new PagedWire.Inbox();
         List<Page> result = null;
         for (int i = batch.size() - 1; i >= 0; i--) {
-            result = inbox.accept(wire(batch.page(kind, 1, LiveLineProtocolTest.HOST, line, rev, request, i)), batch.size() - i);
+            result = inbox.accept(wire(batch.page(kind, 1, host, line, rev, request, i)), batch.size() - i);
             if (i != 0) assertNull(result);
         }
         assertNotNull(result);
