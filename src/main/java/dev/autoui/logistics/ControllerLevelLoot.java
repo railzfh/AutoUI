@@ -35,11 +35,16 @@ final class ControllerLevelLoot implements LootItemFunction {
 
     @Override
     public ItemStack apply(ItemStack stack, LootContext context) {
-        if (stack.is(FactoryController.BLOCK.get().asItem()) && !ControllerLifecycle.capturing(context.getLevel())
+        if (isController(stack) && !ControllerLifecycle.capturing(context.getLevel())
                 && context.getParamOrNull(LootContextParams.BLOCK_ENTITY) instanceof FactoryController.Entity controller) {
-            var levels = controller.lootLevels();
-            if (!levels.equals(ControllerUpgrades.Levels.ZERO)) stack.set(ControllerUpgrades.LEVELS.get(), levels);
+            applyLevels(stack, controller.lootLevels());
         }
         return stack;
+    }
+
+    static boolean isController(ItemStack stack) { return stack.is(FactoryController.BLOCK.get().asItem()); }
+
+    static void applyLevels(ItemStack stack, ControllerUpgrades.Levels levels) {
+        if (!levels.equals(ControllerUpgrades.Levels.ZERO)) stack.set(ControllerUpgrades.LEVELS.get(), levels);
     }
 }
