@@ -99,8 +99,20 @@ final class DagDeviceAccess {
         return switch (status) {
             case AVAILABLE -> "ok";
             case INACCESSIBLE -> "denied";
+            case OUT_OF_RANGE -> "out_of_range";
             default -> "unavailable";
         };
+    }
+
+    /** Pure scope/loaded-block check used even before a line has an observed transfer. */
+    static boolean outOfRange(ProbeScope scope, BlockPos pos) {
+        return scope != null && scope.anchored() && (!scope.contains(pos) || hasOutsidePartner(scope, pos));
+    }
+
+    private static boolean hasOutsidePartner(ProbeScope scope, BlockPos pos) {
+        if (scope.contains(pos, 1) || FactoryController.loadedChunk(scope.level(), pos) == null) return false;
+        var partner = UniversalDeviceAdapter.connectedChestPartner(scope.level(), pos);
+        return partner != null && !scope.contains(partner);
     }
 
     static Availability access(ProbeScope scope, BlockPos pos, Map<Integer, Device> devices) {
@@ -124,6 +136,7 @@ final class DagDeviceAccess {
         if (device.deviceId() != null) {
             var status = scope.check(device.pos());
             if (status != Availability.AVAILABLE) return status;
+            if (hasOutsidePartner(scope, device.pos())) return Availability.OUT_OF_RANGE;
             // Observe the loaded binding even if the replacement would fail a lock or chest-partner check.
             if (!matchesWorld(scope, device)) return Availability.MISSING;
         }

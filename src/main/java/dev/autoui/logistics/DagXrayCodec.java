@@ -134,7 +134,7 @@ final class DagXrayCodec {
 
     private static boolean compatibleRoot(State direction, State root) {
         return root == direction || (direction == STARVED || direction == BACKPRESSURED)
-                && (root == FAULTED || root == THRESHOLD_IDLE || root == GATED_OFF);
+                && (root == FAULTED || root == THRESHOLD_IDLE || root == GATED_OFF || root == OUT_OF_RANGE);
     }
 
     private static void validateHandoff(String ownLine, Evidence topology, EdgeView source, State state, Handoff handoff) {

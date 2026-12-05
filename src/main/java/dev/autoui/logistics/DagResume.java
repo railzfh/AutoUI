@@ -58,6 +58,12 @@ final class DagResume {
                     nextEdge();
                     continue;
                 }
+                int outside = LiveLineService.outsideNode(scope, dag, edge);
+                if (outside >= 0) {
+                    fail(Pair.SKIP_EDGE, Availability.OUT_OF_RANGE, outside, edge);
+                    nextEdge();
+                    continue;
+                }
                 boolean escrow = transit != null && !transit.pending.isEmpty();
                 var sources = dag.memberIds(edge.from());
                 var targets = dag.memberIds(edge.to());
@@ -174,7 +180,10 @@ final class DagResume {
     }
 
     private void fail(Readiness failure) {
-        if (firstFailure == null) firstFailure = failure;
+        if (firstFailure == null || failure.reason() == BlockingReason.OUT_OF_RANGE
+                && firstFailure.reason() != BlockingReason.OUT_OF_RANGE && firstFailure.reason() != BlockingReason.EDGE_FAULT) {
+            firstFailure = failure;
+        }
     }
 
     private static Availability status(DagDeviceAccess.Port port, MediaType medium, boolean source, boolean buffer) {

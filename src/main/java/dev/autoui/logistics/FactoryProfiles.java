@@ -49,7 +49,7 @@ public final class FactoryProfiles {
             case THRESHOLD_IDLE -> 2;
             case STARVED -> 3;
             case BACKPRESSURED -> 4;
-            case FAULTED -> 5;
+            case FAULTED, OUT_OF_RANGE -> 5;
         };
     }
 

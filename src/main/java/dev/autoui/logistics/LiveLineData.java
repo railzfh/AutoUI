@@ -170,7 +170,7 @@ public final class LiveLineData extends SavedData {
     }
 
     static final class PlayerLines {
-        private final ExecutionProfile profile;
+        private ExecutionProfile profile, deferredProfile;
         private final ArrayList<Line> lines = new ArrayList<>();
         final DagHandoffIndex handoffs = new DagHandoffIndex();
         final RegistrarRegistry.Library registrar;
@@ -196,6 +196,27 @@ public final class LiveLineData extends SavedData {
         boolean matches(UUID id, UUID owner, BlockPos pos) {
             return controllerId.equals(id) && ownerId.equals(owner) && controllerPos.equals(pos);
         }
+
+        ExecutionProfile profile() { return profile; }
+
+        void updateProfile(ExecutionProfile next) {
+            if (profile.equals(next)) {
+                deferredProfile = null;
+            } else if (lines.stream().anyMatch(line -> line.dag.dispatching)) {
+                // A capability can reenter the server mid-write. Let the admitted settlement finish.
+                deferredProfile = next;
+            } else {
+                profile = next;
+                deferredProfile = null;
+                for (var line : lines) line.updateProfile(next);
+            }
+        }
+
+        void settleProfile() {
+            if (deferredProfile != null) updateProfile(deferredProfile);
+        }
+
+        boolean profilePending() { return deferredProfile != null; }
 
         boolean nativeBound(BlockPos pos, Line except) { return bound(nativePositions, pos, except); }
 
@@ -292,7 +313,7 @@ public final class LiveLineData extends SavedData {
 
     static final class Line {
         final String id;
-        final ExecutionProfile profile;
+        ExecutionProfile profile;
         private final DagHandoffIndex handoffs;
         private final Map<BlockPos, Set<Line>> nativePositions;
         String name;
@@ -335,6 +356,13 @@ public final class LiveLineData extends SavedData {
         }
 
         Line detached() { return new Line(this); }
+
+        private void updateProfile(ExecutionProfile next) {
+            int delay = next.intervalTicks() - profile.intervalTicks();
+            if (nextTurn > 0) nextTurn = Math.max(0, nextTurn + delay);
+            profile = next;
+            dag.resetProfileObservations();
+        }
 
         void settleDismantle() {
             if (dismantle != null) dismantle.settle(this);

@@ -76,9 +76,12 @@ final class BottleneckAnalyzer {
         if (cached[index] != null) return cached[index];
         var sample = dag.edgeTelemetry(edge.id()).sample(tick, dag.backoffMultiplier(edge.id()) > 1);
         var transit = dag.transit.get(edge.id());
+        int outside = edge.enabled() ? LiveLineService.outsideNode(scope, dag, edge) : -1;
         if (transit != null && transit.fault != null) {
             sample = new Sample(FAULTED, sample.windowUnits(),
                     transit.telemetryFaultNode >= 0 ? transit.telemetryFaultNode : edge.to(), transit.telemetryFaultMember);
+        } else if (outside >= 0) {
+            sample = new Sample(OUT_OF_RANGE, sample.windowUnits(), outside, -1);
         } else if (!line.running || !edge.enabled() || line.profile.maxEdgeAttempts() == 0
                 || DagDispatch.budget(line.profile, edge.type()) == 0) {
             sample = new Sample(GATED_OFF, sample.windowUnits(), edge.from());
@@ -141,7 +144,7 @@ final class BottleneckAnalyzer {
         if (gateway != null && !visible.computeIfAbsent(visit, unused -> canViewPeerEdge.test(line, edge))) return false;
         var sample = sample(line, edge);
         var state = sample.state();
-        if (state != direction && state != FAULTED && state != GATED_OFF && state != THRESHOLD_IDLE) return false;
+        if (state != direction && state != FAULTED && state != GATED_OFF && state != THRESHOLD_IDLE && state != OUT_OF_RANGE) return false;
         if (gateway != null && !mayLocate(line, rootNode(edge, sample), sample.member())) return false;
         if (queue.size() < MAX_VISITS && seen.add(visit)) {
             queue.add(new Step(line, edge, sample, gateway, previous.hops() + 1));
@@ -206,7 +209,7 @@ final class BottleneckAnalyzer {
 
     private static int importance(State state) {
         return switch (state) {
-            case FAULTED -> 2;
+            case FAULTED, OUT_OF_RANGE -> 2;
             case GATED_OFF, THRESHOLD_IDLE -> 1;
             default -> 0;
         };

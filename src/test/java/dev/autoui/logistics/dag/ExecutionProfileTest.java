@@ -33,9 +33,22 @@ class ExecutionProfileTest {
         assertEquals(0, chemistry(0, 1).chemicalBudgetPerTurn());
         assertEquals(1, chemistry(0, 1).maxBackoffMultiplier());
         assertThrows(IllegalArgumentException.class, () -> chemistry(-1, 8));
-        assertThrows(IllegalArgumentException.class, () -> chemistry(8001, 8));
+        assertThrows(IllegalArgumentException.class, () -> chemistry(128_001, 8));
         assertThrows(IllegalArgumentException.class, () -> chemistry(1000, 0));
         assertThrows(IllegalArgumentException.class, () -> chemistry(1000, 9));
+    }
+
+    @Test
+    void upgradesChangeAllFourTurnBudgetsWithoutRaisingTheAttemptLimit() {
+        var profile = ExecutionProfile.controller(4, 8, 64, 32);
+        assertEquals(4, profile.intervalTicks());
+        assertEquals(8, profile.maxEdgeAttempts());
+        assertEquals(2_048, profile.maxItems());
+        assertEquals(64_000, profile.maxFluid());
+        assertEquals(262_144, profile.maxEnergy());
+        assertEquals(64_000, profile.chemicalBudgetPerTurn());
+        assertEquals(64, profile.maxParallelMembersPerNode());
+        assertEquals(32, profile.controllerRadius());
     }
 
     @Test
@@ -99,10 +112,10 @@ class ExecutionProfileTest {
                 () -> assertThrows(IllegalArgumentException.class, () -> profile(32, -1, 8, media)),
                 () -> assertThrows(IllegalArgumentException.class, () -> profile(32, 48, -1, media)),
                 () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 9, 8, 1000, 4096, 20, 64, 128)),
-                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 257, 1000, 4096, 20, 64, 128)),
-                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 8001, 4096, 20, 64, 128)),
-                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 1000, 32769, 20, 64, 128)),
-                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 1000, 4096, 19, 64, 128)),
+                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 4097, 1000, 4096, 20, 64, 128)),
+                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 128_001, 4096, 20, 64, 128)),
+                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 1000, 524_289, 20, 64, 128)),
+                () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 1000, 4096, 1, 64, 128)),
                 () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 1000, 4096, 20, 65, 128)),
                 () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, 8, 8, 1000, 4096, 20, 64, 129)),
                 () -> assertThrows(IllegalArgumentException.class, () -> runtime(false, false, -1, 8, 1000, 4096, 20, 64, 128)));

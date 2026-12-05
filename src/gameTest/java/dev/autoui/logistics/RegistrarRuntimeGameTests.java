@@ -226,7 +226,7 @@ public final class RegistrarRuntimeGameTests {
                 f.data.setDirty(false);
                 var binding = binding(line, device.id());
                 var port = DagDeviceAccess.port(ControllerAccess.graph(f.owner, f.anchor), binding, ITEM, NORTH, true, line.dag);
-                helper.assertValueEqual(port.status(), Availability.INACCESSIBLE, "the host range rejects the device before any world read");
+                helper.assertValueEqual(port.status(), Availability.OUT_OF_RANGE, "the host range rejects the device before any world read");
                 helper.assertFalse(f.owned.registrar.device(device.id()).lost() || line.dag.device(0, 0).lost() || f.data.isDirty(),
                         "an unloaded probe did not persist a loss");
                 helper.assertFalse(f.level.hasChunkAt(pos), "the probe did not load the chunk");

@@ -76,7 +76,7 @@ public final class LiveLineNetwork {
     public enum Action { SYNC, START, STOP, RECOVER, PREV_LINE, NEXT_LINE, CREATE_LINE, DELETE_LINE, TOGGLE_AUTO_RESUME }
     public enum BlockingReason {
         NONE, UNAUTHORIZED, CONTROLLER_REQUIRED, EMPTY_GRAPH, INVALID_GRAPH, NO_ENABLED_EDGE,
-        UNLOADED, MISSING, INACCESSIBLE, EDGE_FAULT
+        UNLOADED, MISSING, INACCESSIBLE, EDGE_FAULT, OUT_OF_RANGE
     }
 
     public record LineSelection(String id, String name, int index, int count, boolean canDelete) {
@@ -564,7 +564,7 @@ public final class LiveLineNetwork {
         if (control.graphState() == GraphState.PENDING && (refreshes == null || refreshes.size() < PagedWire.MAX_PENDING)) {
             var context = GraphWorkQueue.context(graph.scope(), line.id);
             var refresh = new LiveRefresh(player.connection, host.token(), line.graphRevision, guard, context,
-                    new LiveGraphRefresh(control, line), now);
+                    new LiveGraphRefresh(control, line, graph.scope()), now);
             if (inline && DagLineView.inlineReceipt(line)) {
                 try (var work = GraphWorkQueue.budget(server).work(context)) {
                     var delivery = refresh.projection().advance(work, REFRESH_ROWS);

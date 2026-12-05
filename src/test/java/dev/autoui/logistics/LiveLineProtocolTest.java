@@ -250,7 +250,7 @@ class LiveLineProtocolTest {
             DagNetwork.PROFILE_CODEC.encode(buf, DagNetworkTest.widestHandoffProfile());
             int newLimits = buf.writerIndex() - profile - 5;
             for (int[] forged : List.of(new int[] {3, 16}, new int[] {4, 2}, new int[] {5, 2},
-                    new int[] {6, 9}, new int[] {newLimits, 17}, new int[] {newLimits + 1, 9})) {
+                    new int[] {6, 9}, new int[] {newLimits, 65}, new int[] {newLimits + 1, 9})) {
                 buf.readerIndex(0);
                 int index = profile + forged[0];
                 byte original = buf.getByte(index);
@@ -268,7 +268,7 @@ class LiveLineProtocolTest {
     void sharedProfileCodecConsumesChemicalAndBackoffLimitsAndRejectsMalformedValues() {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
-            for (int[] limits : new int[][] {{321, 4}, {8001, 4}, {-1, 4}, {321, 0}, {321, 9}, {321, 16}}) {
+            for (int[] limits : new int[][] {{321, 4}, {128_001, 4}, {-1, 4}, {321, 0}, {321, 9}, {321, 16}}) {
                 buf.clear();
                 buf.writeVarInt(32).writeVarInt(48).writeVarInt(8).writeVarInt(7)
                         .writeBoolean(true).writeBoolean(true)

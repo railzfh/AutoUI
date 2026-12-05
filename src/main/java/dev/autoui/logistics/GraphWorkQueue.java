@@ -143,7 +143,7 @@ final class GraphWorkQueue {
 
         String error(ActiveGraph now, String stale) {
             if (now == null || now.scope() == null) return "denied";
-            if (!sameTarget(now) || !revision.equals(line.graphRevision)) return stale;
+            if (!sameTarget(now) || !revision.equals(line.graphRevision) || !graph.scope().profileCurrent()) return stale;
             return graph.scope().sameAuthority(now.scope()) ? null : "denied";
         }
 

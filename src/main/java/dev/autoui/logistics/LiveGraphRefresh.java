@@ -1,5 +1,6 @@
 package dev.autoui.logistics;
 
+import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.PagedWire.GraphState;
@@ -11,13 +12,15 @@ import java.util.List;
 final class LiveGraphRefresh implements AutoCloseable {
     private final Snapshot control;
     private final DagLineState dag;
+    private final ProbeScope scope;
     private final PagedWire.Builder pages = new PagedWire.Builder();
     private int node, edge;
     private boolean header;
 
-    LiveGraphRefresh(Snapshot control, Line line) {
+    LiveGraphRefresh(Snapshot control, Line line, ProbeScope scope) {
         this.control = control;
         this.dag = line.dag;
+        this.scope = scope;
     }
 
     DagGraphPages.LiveDelivery advance(Work work, int quantum) {
@@ -32,11 +35,11 @@ final class LiveGraphRefresh implements AutoCloseable {
             while (node < nodes.size()) {
                 if (quantum-- == 0 || !work.maintenance(1)) return null;
                 // Handoff navigation and x-ray are requested on the separate canvas READ channel.
-                DagGraphPages.addNode(pages, DagLineView.node(dag, nodes.get(node++), List.of()));
+                DagGraphPages.addNode(pages, DagLineView.node(scope, dag, nodes.get(node++), List.of()));
             }
             while (edge < edges.size()) {
                 if (quantum-- == 0 || !work.maintenance(1)) return null;
-                DagGraphPages.addEdge(pages, DagLineView.edge(dag, control.running(), edges.get(edge++)));
+                DagGraphPages.addEdge(pages, DagLineView.edge(scope, dag, control.running(), edges.get(edge++)));
             }
             return new DagGraphPages.LiveDelivery(control, pages.finish());
         } catch (PagedWire.LimitExceeded tooLarge) {

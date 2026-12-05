@@ -102,13 +102,13 @@ public final class ControllerAccessGameTests {
                     Availability.AVAILABLE, "an exact three-axis corner hosts a relay");
             helper.assertValueEqual(DagDeviceAccess.relayAvailability(scope,
                             new DagLineState.Device(outsideRelay, id, Direction.NORTH, Direction.NORTH)),
-                    Availability.INACCESSIBLE, "the next block on just one axis is outside");
+                    Availability.OUT_OF_RANGE, "the next block on just one axis is outside");
             helper.assertValueEqual(UniversalDeviceAdapter.connectedChestPartner(level, primary), other, "test chest is paired");
             helper.assertValueEqual(scope.check(primary), Availability.AVAILABLE, "primary half is individually in range");
             helper.assertValueEqual(UniversalDeviceAdapter.containerAccessQuietly(scope, primary),
-                    Availability.INACCESSIBLE, "cross-boundary capability would expose the other half");
+                    Availability.OUT_OF_RANGE, "cross-boundary capability would expose the other half");
             helper.assertValueEqual(UniversalDeviceAdapter.containerAccessQuietly(scope, other),
-                    Availability.INACCESSIBLE, "cannot bind starting from the outside half either");
+                    Availability.OUT_OF_RANGE, "cannot bind starting from the outside half either");
             helper.succeed();
         } finally {
             for (var pos : List.of(anchor, corner, outsideRelay, primary, other)) level.removeBlock(pos, false);

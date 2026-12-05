@@ -275,7 +275,7 @@ public final class FactoryControllerGameTests {
             var scope = ControllerAccess.world(fixture.level, fixture.hostId, fixture.anchor);
             helper.assertFalse(fixture.level.hasChunkAt(far), "far endpoint starts unloaded");
             helper.assertValueEqual(UniversalDeviceAdapter.probeContainer(scope, far, Direction.NORTH).status(),
-                    Availability.INACCESSIBLE, "the control cube denies a distant probe before checking its chunk");
+                    Availability.OUT_OF_RANGE, "the control cube denies a distant probe before checking its chunk");
             var missing = ControllerAccess.world(fixture.level, fixture.hostId, far);
             helper.assertFalse(UniversalDeviceAdapter.probeContainer(missing, fixture.source, Direction.NORTH).isAvailable(),
                     "an unloaded anchor gives no world access");

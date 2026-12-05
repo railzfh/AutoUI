@@ -11,7 +11,7 @@ public record EdgeDiagnostic(State state, long windowUnits, Cause cause, int bac
     }
 
     // Null state means no conclusive recent attempt; -1 units means never observed.
-    public enum State { FLOWING, STARVED, BACKPRESSURED, THRESHOLD_IDLE, GATED_OFF, FAULTED }
+    public enum State { FLOWING, STARVED, BACKPRESSURED, THRESHOLD_IDLE, GATED_OFF, FAULTED, OUT_OF_RANGE }
 
     /** Member zero is the main binding; -1 means no currently authorized, known world location. */
     public record Cause(State state, int edge, int node, Handoff handoff, int member) {
