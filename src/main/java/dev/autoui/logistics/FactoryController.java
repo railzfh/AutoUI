@@ -2,6 +2,7 @@ package dev.autoui.logistics;
 
 import com.mojang.serialization.MapCodec;
 import dev.autoui.AutoUi;
+import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
@@ -17,6 +18,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Explosion;
@@ -40,6 +42,7 @@ import net.neoforged.neoforge.registries.DeferredBlock;
 import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredRegister;
 
+import java.util.List;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 
@@ -70,7 +73,16 @@ public final class FactoryController extends BaseEntityBlock {
                                                          BlockState state) {
                 return false; // A controller item never imports world identity.
             }
+
+            @Override
+            public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
+                var levels = stack.get(ControllerUpgrades.LEVELS.get());
+                if (levels != null) tooltip.add(Component.translatable("item.autoui.factory_controller.saved_levels",
+                        levels.speed(), levels.throughput(), levels.array()).withStyle(ChatFormatting.GRAY));
+            }
         });
+        ControllerUpgrades.register(bus);
+        ControllerLevelLoot.register(bus);
         BLOCKS.register(bus);
         ITEMS.register(bus);
         ENTITIES.register(bus);
@@ -104,7 +116,10 @@ public final class FactoryController extends BaseEntityBlock {
     public void setPlacedBy(Level level, BlockPos pos, BlockState state, LivingEntity placer, ItemStack stack) {
         if (level instanceof ServerLevel server && placer instanceof Player player) {
             var controller = loaded(server, pos);
-            if (controller != null) controller.claim(player.getUUID());
+            if (controller != null && controller.ownerId() == null) {
+                controller.placementLevels = stack.getOrDefault(ControllerUpgrades.LEVELS.get(), ControllerUpgrades.Levels.ZERO);
+                controller.claim(player.getUUID());
+            }
         }
     }
 
@@ -170,15 +185,28 @@ public final class FactoryController extends BaseEntityBlock {
     }
 
     public static final class Entity extends BlockEntity {
-        private static final String ID = "controller_id", OWNER = "owner";
+        private static final String ID = "controller_id", OWNER = "owner", PLACEMENT_LEVELS = "placement_levels";
         private UUID controllerId = UUID.randomUUID();
         private UUID ownerId;
         private boolean needsIdentitySave = true;
+        private ControllerUpgrades.Levels placementLevels = ControllerUpgrades.Levels.ZERO;
+        private ControllerUpgrades.Levels removedLevels;
 
         Entity(BlockPos pos, BlockState state) { super(TYPE.get(), pos, state); }
         public UUID controllerId() { return controllerId; }
         public UUID ownerId() { return ownerId; }
         boolean ownedBy(UUID id) { return id.equals(ownerId); }
+
+        public ControllerUpgrades.State upgrades() {
+            var data = level instanceof ServerLevel server ? LiveLineData.existing(server) : null;
+            var hosted = data == null ? null : data.findController(controllerId);
+            return hosted != null && hosted.matches(controllerId, ownerId, worldPosition)
+                    ? hosted.upgrades.state() : new ControllerUpgrades.State(placementLevels, 0, 0);
+        }
+
+        ControllerUpgrades.Levels lootLevels() { return removedLevels == null ? upgrades().levels() : removedLevels; }
+
+        void recordLootLevels(ControllerUpgrades.Levels levels) { removedLevels = levels; }
 
         void renewIdentity() {
             controllerId = UUID.randomUUID();
@@ -213,7 +241,14 @@ public final class FactoryController extends BaseEntityBlock {
                 needsIdentitySave = false;
             }
             ownerId = savedOwner;
+            placementLevels = ControllerUpgrades.Levels.read(tag.getCompound(PLACEMENT_LEVELS));
             if (level instanceof ServerLevel server) ControllerLifecycle.deferRegistration(server, worldPosition);
+        }
+
+        @Override
+        protected void applyImplicitComponents(DataComponentInput components) {
+            // Consume it from the generic BE component map; setPlacedBy imports it only for a fresh host.
+            components.get(ControllerUpgrades.LEVELS.get());
         }
 
         @Override
@@ -234,6 +269,7 @@ public final class FactoryController extends BaseEntityBlock {
             if (level == null || !level.isClientSide()) {
                 tag.putUUID(ID, controllerId);
                 if (ownerId != null) tag.putUUID(OWNER, ownerId);
+                if (!placementLevels.equals(ControllerUpgrades.Levels.ZERO)) tag.put(PLACEMENT_LEVELS, placementLevels.save());
             }
         }
 
@@ -241,6 +277,7 @@ public final class FactoryController extends BaseEntityBlock {
         public void removeComponentsFromTag(CompoundTag tag) {
             tag.remove(ID);
             tag.remove(OWNER);
+            tag.remove(PLACEMENT_LEVELS);
         }
 
         @Override
@@ -269,8 +306,15 @@ public final class FactoryController extends BaseEntityBlock {
                 var retired = ControllerLifecycle.retire(server, data, atPosition, true);
                 if (retired != null) retired.finish();
             }
-            if (loaded(server, worldPosition) == this && LiveLineData.existing(server) == data
-                    && data.registerController(controllerId, ownerId, worldPosition) != null) {
+            if (loaded(server, worldPosition) == this && LiveLineData.existing(server) == data) {
+                boolean fresh = data.findController(controllerId) == null;
+                var hosted = data.registerController(controllerId, ownerId, worldPosition);
+                if (hosted == null) return;
+                if (!placementLevels.equals(ControllerUpgrades.Levels.ZERO)) {
+                    if (fresh) hosted.upgrades.seed(placementLevels);
+                    placementLevels = ControllerUpgrades.Levels.ZERO;
+                    server.blockEntityChanged(worldPosition);
+                }
                 FactoryScheduler.track(server, worldPosition, controllerId);
                 if (needsIdentitySave) {
                     needsIdentitySave = false;

@@ -47,6 +47,7 @@ public final class LiveLineData extends SavedData {
     private final Map<BlockPos, PlayerLines> controllerPositions = new HashMap<>();
     private final ArrayDeque<DismantleDrop> drops = new ArrayDeque<>();
     private final CompoundTag quarantined;
+    private boolean retryingDrops;
     final RegistrarRegistry registrar = new RegistrarRegistry();
     final ExecutionProfile profile;
 
@@ -140,15 +141,21 @@ public final class LiveLineData extends SavedData {
     }
 
     void retryDrops(ServerLevel level) {
-        for (int attempts = Math.min(drops.size(), 16); attempts > 0; attempts--) {
-            var drop = drops.removeFirst();
-            int before = drop.stack().getCount();
-            if (drop.pay(level)) {
-                setDirty();
-            } else {
-                drops.addLast(drop);
-                if (before != drop.stack().getCount()) setDirty();
+        if (retryingDrops) return;
+        retryingDrops = true;
+        try {
+            for (int attempts = Math.min(drops.size(), 16); attempts > 0; attempts--) {
+                var drop = drops.removeFirst();
+                int before = drop.stack().getCount();
+                if (drop.pay(level)) {
+                    setDirty();
+                } else {
+                    drops.addLast(drop);
+                    if (before != drop.stack().getCount()) setDirty();
+                }
             }
+        } finally {
+            retryingDrops = false;
         }
     }
 
@@ -170,6 +177,7 @@ public final class LiveLineData extends SavedData {
         private final Map<BlockPos, Set<Line>> nativePositions = new HashMap<>();
         final UUID controllerId, ownerId;
         final BlockPos controllerPos;
+        final ControllerUpgrades.Stored upgrades = new ControllerUpgrades.Stored();
         ControllerAcl permissions = ControllerAcl.EMPTY;
         private int activeIndex;
         private long nextId = 1;
@@ -419,6 +427,7 @@ public final class LiveLineData extends SavedData {
                 continue;
             }
             var owned = new PlayerLines(data.profile, data.registrar.library(controllerId), controllerId, owner, pos);
+            owned.upgrades.load(hostTag.getCompound("upgrades"), registries);
             owned.permissions = ControllerAcl.read(hostTag.getCompound("acl"));
             var saved = hostTag.getList("lines", Tag.TAG_COMPOUND);
             if (!saved.isEmpty()) {
@@ -510,6 +519,7 @@ public final class LiveLineData extends SavedData {
             hostTag.putLong("controller_pos", lines.controllerPos.asLong());
             hostTag.putInt("active_index", lines.activeIndex);
             hostTag.putLong("next_id", lines.nextId);
+            hostTag.put("upgrades", lines.upgrades.save(registries));
             hostTag.put("acl", lines.permissions.save());
             hostTag.put("registrar", lines.registrar.save());
             var saved = new ListTag();

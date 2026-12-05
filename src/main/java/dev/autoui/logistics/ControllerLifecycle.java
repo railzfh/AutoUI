@@ -48,6 +48,8 @@ final class ControllerLifecycle {
                 || removed != null && !pos.equals(removed.getBlockPos())) return null;
         var data = LiveLineData.get(level);
         var owned = data.controllerAt(pos);
+        boolean conflicting = owned != null && removed != null && !owned.matches(removed.controllerId(), removed.ownerId(), pos);
+        if (owned != null && removed != null && !conflicting) removed.recordLootLevels(owned.upgrades.state().levels());
         if (capturing(level)) {
             var id = removed != null ? removed.controllerId() : owned == null ? null : owned.controllerId;
             var owner = removed != null ? removed.ownerId() : owned == null ? null : owned.ownerId;
@@ -55,7 +57,6 @@ final class ControllerLifecycle {
                     (ignored, earlier) -> earlier != null && earlier.controller() != null ? earlier : new Pending(id, owner, owned));
             return null;
         }
-        boolean conflicting = owned != null && removed != null && !owned.matches(removed.controllerId(), removed.ownerId(), pos);
         return retire(level, data, owned, conflicting);
     }
 
@@ -72,10 +73,16 @@ final class ControllerLifecycle {
 
     record Dismantle(ServerLevel level, LiveLineData data, LiveLineData.PlayerLines hosted, UUID recoveryOwner) {
         void finish() {
+            // Only this retired host owns the card; relinquish it before any callback can reenter.
+            var card = hosted.upgrades.takeCard();
             try {
-                RegistrarSessions.invalidateHost(level, hosted.controllerId);
+                if (!card.isEmpty()) data.dropAt(level, hosted.controllerPos, card, recoveryOwner);
             } finally {
-                for (var line : hosted.all()) settle(line);
+                try {
+                    RegistrarSessions.invalidateHost(level, hosted.controllerId);
+                } finally {
+                    for (var line : hosted.all()) settle(line);
+                }
             }
         }
 
