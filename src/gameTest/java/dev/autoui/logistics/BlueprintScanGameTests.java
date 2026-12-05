@@ -62,8 +62,6 @@ import net.minecraft.world.level.block.entity.BarrelBlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.level.storage.loot.BuiltInLootTables;
-import net.minecraft.world.phys.BlockHitResult;
-import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.capabilities.Capabilities;
@@ -127,20 +125,20 @@ public final class BlueprintScanGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void blueprintIncludes64InThreeDimensionsButExcludes65AndDoesNotLoadChunks(GameTestHelper helper) {
+    public static void blueprintIncludesCubeCornerButExcludesSeventeenthBlockAndDoesNotLoadChunks(GameTestHelper helper) {
         var anchor = new BlockPos(2_000_007, 100, 2_000_007);
         helper.getLevel().getChunk(anchor);
         try (var fixture = new Fixture(helper, anchor)) {
-            var edge = fixture.put(anchor.above(64), Blocks.BARREL);
-            fixture.put(anchor.above(65), Blocks.CHEST);
-            var unloaded = anchor.east(32);
+            var edge = fixture.put(anchor.offset(16, 16, 16), Blocks.BARREL);
+            fixture.put(edge.east(), Blocks.CHEST);
+            var unloaded = anchor.offset(-16, 0, -16);
             helper.assertFalse(fixture.level.hasChunkAt(unloaded), "neighbor chunk starts unloaded inside the scan radius");
             var old = fixture.line.dag;
             var preview = fixture.scan(itemBlueprint(node(0, Blocks.BARREL), node(1, Blocks.CHEST)));
             helper.assertValueEqual(preview.status(), Status.INCOMPLETE, "out-of-range chest cannot complete the preview");
-            helper.assertValueEqual(preview.slots().getFirst().placement().pos(), edge, "64 blocks is included");
+            helper.assertValueEqual(preview.slots().getFirst().placement().pos(), edge, "the inclusive 16-block cube corner is included");
             helper.assertValueEqual(preview.slots().getLast().missing(), MissingReason.COMPATIBLE_DEVICES_EXHAUSTED,
-                    "65 blocks is excluded and the only compatible device is already claimed");
+                    "the seventeenth block is excluded and the only compatible device is already claimed");
             helper.assertFalse(fixture.level.hasChunkAt(unloaded), "scan acquired no new chunk");
             helper.assertTrue(fixture.line.dag == old && old.graph.nodes().isEmpty(), "scan did not write bindings");
             helper.succeed();
@@ -153,10 +151,9 @@ public final class BlueprintScanGameTests {
             var guest = new Owner(fixture.level);
             helper.assertFalse(guest.hasPermissions(1), "fixture guest has level-zero permissions");
             helper.assertValueEqual(guest.gameMode.getGameModeForPlayer(), GameType.SURVIVAL, "fixture is in survival");
-            var guestLine = fixture.data.editLines(guest.getUUID());
-            guestLine.controllerPos = fixture.anchor;
-            helper.assertValueEqual(BlueprintScanService.scan(guest, ScanRequest.forBlueprint(UUID.randomUUID(),
-                    guestLine.active().id, itemBlueprint(node(0, Blocks.CHEST)))).status(), Status.CONTROLLER_REQUIRED,
+            helper.assertFalse(ControllerAccess.openLocal(guest, fixture.level, fixture.anchor), "the other owner's session is denied");
+            helper.assertValueEqual(BlueprintScanService.scan(guest, ScanRequest.forBlueprint(fixture.host, UUID.randomUUID(),
+                    fixture.line.id, itemBlueprint(node(0, Blocks.CHEST)))).status(), Status.CONTROLLER_REQUIRED,
                     "pointing to another player's loaded controller grants no scan authority");
             var locked = fixture.put(fixture.anchor.west(), Blocks.CHEST);
             var inventory = (ChestBlockEntity) fixture.level.getBlockEntity(locked);
@@ -224,7 +221,7 @@ public final class BlueprintScanGameTests {
             helper.assertTrue(preview.slots().getFirst().placement() != null && preview.slots().getLast().placement() == null,
                     "exactly one node has the double chest");
 
-            var player = new Owner(fixture.level, fixture.owner.getGameProfile());
+            var player = fixture.otherConnection();
             player.denied = second;
             var blocked = fixture.scan(player, itemBlueprint(node(0, Blocks.CHEST)));
             helper.assertValueEqual(blocked.slots().getFirst().missing(), MissingReason.NO_COMPATIBLE_DEVICE,
@@ -239,48 +236,50 @@ public final class BlueprintScanGameTests {
             var original = fixture.bindRunningPair();
             fixture.line.autoResume = true;
             var tag = fixture.data.save(new CompoundTag(), fixture.level.registryAccess());
-            var v1 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+            var v1 = """
                     {"schemaVersion":1,"nodes":[{"id":"a","kind":"SOURCE","x":0,"y":0}],"edges":[]}
-                    """);
-            var v2 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+                    """;
+            var v2 = """
                     {"schemaVersion":2,"nodes":[],"edges":[],"media":[]}
-                    """);
-            var v3 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+                    """;
+            var v3 = """
                     {"schemaVersion":3,"name":"Old port graph","nodes":[],"edges":[]}
-                    """);
-            var v4 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+                    """;
+            var v4 = """
                     {"schemaVersion":4,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
-                    """);
-            var v5 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+                    """;
+            var v5 = """
                     {"schemaVersion":5,"name":"Previous release","nodes":[],"edges":[]}
-                    """);
-            var v6 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+                    """;
+            var v6 = """
                     {"schemaVersion":6,"name":"Previous release","nodes":[],"edges":[]}
-                    """);
-            var v7 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+                    """;
+            var v7 = """
                     {"schemaVersion":7,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
-                    """);
-            var v8 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
+                    """;
+            var v8 = """
                     {"schemaVersion":8,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
-                    """);
-            var v10 = new ScanRequest(UUID.randomUUID(), fixture.line.id, """
-                    {"schemaVersion":10,"name":"Previous release","nodes":[],"edges":[]}
-                    """);
+                    """;
+            var previous = """
+                    {"schemaVersion":%d,"name":"Previous release","nodes":[],"edges":[]}
+                    """.formatted(WorkflowBlueprint.SCHEMA_VERSION - 1);
             var portable = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Forged position",
                     List.of(node(0, Blocks.BARREL)), List.of());
             var edited = JsonParser.parseString(portable.toCompactJson()).getAsJsonObject();
             edited.getAsJsonArray("nodes").get(0).getAsJsonObject().add("worldPos", JsonParser.parseString("[0,90,0]"));
-            var forged = new ScanRequest(UUID.randomUUID(), fixture.line.id, edited.toString());
-            for (var legacy : List.of(v1, v2, v3, v4, v5, v6, v7, v8, v10)) {
+            for (var legacy : List.of(v1, v2, v3, v4, v5, v6, v7, v8, previous)) {
                 var connection = fixture.otherConnection();
-                var result = BlueprintScanService.scan(connection, legacy);
+                var host = Fixture.token(connection);
+                var result = BlueprintScanService.scan(connection, new ScanRequest(host, UUID.randomUUID(), fixture.line.id, legacy));
                 helper.assertValueEqual(result.status(), Status.LEGACY_VERSION, "legacy format has a distinct rejection");
                 helper.assertTrue(result.token() == null && result.slots().isEmpty(), "legacy has no confirmation plan");
                 helper.assertValueEqual(BlueprintScanService.confirm(connection,
-                                new ConfirmRequest(UUID.randomUUID(), fixture.line.id, UUID.randomUUID())).status(),
+                                new ConfirmRequest(host, UUID.randomUUID(), fixture.line.id, UUID.randomUUID())).status(),
                         Status.STALE_PREVIEW, "legacy scan cannot be confirmed");
             }
-            helper.assertValueEqual(BlueprintScanService.scan(fixture.otherConnection(), forged).status(),
+            var connection = fixture.otherConnection();
+            var forged = new ScanRequest(Fixture.token(connection), UUID.randomUUID(), fixture.line.id, edited.toString());
+            helper.assertValueEqual(BlueprintScanService.scan(connection, forged).status(),
                     Status.INVALID_REQUIREMENTS, "server parses the portable graph itself");
             helper.assertTrue(fixture.line.dag == original && fixture.line.running && fixture.line.desiredRunning,
                     "rejected input leaves the old line untouched");
@@ -298,7 +297,7 @@ public final class BlueprintScanGameTests {
             var expected = line.graphRevision;
             var move = new CanvasEditNetwork.Move(0, new CanvasPosition(2048, 3000));
             var wrongOwner = CanvasEditService.apply(new Owner(fixture.level),
-                    new CanvasEditNetwork.Request(UUID.randomUUID(), line.id, expected, move));
+                    new CanvasEditNetwork.Request(fixture.host, UUID.randomUUID(), line.id, expected, move));
             helper.assertValueEqual(wrongOwner.view().diagnostic(), "denied", "foreign revision grants no authority");
             before.edge(0).pending = new ItemStack(Items.IRON_INGOT, 6);
             var result = fixture.canvas(expected, move);
@@ -332,11 +331,11 @@ public final class BlueprintScanGameTests {
             fixture.canvas(line.graphRevision, new CanvasEditNetwork.Restore(auto.step().before()));
             helper.assertValueEqual(line.dag.graph.position(0), move.position(), "undo restores the manual layout");
 
-            var preSwitch = line.graphRevision;
-            fixture.owned.create();
-            fixture.owned.select(line.id);
-            helper.assertValueEqual(fixture.canvas(preSwitch, new CanvasEditNetwork.AutoLayout()).view().diagnostic(),
-                    "edit_conflict", "switching away and back invalidates captured packets");
+            var oldTicket = new CanvasEditNetwork.Request(fixture.host, UUID.randomUUID(), line.id, line.graphRevision,
+                    new CanvasEditNetwork.AutoLayout());
+            helper.assertTrue(ControllerAccess.openLocal(fixture.owner, fixture.level, fixture.anchor), "reopen the same physical host");
+            helper.assertValueEqual(CanvasEditService.apply(fixture.owner, oldTicket).view().diagnostic(),
+                    "stale", "opening a new session invalidates captured packets");
             helper.assertTrue(result.step() != null, "successful layout edit is recorded");
             helper.succeed();
         }
@@ -386,18 +385,20 @@ public final class BlueprintScanGameTests {
             var old = fixture.bindRunningPair();
             var line = fixture.line;
             var revision = line.graphRevision;
-            var stale = new CanvasEditNetwork.Ticket(UUID.randomUUID(), line.id, UUID.randomUUID());
-            var mismatch = CanvasEditService.applyExternal(fixture.otherConnection(), stale,
+            var retry = fixture.otherConnection();
+            var stale = new CanvasEditNetwork.Ticket(Fixture.token(retry), UUID.randomUUID(), line.id, UUID.randomUUID());
+            var mismatch = CanvasEditService.applyExternal(retry, stale,
                     (scope, current, profile) -> { throw new AssertionError("stale mutation ran"); });
             helper.assertValueEqual(mismatch.view().diagnostic(), "edit_conflict", "feature packets check revision before mutation");
             helper.assertTrue(mismatch.id().equals(stale.id()) && mismatch.step() == null, "rejection is correlated and does not create a step");
 
-            var exact = new CanvasEditNetwork.Ticket(UUID.randomUUID(), line.id, revision);
-            var noOp = CanvasEditService.applyExternal(fixture.otherConnection(), exact,
+            var retryExact = new CanvasEditNetwork.Ticket(Fixture.token(retry), UUID.randomUUID(), line.id, revision);
+            var noOp = CanvasEditService.applyExternal(retry, retryExact,
                     (scope, current, profile) -> new DagLineState(current.graph, current.devices, current.members));
             helper.assertTrue("ok".equals(noOp.view().diagnostic()) && noOp.step() == null && line.dag == old && line.running,
                     "an unchanged configuration does not publish, pause or append");
 
+            var exact = new CanvasEditNetwork.Ticket(fixture.host, UUID.randomUUID(), line.id, revision);
             var changed = CanvasEditService.applyExternal(fixture.owner, exact, (scope, current, profile) ->
                     DagGraphEditing.edit(scope, scope.player(), current, new Request(line.id, Op.TOGGLE_EDGE, 0, -1), profile));
             helper.assertTrue(changed.id().equals(exact.id()) && changed.step() != null && !line.running
@@ -412,7 +413,7 @@ public final class BlueprintScanGameTests {
     public static void blueprintDoesNotIssueAPreviewForMediaProhibitedByTheLineProfile(GameTestHelper helper) {
         var data = LiveLineData.get(helper.getLevel());
         var storage = helper.getLevel().getDataStorage();
-        var profile = new ExecutionProfile(8, 8, 4, Set.of(ITEM), false, false, 2, 4, 0, 0, 20, 64, 128, 1, 0);
+        var profile = new ExecutionProfile(8, 8, 4, Set.of(ITEM), false, false, 2, 4, 0, 0, 20, 16, 128, 1, 0);
         storage.set(LiveLineData.FILE_ID, new LiveLineData(profile));
         try (var fixture = new Fixture(helper)) {
             var old = fixture.bindRunningPair();
@@ -442,10 +443,11 @@ public final class BlueprintScanGameTests {
             edges.add(new Edge(i, i % 8, 8 + i / 8, filters, true, DagGraph.NO_RELAY, ITEM, 0, 0));
         }
         var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Fragmented graph", nodes, edges);
-        var request = ScanRequest.forBlueprint(UUID.randomUUID(), "line-1", blueprint);
+        var host = new HostToken(UUID.randomUUID(), UUID.randomUUID(), helper.getLevel().dimension().location());
+        var request = ScanRequest.forBlueprint(host, UUID.randomUUID(), "line-1", blueprint);
         var bytes = request.blueprintJson().getBytes(StandardCharsets.UTF_8);
         helper.assertTrue(bytes.length > 32_767, "exercise a document larger than a single serverbound frame");
-        var outgoing = new BlueprintUploads.Outgoing(request.requestId(), request.expectedLine(), bytes);
+        var outgoing = new BlueprintUploads.Outgoing(host, request.requestId(), request.expectedLine(), bytes);
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             var codec = ServerboundCustomPayloadPacket.STREAM_CODEC;
@@ -471,13 +473,15 @@ public final class BlueprintScanGameTests {
         var level = helper.getLevel();
         var view = DagLineView.emptyReply("compile_budget");
         var batch = DagGraphPages.reply(view, null);
-        var page = batch.page(PagedWire.Kind.READ, 1, level.dimension().location().toString(),
+        var host = new HostToken(UUID.randomUUID(), UUID.randomUUID(), level.dimension().location());
+        var page = batch.page(PagedWire.Kind.READ, 1, host,
                 null, null, UUID.randomUUID(), 0);
         var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), level.registryAccess());
         try {
             var codec = ClientboundCustomPayloadPacket.GAMEPLAY_STREAM_CODEC;
             codec.encode(buf, new ClientboundCustomPayloadPacket(page));
             var decoded = (PagedWire.Page) codec.decode(buf).payload();
+            helper.assertValueEqual(decoded.host(), host, "registered clientbound codec transports host and session");
             var complete = new PagedWire.Inbox().accept(decoded, 0);
             helper.assertValueEqual(DagGraphPages.decode(complete, level.registryAccess()).reply(), view,
                     "the registered clientbound codec preserves the complete confirmed view");
@@ -515,7 +519,7 @@ public final class BlueprintScanGameTests {
                 }
             }));
         }
-        var blueprint = new WorkflowBlueprint(11, "Sliced capacity",
+        var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Sliced capacity",
                 List.of(node(0, Blocks.DROPPER), node(1, Blocks.BEACON)),
                 List.of(new Edge(0, 0, 1, List.of(), false, -1, ITEM, 0, 0,
                         EdgeRole.FEEDBACK, 0, ThresholdRule.NONE)));
@@ -581,9 +585,9 @@ public final class BlueprintScanGameTests {
         for (int from = 39; from < 76; from++) {
             for (int to = 76; to < 102; to++) edges.add(edge(2_000_005 + edges.size(), ids[from], ids[to], ITEM, NORTH, UP));
         }
-        var blueprint = new WorkflowBlueprint(11, "World scale", nodes, edges);
-        var request = ScanRequest.forBlueprint(UUID.randomUUID(), fixture.line.id, blueprint);
-        var upload = new BlueprintUploads.Outgoing(request.requestId(), request.expectedLine(),
+        var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "World scale", nodes, edges);
+        var request = ScanRequest.forBlueprint(fixture.host, UUID.randomUUID(), fixture.line.id, blueprint);
+        var upload = new BlueprintUploads.Outgoing(fixture.host, request.requestId(), request.expectedLine(),
                 request.blueprintJson().getBytes(StandardCharsets.UTF_8));
         var before = fixture.line.dag;
         helper.onEachTick(new Runnable() {
@@ -605,7 +609,8 @@ public final class BlueprintScanGameTests {
                             helper.assertTrue(!reply.truncated() && progressSeen, "completed preview is untruncated and refreshed client timeout");
                             preview = reply;
                             confirmedAt = helper.getTick();
-                            BlueprintScanService.enqueueConfirm(player, new ConfirmRequest(UUID.randomUUID(), fixture.line.id, preview.token()));
+                            BlueprintScanService.enqueueConfirm(player,
+                                    new ConfirmRequest(fixture.host, UUID.randomUUID(), fixture.line.id, preview.token()));
                         }
                     } else if (reply == null) {
                         helper.assertTrue(fixture.line.dag == before || fixture.owned.registrar.devices().size() == 500,
@@ -624,7 +629,7 @@ public final class BlueprintScanGameTests {
                         helper.assertTrue(imported.isSuccess(), "the large canvas exports valid portable JSON");
                         helper.assertValueEqual(imported.blueprint().graph(), graph, "re-import keeps stable IDs, ports and layout");
                         var rescan = BlueprintScanService.scan(player, ScanRequest.forBlueprint(
-                                UUID.randomUUID(), fixture.line.id, imported.blueprint()));
+                                fixture.host, UUID.randomUUID(), fixture.line.id, imported.blueprint()));
                         helper.assertValueEqual(rescan.status(), Status.READY, "the registered device drafts can be matched again");
                         helper.assertValueEqual(rescan.slots(), preview.slots(), "existing sparse references keep their physical identities");
                         System.out.printf("Blueprint 500/1000/39: preview %d ticks, confirm %d ticks%n",
@@ -677,7 +682,7 @@ public final class BlueprintScanGameTests {
         try (var fixture = new Fixture(helper)) {
             var original = fixture.bindRunningPair();
             var nodes = IntStream.range(0, 1_025).mapToObj(i -> node(1_000_003 + 33 * i, Blocks.BARREL)).toList();
-            var blueprint = new WorkflowBlueprint(11, "Portable but needs too many bindings", nodes, List.of());
+            var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Portable but needs too many bindings", nodes, List.of());
             var preview = fixture.scan(blueprint);
             helper.assertValueEqual(preview.status(), Status.INCOMPLETE, "a file larger than the scan budget is still portable");
             helper.assertTrue(preview.truncated() && preview.token() == null && preview.slots().isEmpty(),
@@ -699,7 +704,7 @@ public final class BlueprintScanGameTests {
             ITEMS.put(pos, new ItemPort(NORTH, new ItemStackHandler(1), calls::incrementAndGet));
             nodes.add(node(i, Blocks.BEACON));
         }
-        var blueprint = new WorkflowBlueprint(11, "Interrupted work", nodes, List.of());
+        var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Interrupted work", nodes, List.of());
         var old = fixture.line.dag;
         var run = new ScanRun(fixture, sixProbeGovernor());
         run.scan(fixture.otherConnection(), blueprint);
@@ -822,7 +827,7 @@ public final class BlueprintScanGameTests {
             int created = fixture.level.getServer().getTickCount();
             var replies = new ArrayList<Reply>();
             try {
-                dispatcher.confirm(fixture.owner, new ConfirmRequest(UUID.randomUUID(), fixture.line.id, preview.token()),
+                dispatcher.confirm(fixture.owner, new ConfirmRequest(fixture.host, UUID.randomUUID(), fixture.line.id, preview.token()),
                         () -> true, (reply, revision) -> replies.add(reply), () -> {}, created + 2_399);
                 dispatcher.tick(created + 2_399);
                 helper.assertTrue(replies.isEmpty(), "confirmation is still verifying devices after its last valid tick");
@@ -953,15 +958,15 @@ public final class BlueprintScanGameTests {
         var anchor = new BlockPos(2_001_607, 100, 2_001_607);
         helper.getLevel().getChunk(anchor);
         try (var fixture = new Fixture(helper, anchor)) {
-            var start = anchor.offset(-7, 2, 2);
+            var start = anchor.offset(-7, 2, -7);
             var members = IntStream.range(1, 16).mapToObj(i -> new MemberSpec(i, new BlockPos(i, 0, 0))).toList();
             var nodes = new ArrayList<NodeSpec>();
             for (int node = 0; node < 32; node++) {
                 nodes.add(new NodeSpec(node, id(Blocks.BARREL), List.of(port(node, ITEM, NORTH)), false,
                         ParallelDispatchMode.PRIORITY_FILL, members));
-                for (int member = 0; member < 16; member++) fixture.put(start.offset(member, node, 0), Blocks.BARREL);
+                for (int member = 0; member < 16; member++) fixture.put(start.offset(member, node / 16, node % 16), Blocks.BARREL);
             }
-            var last = fixture.put(start.above(32), Blocks.BARREL);
+            var last = fixture.put(anchor.above(15), Blocks.BARREL);
             nodes.add(new NodeSpec(32, id(Blocks.BARREL), List.of(port(32, ITEM, NORTH))));
             var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Full arrays", nodes,
                     List.of(edge(0, 0, 1, ITEM, NORTH, NORTH)));
@@ -981,18 +986,18 @@ public final class BlueprintScanGameTests {
 
             var retry = fixture.otherConnection();
             retry.denied = denied;
-            fixture.put(anchor.above(60), Blocks.BARREL);
+            fixture.put(anchor.above(16), Blocks.BARREL);
             var refreshed = fixture.scan(retry, blueprint);
             helper.assertValueEqual(refreshed.status(), Status.READY, "the nearest 513 still fill the graph");
             helper.assertFalse(refreshed.truncated(), "another compatible device is within the independent scan candidate budget");
             helper.assertValueEqual(BlueprintScanService.confirm(retry,
-                    new ConfirmRequest(UUID.randomUUID(), fixture.line.id, refreshed.token())).status(), Status.APPLIED,
+                    new ConfirmRequest(Fixture.token(retry), UUID.randomUUID(), fixture.line.id, refreshed.token())).status(), Status.APPLIED,
                     "confirmation can install all 513 verified bindings");
             helper.assertValueEqual(fixture.line.dag.devices.size(), 33, "all primaries are installed");
             helper.assertValueEqual(fixture.line.dag.members.values().stream().mapToInt(Map::size).sum(), 480,
                     "all additional members are installed");
             helper.assertValueEqual(fixture.line.dag.devices.get(32).pos(), last, "the final device was installed too");
-            helper.assertValueEqual(fixture.data.registrar.at(last).device().id(), fixture.line.dag.devices.get(32).deviceId(),
+            helper.assertValueEqual(fixture.owned.registrar.at(last).device().id(), fixture.line.dag.devices.get(32).deviceId(),
                     "the final device is indexed by its installed identity");
             helper.assertFalse(fixture.line.running || fixture.line.desiredRunning
                     || fixture.line.dag.graph.edges().getFirst().enabled(), "the confirmed graph stays paused");
@@ -1007,7 +1012,7 @@ public final class BlueprintScanGameTests {
         try (var fixture = new Fixture(helper, anchor)) {
             var start = anchor.offset(-7, 2, -7);
             for (int i = 0; i < 1024; i++) fixture.put(start.offset(i % 16, i / 256, i / 16 % 16), Blocks.BARREL);
-            var energy = fixture.put(anchor.above(60), Blocks.DROPPER);
+            var energy = fixture.put(anchor.above(16), Blocks.DROPPER);
             ENERGY_PORTS.put(energy, new EnergyPort(NORTH, new EnergyStorage(1000)));
             var blueprint = itemBlueprint(node(0, Blocks.DROPPER, port(0, ENERGY, NORTH)));
 
@@ -1080,10 +1085,14 @@ public final class BlueprintScanGameTests {
             var consumer = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Consumer", List.of(handoffNode(0, Blocks.BARREL),
                     node(1, Blocks.TRAPPED_CHEST)), List.of(edge(2, 0, 1, ITEM, NORTH, NORTH)));
             var second = fixture.otherConnection();
-            var receiverPreview = BlueprintScanService.scan(second, ScanRequest.forBlueprint(UUID.randomUUID(), receiverLine.id, consumer));
+            helper.assertTrue(ControllerAccess.selectLine(second, receiverLine.id), "choose the receiving line in this session");
+            var secondHost = Fixture.token(second);
+            var receiverPreview = BlueprintScanService.scan(second, ScanRequest.forBlueprint(secondHost, UUID.randomUUID(),
+                    receiverLine.id, consumer));
             helper.assertValueEqual(receiverPreview.status(), Status.READY, "the existing shared buffer is offered again");
             helper.assertValueEqual(BlueprintScanService.confirm(second,
-                    new ConfirmRequest(UUID.randomUUID(), receiverLine.id, receiverPreview.token())).status(), Status.APPLIED, "consumer confirmed");
+                    new ConfirmRequest(secondHost, UUID.randomUUID(), receiverLine.id, receiverPreview.token())).status(),
+                    Status.APPLIED, "consumer confirmed");
             helper.assertValueEqual(receiverLine.dag.devices.get(0).pos(), shared, "both graphs bind the same physical buffer");
             helper.assertValueEqual(receiverLine.dag.device(0, 0).deviceId(), sharedId, "the consumer reuses the local global identity");
 
@@ -1093,7 +1102,9 @@ public final class BlueprintScanGameTests {
             var reloaded = LiveLineData.load(fixture.data.save(new CompoundTag(), registries), registries);
             storage.set(LiveLineData.FILE_ID, reloaded);
             try {
-                var lines = reloaded.findLines(fixture.owner.getUUID());
+                LiveLineData.get(level);
+                helper.assertTrue(ControllerAccess.openLocal(fixture.owner, level, fixture.anchor), "reopen against reloaded data");
+                var lines = reloaded.findController(fixture.host.hostId());
                 var restoredProducer = lines.byId(fixture.line.id);
                 var restoredConsumer = lines.byId(receiverLine.id);
                 for (var line : List.of(restoredProducer, restoredConsumer)) {
@@ -1103,22 +1114,23 @@ public final class BlueprintScanGameTests {
                 FactoryScheduler.runInterval(level.getServer(), List.of());
                 helper.assertValueEqual(iron.getStackInSlot(0).getCount(), 8, "paused import does not transfer offline");
 
-                lines.select(restoredProducer.id);
+                ControllerAccess.selectLine(fixture.owner, restoredProducer.id);
                 GraphGameTestEdits.apply(fixture.owner, new Request(restoredProducer.id, Op.TOGGLE_EDGE, 3, -1));
                 helper.assertFalse(restoredProducer.dag.graph.edges().getLast().enabled(), "enabling one edge leaves the other paused");
                 GraphGameTestEdits.apply(fixture.owner, new Request(restoredProducer.id, Op.TOGGLE_EDGE, 5, -1));
                 GraphGameTestEdits.apply(fixture.owner, new Request(restoredProducer.id, Op.TOGGLE_LINE, -1, -1));
-                lines.select(restoredConsumer.id);
+                ControllerAccess.selectLine(fixture.owner, restoredConsumer.id);
                 GraphGameTestEdits.apply(fixture.owner, new Request(restoredConsumer.id, Op.TOGGLE_EDGE, 2, -1));
                 GraphGameTestEdits.apply(fixture.owner, new Request(restoredConsumer.id, Op.TOGGLE_LINE, -1, -1));
                 helper.assertTrue(restoredProducer.desiredRunning && restoredConsumer.desiredRunning, "explicit starts set both run intents");
 
                 var withIntent = LiveLineData.load(reloaded.save(new CompoundTag(), registries), registries);
                 storage.set(LiveLineData.FILE_ID, withIntent);
+                LiveLineData.get(level);
                 for (int i = 0; i < 4; i++) FactoryScheduler.runInterval(level.getServer(), List.of());
 
-                helper.assertTrue(withIntent.find(fixture.owner.getUUID(), restoredProducer.id).running
-                        && withIntent.find(fixture.owner.getUUID(), restoredConsumer.id).running, "both canvases resumed offline");
+                helper.assertTrue(withIntent.find(fixture.host.hostId(), restoredProducer.id).running
+                        && withIntent.find(fixture.host.hostId(), restoredConsumer.id).running, "both canvases resumed offline");
                 helper.assertTrue(gold.getStackInSlot(0).isEmpty() && iron.getStackInSlot(0).isEmpty(), "both array members supplied their stock");
                 helper.assertTrue(((Container) level.getBlockEntity(shared)).isEmpty(), "the consumer drained the actual handoff buffer");
                 helper.assertValueEqual(((Container) level.getBlockEntity(ironTarget)).countItem(Items.IRON_INGOT), 8,
@@ -1156,7 +1168,7 @@ public final class BlueprintScanGameTests {
             helper.assertValueEqual(second.status(), Status.READY, "all ports are visible in the other connection");
             FLUID_PORTS.get(target).remove(WEST);
             fixture.level.invalidateCapabilities(target);
-            helper.assertValueEqual(BlueprintScanService.confirm(other, new ConfirmRequest(UUID.randomUUID(), fixture.line.id,
+            helper.assertValueEqual(BlueprintScanService.confirm(other, new ConfirmRequest(Fixture.token(other), UUID.randomUUID(), fixture.line.id,
                     second.token())).status(), Status.DEVICE_CHANGED, "one lost fluid face is enough even though another still exists");
             helper.assertTrue(fixture.line.dag == old && fixture.line.running && fixture.line.desiredRunning,
                     "neither failure updated graph or run intent");
@@ -1172,13 +1184,14 @@ public final class BlueprintScanGameTests {
             var preview = fixture.scan(blueprint);
             helper.assertValueEqual(preview.status(), Status.READY, "owner has a preview");
             var alternateConnection = fixture.otherConnection();
-            var confirm = new ConfirmRequest(UUID.randomUUID(), fixture.line.id, preview.token());
+            var confirm = new ConfirmRequest(fixture.host, UUID.randomUUID(), fixture.line.id, preview.token());
             helper.assertValueEqual(BlueprintScanService.confirm(alternateConnection, confirm).status(), Status.STALE_PREVIEW,
                     "a token cannot be used from another session");
             original.edge(0).pending = new ItemStack(Items.IRON_INGOT, 3);
             fixture.owned.create();
+            ControllerAccess.selectLine(fixture.owner, fixture.owned.active().id);
             helper.assertValueEqual(fixture.confirm(preview), Status.STALE_LINE, "the expected line must still be active");
-            fixture.owned.select(fixture.line.id);
+            ControllerAccess.selectLine(fixture.owner, fixture.line.id);
             var pendingPreview = fixture.scan(alternateConnection, blueprint);
             helper.assertValueEqual(pendingPreview.status(), Status.PENDING_ITEMS, "in-flight items prevent binding");
             helper.assertTrue(pendingPreview.token() == null && fixture.line.dag == original, "unsafe plan has no token and never binds");
@@ -1276,7 +1289,7 @@ public final class BlueprintScanGameTests {
             helper.assertValueEqual(rescanned.status(), Status.READY, "the paused graph remains matchable");
             ITEMS.remove(source);
             fixture.level.invalidateCapabilities(source);
-            var confirm = new ConfirmRequest(UUID.randomUUID(), fixture.line.id, rescanned.token());
+            var confirm = new ConfirmRequest(Fixture.token(session), UUID.randomUUID(), fixture.line.id, rescanned.token());
             helper.assertValueEqual(BlueprintScanService.confirm(session, confirm).status(), Status.DEVICE_CHANGED,
                     "confirm rechecks the output face even when the block entity did not change");
             helper.assertTrue(fixture.line.dag == installed, "failed recheck keeps the installed graph");
@@ -1532,7 +1545,7 @@ public final class BlueprintScanGameTests {
             try {
                 FactoryScheduler.runInterval(fixture.level.getServer(), List.of());
                 FactoryScheduler.runInterval(fixture.level.getServer(), List.of(fixture.owner));
-                var line = reloaded.find(fixture.owner.getUUID());
+                var line = reloaded.find(fixture.host.hostId());
                 helper.assertValueEqual(line.dag.graph, graph, "paused graph survived reload");
                 helper.assertFalse(line.running || line.desiredRunning, "no offline or online auto-resume after reload");
                 helper.assertTrue(((Container) fixture.level.getBlockEntity(itemTarget)).isEmpty(), "no items were delivered");
@@ -1581,7 +1594,7 @@ public final class BlueprintScanGameTests {
             helper.assertValueEqual(exported.graph().position(0), sourcePosition, "snapshot exports the same custom layout");
 
             var reloaded = LiveLineData.load(f.data.save(new CompoundTag(), registries), registries);
-            var loaded = reloaded.find(f.owner.getUUID());
+            var loaded = reloaded.find(f.host.hostId());
             var edge = loaded.dag.graph.edges().getFirst();
             helper.assertTrue(!edge.enabled() && !loaded.running && !loaded.desiredRunning, "pause also survives SavedData reload");
             helper.assertValueEqual(edge.filter(), filter, "actual component patch survives SavedData and registry re-resolution");
@@ -1709,12 +1722,12 @@ public final class BlueprintScanGameTests {
         private int now() { return fixture.level.getServer().getTickCount(); }
 
         void scan(Owner player, WorkflowBlueprint blueprint) {
-            dispatcher.scan(player, ScanRequest.forBlueprint(UUID.randomUUID(), fixture.line.id, blueprint),
+            dispatcher.scan(player, ScanRequest.forBlueprint(Fixture.token(player), UUID.randomUUID(), fixture.line.id, blueprint),
                     () -> true, (result, revision) -> reply = result, () -> heartbeats++, now());
         }
 
         void confirm(Owner player, Reply preview) {
-            dispatcher.confirm(player, new ConfirmRequest(UUID.randomUUID(), fixture.line.id, preview.token()),
+            dispatcher.confirm(player, new ConfirmRequest(Fixture.token(player), UUID.randomUUID(), fixture.line.id, preview.token()),
                     () -> true, (result, revision) -> reply = result, () -> heartbeats++, now());
         }
 
@@ -1757,6 +1770,7 @@ public final class BlueprintScanGameTests {
         final GameTestHelper helper;
         final ServerLevel level;
         final Owner owner;
+        final HostToken host;
         final BlockPos anchor;
         final LiveLineData data;
         final LiveLineData.PlayerLines owned;
@@ -1776,13 +1790,13 @@ public final class BlueprintScanGameTests {
             level = helper.getLevel();
             owner = connected == null ? new Owner(level) : null;
             var actor = connected == null ? owner : connected;
-            var block = FactoryController.BLOCK.get();
-            put(anchor, block);
-            var state = level.getBlockState(anchor);
-            block.setPlacedBy(level, anchor, state, actor, new ItemStack(block));
-            state.useWithoutItem(level, actor, new BlockHitResult(Vec3.atCenterOf(anchor), Direction.NORTH, anchor, false));
-            data = LiveLineData.get(level);
-            owned = data.findLines(actor.getUUID());
+            FactoryControllerGameTests.place(level, anchor, actor);
+            placed.add(anchor);
+            helper.assertTrue(ControllerAccess.openLocal(actor, level, anchor), "fixture owns a real loaded host");
+            var graph = ControllerAccess.activeGraph(actor);
+            host = LiveLineNetwork.token(graph);
+            data = graph.data();
+            owned = graph.owner();
             line = owned.active();
         }
 
@@ -1807,20 +1821,27 @@ public final class BlueprintScanGameTests {
             return new DagLineState.Device(pos, id(block), Direction.NORTH, Direction.NORTH);
         }
 
-        Owner otherConnection() { return new Owner(level, owner.getGameProfile()); }
+        Owner otherConnection() {
+            var player = new Owner(level, owner.getGameProfile());
+            helper.assertTrue(ControllerAccess.openLocal(player, level, anchor), "fresh connection may open the same owned host");
+            helper.assertTrue(ControllerAccess.selectLine(player, line.id), "fresh connection can inspect the fixture line");
+            return player;
+        }
+
+        static HostToken token(ServerPlayer player) { return LiveLineNetwork.token(ControllerAccess.activeGraph(player)); }
 
         Reply scan(WorkflowBlueprint blueprint) { return scan(owner, blueprint); }
 
         Reply scan(Owner player, WorkflowBlueprint blueprint) {
-            return BlueprintScanService.scan(player, ScanRequest.forBlueprint(UUID.randomUUID(), line.id, blueprint));
+            return BlueprintScanService.scan(player, ScanRequest.forBlueprint(token(player), UUID.randomUUID(), line.id, blueprint));
         }
 
         CanvasEditNetwork.Result canvas(UUID revision, CanvasEditNetwork.Change edit) {
-            return CanvasEditService.apply(owner, new CanvasEditNetwork.Request(UUID.randomUUID(), line.id, revision, edit));
+            return CanvasEditService.apply(owner, new CanvasEditNetwork.Request(host, UUID.randomUUID(), line.id, revision, edit));
         }
 
         Status confirm(Reply preview) {
-            return BlueprintScanService.confirm(owner, new ConfirmRequest(UUID.randomUUID(), line.id, preview.token())).status();
+            return BlueprintScanService.confirm(owner, new ConfirmRequest(host, UUID.randomUUID(), line.id, preview.token())).status();
         }
 
         @Override public void close() {

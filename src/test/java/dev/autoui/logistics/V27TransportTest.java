@@ -403,7 +403,7 @@ class V27TransportTest {
     @Test
     void blueprintUploadsReassembleExactUtf8BytesAcrossBoundariesAndRejectInvalidGeometry() throws Exception {
         var json = "\"" + "\u0800".repeat(350_000) + "\"";
-        var outgoing = new BlueprintUploads.Outgoing(REQUEST, LINE, json.getBytes(StandardCharsets.UTF_8));
+        var outgoing = new BlueprintUploads.Outgoing(LiveLineProtocolTest.HOST, REQUEST, LINE, json.getBytes(StandardCharsets.UTF_8));
         var first = uploadWire(outgoing.next());
         var incoming = new BlueprintUploads.Incoming(first, 0, () -> true);
         assertTrue(incoming.accept(first, 0));

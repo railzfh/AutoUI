@@ -95,7 +95,9 @@ final class CanvasEditService {
         if (request.change() instanceof Run run) {
             var result = run(player, request.ticket(), run);
             PagedNetwork.sendEdit(player, request.host(), result, true);
-            if (result.applied()) GraphWorkQueue.refreshAfterReceipt(player);
+            if (result.applied() || DagStart.WAITING.equals(result.view().diagnostic())) {
+                GraphWorkQueue.refreshAfterReceipt(player);
+            }
             return;
         }
         if (request.change() instanceof Copy) {
@@ -313,8 +315,9 @@ final class CanvasEditService {
     private static String changedTarget(Transaction tx) {
         var player = tx.scope().player();
         var current = tx.write() ? ControllerAccess.writableGraph(player) : ControllerAccess.activeGraph(player);
-        if (current == null || !tx.scope().sameAuthority(current.scope())) return "denied";
-        return tx.target().sameTarget(current) ? null : "edit_conflict";
+        if (current == null || current.scope() == null) return "denied";
+        if (!tx.target().sameTarget(current)) return "edit_conflict";
+        return tx.scope().sameAuthority(current.scope()) ? null : "denied";
     }
 
     // Only registrar operations can change registered slots or claim their world positions.

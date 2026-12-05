@@ -41,6 +41,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
+import static dev.autoui.logistics.LineRequestLimits.Lane.CONSOLE_SELECT;
 import static dev.autoui.logistics.LineRequestLimits.Lane.CONSOLE_SYNC;
 import static dev.autoui.logistics.LineRequestLimits.Lane.CONSOLE_WRITE;
 import static dev.autoui.logistics.LineRequestLimits.Lane.RUN_STOP;
@@ -677,7 +678,12 @@ public final class LiveLineNetwork {
     static void handleAction(ServerPlayer player, Request request) {
         var action = request.action();
         boolean write = switch (action) { case SYNC, PREV_LINE, NEXT_LINE -> false; default -> true; };
-        var lane = write ? action == Action.STOP ? RUN_STOP : CONSOLE_WRITE : CONSOLE_SYNC;
+        var lane = switch (action) {
+            case SYNC -> CONSOLE_SYNC;
+            case PREV_LINE, NEXT_LINE -> CONSOLE_SELECT;
+            case STOP -> RUN_STOP;
+            default -> CONSOLE_WRITE;
+        };
         var graph = acceptConsoleRequest(player, lane, request.host(), request.lineId(), write);
         if (graph == null) return;
         var data = graph.data();
@@ -752,7 +758,7 @@ public final class LiveLineNetwork {
         });
         registrar.playToServer(SelectLineRequest.ID, SelectLineRequest.CODEC, (req, ctx) -> {
             if (ctx.player() instanceof ServerPlayer player) {
-                if (acceptConsoleRequest(player, CONSOLE_SYNC, req.host(), null, false) != null) {
+                if (acceptConsoleRequest(player, CONSOLE_SELECT, req.host(), null, false) != null) {
                     if (!ControllerAccess.selectLine(player, req.lineId())) feedback(player, "line_changed");
                     syncActive(player);
                 }

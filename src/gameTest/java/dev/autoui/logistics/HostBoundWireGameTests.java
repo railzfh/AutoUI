@@ -3,19 +3,27 @@ package dev.autoui.logistics;
 import dev.autoui.AutoUi;
 import dev.autoui.logistics.BlueprintScanNetwork.ConfirmRequest;
 import dev.autoui.logistics.BlueprintScanNetwork.Status;
+import dev.autoui.logistics.dag.DagGraph;
+import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.productivity.CanvasEditNetwork.Request;
 import dev.autoui.logistics.productivity.CanvasEditNetwork.Run;
 import dev.autoui.logistics.productivity.CanvasEditNetwork.Ticket;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @GameTestHolder(AutoUi.ID)
@@ -23,7 +31,7 @@ import java.util.UUID;
 public final class HostBoundWireGameTests {
     private HostBoundWireGameTests() {}
 
-    @GameTest(template = "empty")
+    @GameTest(template = "line_test")
     public static void twoHostsWithTheSameLineAndRevisionRefuseStaleEdits(GameTestHelper helper) {
         var level = helper.getLevel();
         var actor = new FactoryControllerGameTests.Owner(level);
@@ -53,7 +61,7 @@ public final class HostBoundWireGameTests {
         helper.succeed();
     }
 
-    @GameTest(template = "empty")
+    @GameTest(template = "line_test")
     public static void viewerReadsAndSelectsWithoutRunRecoveryConfigurationOrBlueprintWrites(GameTestHelper helper) {
         var level = helper.getLevel();
         var owner = new FactoryControllerGameTests.Owner(level);
@@ -82,7 +90,22 @@ public final class HostBoundWireGameTests {
             helper.assertValueEqual(LiveLineService.toggleAutoResume(viewer, graph.data(), first.id), "controller_required",
                     "viewer cannot toggle saved run intent");
             helper.assertFalse(first.autoResume, "run intent did not change");
+            first.running = false;
+            var source = pos.north();
+            var destination = pos.south();
+            level.setBlockAndUpdate(source, Blocks.BARREL.defaultBlockState());
+            level.setBlockAndUpdate(destination, Blocks.BARREL.defaultBlockState());
+            var block = ResourceLocation.withDefaultNamespace("barrel");
+            var face = Direction.NORTH;
+            var edge = new DagGraph.Edge(0, 0, 1, List.of(), true, DagGraph.NO_RELAY, MediaType.ITEM,
+                    face.get3DDataValue(), face.get3DDataValue());
+            first.installGraph(new DagLineState(new DagGraph(List.of(0, 1), List.of(edge)),
+                    Map.of(0, new DagLineState.Device(source, block, face, face),
+                            1, new DagLineState.Device(destination, block, face, face))));
+            first.dag.edge(0).pending = new ItemStack(Items.IRON_INGOT, 3);
             helper.assertFalse(LiveLineService.recover(viewer, graph.data(), first), "viewer has no recovery authority");
+            helper.assertValueEqual(first.pendingCount(), 3, "the paused escrow was not released");
+            first.dag.edge(0).pending = ItemStack.EMPTY;
             helper.assertValueEqual(BlueprintScanService.confirm(viewer,
                     new ConfirmRequest(host, UUID.randomUUID(), first.id, UUID.randomUUID())).status(),
                     Status.UNAUTHORIZED, "viewer cannot enter the confirm path");
@@ -90,11 +113,13 @@ public final class HostBoundWireGameTests {
             helper.assertTrue(DagLineView.read(viewer, host, first.id).lineId() == null, "revocation clears graph reads");
         } finally {
             level.removeBlock(pos, false);
+            level.removeBlock(pos.north(), false);
+            level.removeBlock(pos.south(), false);
         }
         helper.succeed();
     }
 
-    @GameTest(template = "empty")
+    @GameTest(template = "line_test")
     public static void editPrecommitRejectsSelectionThatChangedAwayAndBack(GameTestHelper helper) {
         var level = helper.getLevel();
         var actor = new FactoryControllerGameTests.Owner(level);
@@ -121,7 +146,7 @@ public final class HostBoundWireGameTests {
         helper.succeed();
     }
 
-    @GameTest(template = "empty")
+    @GameTest(template = "line_test")
     public static void operatorRemotelyUsesTheHostDimensionWithoutMovingThePlayer(GameTestHelper helper) {
         var here = helper.getLevel();
         var remote = here.getServer().getLevel(Level.NETHER);
@@ -130,6 +155,7 @@ public final class HostBoundWireGameTests {
         var owner = new FactoryControllerGameTests.Owner(remote);
         var pos = helper.absolutePos(new BlockPos(1, 1, 1)).atY(90);
         remote.getChunk(pos);
+        var original = remote.getBlockState(pos);
         try {
             var host = FactoryControllerGameTests.place(remote, pos, owner);
             helper.assertTrue(ControllerAccess.openRemote(actor, remote, pos) == null, "a non-operator cannot open remotely");
@@ -143,8 +169,17 @@ public final class HostBoundWireGameTests {
             helper.assertValueEqual(graph.line().id, DagLineView.read(actor, token, graph.line().id).lineId(), "remote graph is readable");
             var forged = new HostToken(token.hostId(), token.sessionId(), here.dimension().location());
             helper.assertTrue(DagLineView.read(actor, forged, graph.line().id).lineId() == null, "actor dimension is not a valid alias");
+            graph.line().autoResume = graph.line().desiredRunning = true;
+            var stop = new Request(token, UUID.randomUUID(), graph.line().id, graph.line().graphRevision, new Run(false));
+            helper.assertFalse(CanvasEditService.apply(actor, stop).applied(), "remote operator permission alone does not permit writes");
+            helper.assertTrue(graph.line().desiredRunning, "denied remote write leaves intent unchanged");
+            helper.assertTrue(ControllerAccess.openLocal(owner, remote, pos), "owner manages permissions in the host's dimension");
+            helper.assertValueEqual(ControllerAccess.grant(owner, graph.hostId(), actor.getUUID(), ControllerRole.COLLABORATOR),
+                    ControllerAccess.AclResult.APPLIED, "owner grants actual write permission");
+            helper.assertTrue(CanvasEditService.apply(actor, stop).applied(), "granted remote collaborator may stop the exact host");
+            helper.assertFalse(graph.line().desiredRunning, "the actual remote factory run intent was cleared");
         } finally {
-            remote.setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState());
+            remote.setBlockAndUpdate(pos, original);
         }
         helper.succeed();
     }

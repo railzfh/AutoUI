@@ -143,9 +143,9 @@ final class GraphWorkQueue {
         Target(ActiveGraph graph) { this(graph, graph.line(), graph.line().graphRevision); }
 
         String error(ActiveGraph now, String stale) {
-            if (now == null || now.scope() == null || !graph.scope().sameAuthority(now.scope())) return "denied";
-            return sameTarget(now)
-                    && revision.equals(line.graphRevision) ? null : stale;
+            if (now == null || now.scope() == null) return "denied";
+            if (!sameTarget(now) || !revision.equals(line.graphRevision)) return stale;
+            return graph.scope().sameAuthority(now.scope()) ? null : "denied";
         }
 
         boolean sameTarget(ActiveGraph now) {

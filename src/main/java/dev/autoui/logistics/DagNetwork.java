@@ -786,7 +786,7 @@ public final class DagNetwork {
     }
 
     static Reply handleJump(ServerPlayer player, JumpRequest request) {
-        if (!LineRequestLimits.admit(player, LineRequestLimits.Lane.DAG_READ)) return DagLineView.emptyReply("throttled");
+        if (!LineRequestLimits.admit(player, LineRequestLimits.Lane.DAG_JUMP)) return DagLineView.emptyReply("throttled");
         return CanvasEditService.jump(player, request);
     }
 
