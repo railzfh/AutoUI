@@ -138,6 +138,7 @@ final class DagDeviceAccess {
         if (id == null) return device.block().equals(UniversalDeviceAdapter.blockId(level, device.pos()));
         var data = LiveLineData.existing(level);
         var at = data == null ? null : data.registrar.at(device.pos());
+        if (RegistrarWorldEvents.brokenBeforeUse(level, data, at)) return false;
         if (at != null && (!at.library().owner().equals(scope.owner()) || !RegistrarGraphEdits.matches(at.device(), device))) {
             return false;
         }

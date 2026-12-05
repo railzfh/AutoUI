@@ -482,6 +482,11 @@ public final class DeviceRegistrarGameTests {
             f.level.removeBlock(f.target, false);
             f.level.setBlockAndUpdate(f.target, Blocks.CHEST.defaultBlockState());
             apply(f, "TAG_DELETE", line.id, "old", 0); // changes metadata, not the identity observed by the event
+            var slot = line.dag.registeredSlot(UUID.fromString(second));
+            var access = DagDeviceAccess.access(ControllerAccess.graph(f.owner, f.anchor),
+                    line.dag.device(slot.node(), slot.member()), line.dag);
+            helper.assertTrue(access != dev.autoui.logistics.model.Availability.AVAILABLE,
+                    "same-tick replacement is denied before the background break queue reaches it");
             // World edits need not emit a player break event. The independent loaded-block sweep must handle this.
             f.level.setBlockAndUpdate(f.source, Blocks.BARREL.defaultBlockState());
             // The shared server world can contain earlier test runs. Wait for the real bounded scan
