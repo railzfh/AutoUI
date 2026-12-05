@@ -109,7 +109,7 @@ class V27TransportTest {
                 ExecutionProfile.DEFAULT, -1, -1, -1, Map.of(), REV);
         var batch = DagGraphPages.reply(example, null);
         assertEquals(1, batch.size());
-        var page = batch.page(READ, 1, WORLD, LINE, REV, REQUEST, 0);
+        var page = batch.page(READ, 1, LiveLineProtocolTest.HOST, LINE, REV, REQUEST, 0);
         page.body()[page.body().length - 4] = 0x7f; // First byte of the last node's unsigned-short X coordinate.
         var assembled = new PagedWire.Inbox().accept(wire(page), 0);
         assertThrows(IllegalArgumentException.class, () -> DagGraphPages.decode(assembled, RegistryAccess.EMPTY));
@@ -164,12 +164,12 @@ class V27TransportTest {
         }, writable::get, sent::add, aborted::add));
         writable.set(true);
 
-        outbox.pump(1, (owner, line, units, work) -> false);
+        outbox.pump(1, (owner, host, line, units, work) -> false);
         assertEquals(1, checked.get(), "do not probe the blocked backlog before charging");
         assertTrue(sent.isEmpty());
 
         var credit = new AtomicInteger(1);
-        PagedNetwork.Outbox.Maintenance<String> budget = (owner, line, units, work) -> {
+        PagedNetwork.Outbox.Maintenance<String> budget = (owner, host, line, units, work) -> {
             assertEquals("owner", owner);
             assertEquals(LINE, line);
             assertTrue(units > 0);
@@ -205,7 +205,7 @@ class V27TransportTest {
                     if (index == 1 && deferred.get()) return PagedNetwork.PageGate.DEFER;
                     return PagedNetwork.PageGate.SEND;
                 }, sent::add, aborted::add));
-        outbox.pump(1, (owner, line, units, work) -> false);
+        outbox.pump(1, (owner, host, line, units, work) -> false);
         writable.set(false);
         outbox.pump(2);
         assertTrue(checked.isEmpty());
@@ -226,6 +226,22 @@ class V27TransportTest {
     }
 
     @Test
+    void aPageCheckThatRevokesAuthorityCannotPublishTheCheckedPage() {
+        var outbox = new PagedNetwork.Outbox<String>();
+        var authorized = new AtomicBoolean(true);
+        var sent = new ArrayList<Integer>();
+        var aborted = new ArrayList<PagedNetwork.Failure>();
+        assertTrue(outbox.offer("owner", REGISTRAR, LINE, REV, transfer(2, 18_000), 1, authorized::get, () -> true,
+                index -> {
+                    if (index == 1) authorized.set(false);
+                    return PagedNetwork.PageGate.SEND;
+                }, sent::add, aborted::add));
+        outbox.pump(1);
+        assertEquals(List.of(0), sent);
+        assertEquals(List.of(PagedNetwork.Failure.REVOKED), aborted);
+    }
+
+    @Test
     void healthyThreeHundredPageBatchesFinishWithTwentyPlayersUnderTheServerCap() {
         var outbox = new PagedNetwork.Outbox<Integer>();
         var batch = transfer(38_400, 32);
@@ -241,7 +257,7 @@ class V27TransportTest {
             assertTrue(outbox.offer(player, READ, LINE, REV, batch, tick[0], () -> true, () -> true, index -> {
                 perTick[0]++;
                 received[player]++;
-                var pages = inboxes.get(player).accept(batch.page(READ, sequence, WORLD, LINE, REV, REQUEST, index), tick[0]);
+                var pages = inboxes.get(player).accept(batch.page(READ, sequence, LiveLineProtocolTest.HOST, LINE, REV, REQUEST, index), tick[0]);
                 if (pages != null) {
                     assertEquals(300, pages.size());
                     complete.add(player);
@@ -366,7 +382,7 @@ class V27TransportTest {
     }
 
     private static Control control(Batch batch, Kind kind, GraphState state) {
-        var packed = new Control(batch.page(kind, 2, WORLD, LINE, REV, kind == LIVE ? null : REQUEST, 0), state);
+        var packed = new Control(batch.page(kind, 2, LiveLineProtocolTest.HOST, LINE, REV, kind == LIVE ? null : REQUEST, 0), state);
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             Control.CODEC.encode(buf, packed);
@@ -466,7 +482,7 @@ class V27TransportTest {
             assertFalse(RegistrarNetwork.takeOpen());
             var malformed = new ArrayList<>(pages);
             var end = malformed.getLast();
-            malformed.set(malformed.size() - 1, new Page(end.kind(), end.sequence(), end.dimension(), end.line(),
+            malformed.set(malformed.size() - 1, new Page(end.kind(), end.sequence(), end.host(), end.line(),
                     end.revision(), end.request(), end.index(), end.total(), end.entries(), new byte[end.entries()]));
             assertThrows(DecoderException.class, () -> RegistrarNetwork.receive(malformed, RegistryAccess.EMPTY));
             assertThrows(DecoderException.class, () -> RegistrarNetwork.receive(pages.subList(0, pages.size() - 1), RegistryAccess.EMPTY));
@@ -510,7 +526,7 @@ class V27TransportTest {
         var inbox = new PagedWire.Inbox();
         List<Page> result = null;
         for (int i = batch.size() - 1; i >= 0; i--) {
-            result = inbox.accept(wire(batch.page(kind, 1, WORLD, line, rev, request, i)), batch.size() - i);
+            result = inbox.accept(wire(batch.page(kind, 1, LiveLineProtocolTest.HOST, line, rev, request, i)), batch.size() - i);
             if (i != 0) assertNull(result);
         }
         assertNotNull(result);

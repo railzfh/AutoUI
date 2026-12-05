@@ -26,21 +26,32 @@ public final class DagFilterNetwork {
     private static final MediaType[] MEDIA = MediaType.values();
     private static final int UUID_BYTES = 2 * Long.BYTES;
     private static final int SAMPLE_BYTES = 2 + 3 + DagGraph.MAX_ITEM_ID_LENGTH + InventoryFilterSample.HASH_LENGTH;
-    private static final int MAX_REQUEST_BYTES = 2 * UUID_BYTES + 1 + LiveLineNetwork.MAX_LINE_ID_LENGTH
+    private static final int MAX_REQUEST_BYTES = HostToken.MAX_WIRE_BYTES + 2 * UUID_BYTES + 1 + LiveLineNetwork.MAX_LINE_ID_LENGTH
             + 3 * 5 + EdgeFilterCodec.MAX_SELECTION_BYTES + SAMPLE_BYTES;
 
     private DagFilterNetwork() {}
 
-    public record Request(UUID id, String line, int edge, MediaType media, UUID expected, Selection selection,
+    public record Request(HostToken host, UUID id, String line, int edge, MediaType media, UUID expected, Selection selection,
                           boolean captureHeld, InventoryFilterSample.Source sample) implements CustomPacketPayload {
         public Request(UUID id, String line, int edge, MediaType media, UUID expected, Selection selection,
                        boolean captureHeld) {
-            this(id, line, edge, media, expected, selection, captureHeld, null);
+            this(LiveLineNetwork.hostToken(), id, line, edge, media, expected, selection, captureHeld, null);
+        }
+
+        public Request(UUID id, String line, int edge, MediaType media, UUID expected, Selection selection,
+                       boolean captureHeld, InventoryFilterSample.Source sample) {
+            this(LiveLineNetwork.hostToken(), id, line, edge, media, expected, selection, captureHeld, sample);
+        }
+
+        public Request(HostToken host, UUID id, String line, int edge, MediaType media, UUID expected, Selection selection,
+                       boolean captureHeld) {
+            this(host, id, line, edge, media, expected, selection, captureHeld, null);
         }
 
         public static final Type<Request> ID = new Type<>(LiveLineNetwork.channel("dag_filter_edit"));
         public static final StreamCodec<FriendlyByteBuf, Request> CODEC = StreamCodec.of((buf, request) -> {
             if (!request.valid()) throw new IllegalArgumentException("Invalid filter edit");
+            HostToken.CODEC.encode(buf, request.host());
             buf.writeUUID(request.id()).writeUtf(request.line(), LiveLineNetwork.MAX_LINE_ID_LENGTH)
                     .writeVarInt(request.edge()).writeEnum(request.media()).writeUUID(request.expected());
             buf.writeByte(request.sample() != null ? 2 : request.captureHeld() ? 1 : 0);
@@ -56,6 +67,7 @@ public final class DagFilterNetwork {
                 throw new UncheckedIOException(impossible);
             }
         }, buf -> DagNetwork.decodeBounded(buf, MAX_REQUEST_BYTES, "filter edit", input -> {
+            var host = HostToken.CODEC.decode(input);
             var id = input.readUUID();
             var line = input.readUtf(LiveLineNetwork.MAX_LINE_ID_LENGTH);
             int edge = DagNetwork.readStableId(input, "filter edge");
@@ -65,7 +77,7 @@ public final class DagFilterNetwork {
             if (source > 2) throw new DecoderException("Invalid filter sample");
             var sample = source == 2 ? readInventorySample(input) : null;
             try {
-                var request = new Request(id, line, edge, media, expected,
+                var request = new Request(host, id, line, edge, media, expected,
                         EdgeFilterCodec.readSelection(new ByteBufInputStream(input)), source == 1, sample);
                 if (!request.valid()) throw new DecoderException("Invalid filter edit");
                 return request;
@@ -83,7 +95,7 @@ public final class DagFilterNetwork {
         }
 
         boolean valid() {
-            if (id == null || !LiveLineNetwork.validLineId(line) || edge < 0
+            if (host == null || id == null || !LiveLineNetwork.validLineId(line) || edge < 0
                     || media == null || expected == null || selection == null) return false;
             if (sample != null && (captureHeld || !selection.isExact() || !sample.validFor(media))) return false;
             return switch (media) {
@@ -101,7 +113,7 @@ public final class DagFilterNetwork {
     }
 
     private static Result apply(ServerPlayer player, Request request, GraphWorkQueue.Compiler compiler) {
-        return CanvasEditService.applyExternal(player, new Ticket(request.id(), request.line(), request.expected()), compiler,
+        return CanvasEditService.applyExternal(player, new Ticket(request.host(), request.id(), request.line(), request.expected()), compiler,
                 (scope, current, profile, budget) -> {
                     var edge = CanvasGraphEdits.edge(current, request.edge());
                     if (edge.type() != request.media()) throw new DagGraphEditing.Refused("filter_conflict");
@@ -113,13 +125,13 @@ public final class DagFilterNetwork {
     static void register(PayloadRegistrar registrar) {
         registrar.playToServer(Request.ID, Request.CODEC, (request, context) -> {
             if (context.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, PagedWire.Page.ID)) {
-                var ticket = new Ticket(request.id(), request.line(), request.expected());
+                var ticket = new Ticket(request.host(), request.id(), request.line(), request.expected());
                 if (!LineRequestLimits.admit(player, LineRequestLimits.Lane.GRAPH_WRITE)) {
-                    PagedNetwork.sendEdit(player, CanvasEditService.failure(ticket, "throttled"));
+                    PagedNetwork.sendEdit(player, request.host(), CanvasEditService.failure(ticket, "throttled"), true);
                     return;
                 }
                 CanvasEditService.enqueue(player, ticket, false, request.captureHeld(),
-                        compiler -> CanvasEditService.deliver(player, apply(player, request, compiler), true));
+                        compiler -> CanvasEditService.deliver(player, request.host(), apply(player, request, compiler)));
             }
         });
     }

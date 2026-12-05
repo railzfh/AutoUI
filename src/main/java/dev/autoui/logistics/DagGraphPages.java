@@ -67,7 +67,7 @@ final class DagGraphPages {
     static void addLiveHeader(PagedWire.Builder pages, Snapshot snap) {
         pages.add(buf -> {
             buf.writeByte(HEADER);
-            Snapshot.writeMetadata(buf, snap, ignored -> {});
+            Snapshot.writeMetadata(buf, snap, ignored -> {}, false);
         });
     }
 
@@ -116,6 +116,7 @@ final class DagGraphPages {
     }
 
     private static Decoded decode(List<Page> pages, RegistryAccess registries, GraphState state) {
+        PagedWire.requireComplete(pages);
         var input = new Reader(pages.getFirst(), state);
         PagedWire.readRecords(pages, registries, input::read);
         return input.complete();
@@ -167,7 +168,7 @@ final class DagGraphPages {
 
         private void header(FriendlyByteBuf buf) {
             if (key.kind() == Kind.LIVE) {
-                live = Snapshot.readMetadata(buf, ignored -> new DagNetwork.Topology(List.of(), List.of()));
+                live = Snapshot.readMetadata(buf, ignored -> new DagNetwork.Topology(List.of(), List.of()), key.host());
                 profile = live.profile();
                 if (!Objects.equals(live.lineId(), key.line()) || !Objects.equals(live.graphRevision(), key.revision())) {
                     throw new DecoderException("Conflicting line snapshot identity");

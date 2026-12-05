@@ -31,6 +31,10 @@ final class LiveLineService {
     static String renameLine(LiveLineData data, PlayerLines owned, String expectedLine, String name) {
         var line = owned.active();
         if (!line.id.equals(expectedLine)) return "line_changed";
+        return renameLine(data, line, name);
+    }
+
+    static String renameLine(LiveLineData data, Line line, String name) {
         var clean = LineSelection.cleanName(name);
         if (clean.isEmpty()) return "line_name_empty";
         if (!line.name.equals(clean)) {
@@ -49,6 +53,10 @@ final class LiveLineService {
     }
 
     static String manageLine(LiveLineData data, PlayerLines owned, Action action) {
+        return manageLine(data, owned, owned.active(), action);
+    }
+
+    static String manageLine(LiveLineData data, PlayerLines owned, Line selected, Action action) {
         return switch (action) {
             case PREV_LINE, NEXT_LINE -> {
                 if (owned.size() > 1) {
@@ -64,10 +72,10 @@ final class LiveLineService {
                 yield "line_created";
             }
             case DELETE_LINE -> {
-                var line = owned.active();
                 if (owned.size() <= 1) yield "line_last";
-                if (line.running) yield "line_running";
-                if (line.hasPendingItems()) yield "pending";
+                if (selected.running) yield "line_running";
+                if (selected.hasPendingItems()) yield "pending";
+                if (!owned.select(selected.id)) yield "line_changed";
                 owned.deleteActive();
                 owned.active().telemetry.reset();
                 data.setDirty();
@@ -78,15 +86,22 @@ final class LiveLineService {
     }
 
     static String toggleAutoResume(ServerPlayer player, LiveLineData data, String expectedLine) {
-        var owned = data.findLines(player.getUUID());
-        if (owned == null || !owned.active().id.equals(expectedLine)) return "line_changed";
-        var line = owned.active();
-        if (!line.autoResume && !ControllerAccess.available(player.serverLevel(), player, owned.controllerPos)) {
+        var graph = ControllerAccess.writableGraph(player);
+        if (graph.scope() == null) return "controller_required";
+        if (graph.data() != data || !graph.line().id.equals(expectedLine)) return "line_changed";
+        return toggleAutoResume(graph);
+    }
+
+    static String toggleAutoResume(ControllerAccess.ActiveGraph graph) {
+        if (graph.scope() == null || !graph.role().canWrite()) return "controller_required";
+        var line = graph.line();
+        var captured = new GraphWorkQueue.Target(graph);
+        if (captured.error(ControllerAccess.writableGraph(graph.scope().player()), "stale") != null) {
             return "controller_required";
         }
         line.autoResume = !line.autoResume;
         if (!line.autoResume) line.desiredRunning = line.running;
-        data.setDirty();
+        graph.data().setDirty();
         return null;
     }
 
@@ -248,26 +263,31 @@ final class LiveLineService {
     }
 
     static Readiness start(ProbeScope scope, LiveLineData data, Line line) {
-        return start(scope, data, line, true);
+        return start(scope, data, line, () -> readiness(scope, line));
     }
 
     static Readiness resume(ProbeScope scope, LiveLineData data, Line line) {
-        return start(scope, data, line, false);
+        return start(scope, data, line);
     }
 
     static Readiness resume(ProbeScope scope, LiveLineData data, Line line, Supplier<Readiness> probe) {
-        return start(scope, data, line, false, probe);
+        return start(scope, data, line, probe);
     }
 
-    private static Readiness start(ProbeScope scope, LiveLineData data, Line line, boolean selected) {
-        return start(scope, data, line, selected, () -> readiness(scope, line));
-    }
-
-    private static Readiness start(ProbeScope scope, LiveLineData data, Line line, boolean selected, Supplier<Readiness> probe) {
+    private static Readiness start(ProbeScope scope, LiveLineData data, Line line, Supplier<Readiness> probe) {
         if (scope == null) return new Readiness(BlockingReason.CONTROLLER_REQUIRED);
-        var owner = data.findLines(scope.owner());
-        if (owner == null || (selected ? owner.active() : data.find(scope.owner(), line.id)) != line)
+        var owner = data.findController(scope.hostId());
+        if (owner == null || owner.byId(line.id) != line) {
             return new Readiness(BlockingReason.UNAUTHORIZED);
+        }
+        GraphWorkQueue.Target target = null;
+        if (scope.player() != null) {
+            var current = ControllerAccess.writableGraph(scope.player());
+            if (!scope.sameAuthority(current.scope()) || current.owner() != owner || current.line() != line) {
+                return new Readiness(BlockingReason.UNAUTHORIZED);
+            }
+            target = new GraphWorkQueue.Target(current);
+        }
         var anchor = owner.controllerPos;
         var controller = anchor == null ? null : FactoryController.loaded(scope.level(), anchor);
         var graph = line.dag;
@@ -275,10 +295,10 @@ final class LiveLineService {
         var ready = probe.get();
         // canReceive/canExtract and permission checks can call back into the world.
         // Compare the original generation after the last external call, before publishing intent.
-        boolean allowed = scope.player() == null ? scope.anchorAvailable()
-                : scope.sameAuthority(ControllerAccess.graph(scope.player(), owner.controllerPos));
-        if (!allowed || LiveLineData.existing(scope.level()) != data || data.findLines(scope.owner()) != owner
-                || (selected ? owner.active() : data.find(scope.owner(), line.id)) != line
+        boolean allowed = target == null ? scope.anchorAvailable()
+                : target.error(ControllerAccess.writableGraph(scope.player()), "stale") == null;
+        if (!allowed || LiveLineData.existing(scope.level()) != data || data.findController(scope.hostId()) != owner
+                || owner.byId(line.id) != line
                 || !Objects.equals(anchor, owner.controllerPos)
                 || anchor != null && FactoryController.loaded(scope.level(), anchor) != controller
                 || line.dag != graph || !revision.equals(line.graphRevision)) return new Readiness(BlockingReason.UNAUTHORIZED);

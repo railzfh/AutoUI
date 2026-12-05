@@ -46,7 +46,7 @@ final class DagStart {
         if (line.dag.ordered.size() <= INLINE_PAIRS) {
             governor.beginTick(tick);
             var scope = target.scope();
-            try (var work = governor.work(GraphWorkQueue.context(scope.level(), scope.owner(), line.id))) {
+            try (var work = governor.work(GraphWorkQueue.context(scope, line.id))) {
                 if (work.maintenance(1)) result = start.advance(scope, work, tick, 2 * INLINE_PAIRS);
             }
         }
@@ -72,7 +72,7 @@ final class DagStart {
         if (error != null) return error;
         if (tick - submitted >= MAX_WAIT_TICKS) return "graph_busy";
         var line = target.line();
-        var ready = cursor.probe(scope, line, work, quantum, this::current);
+        var ready = cursor.probe(target.graph().scope(), line, work, quantum, this::current);
         // Reacquire the real player's authority after the last third-party callback.
         error = error(scope);
         if (error != null) return error;
@@ -84,10 +84,12 @@ final class DagStart {
     private String error(ProbeScope scope) {
         var original = target.graph();
         var player = original.scope().player();
-        if (!original.scope().sameAuthority(scope) || player.serverLevel() != scope.level()) return "denied";
+        if (scope == null || original.scope().level() != scope.level() || !original.hostId().equals(scope.hostId())) {
+            return "denied";
+        }
         if (player.connection != connection || connection != null && (!connection.getConnection().isConnected()
                 || scope.level().getServer().getPlayerList().getPlayer(player.getUUID()) != player)) return "denied";
-        String error = target.error(ControllerAccess.activeGraph(player), "edit_conflict");
+        String error = target.error(ControllerAccess.writableGraph(player), "edit_conflict");
         if (error != null) return error;
         if (FactoryController.loaded(scope.level(), original.owner().controllerPos) != controller) return "denied";
         if (target.line().start != this) return "edit_conflict";
@@ -96,11 +98,9 @@ final class DagStart {
 
     private boolean current() {
         var line = target.line();
-        var owner = target.graph().owner();
         return line.start == this && line.dag == dag && target.revision().equals(line.graphRevision)
-                && line.autoResume == autoResume && owner.active() == line
-                && target.graph().scope().level() == target.graph().scope().player().serverLevel()
-                && ControllerAccess.canAct(target.graph().scope().player());
+                && line.autoResume == autoResume
+                && target.error(ControllerAccess.writableGraph(target.graph().scope().player()), "edit_conflict") == null;
     }
 
     static void reject(Line line, String error) {

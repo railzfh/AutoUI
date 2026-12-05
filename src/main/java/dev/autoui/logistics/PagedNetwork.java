@@ -8,8 +8,10 @@ import dev.autoui.logistics.PagedWire.Kind;
 import dev.autoui.logistics.PagedWire.Page;
 import dev.autoui.logistics.productivity.CanvasEditNetwork;
 import dev.autoui.logistics.registry.RegistrarNetwork;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -56,29 +58,14 @@ public final class PagedNetwork {
         registrar.playToClient(Control.ID, Control.CODEC, PagedNetwork::receiveControl);
     }
 
-    static BooleanSupplier graphGuard(ServerPlayer player, String line, UUID revision) {
-        return viewGuard(player, line, revision, true);
-    }
-
-    static BooleanSupplier liveGuard(ServerPlayer player, String line, UUID revision) {
-        return viewGuard(player, line, revision, false);
-    }
-
-    private static BooleanSupplier viewGuard(ServerPlayer player, String line, UUID revision, boolean graph) {
-        if (line == null) return NO_GRAPH;
-        var level = player.serverLevel();
-        var data = LiveLineData.get(level);
-        var owner = data.findLines(player.getUUID());
-        if (owner == null || revision == null) return () -> false;
-        var anchor = owner.controllerPos;
-        var graphLine = owner.active();
-        return () -> {
-            return level == player.serverLevel() && LiveLineData.get(level) == data && data.findLines(player.getUUID()) == owner
-                    && Objects.equals(anchor, owner.controllerPos) && owner.active() == graphLine && line.equals(graphLine.id)
-                    && revision.equals(graphLine.graphRevision) && (graph
-                    ? ControllerAccess.graph(player, level, data, anchor) != null
-                    : ControllerAccess.denial(player, anchor) == null);
-        };
+    static BooleanSupplier graphGuard(ServerPlayer player, HostToken host, String line, UUID revision, boolean write) {
+        var current = write ? ControllerAccess.writableGraph(player) : ControllerAccess.activeGraph(player);
+        if (LiveLineNetwork.targetError(current, host, line) != null || !current.line().graphRevision.equals(revision)) {
+            return () -> false;
+        }
+        var target = new GraphWorkQueue.Target(current);
+        return () -> target.error(write ? ControllerAccess.writableGraph(player) : ControllerAccess.activeGraph(player),
+                "stale") == null;
     }
 
     static boolean queued(ServerPlayer player, Kind kind, String line, UUID revision) {
@@ -91,55 +78,51 @@ public final class PagedNetwork {
         if (outbox != null) outbox.remove(new Outbox.Key<>(player, kind));
     }
 
-    public static boolean send(ServerPlayer player, Kind kind, String line, UUID revision, UUID request,
+    public static boolean send(ServerPlayer player, Kind kind, HostToken host, String line, UUID revision, UUID request,
                                BooleanSupplier authorized, Batch batch) {
-        return send(player, kind, line, revision, request, authorized, batch, ignored -> {});
+        return send(player, kind, host, line, revision, request, authorized, batch, ignored -> {});
     }
 
     enum Failure { BUSY, STALE, REVOKED }
     enum PageGate { SEND, DEFER, REVOKED }
 
-    static boolean send(ServerPlayer player, Kind kind, String line, UUID revision, UUID request,
+    static boolean send(ServerPlayer player, Kind kind, HostToken host, String line, UUID revision, UUID request,
                         BooleanSupplier authorized, Batch batch, Consumer<Failure> abort) {
-        var delivery = Delivery.create(player, kind, request);
+        var delivery = Delivery.create(player, kind, host, request);
         return delivery != null && delivery.bulk(line, revision, batch, authorized, abort);
     }
 
-    static boolean sendGuarded(ServerPlayer player, Kind kind, String line, UUID revision, BooleanSupplier authorized,
+    static boolean sendGuarded(ServerPlayer player, Kind kind, HostToken host, String line, UUID revision, BooleanSupplier authorized,
                                Batch batch, IntFunction<PageGate> beforePage, Runnable complete, Consumer<Failure> abort) {
-        var delivery = Delivery.create(player, kind, null);
+        var delivery = Delivery.create(player, kind, host, null);
         return delivery != null && delivery.bulk(line, revision, batch, authorized, beforePage, complete, abort);
     }
 
-    static void sendLive(ServerPlayer player, DagGraphPages.LiveDelivery view, BooleanSupplier statusGuard,
-                         BooleanSupplier graphGuard) {
-        var send = Delivery.create(player, Kind.LIVE, null);
+    static void sendLive(ServerPlayer player, HostToken host, DagGraphPages.LiveDelivery view, BooleanSupplier allowed) {
+        var send = Delivery.create(player, Kind.LIVE, host, null);
         if (send == null) return;
         var status = view.control();
         var busy = status.selection() == null ? status : status.withoutTopology(GraphState.BUSY);
         var denied = LiveLineNetwork.Snapshot.empty(LiveLineNetwork.BlockingReason.CONTROLLER_REQUIRED, null);
         var redacted = send.live(denied);
-        BooleanSupplier mayRetainTopology = status.graphState() == GraphState.PENDING
-                ? () -> statusGuard.getAsBoolean() && graphGuard.getAsBoolean() : statusGuard;
         if (view.bulk() == null) {
-            send.control(send.live(status), mayRetainTopology, redacted);
+            send.control(send.live(status), allowed, redacted);
             return;
         }
-        var noGraph = status.selection() == null ? redacted : send.live(status.withoutGraphAuthority());
-        if (send.bulk(status.lineId(), status.graphRevision(), view.bulk(), graphGuard, reason ->
-                send.control(reason == Failure.BUSY ? send.live(busy) : noGraph, statusGuard, redacted))) {
+        if (send.bulk(status.lineId(), status.graphRevision(), view.bulk(), allowed, reason ->
+                send.control(reason == Failure.BUSY ? send.live(busy) : redacted, allowed, redacted))) {
             if (send.outbox.current(player, Kind.LIVE, status.lineId(), status.graphRevision())) {
-                send.control(send.live(status), mayRetainTopology, redacted);
+                send.control(send.live(status), allowed, redacted);
             }
         } else {
-            send.control(graphGuard.getAsBoolean() ? send.live(busy) : noGraph, statusGuard, redacted);
+            send.control(send.live(busy), allowed, redacted);
         }
     }
 
-    static void sendReply(ServerPlayer player, Kind kind, UUID request, DagNetwork.Reply reply) {
-        var send = Delivery.create(player, kind, request);
+    static void sendReply(ServerPlayer player, Kind kind, HostToken host, UUID request, DagNetwork.Reply reply) {
+        var send = Delivery.create(player, kind, host, request);
         if (send == null) return;
-        var allowed = graphGuard(player, reply.lineId(), reply.revision());
+        var allowed = reply.lineId() == null ? NO_GRAPH : graphGuard(player, host, reply.lineId(), reply.revision(), false);
         var redacted = send.reply(DagLineView.emptyReply("stale"), null);
         if (reply.lineId() == null || !reply.hasTopology()) {
             send.control(send.reply(reply, null), allowed, redacted);
@@ -164,11 +147,11 @@ public final class PagedNetwork {
                 "ok".equals(result.view().diagnostic()) ? "edit_applied_refresh" : "stale"), null, null);
     }
 
-    public static void sendEdit(ServerPlayer player, CanvasEditNetwork.Result receipt) {
-        var send = Delivery.create(player, Kind.EDIT, receipt.id());
+    static void sendEdit(ServerPlayer player, HostToken host, CanvasEditNetwork.Result receipt, boolean write) {
+        var send = Delivery.create(player, Kind.EDIT, host, receipt.id());
         if (send == null) return;
         var reply = receipt.view();
-        var authorized = graphGuard(player, reply.lineId(), reply.revision());
+        var authorized = reply.lineId() == null ? NO_GRAPH : graphGuard(player, host, reply.lineId(), reply.revision(), write);
         if (reply.lineId() != null && reply.hasTopology()) {
             Batch one = null;
             try {
@@ -183,24 +166,28 @@ public final class PagedNetwork {
         send.control(send.reply(compact.view(), compact), authorized, send.reply(safe.view(), safe));
     }
 
-    static boolean sendCompact(ServerPlayer player, Kind kind, UUID request, Batch batch) {
-        var send = Delivery.create(player, kind, request);
+    static boolean sendCompact(ServerPlayer player, Kind kind, HostToken host, UUID request, Batch batch) {
+        return sendCompact(player, kind, host, request, batch, NO_GRAPH);
+    }
+
+    static boolean sendCompact(ServerPlayer player, Kind kind, HostToken host, UUID request, Batch batch,
+                               BooleanSupplier allowed) {
+        var send = Delivery.create(player, kind, host, request);
         if (send == null) return false;
-        var compact = new Control(batch.page(kind, send.sequence, send.dimension(), null, null, request, 0), GraphState.COMPLETE);
-        return send.control(compact, NO_GRAPH, compact);
+        var compact = new Control(batch.page(kind, send.sequence, host, null, null, request, 0), GraphState.COMPLETE);
+        return send.control(compact, allowed, null);
     }
 
     private record Delivery(ServerPlayer player, ServerLevel level, ServerGamePacketListenerImpl connection,
-                            Outbox<ServerPlayer> outbox, Kind kind, UUID request, long sequence) {
-        static Delivery create(ServerPlayer player, Kind kind, UUID request) {
-            if (!LiveLineNetwork.supports(player, Page.ID)) return null;
+                            Outbox<ServerPlayer> outbox, Kind kind, HostToken host, UUID request, long sequence) {
+        static Delivery create(ServerPlayer player, Kind kind, HostToken host, UUID request) {
+            if (host == null || !LiveLineNetwork.supports(player, Page.ID)) return null;
             var level = player.serverLevel();
             var outbox = OUTBOXES.computeIfAbsent(level.getServer(), ignored -> new Outbox<>());
-            return new Delivery(player, level, player.connection, outbox, kind, request, outbox.nextSequence());
+            return new Delivery(player, level, player.connection, outbox, kind, host, request, outbox.nextSequence());
         }
 
         int tick() { return level.getServer().getTickCount(); }
-        String dimension() { return level.dimension().location().toString(); }
         boolean current() {
             return player.connection == connection && connection.getConnection().isConnected() && player.serverLevel() == level
                     && level.getServer().getPlayerList().getPlayer(player.getUUID()) == player;
@@ -216,9 +203,9 @@ public final class PagedNetwork {
 
         boolean bulk(String line, UUID revision, Batch batch, BooleanSupplier allowed, IntFunction<PageGate> beforePage,
                      Runnable complete, Consumer<Failure> abort) {
-            return outbox.offer(player, kind, line, revision, batch, tick(), () -> current() && allowed.getAsBoolean(),
+            return outbox.offer(player, kind, host, line, revision, batch, tick(), () -> current() && allowed.getAsBoolean(),
                     this::writable, beforePage, i -> {
-                        deliver(batch.page(kind, sequence, dimension(), line, revision, request, i));
+                        deliver(batch.page(kind, sequence, host, line, revision, request, i));
                         if (i == batch.size() - 1) complete.run();
                     },
                     failure -> { if (current()) abort.accept(failure); });
@@ -226,16 +213,16 @@ public final class PagedNetwork {
 
         boolean now(String line, UUID revision, Batch batch, BooleanSupplier allowed) {
             return outbox.sendOneNow(player, batch, tick(), () -> current() && allowed.getAsBoolean(), this::writable,
-                    index -> deliver(batch.page(kind, sequence, dimension(), line, revision, request, index)));
+                    index -> deliver(batch.page(kind, sequence, host, line, revision, request, index)));
         }
 
         Control live(LiveLineNetwork.Snapshot snap) {
-            return new Control(DagGraphPages.live(snap).page(kind, sequence, dimension(), snap.lineId(), snap.graphRevision(),
+            return new Control(DagGraphPages.live(snap).page(kind, sequence, host, snap.lineId(), snap.graphRevision(),
                     request, 0), snap.graphState());
         }
 
         Control reply(DagNetwork.Reply reply, CanvasEditNetwork.Result receipt) {
-            return new Control(DagGraphPages.reply(reply, receipt).page(kind, sequence, dimension(), reply.lineId(),
+            return new Control(DagGraphPages.reply(reply, receipt).page(kind, sequence, host, reply.lineId(),
                     reply.revision(), request, 0), reply.graphState());
         }
 
@@ -244,7 +231,7 @@ public final class PagedNetwork {
             if (!supported && packet.graphState() != GraphState.COMPLETE) return false;
             return outbox.offerControl(player, kind, request, sequence, tick(), this::current, this::writable, () -> {
                 var result = allowed.getAsBoolean() ? packet : redacted;
-                deliver(supported ? result : result.page());
+                if (result != null) deliver(supported ? result : result.page());
             });
         }
     }
@@ -255,7 +242,7 @@ public final class PagedNetwork {
         try {
             var registries = ctx.player().registryAccess();
             switch (page.kind()) {
-                case REGISTRAR -> {
+                case REGISTRAR, WAND -> {
                     if (inbox.acceptControl(control, clientTick) == PagedWire.Inbox.ControlAcceptance.ACCEPT) {
                         RegistrarNetwork.receive(List.of(page), registries);
                     }
@@ -277,15 +264,16 @@ public final class PagedNetwork {
     }
 
     private static boolean expected(Page page, IPayloadContext ctx) {
-        if (clientConnection != ctx.connection() || !ctx.connection().isConnected()
-                || !page.dimension().equals(ctx.player().level().dimension().location().toString())) return false;
+        if (clientConnection != ctx.connection() || !ctx.connection().isConnected()) return false;
+        if (page.kind() == Kind.WAND) return page.host().dimension().equals(ctx.player().level().dimension().location());
+        if (!page.host().equals(LiveLineNetwork.hostToken())) return false;
         return switch (page.kind()) {
-            case LIVE -> true;
+            case LIVE, REGISTRAR -> true;
             case READ -> DagNetwork.expectsRead(page.request(), page.line());
             case EDIT -> CanvasEditNetwork.expects(page.request(), page.line());
             case JUMP -> DagNetwork.expectsJump(page.request(), page.line());
-            case REGISTRAR -> true;
             case BLUEPRINT -> BlueprintScanNetwork.expects(page.request(), page.line());
+            case WAND -> false;
         };
     }
 
@@ -303,7 +291,7 @@ public final class PagedNetwork {
         var pages = inbox.accept(page, clientTick);
         if (pages == null) return;
         try {
-            if (page.kind() == Kind.REGISTRAR) {
+            if (page.kind() == Kind.REGISTRAR || page.kind() == Kind.WAND) {
                 RegistrarNetwork.receive(pages, ctx.player().registryAccess());
                 return;
             }
@@ -362,9 +350,13 @@ public final class PagedNetwork {
         GraphWorkQueue.tick(server);
         var outbox = OUTBOXES.get(server);
         int tick = server.getTickCount();
-        Outbox.Maintenance<ServerPlayer> maintenance = (player, line, units, operation) -> {
-            try (var work = GraphWorkQueue.budget(server).work(
-                    GraphWorkQueue.context(player.serverLevel(), player.getUUID(), line))) {
+        Outbox.Maintenance<ServerPlayer> maintenance = (player, host, line, units, operation) -> {
+            var level = server.getLevel(ResourceKey.create(Registries.DIMENSION, host.dimension()));
+            var data = level == null ? null : LiveLineData.existing(level);
+            var owner = data == null ? null : data.findController(host.hostId());
+            var context = new WorkBudgetGovernor.Context(owner == null ? player.getUUID() : owner.ownerId,
+                    host.dimension().toString(), host.hostId(), line);
+            try (var work = GraphWorkQueue.budget(server).work(context)) {
                 if (!work.maintenance(units)) return false;
                 operation.run();
                 return true;
@@ -403,7 +395,7 @@ public final class PagedNetwork {
         if (outbox != null) outbox.drop(player);
         BlueprintUploads.drop(player);
         GraphWorkQueue.drop(player);
-        LiveLineNetwork.dropRefresh(player);
+        LiveLineNetwork.closeConsole(player);
     }
 
     static final class Outbox<P> {
@@ -418,7 +410,7 @@ public final class PagedNetwork {
         private int cost, tick, totalSent, totalControlSent;
 
         interface Maintenance<P> {
-            boolean run(P owner, String line, int units, Runnable operation);
+            boolean run(P owner, HostToken host, String line, int units, Runnable operation);
         }
 
         long nextSequence() { return ++sequence; }
@@ -441,11 +433,17 @@ public final class PagedNetwork {
 
         boolean offer(P player, Kind kind, String line, UUID revision, Batch batch, int now, BooleanSupplier authorized,
                       BooleanSupplier writable, IntFunction<PageGate> beforePage, IntConsumer send, Consumer<Failure> abort) {
+            return offer(player, kind, null, line, revision, batch, now, authorized, writable, beforePage, send, abort);
+        }
+
+        boolean offer(P player, Kind kind, HostToken host, String line, UUID revision, Batch batch, int now,
+                      BooleanSupplier authorized, BooleanSupplier writable, IntFunction<PageGate> beforePage,
+                      IntConsumer send, Consumer<Failure> abort) {
             var key = new Key<>(player, kind);
             remove(key);
             if (!authorized.getAsBoolean()) return false;
             startTick(now);
-            var transfer = new Transfer(line, revision, batch, now, authorized, writable, beforePage, send, abort);
+            var transfer = new Transfer(host, line, revision, batch, now, authorized, writable, beforePage, send, abort);
             // Guarded pages always use the metered pump, including their first page.
             boolean immediate = beforePage == null && pending.isEmpty() && canSend(player, transfer);
             if (transfer.pages == 1 && immediate) {
@@ -463,7 +461,7 @@ public final class PagedNetwork {
         boolean sendOneNow(P player, Batch batch, int now, BooleanSupplier authorized, BooleanSupplier writable, IntConsumer send) {
             startTick(now);
             if (batch.size() != 1 || !pending.isEmpty() || !authorized.getAsBoolean()) return false;
-            var transfer = new Transfer(null, null, batch, now, authorized, writable, null, send, ignored -> {});
+            var transfer = new Transfer(null, null, null, batch, now, authorized, writable, null, send, ignored -> {});
             if (!canSend(player, transfer)) return false;
             sendOne(player, transfer);
             return true;
@@ -492,7 +490,7 @@ public final class PagedNetwork {
         }
 
         void pump(int now) {
-            pump(now, (owner, line, units, operation) -> {
+            pump(now, (owner, host, line, units, operation) -> {
                 operation.run();
                 return true;
             });
@@ -517,7 +515,7 @@ public final class PagedNetwork {
                     var entry = pending.firstEntry();
                     var key = entry.getKey();
                     var transfer = entry.getValue();
-                    if (!maintenance.run(key.player, transfer.line, transfer.batch.maintenanceUnits(transfer.next),
+                    if (!maintenance.run(key.player, transfer.host, transfer.line, transfer.batch.maintenanceUnits(transfer.next),
                             () -> pumpTransfer(key, transfer, now))) return;
                 }
                 if (sentBefore == totalSent) break;
@@ -538,11 +536,13 @@ public final class PagedNetwork {
                 if (transfer.beforePage != null) {
                     var gate = transfer.beforePage.apply(transfer.next);
                     if (pending.get(key) != transfer) return;
-                    if (gate == PageGate.REVOKED) {
+                    if (gate == PageGate.REVOKED || gate == PageGate.SEND && !transfer.authorized.getAsBoolean()) {
+                        if (pending.get(key) != transfer) return;
                         remove(key);
                         transfer.abort.accept(Failure.REVOKED);
+                        return;
                     }
-                    if (gate != PageGate.SEND) return;
+                    if (gate != PageGate.SEND || pending.get(key) != transfer) return;
                 }
                 try {
                     sendOne(key.player, transfer);
@@ -609,6 +609,7 @@ public final class PagedNetwork {
         private record ControlKey<P>(P player, Kind kind, UUID request) {}
         private record Notice(long sequence, int created, BooleanSupplier current, BooleanSupplier writable, Runnable send) {}
         private static final class Transfer {
+            final HostToken host;
             final String line;
             final UUID revision;
             final Batch batch;
@@ -619,9 +620,10 @@ public final class PagedNetwork {
             final Consumer<Failure> abort;
             int next, last;
 
-            Transfer(String line, UUID revision, Batch batch, int created,
+            Transfer(HostToken host, String line, UUID revision, Batch batch, int created,
                      BooleanSupplier authorized, BooleanSupplier writable, IntFunction<PageGate> beforePage,
                      IntConsumer send, Consumer<Failure> abort) {
+                this.host = host;
                 this.line = line;
                 this.revision = revision;
                 this.batch = batch;

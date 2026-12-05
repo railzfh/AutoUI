@@ -41,7 +41,7 @@ import java.util.UUID;
 public final class BlueprintScanNetwork {
     private static final int MAX_LINE_ID = LiveLineNetwork.MAX_LINE_ID_LENGTH;
     private static final int UUID_BYTES = 2 * Long.BYTES;
-    private static final int MAX_CONFIRM_BYTES = 2 * UUID_BYTES + 1 + MAX_LINE_ID;
+    private static final int MAX_CONFIRM_BYTES = HostToken.MAX_WIRE_BYTES + 2 * UUID_BYTES + 1 + MAX_LINE_ID;
     private static final int MAX_PREVIEW_SLOTS = WorkflowBlueprint.MAX_SCAN_BINDINGS;
     private static final int MAX_SLOT_BYTES = 8 + Long.BYTES + 2 + WorkflowBlueprint.MAX_BLOCK_ID_LENGTH
             + 2 + 3 * DagGraph.MAX_PORTS_PER_NODE;
@@ -60,33 +60,45 @@ public final class BlueprintScanNetwork {
         PENDING_ITEMS, STALE_PREVIEW, DEVICE_CHANGED, THROTTLED, TRANSFER_BUSY, TRANSFER_LIMIT
     }
 
-    public record ScanRequest(UUID requestId, String expectedLine, String blueprintJson) {
+    public record ScanRequest(HostToken host, UUID requestId, String expectedLine, String blueprintJson) {
+        public ScanRequest(UUID requestId, String expectedLine, String blueprintJson) {
+            this(LiveLineNetwork.hostToken(), requestId, expectedLine, blueprintJson);
+        }
+
         public static ScanRequest forBlueprint(UUID requestId, String line, WorkflowBlueprint blueprint) {
-            return new ScanRequest(requestId, line, blueprint.toCompactJson());
+            return forBlueprint(LiveLineNetwork.hostToken(), requestId, line, blueprint);
+        }
+
+        public static ScanRequest forBlueprint(HostToken host, UUID requestId, String line, WorkflowBlueprint blueprint) {
+            return new ScanRequest(host, requestId, line, blueprint.toCompactJson());
         }
 
         public boolean valid() {
-            return requestId != null && LiveLineNetwork.validLineId(expectedLine)
+            return host != null && requestId != null && LiveLineNetwork.validLineId(expectedLine)
                     && blueprintJson != null && !blueprintJson.isEmpty() && blueprintJson.length() <= BlueprintUploads.MAX_BYTES
                     && ByteBufUtil.utf8Bytes(blueprintJson) <= BlueprintUploads.MAX_BYTES;
         }
     }
 
-    public record ScanPage(UUID request, String line, int length, int index, byte[] fragment) implements CustomPacketPayload {
+    public record ScanPage(HostToken host, UUID request, String line, int length, int index,
+                           byte[] fragment) implements CustomPacketPayload {
         public static final Type<ScanPage> ID = id("blueprint_scan");
-        static final StreamCodec<FriendlyByteBuf, ScanPage> CODEC = StreamCodec.of((buf, page) ->
-                buf.writeUUID(page.request).writeUtf(page.line, MAX_LINE_ID).writeVarInt(page.length).writeVarInt(page.index)
-                        .writeBytes(page.fragment), buf -> DagNetwork.decodeBounded(buf, BlueprintUploads.PAGE_BYTES,
+        static final StreamCodec<FriendlyByteBuf, ScanPage> CODEC = StreamCodec.of((buf, page) -> {
+            HostToken.CODEC.encode(buf, page.host);
+            buf.writeUUID(page.request).writeUtf(page.line, MAX_LINE_ID).writeVarInt(page.length).writeVarInt(page.index)
+                    .writeBytes(page.fragment);
+        }, buf -> DagNetwork.decodeBounded(buf, BlueprintUploads.PAGE_BYTES,
                 "blueprint upload page", ScanPage::read));
 
         public ScanPage {
-            if (!BlueprintUploads.valid(request, line, length, index)
+            if (host == null || !BlueprintUploads.valid(request, line, length, index)
                     || fragment == null || fragment.length != BlueprintUploads.fragmentBytes(length, index)) {
                 throw new IllegalArgumentException("Invalid blueprint upload page");
             }
         }
 
         private static ScanPage read(FriendlyByteBuf buf) {
+            var host = HostToken.CODEC.decode(buf);
             var request = buf.readUUID();
             var line = buf.readUtf(MAX_LINE_ID);
             int length = DagNetwork.readCanonicalVarInt(buf), index = DagNetwork.readCanonicalVarInt(buf);
@@ -96,33 +108,42 @@ public final class BlueprintScanNetwork {
             }
             var fragment = new byte[buf.readableBytes()];
             buf.readBytes(fragment);
-            return new ScanPage(request, line, length, index, fragment);
+            return new ScanPage(host, request, line, length, index, fragment);
         }
 
         @Override public Type<ScanPage> type() { return ID; }
     }
 
-    public record ConfirmRequest(UUID requestId, String expectedLine, UUID token) implements CustomPacketPayload {
+    public record ConfirmRequest(HostToken host, UUID requestId, String expectedLine, UUID token) implements CustomPacketPayload {
+        public ConfirmRequest(UUID requestId, String expectedLine, UUID token) {
+            this(LiveLineNetwork.hostToken(), requestId, expectedLine, token);
+        }
+
         public static final Type<ConfirmRequest> ID = id("blueprint_confirm");
         static final StreamCodec<FriendlyByteBuf, ConfirmRequest> CODEC = StreamCodec.of((buf, request) -> {
             if (!request.valid()) throw new IllegalArgumentException("Invalid blueprint confirmation");
+            HostToken.CODEC.encode(buf, request.host());
             buf.writeUUID(request.requestId()).writeUtf(request.expectedLine(), MAX_LINE_ID).writeUUID(request.token());
         }, buf -> DagNetwork.decodeBounded(buf, MAX_CONFIRM_BYTES, "blueprint confirmation", input -> {
-            var request = new ConfirmRequest(input.readUUID(), input.readUtf(MAX_LINE_ID), input.readUUID());
+            var request = new ConfirmRequest(HostToken.CODEC.decode(input), input.readUUID(),
+                    input.readUtf(MAX_LINE_ID), input.readUUID());
             if (!request.valid()) throw new DecoderException("Invalid blueprint confirmation");
             return request;
         }));
 
-        public boolean valid() { return requestId != null && LiveLineNetwork.validLineId(expectedLine) && token != null; }
+        public boolean valid() {
+            return host != null && requestId != null && LiveLineNetwork.validLineId(expectedLine) && token != null;
+        }
 
         @Override public Type<ConfirmRequest> type() { return ID; }
     }
 
-    record Progress(UUID request) implements CustomPacketPayload {
+    record Progress(HostToken host, UUID request) implements CustomPacketPayload {
         static final Type<Progress> ID = id("blueprint_progress");
         static final StreamCodec<FriendlyByteBuf, Progress> CODEC = StreamCodec.of(
-                (buf, progress) -> buf.writeUUID(progress.request),
-                buf -> DagNetwork.decodeBounded(buf, UUID_BYTES, "blueprint progress", input -> new Progress(input.readUUID())));
+                (buf, progress) -> { HostToken.CODEC.encode(buf, progress.host); buf.writeUUID(progress.request); },
+                buf -> DagNetwork.decodeBounded(buf, HostToken.MAX_WIRE_BYTES + UUID_BYTES, "blueprint progress",
+                        input -> new Progress(HostToken.CODEC.decode(input), input.readUUID())));
 
         @Override public Type<Progress> type() { return ID; }
     }
@@ -211,6 +232,7 @@ public final class BlueprintScanNetwork {
     }
 
     static Reply decodePages(List<PagedWire.Page> pages, RegistryAccess registries) {
+        PagedWire.requireComplete(pages);
         var reader = new PreviewReader();
         PagedWire.readRecords(pages, registries, reader::read);
         var first = pages.getFirst();
@@ -310,12 +332,14 @@ public final class BlueprintScanNetwork {
     }
 
     public static void send(ScanRequest request) {
+        if (request.host() == null || !request.host().equals(LiveLineNetwork.hostToken())) return;
         if (!request.valid()) throw new IllegalArgumentException("Invalid blueprint upload");
         begin(request.requestId(), request.expectedLine());
         BlueprintUploads.send(request);
     }
 
     public static void send(ConfirmRequest request) {
+        if (request.host() == null || !request.host().equals(LiveLineNetwork.hostToken())) return;
         begin(request.requestId(), request.expectedLine());
         PacketDistributor.sendToServer(request);
     }
@@ -354,40 +378,36 @@ public final class BlueprintScanNetwork {
         latest = reply;
     }
 
-    static void sendStatus(ServerPlayer player, UUID request, Status status) {
-        if (!LiveLineNetwork.supports(player, PagedWire.Control.ID)) {
-            if (status == Status.TRANSFER_BUSY) status = Status.THROTTLED;
-            else if (status == Status.TRANSFER_LIMIT) status = Status.INVALID_REQUIREMENTS;
-        }
-        sendPreview(player, null, null, new Reply(request, status, null, false, List.of()));
+    static void sendStatus(ServerPlayer player, HostToken host, UUID request, Status status) {
+        sendPreview(player, host, null, null, new Reply(request, status, null, false, List.of()));
     }
 
-    static void sendProgress(ServerPlayer player, UUID request) {
+    static void sendProgress(ServerPlayer player, HostToken host, UUID request) {
         if (LiveLineNetwork.supports(player, Progress.ID) && player.connection.getConnection().channel().isWritable()) {
-            PacketDistributor.sendToPlayer(player, new Progress(request));
+            PacketDistributor.sendToPlayer(player, new Progress(host, request));
         }
     }
 
-    static void sendPreview(ServerPlayer player, String line, UUID revision, Reply reply) {
+    static void sendPreview(ServerPlayer player, HostToken host, String line, UUID revision, Reply reply) {
         if (reply.slots().isEmpty() && reply.status() != Status.READY) {
-            PagedNetwork.sendCompact(player, PagedWire.Kind.BLUEPRINT, reply.requestId(), pages(reply));
+            PagedNetwork.sendCompact(player, PagedWire.Kind.BLUEPRINT, host, reply.requestId(), pages(reply));
             return;
         }
-        var graph = ControllerAccess.activeGraph(player);
-        var error = graph.targetError(line);
+        var graph = ControllerAccess.writableGraph(player);
+        var error = LiveLineNetwork.targetError(graph, host, line);
         if (error != null || !graph.line().graphRevision.equals(revision)) {
-            sendStatus(player, reply.requestId(), "denied".equals(error) ? Status.UNAUTHORIZED : Status.STALE_LINE);
+            sendStatus(player, host, reply.requestId(), "denied".equals(error) ? Status.UNAUTHORIZED : Status.STALE_LINE);
             return;
         }
-        var allowed = PagedNetwork.graphGuard(player, line, revision);
+        var allowed = PagedNetwork.graphGuard(player, host, line, revision, true);
         try {
-            if (!PagedNetwork.send(player, PagedWire.Kind.BLUEPRINT, line, revision, reply.requestId(), allowed, pages(reply),
-                    failure -> sendStatus(player, reply.requestId(), failure == PagedNetwork.Failure.BUSY
+            if (!PagedNetwork.send(player, PagedWire.Kind.BLUEPRINT, host, line, revision, reply.requestId(), allowed, pages(reply),
+                    failure -> sendStatus(player, host, reply.requestId(), failure == PagedNetwork.Failure.BUSY
                             ? Status.TRANSFER_BUSY : Status.STALE_LINE))) {
-                sendStatus(player, reply.requestId(), allowed.getAsBoolean() ? Status.TRANSFER_BUSY : Status.STALE_LINE);
+                sendStatus(player, host, reply.requestId(), allowed.getAsBoolean() ? Status.TRANSFER_BUSY : Status.STALE_LINE);
             }
         } catch (PagedWire.LimitExceeded exceeded) {
-            sendStatus(player, reply.requestId(), allowed.getAsBoolean() ? Status.TRANSFER_LIMIT : Status.STALE_LINE);
+            sendStatus(player, host, reply.requestId(), allowed.getAsBoolean() ? Status.TRANSFER_LIMIT : Status.STALE_LINE);
         }
     }
 
@@ -398,12 +418,13 @@ public final class BlueprintScanNetwork {
         var channel = ctx.connection().channel();
         var queue = BlueprintUploads.queuedFragments(server, channel);
         if (queue == null) return;
+        var host = page.host();
         queue.enqueue(channel, page, ctx::enqueueWork, fragment -> {
             var player = uploadPlayer(ctx);
             if (player != null) BlueprintUploads.receive(player, fragment);
         }, request -> {
             var player = uploadPlayer(ctx);
-            if (player != null) BlueprintUploads.refuse(player, request);
+            if (player != null) BlueprintUploads.refuse(player, host, request);
         });
     }
 
@@ -422,7 +443,8 @@ public final class BlueprintScanNetwork {
             ctx.enqueueWork(() -> {
                 var player = uploadPlayer(ctx);
                 if (player != null) {
-                    BlueprintUploads.drop(player);
+                    if (LiveLineNetwork.targetError(ControllerAccess.writableGraph(player), request.host(),
+                            request.expectedLine()) == null) BlueprintUploads.drop(player);
                     BlueprintScanService.enqueueConfirm(player, request);
                 }
             }).whenComplete((unused, failure) -> releaseConfirm(channel));
@@ -440,10 +462,10 @@ public final class BlueprintScanNetwork {
 
     @SubscribeEvent
     public static void register(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar(LiveLineNetwork.PROTOCOL).optional();
+        var registrar = event.registrar(LiveLineNetwork.PROTOCOL);
         registrar.executesOn(HandlerThread.NETWORK).playToServer(ScanPage.ID, ScanPage.CODEC, BlueprintScanNetwork::enqueueUpload);
         registrar.playToClient(Progress.ID, Progress.CODEC, (progress, ctx) -> {
-            if (expects(progress.request, null)) serverProgress = true;
+            if (progress.host.equals(LiveLineNetwork.hostToken()) && expects(progress.request, null)) serverProgress = true;
         });
         registrar.executesOn(HandlerThread.NETWORK).playToServer(ConfirmRequest.ID, ConfirmRequest.CODEC, BlueprintScanNetwork::enqueueConfirm);
     }

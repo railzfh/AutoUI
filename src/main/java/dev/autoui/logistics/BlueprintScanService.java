@@ -13,6 +13,7 @@ import dev.autoui.logistics.BlueprintScanNetwork.ConfirmRequest;
 import dev.autoui.logistics.BlueprintScanNetwork.Reply;
 import dev.autoui.logistics.BlueprintScanNetwork.ScanRequest;
 import dev.autoui.logistics.BlueprintScanNetwork.Status;
+import dev.autoui.logistics.ControllerAccess.ActiveGraph;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
 import dev.autoui.logistics.dag.CompileBudget;
@@ -22,10 +23,9 @@ import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.registry.RegistrarPorts;
 import dev.autoui.logistics.registry.RegistrarRegistry;
 import net.minecraft.core.BlockPos;
-import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.level.Level;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -34,7 +34,6 @@ import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
-import java.lang.ref.WeakReference;
 import java.nio.charset.CharacterCodingException;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -86,37 +85,59 @@ public final class BlueprintScanService {
     private record Preview(UUID token, int tick, Target target, DagGraph pausedGraph, List<Requirement> requirements,
                            List<Slot> slots, Map<BlockPos, Identity> identities) {}
 
-    private record Target(ResourceKey<Level> dimension, BlockPos anchor, WeakReference<FactoryController.Entity> controller,
-                          LiveLineData data, PlayerLines owner, Line line, DagLineState oldDag, UUID revision) {
-        static Target capture(ServerPlayer player) {
-            var level = player.serverLevel();
-            var data = LiveLineData.get(level);
-            var owner = data.findLines(player.getUUID());
-            var anchor = owner == null ? null : owner.controllerPos;
-            var line = owner == null ? null : owner.active();
-            var controller = BlueprintDeviceScan.loaded(level, anchor) ? FactoryController.loaded(level, anchor) : null;
-            return new Target(level.dimension(), anchor, new WeakReference<>(controller), data, owner, line,
-                    line == null ? null : line.dag, line == null ? null : line.graphRevision);
+    private record Target(HostToken host, GraphWorkQueue.Target authority, Line line, DagLineState oldDag,
+                          UUID revision, Status denial) {
+        static Target capture(ServerPlayer player, HostToken host, String expectedLine) {
+            if (host == null) return denied(null, Status.INVALID_REQUIREMENTS);
+            var graph = ControllerAccess.writableGraph(player);
+            var reason = LiveLineNetwork.targetError(graph, host, expectedLine);
+            if ("denied".equals(reason)) {
+                var read = ControllerAccess.activeGraph(player);
+                return denied(host, !ControllerAccess.canAct(player) || LiveLineNetwork.token(read) != null
+                        ? Status.UNAUTHORIZED : Status.CONTROLLER_REQUIRED);
+            }
+            if ("stale".equals(reason)) {
+                return denied(host, host.equals(LiveLineNetwork.token(graph)) ? Status.STALE_LINE : Status.STALE_PREVIEW);
+            }
+            var line = graph.line();
+            return new Target(host, new GraphWorkQueue.Target(graph), line, line.dag, line.graphRevision, null);
+        }
+
+        private static Target denied(HostToken host, Status reason) {
+            return new Target(host, null, null, null, null, reason);
+        }
+
+        ActiveGraph graph() { return authority.graph(); }
+        ServerLevel level() { return graph().scope().level(); }
+        LiveLineData data() { return graph().data(); }
+        PlayerLines owner() { return graph().owner(); }
+        BlockPos anchor() { return graph().hostRef().pos(); }
+        ControllerAccess.ProbeScope replacementScope() {
+            return ControllerAccess.replacing(level(), host.hostId(), anchor(), line);
         }
 
         Status error(ServerPlayer player, String expectedLine) {
-            if (!ControllerAccess.canAct(player)) return Status.UNAUTHORIZED;
-            var level = player.serverLevel();
-            if (!dimension.equals(level.dimension())) return Status.STALE_PREVIEW;
-            if (owner == null || anchor == null || !BlueprintDeviceScan.loaded(level, anchor)) return Status.CONTROLLER_REQUIRED;
-            var entity = controller.get();
-            if (entity == null || !entity.ownedBy(player.getUUID())) return Status.CONTROLLER_REQUIRED;
-            if (FactoryController.loaded(level, anchor) != entity || !Objects.equals(owner.controllerPos, anchor)) return Status.STALE_PREVIEW;
-            if (LiveLineData.get(level) != data || data.findLines(player.getUUID()) != owner) return Status.STALE_PREVIEW;
-            if (owner.active() != line || !line.id.equals(expectedLine)) return Status.STALE_LINE;
+            if (denial != null) return denial;
+            var current = ControllerAccess.writableGraph(player);
+            if (current == null || current.scope() == null) {
+                return LiveLineNetwork.token(ControllerAccess.activeGraph(player)) != null || !ControllerAccess.canAct(player)
+                        ? Status.UNAUTHORIZED : Status.CONTROLLER_REQUIRED;
+            }
+            if (!host.equals(LiveLineNetwork.token(current))) return Status.STALE_PREVIEW;
+            if (!line.id.equals(expectedLine) || current.line() != line) return Status.STALE_LINE;
+            if (authority.error(current, "stale") != null) return Status.STALE_PREVIEW;
             if (line.dag != oldDag || !line.graphRevision.equals(revision)) return Status.STALE_PREVIEW;
             return line.hasPendingItems() ? Status.PENDING_ITEMS : null;
         }
     }
 
     static void enqueueScan(ServerPlayer player, BlueprintUploads.Incoming upload) {
-        var target = Target.capture(player);
-        GraphWorkQueue.submit(player, upload.line, upload.request, 64 + upload.bytes.length, upload.bytes.length,
+        var target = Target.capture(player, upload.host, upload.line);
+        if (target.denial != null) {
+            BlueprintScanNetwork.sendStatus(player, upload.host, upload.request, target.denial);
+            return;
+        }
+        GraphWorkQueue.submit(target.graph(), upload.line, upload.request, 64 + upload.bytes.length, upload.bytes.length,
                 () -> upload.authorized.getAsBoolean() ? null : "stale", compiler -> {
                     var json = compiler.prepare(upload.line, budget -> {
                         budget.reserve(1 + upload.bytes.length / 8);
@@ -127,22 +148,22 @@ public final class BlueprintScanService {
                         }
                     });
                     if (json == null) {
-                        BlueprintScanNetwork.sendStatus(player, upload.request, Status.INVALID_REQUIREMENTS);
+                        BlueprintScanNetwork.sendStatus(player, upload.host, upload.request, Status.INVALID_REQUIREMENTS);
                         return;
                     }
                     var line = upload.line;
                     var request = upload.request;
-                    dispatcher(player).scan(player, new ScanRequest(request, line, json), target, playerCurrent(player),
-                            (reply, revision) -> deliver(player, line, reply, revision),
-                            () -> BlueprintScanNetwork.sendProgress(player, request), now(player));
-                }, diagnostic -> BlueprintScanNetwork.sendStatus(player, upload.request,
+                    dispatcher(player).scan(player, new ScanRequest(upload.host, request, line, json), target, playerCurrent(player),
+                            (reply, revision) -> deliver(player, upload.host, line, reply, revision),
+                            () -> BlueprintScanNetwork.sendProgress(player, upload.host, request), now(player));
+                }, diagnostic -> BlueprintScanNetwork.sendStatus(player, upload.host, upload.request,
                         "throttled".equals(diagnostic) ? Status.THROTTLED : Status.STALE_PREVIEW));
     }
 
     static void enqueueConfirm(ServerPlayer player, ConfirmRequest request) {
         dispatcher(player).confirm(player, request, playerCurrent(player),
-                (reply, revision) -> deliver(player, request.expectedLine(), reply, revision),
-                () -> BlueprintScanNetwork.sendProgress(player, request.requestId()), now(player));
+                (reply, revision) -> deliver(player, request.host(), request.expectedLine(), reply, revision),
+                () -> BlueprintScanNetwork.sendProgress(player, request.host(), request.requestId()), now(player));
     }
 
     private static Dispatcher dispatcher(ServerPlayer player) {
@@ -158,10 +179,12 @@ public final class BlueprintScanService {
 
     private static int now(ServerPlayer player) { return player.serverLevel().getServer().getTickCount(); }
 
-    private static void deliver(ServerPlayer player, String line, Reply reply, UUID revision) {
-        if (reply.status() == Status.TRANSFER_LIMIT) BlueprintScanNetwork.sendStatus(player, reply.requestId(), reply.status());
-        else BlueprintScanNetwork.sendPreview(player, line, revision, reply);
-        if (reply.status() == Status.APPLIED) GraphWorkQueue.refreshAfterReceipt(player);
+    private static void deliver(ServerPlayer player, HostToken host, String line, Reply reply, UUID revision) {
+        if (reply.status() == Status.TRANSFER_LIMIT) BlueprintScanNetwork.sendStatus(player, host, reply.requestId(), reply.status());
+        else BlueprintScanNetwork.sendPreview(player, host, line, revision, reply);
+        if (reply.status() == Status.APPLIED && host.equals(LiveLineNetwork.token(ControllerAccess.activeGraph(player)))) {
+            GraphWorkQueue.refreshAfterReceipt(player);
+        }
     }
 
     /** Server-wide admission and one round-robin turn per owner/tick. No upload buffers enter this queue. */
@@ -175,11 +198,15 @@ public final class BlueprintScanService {
 
         void scan(ServerPlayer player, ScanRequest request, BooleanSupplier current, BiConsumer<Reply, UUID> receipt,
                   Runnable progress, int tick) {
-            scan(player, request, Target.capture(player), current, receipt, progress, tick);
+            scan(player, request, Target.capture(player, request.host(), request.expectedLine()), current, receipt, progress, tick);
         }
 
         private void scan(ServerPlayer player, ScanRequest request, Target target, BooleanSupplier current,
                           BiConsumer<Reply, UUID> receipt, Runnable progress, int tick) {
+            if (target.denial != null) {
+                receipt.accept(status(request.requestId(), target.denial), null);
+                return;
+            }
             if (!available(player, request.requestId(), receipt)) return;
             var session = session(player);
             if (tooSoon(session.lastScan, tick, SCAN_INTERVAL)) {
@@ -194,7 +221,7 @@ public final class BlueprintScanService {
                      Runnable progress, int tick) {
             if (!available(player, request.requestId(), receipt)) return;
             var session = session(player);
-            var denied = checkConfirm(session, request, tick);
+            var denied = checkConfirm(player, session, request, tick);
             if (denied != null) receipt.accept(status(request.requestId(), denied), null);
             else {
                 previews.remove(player);
@@ -234,7 +261,7 @@ public final class BlueprintScanService {
                     continue;
                 }
                 Reply result = null;
-                var context = GraphWorkQueue.context(job.player.serverLevel(), owner, job.line);
+                var context = GraphWorkQueue.context(job.target.graph().scope(), job.line);
                 try (var work = governor.work(context)) {
                     if (tick - job.started >= WORK_TTL) result = status(job.id, Status.THROTTLED);
                     else {
@@ -307,16 +334,20 @@ public final class BlueprintScanService {
         return new ScanJob(player, session, target, request, now, connected);
     }
 
-    private static Status checkConfirm(Session session, ConfirmRequest request, int tick) {
+    private static Status checkConfirm(ServerPlayer player, Session session, ConfirmRequest request, int tick) {
         if (!request.valid()) return Status.INVALID_REQUIREMENTS;
+        var target = Target.capture(player, request.host(), request.expectedLine());
+        if (target.denial != null) return target.denial;
         if (tooSoon(session.lastConfirm, tick, CONFIRM_INTERVAL)) return Status.THROTTLED;
         var preview = session.preview;
-        if (preview == null || !preview.token.equals(request.token())) return Status.STALE_PREVIEW;
+        if (preview == null || !preview.target.host.equals(request.host()) || !preview.token.equals(request.token())) {
+            return Status.STALE_PREVIEW;
+        }
         if (expired(preview.tick, tick)) {
             session.preview = null;
             return Status.STALE_PREVIEW;
         }
-        return null;
+        return preview.target.error(player, request.expectedLine());
     }
 
     private static ConfirmJob newConfirm(ServerPlayer player, ConfirmRequest request, Session session, int tick, BooleanSupplier connected) {
@@ -328,16 +359,18 @@ public final class BlueprintScanService {
 
     // Synchronous reference entry points for existing GameTests. Player packets use Dispatcher exclusively.
     static Reply scan(ServerPlayer player, ScanRequest request) {
+        var target = Target.capture(player, request.host(), request.expectedLine());
+        if (target.denial != null) return status(request.requestId(), target.denial);
         int tick = now(player);
         var session = session(player);
         return tooSoon(session.lastScan, tick, SCAN_INTERVAL) ? status(request.requestId(), Status.THROTTLED)
-                : direct(newScan(player, request, Target.capture(player), session, tick, () -> true), tick);
+                : direct(newScan(player, request, target, session, tick, () -> true), tick);
     }
 
     static Reply confirm(ServerPlayer player, ConfirmRequest request) {
         int tick = now(player);
         var session = session(player);
-        var denied = checkConfirm(session, request, tick);
+        var denied = checkConfirm(player, session, request, tick);
         return denied == null ? direct(newConfirm(player, request, session, tick, () -> true), tick) : status(request.requestId(), denied);
     }
 
@@ -366,7 +399,7 @@ public final class BlueprintScanService {
             this.line = line;
             this.started = started;
             this.connected = connected;
-            this.libraryRevision = target.owner == null ? -1 : target.owner.registrar.revision();
+            this.libraryRevision = target.owner().registrar.revision();
         }
 
         private Status current() {
@@ -374,12 +407,12 @@ public final class BlueprintScanService {
                 return Status.STALE_PREVIEW;
             }
             var error = target.error(player, line);
-            return error != null ? error : target.owner.registrar.revision() == libraryRevision ? null : Status.DEVICE_CHANGED;
+            return error != null ? error : target.owner().registrar.revision() == libraryRevision ? null : Status.DEVICE_CHANGED;
         }
 
         Reply authorize(boolean finalCheck) {
             var error = current();
-            if (error == null && !player.mayInteract(player.serverLevel(), target.anchor)) error = Status.CONTROLLER_REQUIRED;
+            if (error == null && !player.mayInteract(target.level(), target.anchor())) error = Status.CONTROLLER_REQUIRED;
             if (error == null) error = current(); // Permission callbacks may have changed the graph or controller.
             return error == null ? null : status(id, finalCheck && error == Status.CONTROLLER_REQUIRED ? Status.DEVICE_CHANGED : error);
         }
@@ -435,9 +468,10 @@ public final class BlueprintScanService {
                     blueprint = null;
                     if (terminal != null) return terminal;
                 }
-                var scope = ControllerAccess.replacing(player.serverLevel(), player.getUUID(), target.anchor, target.line);
+                var scope = target.replacementScope();
+                if (scope == null) return status(id, Status.STALE_PREVIEW);
                 if (discovery != null) {
-                    collected = discovery.advance(player, scope, target.data, target.owner, target.line, budget);
+                    collected = discovery.advance(player, scope, target.data(), target.owner(), target.line, budget);
                     if (collected == null) return null;
                     discovery = null;
                 }
@@ -510,7 +544,7 @@ public final class BlueprintScanService {
         private void decode(GraphWorkQueue.Compiler compiler) {
             compiler.prepare(line, budget -> {
                 if (request.blueprintJson() != null) budget.reserve(1 + request.blueprintJson().length() / 8);
-                var decoded = request.valid() ? WorkflowBlueprint.decode(request.blueprintJson(), player.registryAccess()) : null;
+                var decoded = request.valid() ? WorkflowBlueprint.decode(request.blueprintJson(), target.level().registryAccess()) : null;
                 if (decoded == null || !decoded.isSuccess()) {
                     terminal = status(id, decoded != null && decoded.errors().getFirst().code() == WorkflowBlueprint.ErrorCode.LEGACY_VERSION
                             ? Status.LEGACY_VERSION : Status.INVALID_REQUIREMENTS);
@@ -538,7 +572,7 @@ public final class BlueprintScanService {
                     nodesByDraft.computeIfAbsent(RegistrarPorts.fromGraph(node.ports()), ignored -> new HashSet<>()).add(node.id());
                 }
                 nodesByDraft.replaceAll((draft, ids) -> Set.copyOf(ids));
-                discovery = new BlueprintDeviceScan.Discovery(target.anchor, target.line.profile.controllerRadius(),
+                discovery = new BlueprintDeviceScan.Discovery(target.anchor(), target.line.profile.controllerRadius(),
                         requirements, nodesByDraft);
                 return null;
             });
@@ -555,7 +589,9 @@ public final class BlueprintScanService {
                 }
                 return new Reply(id, Status.INCOMPLETE, null, truncated, slots);
             }
-            RegistrarBlueprint.validate(scope.level(), target.data, target.owner, target.line, candidate, identities, checks.epochs());
+            RegistrarBlueprint.validate(scope.level(), target.data(), target.owner(), target.line, candidate, identities, checks.epochs());
+            var denied = authorize(true);
+            if (denied != null) return denied;
             var token = UUID.randomUUID();
             session.preview = new Preview(token, tick, target, pausedGraph, requirements, slots, identities);
             return new Reply(id, Status.READY, token, truncated, slots);
@@ -583,7 +619,8 @@ public final class BlueprintScanService {
             if (expired(preview.tick, tick)) return status(id, Status.STALE_PREVIEW);
             try {
                 if (checks == null && !compile(compiler, GraphWorkQueue.estimate(preview.pausedGraph), () -> initialize(compiler))) return null;
-                var scope = ControllerAccess.replacing(player.serverLevel(), player.getUUID(), target.anchor, target.line);
+                var scope = target.replacementScope();
+                if (scope == null) return status(id, Status.STALE_PREVIEW);
                 var verified = checks.advance(player, scope, budget);
                 if (verified == BlueprintBindingScan.Result.INVALID) return status(id, Status.DEVICE_CHANGED);
                 if (verified == BlueprintBindingScan.Result.PENDING || !budget.probe(1)) return null;
@@ -593,13 +630,14 @@ public final class BlueprintScanService {
                         + GraphWorkQueue.publicationUnits(candidate.graph), () -> compiler.prepare(line, b -> {
                             b.reserve(8L * preview.slots.size() + GraphWorkQueue.geometry(target.oldDag.graph)
                                     + GraphWorkQueue.publicationUnits(candidate.graph));
-                            var additions = RegistrarBlueprint.validate(scope.level(), target.data, target.owner, target.line,
+                            var additions = RegistrarBlueprint.validate(scope.level(), target.data(), target.owner(), target.line,
                                     candidate, preview.identities, checks.epochs());
                             b.checkpoint();
-                            RegistrarBlueprint.apply(target.data, target.owner, target.line, candidate, additions);
+                            terminal = authorize(true);
+                            if (terminal == null) RegistrarBlueprint.apply(target.data(), target.owner(), target.line, candidate, additions);
                             return null;
                         }))) return null;
-                return status(id, Status.APPLIED);
+                return terminal == null ? status(id, Status.APPLIED) : terminal;
             } catch (DagGraph.CompileLimitExceeded | DagGraphCodec.StorageLimitExceeded limit) {
                 return tooLarge();
             } catch (RegistrarRegistry.StorageLimitExceeded limit) {
@@ -705,9 +743,10 @@ public final class BlueprintScanService {
     public static void stopped(ServerStoppedEvent event) {
         var dispatcher = DISPATCHERS.remove(event.getServer());
         if (dispatcher != null) dispatcher.stop();
+        SESSIONS.keySet().removeIf(player -> player.serverLevel().getServer() == event.getServer());
     }
 
-    private static void drop(ServerPlayer player) {
+    static void drop(ServerPlayer player) {
         SESSIONS.remove(player);
         var dispatcher = DISPATCHERS.get(player.serverLevel().getServer());
         if (dispatcher != null) dispatcher.drop(player);

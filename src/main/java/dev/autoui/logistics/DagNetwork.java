@@ -47,7 +47,8 @@ public final class DagNetwork {
     private static final int POLICY_BYTES = 4 + Integer.BYTES;
     private static final int MAX_REQUEST_BYTES = 1 + LiveLineNetwork.MAX_LINE_ID_LENGTH + 2 + 4 * 5 + POLICY_BYTES;
     private static final int UUID_BYTES = 2 * Long.BYTES;
-    private static final int MAX_JUMP_BYTES = UUID_BYTES + 2 * (LiveLineNetwork.MAX_LINE_ID_LENGTH + 2 + 5);
+    private static final int MAX_JUMP_BYTES = HostToken.MAX_WIRE_BYTES + UUID_BYTES
+            + 2 * (LiveLineNetwork.MAX_LINE_ID_LENGTH + 2 + 5);
     private static final int MAX_NAME = 256, MAX_KEY = 32;
     private static final MediaType[] MEDIA = MediaType.values();
     private static final Direction[] FACES = Direction.values();
@@ -134,17 +135,19 @@ public final class DagNetwork {
         @Override public Type<Request> type() { return ID; }
     }
 
-    public record JumpRequest(UUID requestId, String expectedLine, int node, String peerLine, int peerNode) implements CustomPacketPayload {
+    public record JumpRequest(HostToken host, UUID requestId, String expectedLine, int node, String peerLine,
+                              int peerNode) implements CustomPacketPayload {
         public JumpRequest(String expectedLine, int node, String peerLine, int peerNode) {
-            this(UUID.randomUUID(), expectedLine, node, peerLine, peerNode);
+            this(LiveLineNetwork.hostToken(), UUID.randomUUID(), expectedLine, node, peerLine, peerNode);
         }
         public static final Type<JumpRequest> ID = new Type<>(LiveLineNetwork.channel("dag_jump"));
         public static final StreamCodec<FriendlyByteBuf, JumpRequest> CODEC = StreamCodec.of((buf, jump) -> {
             if (!jump.valid()) throw new IllegalArgumentException("Invalid DAG jump");
+            HostToken.CODEC.encode(buf, jump.host());
             buf.writeUUID(jump.requestId()).writeUtf(jump.expectedLine(), LiveLineNetwork.MAX_LINE_ID_LENGTH).writeVarInt(jump.node())
                     .writeUtf(jump.peerLine(), LiveLineNetwork.MAX_LINE_ID_LENGTH).writeVarInt(jump.peerNode());
         }, buf -> decodeBounded(buf, MAX_JUMP_BYTES, "DAG jump", in -> {
-            var jump = new JumpRequest(in.readUUID(), in.readUtf(LiveLineNetwork.MAX_LINE_ID_LENGTH),
+            var jump = new JumpRequest(HostToken.CODEC.decode(in), in.readUUID(), in.readUtf(LiveLineNetwork.MAX_LINE_ID_LENGTH),
                     readStableId(in, "jump source"), in.readUtf(LiveLineNetwork.MAX_LINE_ID_LENGTH),
                     readStableId(in, "jump destination"));
             if (!jump.valid()) throw new DecoderException("Invalid DAG jump");
@@ -152,19 +155,22 @@ public final class DagNetwork {
         }));
 
         boolean valid() {
-            return requestId != null && LiveLineNetwork.validLineId(expectedLine) && LiveLineNetwork.validLineId(peerLine)
+            return host != null && requestId != null && LiveLineNetwork.validLineId(expectedLine) && LiveLineNetwork.validLineId(peerLine)
                     && !expectedLine.equals(peerLine) && node >= 0 && peerNode >= 0;
         }
 
         @Override public Type<JumpRequest> type() { return ID; }
     }
 
-    public record ReadRequest(UUID requestId, String line) implements CustomPacketPayload {
+    public record ReadRequest(HostToken host, UUID requestId, String line) implements CustomPacketPayload {
         public static final Type<ReadRequest> ID = new Type<>(LiveLineNetwork.channel("dag_read"));
         static final StreamCodec<FriendlyByteBuf, ReadRequest> CODEC = StreamCodec.of(
-                (buf, read) -> buf.writeUUID(read.requestId).writeUtf(read.line, LiveLineNetwork.MAX_LINE_ID_LENGTH),
-                buf -> decodeBounded(buf, UUID_BYTES + LiveLineNetwork.MAX_LINE_ID_LENGTH + 1, "DAG read", input ->
-                        new ReadRequest(input.readUUID(), input.readUtf(LiveLineNetwork.MAX_LINE_ID_LENGTH))));
+                (buf, read) -> {
+                    HostToken.CODEC.encode(buf, read.host);
+                    buf.writeUUID(read.requestId).writeUtf(read.line, LiveLineNetwork.MAX_LINE_ID_LENGTH);
+                }, buf -> decodeBounded(buf, HostToken.MAX_WIRE_BYTES + UUID_BYTES + LiveLineNetwork.MAX_LINE_ID_LENGTH + 1,
+                        "DAG read", input -> new ReadRequest(HostToken.CODEC.decode(input),
+                                input.readUUID(), input.readUtf(LiveLineNetwork.MAX_LINE_ID_LENGTH))));
 
         public ReadRequest {
             if (requestId == null || !LiveLineNetwork.validLineId(line)) throw new IllegalArgumentException("Invalid DAG read");
@@ -717,8 +723,13 @@ public final class DagNetwork {
     }
 
     public static void requestRead(String line) {
+        requestRead(LiveLineNetwork.hostToken(), line);
+    }
+
+    public static void requestRead(HostToken host, String line) {
+        if (host == null || !host.equals(LiveLineNetwork.hostToken())) return;
         clearRead();
-        waitingRead = new ReadRequest(UUID.randomUUID(), line);
+        waitingRead = new ReadRequest(host, UUID.randomUUID(), line);
         PacketDistributor.sendToServer(waitingRead);
     }
 
@@ -741,7 +752,12 @@ public final class DagNetwork {
     }
 
     public static void jump(String expectedLine, int node, String peerLine, int peerNode) {
-        var jump = new JumpRequest(expectedLine, node, peerLine, peerNode);
+        jump(LiveLineNetwork.hostToken(), expectedLine, node, peerLine, peerNode);
+    }
+
+    public static void jump(HostToken host, String expectedLine, int node, String peerLine, int peerNode) {
+        if (host == null || !host.equals(LiveLineNetwork.hostToken())) return;
+        var jump = new JumpRequest(host, UUID.randomUUID(), expectedLine, node, peerLine, peerNode);
         if (jump.valid()) {
             clearJump();
             JUMPS.begin(jump.requestId());
@@ -770,7 +786,7 @@ public final class DagNetwork {
     }
 
     static Reply handleJump(ServerPlayer player, JumpRequest request) {
-        if (!LineRequestLimits.admit(player, LineRequestLimits.Lane.GRAPH_WRITE)) return DagLineView.emptyReply("throttled");
+        if (!LineRequestLimits.admit(player, LineRequestLimits.Lane.DAG_READ)) return DagLineView.emptyReply("throttled");
         return CanvasEditService.jump(player, request);
     }
 
@@ -778,14 +794,15 @@ public final class DagNetwork {
         DagFilterNetwork.register(registrar);
         registrar.playToServer(ReadRequest.ID, ReadRequest.CODEC, (request, context) -> {
             if (context.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, PagedWire.Page.ID)) {
-                var read = new Request(request.line(), Op.READ, -1, -1);
-                PagedNetwork.sendReply(player, PagedWire.Kind.READ, request.requestId(), handleRead(player, read));
+                var reply = LineRequestLimits.admit(player, LineRequestLimits.Lane.DAG_READ)
+                        ? DagLineView.read(player, request.host(), request.line()) : DagLineView.emptyReply("throttled");
+                PagedNetwork.sendReply(player, PagedWire.Kind.READ, request.host(), request.requestId(), reply);
             }
         });
         registrar.playToServer(JumpRequest.ID, JumpRequest.CODEC, (jump, context) -> {
             if (context.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, PagedWire.Page.ID)) {
                 var reply = handleJump(player, jump);
-                PagedNetwork.sendReply(player, PagedWire.Kind.JUMP, jump.requestId(), reply);
+                PagedNetwork.sendReply(player, PagedWire.Kind.JUMP, jump.host(), jump.requestId(), reply);
                 if (reply.lineId() != null && "ok".equals(reply.diagnostic())) LiveLineNetwork.syncActive(player);
             }
         });

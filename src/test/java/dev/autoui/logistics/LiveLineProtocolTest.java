@@ -34,12 +34,15 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LiveLineProtocolTest {
+    static final HostToken HOST = new HostToken(new UUID(8, 28), new UUID(9, 28),
+            ResourceLocation.withDefaultNamespace("overworld"));
+
     @Test
-    void v27UsesTheSamePagedChannelForAllLiveViews() {
+    void v28UsesTheSameHostBoundPagedChannelForAllLiveViews() {
         var channels = List.of(LiveLineNetwork.Request.ID, PagedWire.Page.ID, LiveLineNetwork.OpenConsolePayload.ID,
                 LiveLineNetwork.RenameLineRequest.ID, LiveLineNetwork.SelectLineRequest.ID);
-        assertEquals(List.of("autoui:line_request_v27", "autoui:view_page_v27", "autoui:open_console_v27",
-                        "autoui:rename_line_v27", "autoui:select_line_v27"),
+        assertEquals(List.of("autoui:line_request_v28", "autoui:view_page_v28", "autoui:open_console_v28",
+                        "autoui:rename_line_v28", "autoui:select_line_v28"),
                 channels.stream().map(CustomPacketPayload.Type::id).map(Object::toString).toList());
     }
 
@@ -139,7 +142,7 @@ class LiveLineProtocolTest {
             buf.writeEnum(Action.START).writeBoolean(false);
             assertThrows(DecoderException.class, () -> LiveLineNetwork.Request.CODEC.decode(buf));
             buf.clear();
-            var sync = new LiveLineNetwork.Request(Action.SYNC, null);
+            var sync = new LiveLineNetwork.Request(HOST, Action.SYNC, null);
             LiveLineNetwork.Request.CODEC.encode(buf, sync);
             assertEquals(sync, LiveLineNetwork.Request.CODEC.decode(buf));
         } finally {
@@ -151,7 +154,7 @@ class LiveLineProtocolTest {
     void lineActionsRejectTrailingDataAndRequireIdsForTargetedWrites() {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
-            LiveLineNetwork.Request.CODEC.encode(buf, new LiveLineNetwork.Request(Action.SYNC, null));
+            LiveLineNetwork.Request.CODEC.encode(buf, new LiveLineNetwork.Request(HOST, Action.SYNC, null));
             buf.writeByte(0);
             assertThrows(DecoderException.class, () -> LiveLineNetwork.Request.CODEC.decode(buf));
             buf.clear();
@@ -197,10 +200,13 @@ class LiveLineProtocolTest {
                 .toList();
         var first = overview.getFirst();
         var revision = new UUID(0, 1);
+        var host = new HostToken(HOST.hostId(), HOST.sessionId(), ResourceLocation.parse("mod:" + "a".repeat(124)));
+        var descriptor = new LiveLineNetwork.HostView(host, BlockPos.ZERO, "\u0800".repeat(32), ControllerRole.OWNER);
         var expected = new Snapshot(new LineSelection(first.id(), first.name(), 0, 8, true), false, false,
                 BlockingReason.MISSING, -1, -1, List.of(), List.of(), 18, RateSnapshot.EMPTY, overview,
-                DagNetworkTest.widestHandoffProfile(), BlockPos.ZERO, true, true, true, revision, PagedWire.GraphState.LIMIT);
-        var page = DagGraphPages.live(expected).page(PagedWire.Kind.LIVE, 1, "mod:" + "a".repeat(124),
+                DagNetworkTest.widestHandoffProfile(), BlockPos.ZERO, true, true, true, revision, PagedWire.GraphState.LIMIT,
+                descriptor);
+        var page = DagGraphPages.live(expected).page(PagedWire.Kind.LIVE, 1, host,
                 first.id(), revision, null, 0);
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
@@ -212,6 +218,21 @@ class LiveLineProtocolTest {
             assertTrue(decoded.canStop());
             assertFalse(decoded.running());
             assertFalse(decoded.hasTopology());
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
+    void consoleOpenCarriesThePhysicalHostAndCannotDecodeLegacyEmptyOpen() {
+        var host = new HostToken(HOST.hostId(), HOST.sessionId(), ResourceLocation.withDefaultNamespace("the_nether"));
+        var view = new LiveLineNetwork.HostView(host, new BlockPos(-7, 63, 5), "Nether Works", ControllerRole.VIEWER);
+        var open = new LiveLineNetwork.OpenConsolePayload(view);
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            assertThrows(DecoderException.class, () -> LiveLineNetwork.OpenConsolePayload.CODEC.decode(buf));
+            LiveLineNetwork.OpenConsolePayload.CODEC.encode(buf, open);
+            assertEquals(open, LiveLineNetwork.OpenConsolePayload.CODEC.decode(buf));
         } finally {
             buf.release();
         }

@@ -1,6 +1,7 @@
 package dev.autoui.logistics;
 
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
+import dev.autoui.logistics.ControllerAccess.ActiveGraph;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.MemberView;
 import dev.autoui.logistics.DagNetwork.NodeView;
@@ -8,6 +9,7 @@ import dev.autoui.logistics.DagNetwork.Reply;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
+import dev.autoui.logistics.LiveLineNetwork.LineSelection;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
 import dev.autoui.logistics.LiveLineService.Readiness;
 import dev.autoui.logistics.PagedWire.GraphState;
@@ -25,11 +27,18 @@ final class DagLineView {
     private DagLineView() {}
 
     static Reply read(ServerPlayer player, String expectedLine) {
-        var target = ControllerAccess.activeGraph(player);
-        var error = target.targetError(expectedLine);
+        return read(player, ControllerAccess.activeGraph(player), expectedLine, null, false);
+    }
+
+    static Reply read(ServerPlayer player, HostToken host, String expectedLine) {
+        return read(player, ControllerAccess.activeGraph(player), expectedLine, host, true);
+    }
+
+    private static Reply read(ServerPlayer player, ActiveGraph target, String expectedLine, HostToken host, boolean onWire) {
+        var error = LiveLineNetwork.targetError(target, onWire ? host : LiveLineNetwork.token(target), expectedLine);
         if (error != null) return emptyReply(error);
         var line = target.line();
-        var guard = PagedNetwork.graphGuard(player, line.id, line.graphRevision);
+        var captured = new GraphWorkQueue.Target(target);
         Reply reply;
         try {
             reply = reply(target.scope(), target.owner(), line, line.dag.valid() ? "ok" : "invalid",
@@ -37,7 +46,7 @@ final class DagLineView {
         } catch (RuntimeException unavailable) {
             reply = compactReply(line, "unavailable", GraphState.BUSY);
         }
-        return guard.getAsBoolean() ? reply : emptyReply("stale");
+        return captured.error(ControllerAccess.activeGraph(player), "stale") == null ? reply : emptyReply("stale");
     }
 
     static Snapshot snapshot(ServerPlayer player, PlayerLines owner) {
@@ -45,20 +54,21 @@ final class DagLineView {
     }
 
     static Snapshot snapshot(ServerPlayer player, PlayerLines owner, GraphState state) {
-        var line = owner.active();
-        var level = player.serverLevel();
+        var graph = ControllerAccess.activeGraph(player);
+        var scope = graph.scope();
+        if (scope == null || graph.owner() != owner) return Snapshot.empty(BlockingReason.CONTROLLER_REQUIRED, null);
+        var line = graph.line();
+        var level = scope.level();
         var anchor = owner.controllerPos;
-        var scope = ControllerAccess.graph(player, anchor);
-        if (scope == null) state = GraphState.DENIED;
-        else if (!fitsTransport(line)) state = GraphState.LIMIT;
+        if (!fitsTransport(line)) state = GraphState.LIMIT;
         boolean full = state == GraphState.COMPLETE;
         var ready = LiveLineService.readiness(scope, line);
         long now = level.getGameTime();
-        return new Snapshot(owner.selection(), line.running, ready.runnable(), ready.reason(), full ? ready.node() : -1,
+        return new Snapshot(selection(graph), line.running, ready.runnable(), ready.reason(), full ? ready.node() : -1,
                 full ? ready.edge() : -1, full ? nodes(scope, owner, line) : List.of(),
                 full ? edges(line) : List.of(), line.pendingCount(),
                 line.telemetry.snapshot(now), owner.overview(now), line.profile, anchor,
-                ControllerAccess.available(level, player, anchor), line.autoResume,
+                scope.anchorAvailable(), line.autoResume,
                 line.autoResume && line.desiredRunning && !line.running, line.graphRevision, state);
     }
 
@@ -75,8 +85,10 @@ final class DagLineView {
                 && graph.policies().values().stream().noneMatch(policy -> policy.handoff());
     }
 
-    static Snapshot control(ServerPlayer player, PlayerLines owner, ProbeScope scope, GraphState state, boolean allowWait) {
-        var line = owner.active();
+    static Snapshot control(ActiveGraph graph, GraphState state, boolean allowWait) {
+        var line = graph.line();
+        var owner = graph.owner();
+        var scope = graph.scope();
         var anchor = owner.controllerPos;
         boolean waiting = !line.running && allowWait && line.start != null && scope != null;
         var ready = LiveLineService.structuralBlocker(scope, line);
@@ -85,11 +97,18 @@ final class DagLineView {
             state = GraphState.DENIED;
             ready = new Readiness(BlockingReason.CONTROLLER_REQUIRED);
         } else if (!fitsTransport(line)) state = GraphState.LIMIT;
-        long now = player.serverLevel().getGameTime();
-        return new Snapshot(owner.selection(), line.running, ready.runnable(), ready.reason(), -1, -1, List.of(), List.of(),
+        long now = scope.level().getGameTime();
+        return new Snapshot(selection(graph), line.running, ready.runnable(), ready.reason(), -1, -1, List.of(), List.of(),
                 line.pendingCount(), line.telemetry.snapshot(now), owner.overview(now), line.profile, anchor,
                 scope != null && anchor != null, line.autoResume,
                 waiting || line.autoResume && line.desiredRunning && !line.running, line.graphRevision, state);
+    }
+
+    private static LineSelection selection(ActiveGraph graph) {
+        var line = graph.line();
+        var owner = graph.owner();
+        return new LineSelection(line.id, line.name, owner.all().indexOf(line), owner.size(),
+                graph.role().canWrite() && owner.size() > 1 && !line.running && !line.hasPendingItems());
     }
 
     static Reply reply(ProbeScope scope, PlayerLines owner, Line line, String diagnostic, Readiness readiness, int focusedNode) {

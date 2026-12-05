@@ -13,6 +13,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
 
+import static dev.autoui.logistics.LiveLineProtocolTest.HOST;
 import static org.junit.jupiter.api.Assertions.*;
 
 class BlueprintUploadQueueTest {
@@ -55,13 +56,13 @@ class BlueprintUploadQueueTest {
             f.fullPages(disconnecting, 10);
             for (int i = 0; i < 16; i++) f.fullPages(f.client(), 10);
             f.fullPages(f.client(), 3);
-            assertEquals(172, f.main.size(), "only 171 full fragments fit globally, plus one refusal");
+            assertEquals(173, f.main.size(), "only 172 full fragments fit globally, plus one refusal");
             disconnecting.close();
 
             f.fullPages(f.client(), 10);
-            assertEquals(182, f.main.size(), "disconnected fragment bytes are no longer retained by the jobs");
+            assertEquals(183, f.main.size(), "disconnected fragment bytes are no longer retained by the jobs");
             f.drain();
-            assertEquals(171, f.received.size(), "the ten disconnected fragments never run");
+            assertEquals(172, f.received.size(), "the ten disconnected fragments never run");
             assertEquals(List.of(REQUEST), f.refused);
         }
     }
@@ -99,10 +100,11 @@ class BlueprintUploadQueueTest {
                 f.offer(waiting, full(0));
             }, f.refused::add);
             for (int i = 0; i < 17; i++) f.fullPages(f.client(), 10);
+            f.fullPages(f.client(), 1);
 
             f.main.removeFirst().run();
             f.drain();
-            assertEquals(170, f.received.size(), "no extra fragment fits while the disconnected callback holds its bytes");
+            assertEquals(171, f.received.size(), "no extra fragment fits while the disconnected callback holds its bytes");
             assertEquals(List.of(REQUEST), f.refused);
         }
     }
@@ -127,11 +129,11 @@ class BlueprintUploadQueueTest {
     }
 
     private static ScanPage full(int index) {
-        return new ScanPage(REQUEST, "line-1", BlueprintUploads.MAX_BYTES, index,
+        return new ScanPage(HOST, REQUEST, "line-1", BlueprintUploads.MAX_BYTES, index,
                 new byte[BlueprintUploads.FRAGMENT_BYTES]);
     }
 
-    private static ScanPage tiny(UUID request) { return new ScanPage(request, "line-1", 1, 0, new byte[1]); }
+    private static ScanPage tiny(UUID request) { return new ScanPage(HOST, request, "line-1", 1, 0, new byte[1]); }
 
     private record Scheduled(Runnable task, CompletableFuture<Void> completion) {
         CompletableFuture<Void> run() {
