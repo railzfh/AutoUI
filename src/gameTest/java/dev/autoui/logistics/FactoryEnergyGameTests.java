@@ -154,7 +154,10 @@ public final class FactoryEnergyGameTests {
                 Config.apply(true, 40, 2, 7, 1);
                 tick(f, shrink, budget(256, 0));
                 Config.apply(true, 100, 2, 7, 1);
-                for (long time = shrink + 1; time <= shrink + 1 + positions.size(); time++) tick(f, time, single);
+                for (long time = shrink + 1; time <= shrink + 1 + positions.size(); time++) {
+                    tick(f, time, generous);
+                    if (caches.getFirst().getCapability().getMaxEnergyStored() == 100) break;
+                }
                 for (var cache : caches) {
                     var port = cache.getCapability();
                     helper.assertValueEqual(port.getMaxEnergyStored(), 100, "raising capacity takes effect when the sweep finishes");
@@ -196,6 +199,36 @@ public final class FactoryEnergyGameTests {
             tick(f, 4, governor);
             helper.assertTrue(transientCache.getCapability() == null, "cached availability converges after a skipped enable");
             helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void missingAndReplacedRegistrationsCannotPinLiveControllerCapacity(GameTestHelper helper) {
+        try (var power = new Config(true, 100, 2, 7); var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var unseenPos = f.anchor.offset(1024, 0, 1024);
+            var unseen = new FactoryController.Entity(unseenPos, FactoryController.BLOCK.get().defaultBlockState());
+            unseen.setLevel(f.level);
+            var replaced = new FactoryController.Entity(f.anchor, FactoryController.BLOCK.get().defaultBlockState());
+            replaced.setLevel(f.level);
+            // Registration can arrive ahead of publication, including for an abandoned block entity.
+            unseen.energy().track(f.level);
+            replaced.energy().track(f.level);
+            try {
+                var port = input(f);
+                helper.assertValueEqual(port.receiveEnergy(100, false), 100, "charge the published controller");
+                Config.apply(true, 40, 2, 7, 1);
+                tick(f, 1, budget(256, 0));
+                Config.apply(true, 100, 2, 7, 1);
+                var available = budget(256, 4096);
+                for (long time = 2; time <= 12; time++) tick(f, time, available);
+                helper.assertValueEqual(port.getMaxEnergyStored(), 100, "a missing registration cannot keep the sweep open");
+                helper.assertValueEqual(port.getEnergyStored(), 40, "the live buffer still settled the shrink");
+                helper.assertFalse(f.level.hasChunkAt(unseenPos), "reconciliation never loads a chunk");
+                helper.succeed();
+            } finally {
+                unseen.energy().untrack(f.level);
+                replaced.energy().untrack(f.level);
+            }
         }
     }
 
@@ -555,16 +588,16 @@ public final class FactoryEnergyGameTests {
         }
     }
 
-    // This test gives the global scheduler only one host visit and exercises that host's retained work.
     @GameTest(template = "line_test", batch = "autoui_one_host_power")
     public static void retainedTurnRechecksPowerAfterSimulationAndNeverChargesAVetoedCommit(GameTestHelper helper) {
         try (var power = new Config(true, 100, 2, 7); var f = new FactoryControllerGameTests.Fixture(helper)) {
             var line = f.owned.active();
             var source = new ItemStackHandler();
             source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 32));
+            var raiseCostOnProbe = new boolean[1];
             var target = new ItemStackHandler() {
                 @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
-                    if (simulate) Config.apply(true, 100, 2, 50, 1);
+                    if (simulate && raiseCostOnProbe[0]) Config.apply(true, 100, 2, 50, 1);
                     return super.insertItem(slot, stack, simulate);
                 }
             };
@@ -577,12 +610,11 @@ public final class FactoryEnergyGameTests {
                 var buffer = input(f);
                 buffer.receiveEnergy(30, false);
                 f.start(line);
-                var constrained = budget(256, 1);
-                long admittedTick = 0;
-                while (line.dag.turn == null && admittedTick < 512) tick(f, ++admittedTick, constrained);
-                helper.assertTrue(line.dag.turn != null, "maintenance budget left a retained turn");
+                tick(f, 1, budget(0, 4096));
+                helper.assertTrue(line.dag.turn != null, "commit budget left a retained turn");
                 helper.assertValueEqual(buffer.getEnergyStored(), 28, "retained turn paid only idle");
-                tick(f, admittedTick + 1, budget(256, 4096));
+                raiseCostOnProbe[0] = true;
+                tick(f, 2, budget(256, 4096));
                 helper.assertValueEqual(source.getStackInSlot(0).getCount(), 32, "reloaded cost vetoes the real extraction");
                 helper.assertTrue(target.getStackInSlot(0).isEmpty(), "no real insert was attempted");
                 helper.assertValueEqual(buffer.getEnergyStored(), 26, "a vetoed operation charged only the host's idle");

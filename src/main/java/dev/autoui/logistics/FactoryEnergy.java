@@ -30,7 +30,7 @@ public final class FactoryEnergy {
     private long idlePaidTick = Long.MIN_VALUE;
     private ServerLevel trackedLevel;
     private Reconciliation reconciliation;
-    private long reconciledEpoch;
+    private long reconciledEpoch, unpublishedTick = Long.MIN_VALUE;
     private final IEnergyStorage input = new IEnergyStorage() {
         @Override public int receiveEnergy(int amount, boolean simulate) {
             var balance = FactoryBalance.current();
@@ -156,6 +156,7 @@ public final class FactoryEnergy {
         if (trackedLevel != null && trackedLevel != level) untrack(trackedLevel);
         if (reconciliation == null) {
             trackedLevel = level;
+            unpublishedTick = Long.MIN_VALUE;
             reconciliation = RECONCILIATIONS.computeIfAbsent(level.getServer(), ignored -> new Reconciliation());
             reconciliation.observe(FactoryBalance.current());
             reconciliation.add(this);
@@ -249,8 +250,8 @@ public final class FactoryEnergy {
                     // New publications invalidate the generation, not the position of this cursor.
                     buffers.addLast(buffer);
                     if (buffer.reconciledEpoch == epoch) continue;
-                    var chunk = buffer.writableChunk();
-                    if (chunk == null) continue; // onLoad can arrive before the host is published.
+                    var chunk = publishedChunk(buffer, now);
+                    if (chunk == null) continue;
                     buffer.update(chunk, Math.min(buffer.stored, capacity));
                     buffer.reconciledEpoch = epoch;
                     if (--pending == 0) capacity = observed.capacityFe();
@@ -259,6 +260,33 @@ public final class FactoryEnergy {
             } finally {
                 running = false;
             }
+        }
+
+        private LevelChunk publishedChunk(FactoryEnergy buffer, long tick) {
+            var level = buffer.trackedLevel;
+            var host = buffer.host;
+            if (ControllerLifecycle.capturing(level)) return null;
+            if (host.isRemoved() || host.getLevel() != level) {
+                buffer.untrack(level);
+                return null;
+            }
+            var pos = host.getBlockPos();
+            var chunk = FactoryController.loadedChunk(level, pos);
+            var installed = chunk == null ? null : chunk.getBlockEntities().get(pos);
+            if (chunk != null && (!chunk.getBlockState(pos).is(FactoryController.BLOCK.get())
+                    || installed != null && installed != host)) {
+                buffer.untrack(level);
+                return null;
+            }
+            if (installed == null) {
+                // onLoad can precede publication. Retry on another tick, but don't keep a dead
+                // registration in a shrink forever. Future insertion invalidates the position.
+                if (buffer.unpublishedTick == Long.MIN_VALUE) buffer.unpublishedTick = tick;
+                else if (buffer.unpublishedTick != tick) buffer.untrack(level);
+                return null;
+            }
+            buffer.unpublishedTick = Long.MIN_VALUE;
+            return chunk;
         }
     }
 }
