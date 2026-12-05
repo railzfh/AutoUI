@@ -40,12 +40,15 @@ public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> n
     /** Extra members use a signed offset from the primary of this node, in world-axis order. */
     public record MemberSpec(int id, BlockPos offset) {
         public MemberSpec {
-            int radius = ExecutionProfile.DEFAULT.directRadius();
             if (id <= 0 || id > NodePolicy.MAX_MEMBER_ID || offset == null || BlockPos.ZERO.equals(offset)
-                    || offset.distSqr(BlockPos.ZERO) > (double) radius * radius) {
+                    || outside(offset.getX()) || outside(offset.getY()) || outside(offset.getZ())) {
                 throw new IllegalArgumentException("Invalid member ID or relative offset");
             }
             offset = offset.immutable();
+        }
+        private static boolean outside(int value) {
+            int bound = ExecutionProfile.MAX_PORTABLE_POSITION_DELTA;
+            return value < -bound || value > bound;
         }
     }
 

@@ -95,7 +95,7 @@ class WorkflowBlueprintTest {
                 "[{\"id\":1,\"offset\":[1,0]}]",
                 "[{\"id\":1,\"offset\":[1,0,0,0]}]",
                 "[{\"id\":1,\"offset\":[1,2147483647,0]}]",
-                "[{\"id\":1,\"offset\":[128,0,1]}]",
+                "[{\"id\":1,\"offset\":[129,0,1]}]",
                 "[{\"id\":1,\"offset\":[1.5,0,0]}]",
                 "[{\"id\":1,\"offset\":[1,0,0]},{\"id\":1,\"offset\":[2,0,0]}]",
                 "[{\"id\":1,\"offset\":[1,0,0]},{\"id\":2,\"offset\":[1,0,0]}]")) {
@@ -104,8 +104,8 @@ class WorkflowBlueprintTest {
         }
         var worldBound = node(2).replace("\"ports\":", "\"members\":[{\"id\":4,\"world_pos\":[1,0,0]}],\"ports\":");
         assertError(ErrorCode.SENSITIVE_FIELD_FORBIDDEN, envelope(array(List.of(worldBound)), "[]"));
-        var boundary = node(2).replace("\"ports\":", "\"members\":[{\"id\":4,\"offset\":[-128,0,0]}],\"ports\":");
-        assertEquals(new BlockPos(-128, 0, 0), decoded(envelope(array(List.of(boundary)), "[]"))
+        var boundary = node(2).replace("\"ports\":", "\"members\":[{\"id\":4,\"offset\":[-128,128,128]}],\"ports\":");
+        assertEquals(new BlockPos(-128, 128, 128), decoded(envelope(array(List.of(boundary)), "[]"))
                 .nodes().getFirst().members().getFirst().offset());
     }
 
