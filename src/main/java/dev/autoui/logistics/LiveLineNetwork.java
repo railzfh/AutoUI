@@ -48,7 +48,7 @@ import static dev.autoui.logistics.LineRequestLimits.Lane.RUN_STOP;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class LiveLineNetwork {
-    static final String PROTOCOL = "28";
+    static final String PROTOCOL = "29";
     public static final int MAX_LINE_ID_LENGTH = 24;
     private static final int MAX_LINE_ID_BYTES = 2 + MAX_LINE_ID_LENGTH;
     private static final Pattern LINE_ID = Pattern.compile("line-[1-9][0-9]{0,18}");

@@ -45,9 +45,9 @@ class BlueprintScanTest {
 
     @Test
     void packetsRoundTripGraphInAndServerCoordinatesOut() {
-        assertEquals("autoui:blueprint_scan_v28", BlueprintScanNetwork.ScanPage.ID.id().toString());
-        assertEquals("autoui:blueprint_confirm_v28", ConfirmRequest.ID.id().toString());
-        assertEquals("autoui:view_page_v28", PagedWire.Page.ID.id().toString());
+        assertEquals("autoui:blueprint_scan_v29", BlueprintScanNetwork.ScanPage.ID.id().toString());
+        assertEquals("autoui:blueprint_confirm_v29", ConfirmRequest.ID.id().toString());
+        assertEquals("autoui:view_page_v29", PagedWire.Page.ID.id().toString());
         var blueprint = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Test", List.of(
                 new NodeSpec(1, CHEST, List.of(new DagGraph.Port(1, ITEM, 1)))), List.of());
         var request = ScanRequest.forBlueprint(HOST, REQUEST, "line-3", blueprint);
@@ -199,6 +199,13 @@ class BlueprintScanTest {
             HostToken.CODEC.encode(buf, HOST);
             buf.writeUUID(REQUEST).writeUtf("line-1").writeVarInt(BlueprintUploads.MAX_BYTES + 1).writeVarInt(0);
             assertThrows(DecoderException.class, () -> ScanPage.CODEC.decode(buf));
+            buf.clear();
+            HostToken.CODEC.encode(buf, HOST);
+            buf.writeUUID(REQUEST).writeUtf("line-1");
+            assertThrows(DecoderException.class, () -> ConfirmRequest.CODEC.decode(buf), "confirmation must supply its token");
+            buf.clear();
+            buf.writeUUID(REQUEST).writeUtf("line-1").writeUUID(TOKEN);
+            assertThrows(DecoderException.class, () -> ConfirmRequest.CODEC.decode(buf), "confirmation must supply its host session");
         } finally {
             buf.release();
         }

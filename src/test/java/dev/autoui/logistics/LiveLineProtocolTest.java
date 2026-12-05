@@ -38,11 +38,12 @@ class LiveLineProtocolTest {
             ResourceLocation.withDefaultNamespace("overworld"));
 
     @Test
-    void v28UsesTheSameHostBoundPagedChannelForAllLiveViews() {
+    void v29UsesTheSameHostBoundPagedChannelForAllLiveViews() {
         var channels = List.of(LiveLineNetwork.Request.ID, PagedWire.Page.ID, LiveLineNetwork.OpenConsolePayload.ID,
                 LiveLineNetwork.RenameLineRequest.ID, LiveLineNetwork.SelectLineRequest.ID);
-        assertEquals(List.of("autoui:line_request_v28", "autoui:view_page_v28", "autoui:open_console_v28",
-                        "autoui:rename_line_v28", "autoui:select_line_v28"),
+        assertEquals("29", LiveLineNetwork.PROTOCOL);
+        assertEquals(List.of("autoui:line_request_v29", "autoui:view_page_v29", "autoui:open_console_v29",
+                        "autoui:rename_line_v29", "autoui:select_line_v29"),
                 channels.stream().map(CustomPacketPayload.Type::id).map(Object::toString).toList());
     }
 

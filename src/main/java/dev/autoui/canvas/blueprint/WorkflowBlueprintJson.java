@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Set;
 
 final class WorkflowBlueprintJson {
+    private static final int WAVE_25_MAX_MEMBER_ID = 15;
     private static final Set<String> ROOT = Set.of("schemaVersion", "name", "nodes", "edges");
     private static final Set<String> NODE = Set.of("id", "block", "ports", "handoff", "mode", "members", "layout");
     private static final Set<String> MEMBER = Set.of("id", "offset");
@@ -48,29 +49,32 @@ final class WorkflowBlueprintJson {
         try {
             var root = object(value, "$", ErrorCode.INVALID_JSON);
             int version = integer(root.get("schemaVersion"), "$.schemaVersion", ErrorCode.UNSUPPORTED_VERSION);
-            if (version > 0 && version < WorkflowBlueprint.SCHEMA_VERSION) {
+            if (version > 0 && version < WorkflowBlueprint.WAVE_25_SCHEMA_VERSION) {
                 return DecodeResult.failure(ErrorCode.LEGACY_VERSION, "$.schemaVersion",
                         "Blueprint version " + version + " is not supported");
             }
-            if (version != WorkflowBlueprint.SCHEMA_VERSION) {
+            if (version != WorkflowBlueprint.WAVE_25_SCHEMA_VERSION && version != WorkflowBlueprint.SCHEMA_VERSION) {
                 return DecodeResult.failure(ErrorCode.UNSUPPORTED_VERSION, "$.schemaVersion",
-                        "Expected schema version " + WorkflowBlueprint.SCHEMA_VERSION);
+                        "Expected schema version " + WorkflowBlueprint.WAVE_25_SCHEMA_VERSION
+                                + " or " + WorkflowBlueprint.SCHEMA_VERSION);
             }
+            int maxMemberId = version == WorkflowBlueprint.WAVE_25_SCHEMA_VERSION
+                    ? WAVE_25_MAX_MEMBER_ID : NodePolicy.MAX_MEMBER_ID;
             fields(root, ROOT, "$");
             String name = root.containsKey("name") ? text(root.get("name"), "$.name", ErrorCode.INVALID_NAME) : "";
             var nodes = array(root.get("nodes"), "$.nodes", WorkflowBlueprint.MAX_NODES, ErrorCode.TOO_MANY_NODES);
             var edges = array(root.get("edges"), "$.edges", WorkflowBlueprint.MAX_EDGES, ErrorCode.TOO_MANY_EDGES);
             var nodeSpecs = new ArrayList<NodeSpec>(nodes.size());
             var edgeSpecs = new ArrayList<DagGraph.Edge>(edges.size());
-            for (int i = 0; i < nodes.size(); i++) nodeSpecs.add(node(nodes.get(i), "$.nodes[" + i + "]"));
+            for (int i = 0; i < nodes.size(); i++) nodeSpecs.add(node(nodes.get(i), "$.nodes[" + i + "]", maxMemberId));
             for (int i = 0; i < edges.size(); i++) edgeSpecs.add(edge(edges.get(i), "$.edges[" + i + "]", registries));
-            return DecodeResult.success(new WorkflowBlueprint(version, name, nodeSpecs, edgeSpecs));
+            return DecodeResult.success(new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, name, nodeSpecs, edgeSpecs));
         } catch (InvalidBlueprint error) {
             return DecodeResult.failure(error.code, error.path, error.getMessage());
         }
     }
 
-    private static NodeSpec node(Object value, String path) {
+    private static NodeSpec node(Object value, String path, int maxMemberId) {
         var code = ErrorCode.INVALID_NODE;
         var fields = object(value, path, code);
         fields(fields, NODE, path);
@@ -85,10 +89,11 @@ final class WorkflowBlueprintJson {
         if (!(handoff instanceof Boolean enabled)) throw new InvalidBlueprint(code, path + ".handoff", "Expected boolean");
         var mode = fields.containsKey("mode") ? enumValue(fields.get("mode"), path + ".mode", code, ParallelDispatchMode.values())
                 : NodePolicy.DEFAULT.mode();
-        var rawMembers = array(fields.getOrDefault("members", List.of()), path + ".members",
-                NodePolicy.MAX_MEMBER_ID, code);
+        var rawMembers = array(fields.getOrDefault("members", List.of()), path + ".members", maxMemberId, code);
         var members = new ArrayList<MemberSpec>(rawMembers.size());
-        for (int i = 0; i < rawMembers.size(); i++) members.add(member(rawMembers.get(i), path + ".members[" + i + "]"));
+        for (int i = 0; i < rawMembers.size(); i++) {
+            members.add(member(rawMembers.get(i), path + ".members[" + i + "]", maxMemberId));
+        }
         var layout = fields.containsKey("layout") ? layout(fields.get("layout"), path + ".layout") : null;
         return new NodeSpec(node, block(fields.get("block"), path + ".block", code), nativePorts, enabled, mode, members, layout);
     }
@@ -107,11 +112,12 @@ final class WorkflowBlueprintJson {
         }
     }
 
-    private static MemberSpec member(Object value, String path) {
+    private static MemberSpec member(Object value, String path, int maxMemberId) {
         var code = ErrorCode.INVALID_NODE;
         var fields = object(value, path, code);
         fields(fields, MEMBER, path);
         int id = integer(fields.get("id"), path + ".id", code);
+        if (id <= 0 || id > maxMemberId) throw new InvalidBlueprint(code, path + ".id", "Member ID out of range");
         if (!(fields.get("offset") instanceof List<?> offset) || offset.size() != 3) {
             throw new InvalidBlueprint(code, path + ".offset", "Expected three relative coordinates");
         }

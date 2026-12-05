@@ -38,7 +38,7 @@ import java.util.stream.Collectors;
 public final class LiveLineData extends SavedData {
     static final String FILE_ID = "autoui_item_lines";
     static final int MAX_LINES = 8;
-    private static final int VERSION = 12;
+    private static final int WAVE_25_VERSION = 12, VERSION = 13;
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Factory<LiveLineData> FACTORY = new Factory<>(LiveLineData::new, LiveLineData::load);
     // The diagnostics path must never load (and therefore migrate) a dormant dimension's table.
@@ -46,11 +46,20 @@ public final class LiveLineData extends SavedData {
     private final Map<UUID, PlayerLines> controllers = new HashMap<>();
     private final Map<BlockPos, PlayerLines> controllerPositions = new HashMap<>();
     private final ArrayDeque<DismantleDrop> drops = new ArrayDeque<>();
+    private final CompoundTag quarantined;
     final RegistrarRegistry registrar = new RegistrarRegistry();
     final ExecutionProfile profile;
 
     public LiveLineData() { this(ExecutionProfile.DEFAULT); }
-    LiveLineData(ExecutionProfile profile) { this.profile = Objects.requireNonNull(profile); }
+    LiveLineData(ExecutionProfile profile) { this(profile, null); }
+
+    private LiveLineData(ExecutionProfile profile, CompoundTag quarantined) {
+        this.profile = Objects.requireNonNull(profile);
+        this.quarantined = quarantined;
+    }
+
+    @Override
+    public void setDirty(boolean dirty) { super.setDirty(dirty && quarantined == null); }
 
     public static LiveLineData get(ServerLevel level) {
         var data = level.getDataStorage().computeIfAbsent(FACTORY, FILE_ID);
@@ -66,6 +75,7 @@ public final class LiveLineData extends SavedData {
     PlayerLines controllerAt(BlockPos pos) { return controllerPositions.get(pos); }
 
     PlayerLines registerController(UUID controllerId, UUID ownerId, BlockPos pos) {
+        if (quarantined != null) return null;
         Objects.requireNonNull(controllerId);
         Objects.requireNonNull(ownerId);
         Objects.requireNonNull(pos);
@@ -379,10 +389,20 @@ public final class LiveLineData extends SavedData {
     }
 
     static LiveLineData load(CompoundTag tag, HolderLookup.Provider registries) {
+        boolean hasVersion = tag.contains("version", Tag.TAG_INT);
+        int version = hasVersion ? tag.getInt("version") : 0;
+        if (version > VERSION || !hasVersion && tag.contains("version")) {
+            LOGGER.error("Quarantining AutoUI SavedData '{}': unreadable schema {} (supported: {} and {}). "
+                            + "Controllers are disabled in this dimension; the original data will not be overwritten.",
+                    FILE_ID, hasVersion ? version : "non-integer", WAVE_25_VERSION, VERSION);
+            // Minecraft treats a failed deserializer as absent data and allows a new table to replace it.
+            return new LiveLineData(ExecutionProfile.DEFAULT, tag.copy());
+        }
         var data = new LiveLineData();
-        if (!tag.contains("version", Tag.TAG_INT) || tag.getInt("version") != VERSION) {
-            LOGGER.warn("Resetting AutoUI SavedData '{}': unsupported schema {} (expected {}). No world blocks or player inventory were changed.",
-                    FILE_ID, tag.contains("version", Tag.TAG_INT) ? tag.getInt("version") : "unversioned", VERSION);
+        if (version < WAVE_25_VERSION) {
+            LOGGER.warn("Resetting AutoUI SavedData '{}': legacy schema {} (supported: {} and {}). "
+                            + "No world blocks or player inventory were changed.",
+                    FILE_ID, hasVersion ? version : "unversioned", WAVE_25_VERSION, VERSION);
             data.setDirty();
             return data;
         }
@@ -464,6 +484,7 @@ public final class LiveLineData extends SavedData {
             var owner = row.hasUUID("recovery_owner") ? row.getUUID("recovery_owner") : null;
             if (!stack.isEmpty()) data.drops.addLast(new DismantleDrop(pos, stack, owner));
         }
+        if (version == WAVE_25_VERSION) data.setDirty();
         return data;
     }
 
@@ -479,6 +500,7 @@ public final class LiveLineData extends SavedData {
 
     @Override
     public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
+        if (quarantined != null) return quarantined.copy();
         tag.putInt("version", VERSION);
         var hosts = new ListTag();
         controllers.forEach((id, lines) -> {

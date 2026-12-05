@@ -16,10 +16,11 @@ import java.util.HashMap;
 
 /**
  * Versioned binary form for logical graphs; world bindings and transit are stored separately.
- * Version 12 belongs to controller-hosted graphs; stable IDs are independent of execution indices.
+ * Stable IDs are independent of execution indices and of the multiplayer wire format.
  */
 public final class DagGraphCodec {
-    private static final int VERSION = 12;
+    private static final int WAVE_25_VERSION = 12, VERSION = 13;
+    private static final int WAVE_25_MAX_MEMBER_ID = 15;
     private static final MediaType[] MEDIA = MediaType.values();
     private static final EdgeRole[] ROLES = EdgeRole.values();
     private static final ThresholdRule.Mode[] MODES = ThresholdRule.Mode.values();
@@ -140,7 +141,10 @@ public final class DagGraphCodec {
         checkSize(bytes.length);
         try (var input = new DataInputStream(new ByteArrayInputStream(bytes))) {
             int version = input.readUnsignedByte();
-            if (version != VERSION) throw new IllegalArgumentException("Unsupported graph version: " + version);
+            if (version != WAVE_25_VERSION && version != VERSION) {
+                throw new IllegalArgumentException("Unsupported graph version: " + version);
+            }
+            int maxMemberId = version == WAVE_25_VERSION ? WAVE_25_MAX_MEMBER_ID : NodePolicy.MAX_MEMBER_ID;
             int nodeCount = readCount(input, Integer.MAX_VALUE, Integer.BYTES, "Node");
             var nodes = new ArrayList<Integer>(nodeCount);
             for (int i = 0; i < nodeCount; i++) nodes.add(input.readInt());
@@ -163,9 +167,9 @@ public final class DagGraphCodec {
                 int handoff = input.readUnsignedByte();
                 if (handoff > 1) throw new IllegalArgumentException("Invalid handoff flag");
                 var mode = readEnum(input, DISPATCH_MODES, "dispatch mode");
-                int count = readSmallCount(input, NodePolicy.MAX_MEMBER_ID, "Member");
+                int count = readSmallCount(input, maxMemberId, "Member count");
                 var members = new ArrayList<Integer>(count);
-                for (int member = 0; member < count; member++) members.add(input.readUnsignedByte());
+                for (int member = 0; member < count; member++) members.add(readSmallCount(input, maxMemberId, "Member ID"));
                 policies.put(id, new NodePolicy(handoff == 1, mode, members));
             }
             int positioned = readCount(input, nodeCount, POSITION_BYTES, "Canvas position");
