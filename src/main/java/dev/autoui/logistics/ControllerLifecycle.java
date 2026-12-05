@@ -1,7 +1,6 @@
 package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
-import dev.autoui.logistics.LiveLineNetwork.OpenConsolePayload;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
@@ -13,29 +12,10 @@ import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
-import net.neoforged.neoforge.network.PacketDistributor;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 final class ControllerLifecycle {
     private ControllerLifecycle() {}
-
-    static void activate(ServerPlayer player, BlockPos pos) {
-        var level = player.serverLevel();
-        var controller = FactoryController.loaded(level, pos);
-        if (controller == null) return;
-        var data = LiveLineData.get(level);
-        var owned = data.findController(controller.controllerId());
-        if (owned != null && owned.matches(controller.controllerId(), controller.ownerId(), pos)) openConsole(player, owned);
-    }
-
-    static void openConsole(ServerPlayer player, LiveLineData.PlayerLines owned) {
-        if (LiveLineNetwork.supports(player, PagedWire.Page.ID)) {
-            LiveLineNetwork.sendSnapshot(player, owned);
-            if (LiveLineNetwork.supports(player, OpenConsolePayload.ID)) {
-                PacketDistributor.sendToPlayer(player, new OpenConsolePayload());
-            }
-        }
-    }
 
     static Dismantle detach(ServerLevel level, BlockPos pos, FactoryController.Entity removed) {
         if (level.getBlockState(pos).is(FactoryController.BLOCK.get()) || level.getBlockEntity(pos) != removed) return null;
@@ -46,6 +26,8 @@ final class ControllerLifecycle {
         var dismantle = new Dismantle(level, data, owned);
         for (var line : owned.all()) line.dismantle = dismantle;
         LiveLineService.pause(data, owned, false);
+        ControllerAccess.invalidateHost(level, owned.controllerId);
+        RegistrarWorldEvents.invalidateHost(level, owned.controllerId);
         return dismantle;
     }
 
@@ -91,28 +73,25 @@ final class ControllerLifecycle {
 
     @SubscribeEvent
     public static void onLogout(PlayerEvent.PlayerLoggedOutEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player) leave(player.serverLevel(), player, true);
+        if (event.getEntity() instanceof ServerPlayer player) clear(player);
     }
 
     @SubscribeEvent
     public static void onDimensionChange(PlayerEvent.PlayerChangedDimensionEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player) {
-            var previous = player.serverLevel().getServer().getLevel(event.getFrom());
-            if (previous != null) leave(previous, player, true);
-        }
+        if (event.getEntity() instanceof ServerPlayer player) clear(player);
     }
 
     @SubscribeEvent
     public static void onClone(PlayerEvent.Clone event) {
-        if (event.getOriginal() instanceof ServerPlayer original) leave(original.serverLevel(), original, !event.isWasDeath());
+        if (event.getOriginal() instanceof ServerPlayer original) clear(original);
     }
 
     @SubscribeEvent
     public static void onRespawn(PlayerEvent.PlayerRespawnEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player && !event.isEndConquered()) leave(player.serverLevel(), player, false);
+        if (event.getEntity() instanceof ServerPlayer player && !event.isEndConquered()) clear(player);
     }
 
-    static void leave(ServerLevel level, ServerPlayer player, boolean allowResume) {
+    private static void clear(ServerPlayer player) {
         LineRequestLimits.clear(player);
         CanvasEditService.clear(player);
     }

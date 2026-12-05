@@ -24,6 +24,7 @@ import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.material.PushReaction;
 import net.minecraft.world.phys.BlockHitResult;
 import net.neoforged.bus.api.IEventBus;
@@ -83,8 +84,8 @@ public final class FactoryController extends BaseEntityBlock {
                 var controller = loaded(serverLevel, pos);
                 if (controller == null) return InteractionResult.PASS;
                 if (controller.ownerId() == null) controller.claim(actor.getUUID());
-                if (controller.ownedBy(actor.getUUID())) {
-                    ControllerLifecycle.activate(actor, pos);
+                if (ControllerAccess.openLocal(actor, serverLevel, pos)) {
+                    LiveLineNetwork.openConsole(actor);
                 } else {
                     actor.displayClientMessage(Component.translatable("autoui.controller.not_owner"), true);
                 }
@@ -114,8 +115,14 @@ public final class FactoryController extends BaseEntityBlock {
     }
 
     public static Entity loaded(ServerLevel level, BlockPos pos) {
-        return pos != null && level.hasChunkAt(pos) && level.getBlockState(pos).is(BLOCK.get())
-                && level.getBlockEntity(pos) instanceof Entity controller && !controller.isRemoved() ? controller : null;
+        var chunk = loadedChunk(level, pos);
+        return chunk != null && chunk.getBlockState(pos).is(BLOCK.get())
+                && chunk.getBlockEntities().get(pos) instanceof Entity controller && !controller.isRemoved() ? controller : null;
+    }
+
+    static LevelChunk loadedChunk(ServerLevel level, BlockPos pos) {
+        return level == null || pos == null || !level.isInWorldBounds(pos)
+                ? null : level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
     }
 
     public static final class Entity extends BlockEntity {
@@ -203,7 +210,7 @@ public final class FactoryController extends BaseEntityBlock {
         public void setRemoved() {
             if (level instanceof ServerLevel server) {
                 var installed = loaded(server, worldPosition);
-                if (installed == null || installed == this) FactoryScheduler.untrack(server, worldPosition);
+                if (installed == null || installed == this) FactoryScheduler.untrack(server, worldPosition, controllerId);
             }
             super.setRemoved();
         }
