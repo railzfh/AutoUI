@@ -35,7 +35,6 @@ final class DagRefresh {
     }
 
     void tick() { ticks++; }
-    boolean syncDue() { return ticks % 20 == 0; }
     boolean readDue() { return !reading && ticks >= nextRead; }
     boolean reading() { return reading; }
     boolean expired() { return ticks >= responseAt; }

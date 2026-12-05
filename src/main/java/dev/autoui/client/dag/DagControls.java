@@ -57,6 +57,7 @@ final class DagControls {
             layers.put(layer, tab);
         }
         wireRole = screen.control(frame.layerAction(), Component.empty(), () -> {
+            if (!screen.writable()) return;
             var roles = editor.wireRoles();
             if (roles.size() > 1) connectionRole = roles.get((roles.indexOf(connectionRole) + 1) % roles.size());
             screen.updateControls();
@@ -89,13 +90,13 @@ final class DagControls {
     EdgeRole connectionRole() { return connectionRole; }
     void resetRole() { connectionRole = EdgeRole.NORMAL; }
 
-    void update(boolean ready, boolean canRequest, boolean locating, Snapshot live, boolean searching) {
+    void update(boolean ready, boolean writable, boolean canRequest, boolean locating, Snapshot live, boolean searching) {
         var edge = editor.edge();
         var node = editor.node();
         var graph = editor.snapshot();
         boolean policyOpen = editor.mode() == Mode.EDGE_POLICY, edgeDetails = edge != null && !policyOpen;
         boolean registrar = RegistrarClient.available();
-        nodes.update(ready, locating);
+        nodes.update(ready, writable, locating);
         boolean nodeDetails = node != null && nodes.details();
 
         boolean running = live != null && live.running();
@@ -109,7 +110,7 @@ final class DagControls {
         var roles = editor.wireRoles();
         if (!roles.isEmpty() && !roles.contains(connectionRole)) connectionRole = roles.getFirst();
         wireRole.setMessage(t("wire_role", policyRole(connectionRole)));
-        wireRole.show(!searching, ready && roles.size() > 1);
+        wireRole.show(!searching, writable && roles.size() > 1);
         layers.forEach((layer, tab) -> {
             tab.visible = !searching;
             tab.selected = layer == editor.layer();
@@ -117,12 +118,12 @@ final class DagControls {
 
         boolean filters = edgeDetails && edge.type() != MediaType.ENERGY;
         advancedFilter.show(filters, ready && filters && AutoUiClient.canEditFilters());
-        editState(clearFilter, Op.CLEAR_FILTER, filters && (!edge.allow().isEmpty() || !edge.filter().isEmpty()), ready);
-        bindRelay.show(edgeDetails, ready && editor.canBegin(Mode.RELAY_TARGET));
+        editState(clearFilter, Op.CLEAR_FILTER, filters && (!edge.allow().isEmpty() || !edge.filter().isEmpty()), writable);
+        bindRelay.show(edgeDetails, writable && editor.canBegin(Mode.RELAY_TARGET));
         bindRelay.selected = editor.mode() == Mode.RELAY_TARGET;
-        editState(clearRelay, Op.CLEAR_RELAY, edgeDetails, ready);
-        editState(toggleEdge, Op.TOGGLE_EDGE, edgeDetails, ready);
-        editState(removeEdge, Op.REMOVE_EDGE, edgeDetails, ready);
+        editState(clearRelay, Op.CLEAR_RELAY, edgeDetails, writable);
+        editState(toggleEdge, Op.TOGGLE_EDGE, edgeDetails, writable);
+        editState(removeEdge, Op.REMOVE_EDGE, edgeDetails, writable);
         toggleEdge.setMessage(t(edge != null && edge.enabled() ? "pause_edge" : "enable_edge"));
         toggleEdge.tooltip(toggleEdge.active && DagRefresh.lineWasActive(graph, live) ? t("edge_toggle_restart_tip") : null);
         previousEdge.active = nextEdge.active = editor.hasVisibleEdges();
@@ -131,13 +132,13 @@ final class DagControls {
         policyToggle.tooltip(edgeDetails ? policySummary(edge).append("\n").append(thresholdSummary(edge)) : null);
 
         boolean aimed = node == null && edge == null && screen.aimedRelay();
-        addRelay.show(aimed, aimed && ready && editor.addRelay() != null);
+        addRelay.show(aimed, aimed && writable && editor.addRelay() != null);
         locate.show(nodeDetails, locating);
         if (nodeDetails) locate.setMessage(node.members().size() > 1 ? t("array.locate_all")
                 : Component.translatable("autoui.live.locate"));
-        editState(removeNode, Op.REMOVE_NODE, nodeDetails && !DagEditor.registered(node) && editor.layer() == DagLayer.ALL, ready);
-        deviceSettings.show(nodeDetails && node.deviceId() != null, ready && registrar);
-        policy.update(ready);
+        editState(removeNode, Op.REMOVE_NODE, nodeDetails && !DagEditor.registered(node) && editor.layer() == DagLayer.ALL, writable);
+        deviceSettings.show(nodeDetails && node.deviceId() != null, writable && registrar);
+        policy.update(writable);
     }
 
     private void updateTheme() {
@@ -156,7 +157,7 @@ final class DagControls {
 
     private void pick(Mode mode) {
         if (editor.mode() == mode) editor.cancel();
-        else if (screen.ready()) editor.begin(mode);
+        else if (mode == Mode.EDGE_POLICY ? screen.ready() : screen.writable()) editor.begin(mode);
         screen.updateControls();
     }
 

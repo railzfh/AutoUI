@@ -1,9 +1,9 @@
 package dev.autoui.client;
 
-import dev.autoui.client.highlight.HighlightTarget;
-import dev.autoui.logistics.LiveLineNetwork.Action;
+import dev.autoui.logistics.LiveLineNetwork.HostView;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.LiveLineNetwork.Snapshot;
+import net.minecraft.client.resources.language.I18n;
 import net.minecraft.network.chat.Component;
 
 final class ControllerUi {
@@ -11,19 +11,22 @@ final class ControllerUi {
 
     static Component text(String key) { return Component.translatable("autoui.controller." + key); }
 
-    static Component status(Snapshot state) {
-        return text(state == null || state.controllerPos() == null ? "none" : state.controllerAvailable() ? "active" : "unavailable");
+    static Component status(HostView host) {
+        return host == null ? text("unavailable") : ControllerPermissionsScreen.roleLabel(host.role());
     }
 
-    static Component position(Snapshot state) {
-        var pos = state == null ? null : state.controllerPos();
+    static Component position(HostView host) {
+        var pos = host == null ? null : host.pos();
         return pos == null ? Component.empty()
                 : Component.translatable("autoui.live.machine_position", pos.getX(), pos.getY(), pos.getZ());
     }
 
-    static Component resume(Snapshot state) { return text(state != null && state.autoResume() ? "resume_on" : "resume_off"); }
+    static Component coordinates(HostView host) {
+        var pos = host.pos();
+        return Component.translatable("autoui.live.position", pos.getX(), pos.getY(), pos.getZ(), host.dimension().toString());
+    }
 
-    static boolean canToggle(Snapshot state) { return state != null && state.lineId() != null; }
+    static Component resume(Snapshot state) { return text(state != null && state.autoResume() ? "resume_on" : "resume_off"); }
 
     static boolean needsController(Snapshot state) {
         return state != null && !state.autoResume() && !state.controllerAvailable();
@@ -31,13 +34,7 @@ final class ControllerUi {
 
     static Component required() { return AutoUiClient.blockingText(BlockingReason.CONTROLLER_REQUIRED); }
 
-    static void toggle(Snapshot state) {
-        if (canToggle(state)) AutoUiClient.send(Action.TOGGLE_AUTO_RESUME, state.lineId());
-    }
-
-    static void locate(Snapshot state) {
-        if (state == null || state.controllerPos() == null) return;
-        AutoUiClient.locateBlock(state.controllerPos(), HighlightTarget.Kind.CONTROLLER,
-                Component.translatable("block.autoui.factory_controller"));
+    static Component name(HostView host) {
+        return I18n.exists(host.name()) ? Component.translatable(host.name()) : Component.literal(host.name());
     }
 }

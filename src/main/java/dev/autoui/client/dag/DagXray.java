@@ -10,6 +10,7 @@ import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.MemberView;
 import dev.autoui.logistics.DagNetwork.PeerView;
 import dev.autoui.logistics.DagNetwork.Reply;
+import dev.autoui.logistics.HostToken;
 import dev.autoui.logistics.EdgeDiagnostic;
 import dev.autoui.logistics.EdgeDiagnostic.Cause;
 import dev.autoui.logistics.EdgeDiagnostic.State;
@@ -278,14 +279,14 @@ final class DagXray {
 
     void beginRead() { inFlightLocation = requestedLocation; }
 
-    void confirmRead(Reply reply) {
-        if (inFlightLocation != null && inFlightLocation == requestedLocation) confirmLocate(reply);
+    void confirmRead(HostToken token, Reply reply) {
+        if (inFlightLocation != null && inFlightLocation == requestedLocation) confirmLocate(token, reply);
         inFlightLocation = null;
     }
 
     void cancelLocate() { requestedLocation = inFlightLocation = null; }
 
-    private void confirmLocate(Reply reply) {
+    private void confirmLocate(HostToken token, Reply reply) {
         var pending = requestedLocation;
         cancelLocate();
         if (pending == null) return;
@@ -294,9 +295,9 @@ final class DagXray {
         var cause = pending.cause();
         if (cause.handoff() == null) {
             reply.nodes().stream().filter(node -> node.id() == cause.node()).findFirst().ifPresent(node ->
-                    AutoUiClient.locateCanvasNode(pending.lineId(), node, member.id(), cause.state() == FAULTED, rootText(cause)));
+                    AutoUiClient.locateCanvasNode(token, pending.lineId(), node, member.id(), cause.state() == FAULTED, rootText(cause)));
         } else {
-            AutoUiClient.locatePeerMember(pending.lineId(), cause.handoff().lineId(), cause.node(), member, rootText(cause));
+            AutoUiClient.locatePeerMember(token, pending.lineId(), cause.handoff().lineId(), cause.node(), member, rootText(cause));
         }
     }
 

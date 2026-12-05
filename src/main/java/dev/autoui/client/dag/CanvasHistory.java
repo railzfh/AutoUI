@@ -1,5 +1,6 @@
 package dev.autoui.client.dag;
 
+import dev.autoui.logistics.HostToken;
 import dev.autoui.logistics.productivity.CanvasEditNetwork.*;
 
 import java.util.ArrayDeque;
@@ -15,9 +16,12 @@ final class CanvasHistory {
     }
 
     private final ArrayDeque<Step> undo = new ArrayDeque<>(), redo = new ArrayDeque<>();
+    private final HostToken host;
     private String line;
     private UUID revision, clipboard;
     private Pending pending;
+
+    CanvasHistory(HostToken host) { this.host = host; }
 
     void observe(String nextLine, UUID nextRevision) {
         if (!Objects.equals(line, nextLine) || !Objects.equals(revision, nextRevision)) {
@@ -42,12 +46,12 @@ final class CanvasHistory {
 
     private Request begin(Change change, Intent intent) {
         var ticket = prepare(change, intent);
-        return ticket == null ? null : new Request(ticket.id(), ticket.line(), ticket.expectedRevision(), change);
+        return ticket == null ? null : new Request(ticket.host(), ticket.id(), ticket.line(), ticket.expectedRevision(), change);
     }
 
     private Ticket prepare(Change change, Intent intent) {
         if (revision == null || pending != null) return null;
-        var ticket = new Ticket(UUID.randomUUID(), line, revision);
+        var ticket = new Ticket(host, UUID.randomUUID(), line, revision);
         pending = new Pending(ticket, change, intent);
         return ticket;
     }

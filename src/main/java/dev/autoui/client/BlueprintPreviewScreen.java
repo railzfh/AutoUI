@@ -10,7 +10,6 @@ import dev.autoui.logistics.BlueprintScanNetwork.Reply;
 import dev.autoui.logistics.BlueprintScanNetwork.ScanRequest;
 import dev.autoui.logistics.BlueprintScanNetwork.ScanPage;
 import dev.autoui.logistics.BlueprintScanNetwork.Status;
-import dev.autoui.logistics.LiveLineNetwork;
 import dev.autoui.logistics.LiveLineNetwork.LineSelection;
 import dev.autoui.logistics.PagedWire;
 import dev.autoui.logistics.dag.DagGraph;
@@ -19,7 +18,6 @@ import dev.autoui.logistics.dag.ThresholdRule;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
@@ -32,7 +30,7 @@ import java.util.function.Supplier;
 import static dev.autoui.client.UiTheme.Color.*;
 
 /** Live canvas review screen. The scan and the binding are always separate actions. */
-final class BlueprintPreviewScreen extends Screen {
+final class BlueprintPreviewScreen extends ControllerScreen {
     private static final int TOP = 8, FIRST_ROW = TOP + 68, ROW_HEIGHT = 28, BUTTON_HEIGHT = 20;
     private static final int POLICY_WIDTH = 100;
     private final FactoryScreen parent;
@@ -51,7 +49,7 @@ final class BlueprintPreviewScreen extends Screen {
     private WorkflowBlueprint blueprint;
 
     private BlueprintPreviewScreen(FactoryScreen parent, UiTheme theme, LineSelection line) {
-        super(t("title"));
+        super(t("title"), parent);
         this.parent = parent;
         this.theme = theme;
         this.line = line;
@@ -75,7 +73,10 @@ final class BlueprintPreviewScreen extends Screen {
     }
 
     static void open(FactoryScreen parent, UiTheme theme, LineSelection line) {
-        if (canOpen(line)) Minecraft.getInstance().setScreen(new BlueprintPreviewScreen(parent, theme, line));
+        var live = parent.liveSnapshot();
+        if (parent.currentRole().canWrite() && canOpen(line) && live != null && line.id().equals(live.lineId())) {
+            parent.showChild(new BlueprintPreviewScreen(parent, theme, line));
+        }
     }
 
     @Override
@@ -104,11 +105,10 @@ final class BlueprintPreviewScreen extends Screen {
         updateActions();
     }
 
-    @Override public boolean isPauseScreen() { return false; }
-
-    @Override public void onClose() { minecraft.setScreen(parent); }
-
-    @Override public void removed() { BlueprintScanNetwork.clear(); }
+    @Override public void removed() {
+        if (hasBoundToken()) BlueprintScanNetwork.clear();
+        super.removed();
+    }
 
     @Override
     public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
@@ -117,8 +117,15 @@ final class BlueprintPreviewScreen extends Screen {
 
     @Override
     public void tick() {
+        super.tick();
         ticks++;
-        if (requestId != null) {
+        if (!currentLine()) {
+            if (requestId != null && hasBoundToken()) BlueprintScanNetwork.clear();
+            requestId = null;
+            blueprint = null;
+            preview = null;
+            feedback = null;
+        } else if (requestId != null) {
             var reply = BlueprintScanNetwork.takeReply(requestId);
             if (reply != null) {
                 if (!confirming) preview = reply;
@@ -140,8 +147,8 @@ final class BlueprintPreviewScreen extends Screen {
     }
 
     private boolean currentLine() {
-        var snapshot = LiveLineNetwork.snapshot();
-        return canOpen(line) && snapshot != null && line.id().equals(snapshot.lineId());
+        var snapshot = liveSnapshot();
+        return currentRole().canWrite() && canOpen(line) && snapshot != null && line.id().equals(snapshot.lineId());
     }
 
     private void scanClipboard() {
@@ -162,9 +169,10 @@ final class BlueprintPreviewScreen extends Screen {
     }
 
     private void scanBlueprint(WorkflowBlueprint blueprint) {
+        if (!currentLine() || requestId != null) return;
         clipboardInvalid = false;
         warning = false;
-        var request = ScanRequest.forBlueprint(UUID.randomUUID(), line.id(), blueprint);
+        var request = ScanRequest.forBlueprint(hostToken(), UUID.randomUUID(), line.id(), blueprint);
         if (!request.valid()) {
             feedback = status(Status.INVALID_REQUIREMENTS);
             warning = true;
@@ -179,7 +187,7 @@ final class BlueprintPreviewScreen extends Screen {
         updateActions();
         if (!confirm.active) return;
         confirming = true;
-        var request = new ConfirmRequest(UUID.randomUUID(), line.id(), preview.token());
+        var request = new ConfirmRequest(hostToken(), UUID.randomUUID(), line.id(), preview.token());
         begin(request.requestId(), "confirming");
         BlueprintScanNetwork.send(request);
     }

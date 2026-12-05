@@ -7,6 +7,7 @@ import org.lwjgl.glfw.GLFW;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Consumer;
 
 import static dev.autoui.client.UiTheme.Color.*;
 
@@ -20,14 +21,14 @@ final class LineOverviewOverlay {
     void close() { open = false; }
 
     boolean click(int anchor, int y, int screenWidth, int screenHeight,
-                  double mouseX, double mouseY, int button, List<LineOverview> lines) {
+                  double mouseX, double mouseY, int button, List<LineOverview> lines, Consumer<String> select) {
         if (!open) return false;
         var panel = layout(anchor, y, screenWidth, screenHeight, lines.size());
         if (!inside(mouseX, mouseY, panel.x(), y, panel.width(), panel.height())) close();
         else if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
             int row = panel.rowAt(mouseX, mouseY);
             if (row >= 0) {
-                AutoUiClient.selectLine(lines.get(row).id());
+                select.accept(lines.get(row).id());
                 close();
             }
         }

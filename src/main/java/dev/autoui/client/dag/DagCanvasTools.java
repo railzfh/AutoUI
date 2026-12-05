@@ -227,7 +227,7 @@ final class DagCanvasTools {
 
     boolean drag(double x, double y) {
         if (drag == null) return false;
-        if (!screen.ready() || !Objects.equals(drag.revision(), revision())) {
+        if (!screen.writable() || !Objects.equals(drag.revision(), revision())) {
             cancelDrag();
         } else if (preview != null || Math.hypot(x - drag.x(), y - drag.y()) >= 3) {
             var position = viewport.layout().canvasPosition(drag.node(), x - drag.grabX(),

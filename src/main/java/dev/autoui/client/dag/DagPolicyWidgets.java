@@ -27,8 +27,8 @@ final class DagPolicyWidgets {
         this.screen = screen;
         this.editor = editor;
         role = screen.control(rows.role().getFirst(), Component.empty(), () -> change(editor::cyclePolicyRole), "policy.role_tip");
-        priority = screen.control(rows.role().getLast(), Component.empty(), () -> change(editor.policy()::cyclePriority), null);
-        mode = screen.control(rows.mode().getFirst(), Component.empty(), () -> change(editor.policy()::cycleMode), null);
+        priority = screen.control(rows.role().getLast(), Component.empty(), () -> change(() -> editor.policy().cyclePriority()), null);
+        mode = screen.control(rows.mode().getFirst(), Component.empty(), () -> change(() -> editor.policy().cycleMode()), null);
         unit = screen.control(rows.mode().getLast(), Component.empty(),
                 () -> change(() -> editor.policy().cycleUnit(medium())), "policy.unit_tip");
         minus = screen.control(rows.amount().getFirst(), Component.literal("-"), () -> adjust(-1), "policy.decrease");
@@ -93,7 +93,7 @@ final class DagPolicyWidgets {
     private void adjust(int delta) { change(() -> editor.policy().adjust(delta)); }
 
     private void change(Runnable action) {
-        if (editor.policy() != null) {
+        if (screen.writable() && editor.policy() != null) {
             action.run();
             screen.updateControls();
         }
