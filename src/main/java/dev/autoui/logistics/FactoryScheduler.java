@@ -161,7 +161,7 @@ public final class FactoryScheduler {
                         || (scope.player() != null || item.autoResume)
                         && (!item.autoResume || scope.anchored())
                         && (item.running || item.autoResume && item.desiredRunning)
-                        && (item.dag.turn != null || item.dag.resume != null || tick >= item.nextTurn));
+                        && (item.dag.turn != null || item.dag.resume != null || tick >= item.nextTurn), findingFirstRunnable);
                 if (line == null) {
                     idle++;
                     continue;

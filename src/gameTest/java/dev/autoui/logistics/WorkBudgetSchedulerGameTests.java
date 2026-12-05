@@ -20,6 +20,40 @@ import java.util.List;
 @PrefixGameTestTemplate(false)
 public final class WorkBudgetSchedulerGameTests {
     @GameTest(template = "line_test")
+    public static void eightReadyLinesRotateFirstAccessWhenRemainingVisitsCannotSettle(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            var from = f.anchor.above(6);
+            for (int i = 0; i < 8; i++) {
+                if (i > 0) helper.assertTrue(f.owned.create(), "canvas created");
+                var src = from.east(i * 2);
+                f.level.setBlockAndUpdate(src, Blocks.BARREL.defaultBlockState());
+                f.level.setBlockAndUpdate(src.south(), Blocks.BARREL.defaultBlockState());
+                var input = (BarrelBlockEntity) f.level.getBlockEntity(src);
+                for (int slot = 0; slot < 16; slot++) input.setItem(slot, new ItemStack(Items.GOLD_INGOT, 64));
+                var line = f.owned.active();
+                f.bindItems(line, src, src.south());
+                f.start(line);
+            }
+            try {
+                var governor = new WorkBudgetGovernor(new WorkBudgetGovernor.Limits(
+                        2048, 16, 2, 8, 1024, 100, 100, 100, 100, 100, 10, 32, 32, 32), () -> 0);
+                for (int tick = 1; tick <= 8; tick++)
+                    FactoryScheduler.runTick(f.level.getServer(), List.of(f.owner), tick, governor);
+                for (int i = 0; i < 8; i++) {
+                    var target = (BarrelBlockEntity) f.level.getBlockEntity(from.east(i * 2).south());
+                    helper.assertValueEqual(target.countItem(Items.GOLD_INGOT), 64, "one fresh settlement for canvas " + i);
+                }
+            } finally {
+                for (int i = 0; i < 8; i++) {
+                    f.level.removeBlock(from.east(i * 2), false);
+                    f.level.removeBlock(from.east(i * 2).south(), false);
+                }
+            }
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void eachOwnerGetsFirstAccessWhenOneSettlementConsumesTheWriteLane(GameTestHelper helper) {
         var idle = new Owner(helper.getLevel());
         var governor = new WorkBudgetGovernor(new WorkBudgetGovernor.Limits(
