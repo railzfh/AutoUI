@@ -39,9 +39,11 @@ import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class SavedWorkflowV11Test {
+class SavedWorkflowV12Test {
     private static final UUID OWNER = new UUID(0, 182);
     private static final UUID PRIMARY = new UUID(0, 183), MEMBER = new UUID(0, 184);
+    private static final UUID HOST = new UUID(0, 185);
+    private static final BlockPos ANCHOR = new BlockPos(0, 64, 0);
     private static final ResourceLocation BARREL = ResourceLocation.withDefaultNamespace("barrel");
     private static final int START = 1_000_000_003, HELD = 1_200_000_009;
     private static final CanvasPosition POSITION = new CanvasPosition(4096, 257);
@@ -54,15 +56,17 @@ class SavedWorkflowV11Test {
     }
 
     @Test
-    void v10DataAndBlueprintCannotEnterTheCurrentFormat() {
-        var v10 = new LiveLineData();
-        v10.editLines(OWNER);
-        var tag = v10.save(new CompoundTag(), RegistryAccess.EMPTY);
-        tag.putInt("version", 10);
-        var reset = LiveLineData.load(tag, RegistryAccess.EMPTY);
-        assertNull(reset.find(OWNER));
-        assertTrue(reset.isDirty());
-        assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] {10, 0, 0, 0, 0, 0, 0}));
+    void legacyStorageAndBlueprintCannotEnterTheCurrentFormat() {
+        var data = new LiveLineData();
+        data.registerController(HOST, OWNER, ANCHOR);
+        var tag = data.save(new CompoundTag(), RegistryAccess.EMPTY);
+        for (byte version : new byte[] {10, 11}) {
+            tag.putInt("version", version);
+            var reset = LiveLineData.load(tag, RegistryAccess.EMPTY);
+            assertNull(reset.findController(HOST));
+            assertTrue(reset.isDirty());
+            assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] {version, 0, 0, 0, 0, 0, 0}));
+        }
         var oldBlueprint = WorkflowBlueprint.decode("""
                 {"schemaVersion":10,"nodes":[{"worldPos":[1,2,3]}],"edges":[]}
                 """);
@@ -70,15 +74,16 @@ class SavedWorkflowV11Test {
     }
 
     @Test
-    void expandedRegistrarRoundTripsV11WithExactIdentitiesAndWorldIndexes(@TempDir Path dir) throws IOException {
+    void expandedRegistrarRoundTripsV12WithExactIdentitiesAndWorldIndexes(@TempDir Path dir) throws IOException {
         var data = new LiveLineData();
-        var owner = data.editLines(OWNER);
+        var owner = data.registerController(HOST, OWNER, ANCHOR);
         var line = owner.active();
         owner.registrar.scope(line.id).createTag("stock");
         var draft = RegistrarPorts.EMPTY.with(4, DagGraph.Port.INPUT);
         for (int i = 1; i <= 1103; i++) {
+            var pos = ANCHOR.offset((i - 1) % 33 - 16, 1 + (i - 1) / (33 * 33), (i - 1) / 33 % 33 - 16);
             var device = new RegistrarRegistry.Device(new UUID(1, i), i == 513 ? line.id : RegistrarRegistry.GLOBAL,
-                    new BlockPos(i, 64, 0), Direction.WEST, BARREL, i == 1103, Map.of(line.id, List.of("stock")));
+                    pos, Direction.WEST, BARREL, i == 1103, Map.of(line.id, List.of("stock")));
             owner.registrar.put(device.withPorts(line.id, draft));
         }
         var last = owner.registrar.device(new UUID(1, 1103));
@@ -91,25 +96,32 @@ class SavedWorkflowV11Test {
         IOUtilities.waitUntilIOWorkerComplete();
 
         var saved = NbtIo.readCompressed(path, NbtAccounter.create(16L * 1024 * 1024)).getCompound("data");
-        assertEquals(11, saved.getInt("version"));
+        assertEquals(12, saved.getInt("version"));
         var restored = LiveLineData.load(saved, RegistryAccess.EMPTY);
-        var registry = restored.findLines(OWNER).registrar;
+        var host = restored.findController(HOST);
+        assertEquals(OWNER, host.ownerId);
+        assertSame(host, restored.controllerAt(ANCHOR));
+        assertNull(restored.findController(OWNER));
+        var registry = host.registrar;
         assertEquals(List.copyOf(owner.registrar.devices()), List.copyOf(registry.devices()));
-        assertEquals(binding, restored.find(OWNER).dag.device(START, 0));
-        assertTrue(restored.find(OWNER).dag.valid());
+        assertEquals(binding, host.active().dag.device(START, 0));
+        assertTrue(host.active().dag.valid());
         assertEquals(1102, restored.registrar.activeCount());
         var live = registry.device(new UUID(1, 513));
-        assertSame(live, restored.registrar.at(live.pos()).device());
-        assertNull(restored.registrar.at(last.pos()));
+        assertSame(live, registry.at(live.pos()).device());
+        assertEquals(List.of(registry.at(live.pos())), restored.registrar.registrationsAt(live.pos()));
+        assertNull(registry.at(last.pos()));
+        assertTrue(restored.registrar.registrationsAt(last.pos()).isEmpty());
         assertTrue(restored.registrar.hasDevice(last.id()));
-        assertEquals("occupied", restored.registrar.library(UUID.randomUUID()).rejection(last));
         assertEquals(saved, restored.save(new CompoundTag(), RegistryAccess.EMPTY));
+        var other = restored.registerController(new UUID(0, 186), OWNER, ANCHOR.south()).registrar;
+        assertEquals("occupied", other.rejection(last), "a different host cannot reuse the device ID");
     }
 
     @Test
     void diskReloadAndPortableExportKeepSparseIdsWhileEscrowFollowsTheOriginalEdge(@TempDir Path dir) throws IOException {
         var data = new LiveLineData();
-        var owned = data.editLines(OWNER);
+        var owned = data.registerController(HOST, OWNER, ANCHOR);
         var line = owned.active();
         var nodes = IntStream.range(0, 500).mapToObj(i -> START + 11 * i).toList();
         var ports = nodes.stream().flatMap(id -> List.of(
@@ -125,7 +137,7 @@ class SavedWorkflowV11Test {
         var originalGraph = new DagGraph(nodes, edges, ports, policies, layout, ExecutionProfile.DEFAULT);
         var devices = new HashMap<Integer, DagLineState.Device>();
         for (int i = 0; i < nodes.size(); i++) {
-            var pos = new BlockPos(i % 25, 60, i / 25);
+            var pos = ANCHOR.offset(i % 25 - 12, -4, i / 25 - 10);
             devices.put(nodes.get(i), new DagLineState.Device(pos, BARREL, i == 0 ? PRIMARY : null,
                     Direction.NORTH, false, false));
         }
@@ -148,21 +160,22 @@ class SavedWorkflowV11Test {
         data.save(path.toFile(), RegistryAccess.EMPTY);
         IOUtilities.waitUntilIOWorkerComplete();
         var saved = NbtIo.readCompressed(path, NbtAccounter.create(16L * 1024 * 1024)).getCompound("data");
-        assertEquals(11, saved.getInt("version"));
+        assertEquals(12, saved.getInt("version"));
         var restored = LiveLineData.load(saved, RegistryAccess.EMPTY);
-        assertEquals(originalGraph, restored.find(OWNER).dag.graph);
-        assertEquals(START, restored.findLines(OWNER).registrar.scope(line.id).array(array).node());
-        assertEquals(MEMBER, restored.find(OWNER).dag.device(START, 13).deviceId());
+        var host = restored.findController(HOST);
+        assertEquals(originalGraph, host.active().dag.graph);
+        assertEquals(START, host.registrar.scope(line.id).array(array).node());
+        assertEquals(MEMBER, host.active().dag.device(START, 13).deviceId());
 
         // Only the logical storage order changes. Escrow IDs in the saved data do not.
         var reversedPorts = IntStream.range(0, nodes.size())
                 .mapToObj(i -> 2 * (nodes.size() - 1 - i)).flatMap(i -> ports.subList(i, i + 2).stream()).toList();
         var reversed = new DagGraph(nodes.reversed(), edges.reversed(), reversedPorts, policies, layout, ExecutionProfile.DEFAULT);
-        var savedLine = saved.getList("players", Tag.TAG_COMPOUND).getCompound(0)
+        var savedLine = saved.getList("controllers", Tag.TAG_COMPOUND).getCompound(0)
                 .getList("lines", Tag.TAG_COMPOUND).getCompound(0);
         savedLine.getCompound("dag").putByteArray("logical", DagGraphCodec.encode(reversed));
         restored = LiveLineData.load(saved, RegistryAccess.EMPTY);
-        var loaded = restored.find(OWNER);
+        var loaded = restored.findController(HOST).active();
         assertEquals(reversed, loaded.dag.graph);
         assertEquals(39, loaded.dag.graph.depth());
         assertEquals(500, loaded.dag.graph.nodes().size());
@@ -176,7 +189,7 @@ class SavedWorkflowV11Test {
         assertTrue(loaded.dag.edge(loaded.dag.graph.edges().getFirst().id()).pending.isEmpty());
         assertFalse(loaded.running);
 
-        var portable = new WorkflowBlueprint(11, "Sparse factory", loaded.dag.graph.nodes().stream().map(id ->
+        var portable = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Sparse factory", loaded.dag.graph.nodes().stream().map(id ->
                 new WorkflowBlueprint.NodeSpec(id, BARREL, loaded.dag.ports.get(id), false,
                         loaded.dag.graph.policy(id).mode(), id == START
                         ? List.of(new WorkflowBlueprint.MemberSpec(13, new BlockPos(0, 1, 0))) : List.of(),

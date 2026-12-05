@@ -33,7 +33,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class DagHandoffIndexTest {
     private static final BlockPos BUFFER = new BlockPos(3, 64, 2);
+    private static final BlockPos ANCHOR = BUFFER.south(2);
     private static final UUID VIEWER = new UUID(0, 1);
+    private static final UUID HOST = new UUID(0, 10);
 
     @BeforeAll
     static void bootstrap() {
@@ -42,7 +44,7 @@ class DagHandoffIndexTest {
 
     @Test
     void losingMultipleUnrelatedBindingsKeepsPeerIndexAndOldBindingViews() {
-        var owner = new LiveLineData().editLines(VIEWER);
+        var owner = host(new LiveLineData());
         var writer = bind(owner, BUFFER, ITEM, true, false, false);
         var reader = bind(owner, BUFFER, ITEM, false, true, true);
         var nodes = new ArrayList<>(reader.dag.graph.nodes());
@@ -50,7 +52,7 @@ class DagHandoffIndexTest {
         for (int i = 0; i < 500; i++) {
             int id = Integer.MAX_VALUE - i;
             nodes.add(id);
-            bindings.put(id, new DagLineState.Device(BUFFER.above(i+1), ResourceLocation.withDefaultNamespace("barrel"),
+            bindings.put(id, new DagLineState.Device(unrelated(i), ResourceLocation.withDefaultNamespace("barrel"),
                     new UUID(0, id), Direction.NORTH, false, false));
         }
         var oldGraph = reader.dag.graph;
@@ -62,14 +64,13 @@ class DagHandoffIndexTest {
         assertSame(peer, visible(owner, writer).getFirst().endpoint(), "loss must not rebuild unaffected handoff rows");
         assertEquals(128, reader.dag.devices.values().stream().filter(DagLineState.Device::lost).count());
         assertEquals(0, before.values().stream().filter(DagLineState.Device::lost).count(), "detached history stays immutable");
-        assertFalse(reader.dag.bound(BUFFER.above(128)));
-        assertTrue(reader.dag.bound(BUFFER.above(129)));
+        assertFalse(reader.dag.bound(unrelated(127)));
+        assertTrue(reader.dag.bound(unrelated(128)));
     }
 
     @Test
     void directionDependsOnOppositePortsOfTheSameMediumAtTheSamePosition() {
-        var data = new LiveLineData();
-        var owned = data.editLines(VIEWER);
+        var owned = host(new LiveLineData());
         var first = bind(owned, BUFFER, ITEM, true, false, false);
         var second = bind(owned, BUFFER, ITEM, false, true, true);
         bind(owned, BUFFER, FLUID, false, true, true);
@@ -85,7 +86,7 @@ class DagHandoffIndexTest {
 
     @Test
     void aPeerLinkDoesNotUseAnEdgeOnAnUnmatchedFaceOfTheSameMedium() {
-        var owned = new LiveLineData().editLines(VIEWER);
+        var owned = host(new LiveLineData());
         var source = bind(owned, BUFFER, ITEM, true, false, false);
         var target = bind(owned, BUFFER, ITEM, false, true, true);
         var matching = target.dag.graph.edges().getFirst();
@@ -113,17 +114,19 @@ class DagHandoffIndexTest {
     }
 
     @Test
-    void otherOwnersAndDimensionsNeverConsumeTheVisiblePeerLimit() {
+    void otherHostsAndDimensionsNeverConsumeTheVisiblePeerLimit() {
         var profile = new ExecutionProfile(32, 48, 8, ExecutionProfile.DEFAULT.allowedMedia(), true, true,
                 8, 8, 1000, 4096, 20, 64, 128, 16, 1);
         var data = new LiveLineData(profile);
-        var foreign = data.editLines(new UUID(0, 2));
+        var foreign = data.registerController(new UUID(0, 11), new UUID(0, 2), ANCHOR.east());
         bind(foreign, BUFFER, ITEM, false, true, false);
-        var otherDimension = new LiveLineData(profile).editLines(VIEWER);
+        var sameOwner = data.registerController(new UUID(0, 12), VIEWER, ANCHOR.west());
+        bind(sameOwner, BUFFER, ITEM, false, true, false);
+        var otherDimension = host(new LiveLineData(profile));
         bind(otherDimension, BUFFER, ITEM, false, true, false);
         bind(otherDimension, BUFFER, ITEM, false, true, true);
 
-        var owned = data.editLines(VIEWER);
+        var owned = host(data);
         var source = bind(owned, BUFFER, ITEM, true, false, false);
         var denied = bind(owned, BUFFER, ITEM, false, true, true);
         var allowed = bind(owned, BUFFER, ITEM, false, true, true);
@@ -135,14 +138,14 @@ class DagHandoffIndexTest {
     @Test
     void installationDeletionAndReloadKeepOnlyCurrentEndpoints() {
         var data = new LiveLineData();
-        var owned = data.editLines(VIEWER);
+        var owned = host(data);
         var source = bind(owned, BUFFER, ITEM, true, false, false);
         var target = bind(owned, BUFFER, ITEM, false, true, true);
         target.installGraph(lineGraph(target.profile, BUFFER.east(), ITEM, false, true));
         assertTrue(visible(owned, source).isEmpty());
         target.installGraph(lineGraph(target.profile, BUFFER, ITEM, false, true));
         var reloaded = LiveLineData.load(data.save(new CompoundTag(), RegistryAccess.EMPTY), RegistryAccess.EMPTY)
-                .findLines(VIEWER);
+                .findController(HOST);
         assertEquals(target.id, visible(reloaded, reloaded.byId(source.id)).getFirst().endpoint().line().id);
         owned.deleteActive();
         assertTrue(visible(owned, source).isEmpty());
@@ -152,7 +155,7 @@ class DagHandoffIndexTest {
     void aStoppedPeerIsPausedButRunningWithNoMediaBudgetIsBlocked() {
         var profile = new ExecutionProfile(32, 48, 8, ExecutionProfile.DEFAULT.allowedMedia(), true, true,
                 8, 0, 1000, 4096, 20, 64, 128, 16, 8);
-        var owned = new LiveLineData(profile).editLines(VIEWER);
+        var owned = host(new LiveLineData(profile));
         var source = bind(owned, BUFFER, ITEM, true, false, false);
         var target = bind(owned, BUFFER, ITEM, false, true, true);
         var link = visible(owned, source).getFirst();
@@ -165,6 +168,14 @@ class DagHandoffIndexTest {
 
     private static List<DagHandoffIndex.Link> visible(LiveLineData.PlayerLines owner, LiveLineData.Line line) {
         return owner.handoffs.peers(line, 0, DagHandoffIndexTest::independent);
+    }
+
+    private static LiveLineData.PlayerLines host(LiveLineData data) {
+        return data.registerController(HOST, VIEWER, ANCHOR);
+    }
+
+    private static BlockPos unrelated(int index) {
+        return ANCHOR.offset(index % 25 - 12, 2, index / 25 - 10);
     }
 
     private static Map<PortUse, Storage> independent(Endpoint endpoint) {
