@@ -2,6 +2,7 @@ package dev.autoui.logistics;
 
 import com.mojang.logging.LogUtils;
 import dev.autoui.logistics.ControllerAccess.ActiveGraph;
+import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.WorkBudgetGovernor.Context;
 import dev.autoui.logistics.dag.CompileBudget;
@@ -65,7 +66,15 @@ final class GraphWorkQueue {
     }
 
     static Context context(ServerLevel level, UUID owner, String line) {
-        return new Context(owner, level.dimension().location().toString(), line);
+        return context(level, owner, null, line);
+    }
+
+    static Context context(ServerLevel level, UUID owner, UUID controllerId, String line) {
+        return new Context(owner, level.dimension().location().toString(), controllerId, line);
+    }
+
+    static Context context(ProbeScope scope, String line) {
+        return context(scope.level(), scope.owner(), scope.hostId(), line);
     }
 
     static void tick(MinecraftServer server) {
@@ -155,7 +164,7 @@ final class GraphWorkQueue {
 
         <T> T prepare(String line, CompileBudget budget, Function<CompileBudget, T> operation) {
             if (governor == null) return operation.apply(budget);
-            try (var work = governor.work(new Context(context.owner(), context.dimension(), line))) {
+            try (var work = governor.work(new Context(context.owner(), context.dimension(), context.controllerId(), line))) {
                 work.recordCompile(0); // Attribute the elapsed preparation to this graph, not the active canvas of a batch.
                 long before = budget.used();
                 try {

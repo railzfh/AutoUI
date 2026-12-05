@@ -179,6 +179,26 @@ class WorkBudgetGovernorTest {
         assertEquals(48, governor.snapshot().total().moved());
     }
 
+    @Test
+    void sameOwnerAndLineKeepSeparateControllerTotals() {
+        var governor = governor(new AtomicLong());
+        var firstHost = new Context(FIRST.owner(), FIRST.dimension(), new UUID(5, 1), FIRST.line());
+        var secondHost = new Context(FIRST.owner(), FIRST.dimension(), new UUID(5, 2), FIRST.line());
+        governor.beginTick(1);
+        try (var work = governor.work(firstHost)) {
+            assertTrue(work.probe(1));
+            work.progress(11);
+        }
+        try (var work = governor.work(secondHost)) {
+            assertTrue(work.probe(2));
+            work.progress(17);
+        }
+        assertEquals(11, governor.snapshot(firstHost).total().moved());
+        assertEquals(17, governor.snapshot(secondHost).total().moved());
+        assertEquals(28, governor.ownerSnapshot(FIRST.owner()).total().moved());
+        assertEquals(28, governor.snapshot().total().moved());
+    }
+
     private static WorkBudgetGovernor governor(AtomicLong clock) {
         var limits = new Limits(3, 1, 3, 2, 2, 100, 100, 100, 100, 100, 50, 2, 2, 2);
         return new WorkBudgetGovernor(limits, clock::get);

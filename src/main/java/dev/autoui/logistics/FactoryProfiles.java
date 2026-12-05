@@ -14,9 +14,9 @@ import java.util.UUID;
 
 /** Read-only graph observations and timing controls for the operator command. */
 public final class FactoryProfiles {
-    public record LineView(ResourceLocation dimension, UUID owner, BlockPos anchor, String id, String name,
+    public record LineView(ResourceLocation dimension, UUID owner, UUID controllerId, BlockPos anchor, String id, String name,
                            boolean ownerOnline, boolean running, int edgeCount, int deferredEdges, LineTimingSnapshot timing) {
-        public String qualifiedId() { return dimension + "/" + owner + "/" + id; }
+        public String qualifiedId() { return dimension + "/" + controllerId + "/" + id; }
     }
 
     public record EdgeView(int id, String media, int from, int to, int backoffMultiplier, long lastAttemptNanos,
@@ -30,13 +30,13 @@ public final class FactoryProfiles {
             var data = LiveLineData.existing(level);
             if (data == null) continue;
             var dimension = level.dimension().location();
-            data.forEachOwner((owner, owned) -> {
-                boolean online = server.getPlayerList().getPlayer(owner) != null;
+            for (var owned : data.controllers()) {
+                boolean online = server.getPlayerList().getPlayer(owned.ownerId) != null;
                 for (var line : owned.all()) {
-                    lines.add(new LineView(dimension, owner, owned.controllerPos, line.id, line.name, online, line.running,
-                            line.dag.graph.edges().size(), line.dag.backoff.deferredCount(), line.timingSnapshot()));
+                    lines.add(new LineView(dimension, owned.ownerId, owned.controllerId, owned.controllerPos, line.id, line.name,
+                            online, line.running, line.dag.graph.edges().size(), line.dag.backoff.deferredCount(), line.timingSnapshot()));
                 }
-            });
+            }
         }
         return lines;
     }
@@ -60,8 +60,9 @@ public final class FactoryProfiles {
     public static EdgePage edges(MinecraftServer server, LineView view, int number, boolean withCauses) {
         var level = server.getLevel(ResourceKey.create(Registries.DIMENSION, view.dimension()));
         var data = level == null ? null : LiveLineData.existing(level);
-        var line = data == null ? null : data.find(view.owner(), view.id());
-        int pages = Math.max(1, Math.ceilDiv(view.edgeCount(), PAGE_SIZE));
+        var owned = data == null ? null : data.findController(view.controllerId());
+        var line = owned != null && owned.matches(view.controllerId(), view.owner(), view.anchor()) ? owned.byId(view.id()) : null;
+        int pages = Math.max(1, Math.ceilDiv(line == null ? view.edgeCount() : line.dag.graph.edges().size(), PAGE_SIZE));
         if (line == null || number < 1 || number > pages) return new EdgePage(List.of(), number, pages, 0, null);
         var edges = line.dag.graph.edges();
         // Long operator listings must not run full-graph root analysis or touch endpoint capabilities.
@@ -96,8 +97,10 @@ public final class FactoryProfiles {
     public static int resetTiming(MinecraftServer server) {
         for (var level : server.getAllLevels()) {
             var data = LiveLineData.existing(level);
-            if (data != null) data.forEachOwner((owner, lines) -> lines.all().forEach(line ->
-                    line.dag.transit.values().forEach(edge -> edge.lastAttemptNanos = -1)));
+            if (data == null) continue;
+            for (var owned : data.controllers()) {
+                owned.all().forEach(line -> line.dag.transit.values().forEach(edge -> edge.lastAttemptNanos = -1));
+            }
         }
         return FactoryScheduler.resetTiming(server);
     }

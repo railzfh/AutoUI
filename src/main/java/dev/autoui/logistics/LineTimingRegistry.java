@@ -8,7 +8,7 @@ import net.minecraft.world.level.Level;
 import java.util.IdentityHashMap;
 import java.util.Map;
 
-/** A bounded server-local registry; line instances already belong to exactly one owner and dimension. */
+/** A bounded server-local registry; line instances already belong to exactly one controller and dimension. */
 final class LineTimingRegistry {
     record Binding(LineTimingRegistry registry, LineProfiler profiler) {}
 

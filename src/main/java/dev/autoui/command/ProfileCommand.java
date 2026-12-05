@@ -98,7 +98,7 @@ public final class ProfileCommand {
             return 0;
         }
         if (matches.size() > 1) {
-            say(source, "Ambiguous " + id + " (" + matches.size() + " matches). Use /autoui profile line \"dimension/owner/lineId\".");
+            say(source, "Ambiguous " + id + " (" + matches.size() + " matches). Use /autoui profile line \"dimension/controllerId/lineId\".");
             matches.stream().limit(DEFAULT_LIMIT).forEach(line -> say(source, line.qualifiedId()));
             return 0;
         }
@@ -121,15 +121,16 @@ public final class ProfileCommand {
         return 1;
     }
 
-    private static Context context(LineView line) { return new Context(line.owner(), line.dimension().toString(), line.id()); }
+    private static Context context(LineView line) {
+        return new Context(line.owner(), line.dimension().toString(), line.controllerId(), line.id());
+    }
 
     private static String describe(LineView line, FactoryProfiles.EdgePage page) {
         var timing = line.timing();
         String cost = timing.sampled() ? String.format(Locale.ROOT, "avg=%.2f us/turn peak=%d us/turn (%d samples)",
                 timing.avgMicros(), timing.maxMicros(), timing.samples()) : "not sampled";
         return line.qualifiedId() + " \"" + line.name() + "\" " + (line.running() ? "running" : "paused")
-                + " | owner=" + line.owner() + " dimension=" + line.dimension() + " anchor="
-                + (line.anchor() == null ? "direct" : line.anchor().toShortString())
+                + " | owner=" + line.owner() + " dimension=" + line.dimension() + " anchor=" + line.anchor().toShortString()
                 + " | active edges=" + page.active() + (page.totalPages() == 1 ? "" : " on page " + page.number() + "/" + page.totalPages()) + " backoff edges=" + line.deferredEdges()
                 + " bottleneck=" + (page.worst() == null ? "none observed" : page.worst()) + " | " + cost;
     }
