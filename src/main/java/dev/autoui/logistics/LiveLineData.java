@@ -19,6 +19,8 @@ import net.minecraft.world.level.saveddata.SavedData;
 import org.slf4j.Logger;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -34,13 +36,13 @@ import java.util.stream.Collectors;
 public final class LiveLineData extends SavedData {
     static final String FILE_ID = "autoui_item_lines";
     static final int MAX_LINES = 8;
-    private static final int VERSION = 11;
+    private static final int VERSION = 12;
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Factory<LiveLineData> FACTORY = new Factory<>(LiveLineData::new, LiveLineData::load);
     // The diagnostics path must never load (and therefore migrate) a dormant dimension's table.
     private static final Map<ServerLevel, LiveLineData> ACTIVE = new WeakHashMap<>();
-    private final Map<UUID, PlayerLines> players = new HashMap<>();
-    private final Map<BlockPos, Set<Line>> nativePositions = new HashMap<>();
+    private final Map<UUID, PlayerLines> controllers = new HashMap<>();
+    private final Map<BlockPos, PlayerLines> controllerPositions = new HashMap<>();
     final RegistrarRegistry registrar = new RegistrarRegistry();
     final ExecutionProfile profile;
 
@@ -56,35 +58,54 @@ public final class LiveLineData extends SavedData {
     static LiveLineData existing(ServerLevel level) { return ACTIVE.get(level); }
     static void forget(ServerLevel level) { ACTIVE.remove(level); }
 
-    void forEachOwner(BiConsumer<UUID, PlayerLines> visitor) { players.forEach(visitor); }
+    Collection<PlayerLines> controllers() { return Collections.unmodifiableCollection(controllers.values()); }
+    PlayerLines findController(UUID controllerId) { return controllers.get(controllerId); }
+    PlayerLines controllerAt(BlockPos pos) { return controllerPositions.get(pos); }
 
-    PlayerLines findLines(UUID player) { return players.get(player); }
-
-    PlayerLines editLines(UUID player) {
-        return players.computeIfAbsent(player, id -> {
-            setDirty();
-            return new PlayerLines(profile, registrar.library(id), nativePositions);
-        });
+    PlayerLines registerController(UUID controllerId, UUID ownerId, BlockPos pos) {
+        Objects.requireNonNull(controllerId);
+        Objects.requireNonNull(ownerId);
+        Objects.requireNonNull(pos);
+        var previous = findController(controllerId);
+        if (previous != null) return previous.matches(controllerId, ownerId, pos) ? previous : null;
+        if (controllerPositions.containsKey(pos) || !DagLineStore.validPosition(pos)) return null;
+        var hosted = new PlayerLines(profile, registrar.library(controllerId), controllerId, ownerId, pos);
+        controllers.put(controllerId, hosted);
+        controllerPositions.put(hosted.controllerPos, hosted);
+        setDirty();
+        return hosted;
     }
 
-    Line find(UUID player) {
-        var lines = findLines(player);
+    boolean removeController(PlayerLines hosted) {
+        if (!controllers.remove(hosted.controllerId, hosted)) return false;
+        controllerPositions.remove(hosted.controllerPos, hosted);
+        hosted.registrar.destroy();
+        hosted.nativePositions.clear();
+        for (var line : hosted.lines) {
+            hosted.handoffs.remove(line, line.dag);
+            line.graphRevision = UUID.randomUUID();
+        }
+        setDirty();
+        return true;
+    }
+
+    // Kept while the independent scheduler and wire changes move their callers to controller IDs.
+    @Deprecated void forEachOwner(BiConsumer<UUID, PlayerLines> visitor) { controllers.forEach(visitor); }
+    @Deprecated PlayerLines findLines(UUID controllerId) { return findController(controllerId); }
+    @Deprecated PlayerLines editLines(UUID controllerId) { return Objects.requireNonNull(findController(controllerId)); }
+
+    Line find(UUID controllerId) {
+        var lines = findController(controllerId);
         return lines == null ? null : lines.active();
     }
 
-    Line find(UUID player, String id) {
-        var lines = findLines(player);
+    Line find(UUID controllerId, String id) {
+        var lines = findController(controllerId);
         return lines == null ? null : lines.byId(id);
     }
 
-    boolean nativeBound(BlockPos pos, Line except) {
-        var lines = nativePositions.get(pos);
-        return lines != null && (lines.size() > 1 || !lines.contains(except));
-    }
-
-    List<UUID> ownersAt(BlockPos pos) {
-        return players.entrySet().stream().filter(entry -> pos.equals(entry.getValue().controllerPos))
-                .map(Map.Entry::getKey).toList();
+    @Deprecated boolean nativeBound(BlockPos pos, Line except) {
+        return except != null && except.nativePositions != null && bound(except.nativePositions, pos, except);
     }
 
     static final class PlayerLines {
@@ -92,18 +113,27 @@ public final class LiveLineData extends SavedData {
         private final ArrayList<Line> lines = new ArrayList<>();
         final DagHandoffIndex handoffs = new DagHandoffIndex();
         final RegistrarRegistry.Library registrar;
-        private final Map<BlockPos, Set<Line>> nativePositions;
-        BlockPos controllerPos;
+        private final Map<BlockPos, Set<Line>> nativePositions = new HashMap<>();
+        final UUID controllerId, ownerId;
+        final BlockPos controllerPos;
         private int activeIndex;
         private long nextId = 1;
         private int cursor, freshCursor;
 
-        PlayerLines(ExecutionProfile profile, RegistrarRegistry.Library registrar, Map<BlockPos, Set<Line>> nativePositions) {
+        PlayerLines(ExecutionProfile profile, RegistrarRegistry.Library registrar, UUID controllerId, UUID ownerId, BlockPos pos) {
             this.profile = profile;
             this.registrar = registrar;
-            this.nativePositions = nativePositions;
+            this.controllerId = controllerId;
+            this.ownerId = ownerId;
+            this.controllerPos = pos.immutable();
             create();
         }
+
+        boolean matches(UUID id, UUID owner, BlockPos pos) {
+            return controllerId.equals(id) && ownerId.equals(owner) && controllerPos.equals(pos);
+        }
+
+        boolean nativeBound(BlockPos pos, Line except) { return bound(nativePositions, pos, except); }
 
         int size() { return lines.size(); }
         Line active() { return lines.get(activeIndex); }
@@ -185,6 +215,11 @@ public final class LiveLineData extends SavedData {
         }
 
         List<Line> all() { return lines; }
+    }
+
+    private static boolean bound(Map<BlockPos, Set<Line>> positions, BlockPos pos, Line except) {
+        var lines = positions.get(pos);
+        return lines != null && (lines.size() > 1 || !lines.contains(except));
     }
 
     static final class Line {
@@ -298,19 +333,22 @@ public final class LiveLineData extends SavedData {
             return data;
         }
         var savedGraphs = new HashMap<Line, CompoundTag>();
-        for (var element : tag.getList("players", Tag.TAG_COMPOUND)) {
-            var playerTag = (CompoundTag) element;
-            if (!playerTag.hasUUID("owner")) continue;
-            var owner = playerTag.getUUID("owner");
-            if (data.players.containsKey(owner)) continue;
-            var owned = new PlayerLines(data.profile, data.registrar.library(owner), data.nativePositions);
-            if (playerTag.contains("controller_pos", Tag.TAG_LONG)) {
-                owned.controllerPos = BlockPos.of(playerTag.getLong("controller_pos"));
+        for (var element : tag.getList("controllers", Tag.TAG_COMPOUND)) {
+            var hostTag = (CompoundTag) element;
+            if (!hostTag.hasUUID("controller_id") || !hostTag.hasUUID("owner")
+                    || !hostTag.contains("controller_pos", Tag.TAG_LONG)) continue;
+            var controllerId = hostTag.getUUID("controller_id");
+            var owner = hostTag.getUUID("owner");
+            var pos = BlockPos.of(hostTag.getLong("controller_pos"));
+            if (data.controllers.containsKey(controllerId) || data.controllerPositions.containsKey(pos) || !DagLineStore.validPosition(pos)) {
+                LOGGER.warn("Ignoring conflicting AutoUI controller {} at {}", controllerId, pos);
+                continue;
             }
-            var saved = playerTag.getList("lines", Tag.TAG_COMPOUND);
+            var owned = new PlayerLines(data.profile, data.registrar.library(controllerId), controllerId, owner, pos);
+            var saved = hostTag.getList("lines", Tag.TAG_COMPOUND);
             if (!saved.isEmpty()) {
                 owned.lines.clear();
-                owned.nextId = Math.max(1, playerTag.getLong("next_id"));
+                owned.nextId = Math.max(1, hostTag.getLong("next_id"));
                 int count = Math.min(saved.size(), MAX_LINES);
                 for (int i = 0; i < count; i++) {
                     long id = readLineNumber(saved.getCompound(i).getString("id"));
@@ -324,7 +362,7 @@ public final class LiveLineData extends SavedData {
                         while (owned.byId("line-" + owned.nextId) != null) owned.nextId++;
                         id = owned.nextId++;
                     }
-                    var line = new Line(id, lineTag.getString("name"), data.profile, owned.handoffs, data.nativePositions);
+                    var line = new Line(id, lineTag.getString("name"), data.profile, owned.handoffs, owned.nativePositions);
                     line.installGraph(DagLineStore.read(lineTag, registries));
                     if (line.dag.valid() && !line.dag.devices.isEmpty()) savedGraphs.put(line, lineTag.getCompound("dag"));
                     line.autoResume = lineTag.getBoolean("auto_resume");
@@ -332,15 +370,16 @@ public final class LiveLineData extends SavedData {
                             && lineTag.getBoolean("desired_running");
                     owned.lines.add(line);
                 }
-                owned.activeIndex = Math.clamp(playerTag.getInt("active_index"), 0, owned.size() - 1);
+                owned.activeIndex = Math.clamp(hostTag.getInt("active_index"), 0, owned.size() - 1);
             }
-            owned.registrar.load(playerTag.getCompound("registrar"),
+            owned.registrar.load(hostTag.getCompound("registrar"),
                     owned.lines.stream().map(line -> line.id).collect(Collectors.toUnmodifiableSet()));
-            data.players.put(owner, owned);
+            data.controllers.put(controllerId, owned);
+            data.controllerPositions.put(pos, owned);
         }
-        data.players.forEach((id, owned) -> {
+        data.controllers.forEach((id, owned) -> {
             for (var line : owned.lines) {
-                if (savedGraphs.containsKey(line) && !RegistrarGraphEdits.savedBindingsValid(data, owned, line)) {
+                if (savedGraphs.containsKey(line) && !RegistrarGraphEdits.savedBindingsValid(owned, line)) {
                     LOGGER.warn("Quarantining AutoUI canvas {} with inconsistent registrar bindings for {}", line.id, id);
                     var quarantined = new DagLineState(savedGraphs.get(line), null);
                     quarantined.transit.putAll(line.dag.transit);
@@ -376,20 +415,21 @@ public final class LiveLineData extends SavedData {
     @Override
     public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
         tag.putInt("version", VERSION);
-        var owners = new ListTag();
-        players.forEach((owner, lines) -> {
-            var playerTag = new CompoundTag();
-            playerTag.putUUID("owner", owner);
-            if (lines.controllerPos != null) playerTag.putLong("controller_pos", lines.controllerPos.asLong());
-            playerTag.putInt("active_index", lines.activeIndex);
-            playerTag.putLong("next_id", lines.nextId);
-            playerTag.put("registrar", lines.registrar.save());
+        var hosts = new ListTag();
+        controllers.forEach((id, lines) -> {
+            var hostTag = new CompoundTag();
+            hostTag.putUUID("controller_id", id);
+            hostTag.putUUID("owner", lines.ownerId);
+            hostTag.putLong("controller_pos", lines.controllerPos.asLong());
+            hostTag.putInt("active_index", lines.activeIndex);
+            hostTag.putLong("next_id", lines.nextId);
+            hostTag.put("registrar", lines.registrar.save());
             var saved = new ListTag();
             lines.lines.forEach(line -> saved.add(writeLine(line, registries)));
-            playerTag.put("lines", saved);
-            owners.add(playerTag);
+            hostTag.put("lines", saved);
+            hosts.add(hostTag);
         });
-        tag.put("players", owners);
+        tag.put("controllers", hosts);
         return tag;
     }
 

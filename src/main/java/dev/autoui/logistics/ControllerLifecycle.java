@@ -10,22 +10,17 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 
-import java.util.UUID;
-
 @EventBusSubscriber(modid = AutoUi.ID)
 final class ControllerLifecycle {
     private ControllerLifecycle() {}
 
     static void activate(ServerPlayer player, BlockPos pos) {
         var level = player.serverLevel();
+        var controller = FactoryController.loaded(level, pos);
+        if (controller == null) return;
         var data = LiveLineData.get(level);
-        var owned = data.editLines(player.getUUID());
-        if (!pos.equals(owned.controllerPos)) {
-            if (owned.controllerPos != null) LiveLineService.pause(data, owned, false);
-            owned.controllerPos = pos.immutable();
-            data.setDirty();
-        }
-        openConsole(player, owned);
+        var owned = data.findController(controller.controllerId());
+        if (owned != null && owned.matches(controller.controllerId(), controller.ownerId(), pos)) openConsole(player, owned);
     }
 
     static void openConsole(ServerPlayer player, LiveLineData.PlayerLines owned) {
@@ -37,22 +32,12 @@ final class ControllerLifecycle {
         }
     }
 
-    static void removed(ServerLevel level, BlockPos pos, UUID owner) {
+    static void removed(ServerLevel level, BlockPos pos, FactoryController.Entity removed) {
         var data = LiveLineData.get(level);
-        if (owner != null) {
-            detach(level, data, owner, pos);
-        } else {
-            // The block entity can be cleared before block replacement; the saved pointer still has to be revoked.
-            for (var anchored : data.ownersAt(pos)) detach(level, data, anchored, pos);
-        }
-    }
-
-    private static void detach(ServerLevel level, LiveLineData data, UUID owner, BlockPos pos) {
-        var owned = data.findLines(owner);
-        if (owned == null || !pos.equals(owned.controllerPos)) return;
-        owned.controllerPos = null;
+        var owned = data.controllerAt(pos);
+        if (owned == null || removed != null && !owned.matches(removed.controllerId(), removed.ownerId(), pos)
+                || !data.removeController(owned)) return;
         LiveLineService.pause(data, owned, false);
-        data.setDirty();
     }
 
     @SubscribeEvent
@@ -79,12 +64,6 @@ final class ControllerLifecycle {
     }
 
     static void leave(ServerLevel level, ServerPlayer player, boolean allowResume) {
-        var data = LiveLineData.get(level);
-        var owned = data.findLines(player.getUUID());
-        if (owned != null) {
-            boolean keep = allowResume && ControllerAccess.available(level, player, owned.controllerPos);
-            LiveLineService.pause(data, owned, keep);
-        }
         LineRequestLimits.clear(player);
         CanvasEditService.clear(player);
     }

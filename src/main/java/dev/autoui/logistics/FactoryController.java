@@ -12,6 +12,8 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.BaseEntityBlock;
@@ -19,6 +21,7 @@ import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.material.PushReaction;
 import net.minecraft.world.phys.BlockHitResult;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.registries.DeferredBlock;
@@ -34,7 +37,8 @@ public final class FactoryController extends BaseEntityBlock {
     private static final DeferredRegister<BlockEntityType<?>> ENTITIES =
             DeferredRegister.create(Registries.BLOCK_ENTITY_TYPE, AutoUi.ID);
     static final DeferredBlock<FactoryController> BLOCK =
-            BLOCKS.registerBlock(NAME, FactoryController::new, Properties.of().strength(3.0f));
+            BLOCKS.registerBlock(NAME, FactoryController::new, Properties.of().strength(3.0f, 3_600_000.0f)
+                    .pushReaction(PushReaction.BLOCK));
     private static final DeferredHolder<BlockEntityType<?>, BlockEntityType<Entity>> TYPE =
             ENTITIES.register(NAME, () -> BlockEntityType.Builder.of(Entity::new, BLOCK.get()).build(null));
     private static final MapCodec<FactoryController> CODEC = simpleCodec(FactoryController::new);
@@ -42,7 +46,13 @@ public final class FactoryController extends BaseEntityBlock {
     private FactoryController(Properties properties) { super(properties); }
 
     public static void register(IEventBus bus) {
-        ITEMS.registerSimpleBlockItem(BLOCK);
+        ITEMS.register(NAME, () -> new BlockItem(BLOCK.get(), new Item.Properties()) {
+            @Override
+            protected boolean updateCustomBlockEntityTag(BlockPos pos, Level level, Player player, ItemStack stack,
+                                                         BlockState state) {
+                return false; // A controller item never imports world identity.
+            }
+        });
         BLOCKS.register(bus);
         ITEMS.register(bus);
         ENTITIES.register(bus);
@@ -54,8 +64,9 @@ public final class FactoryController extends BaseEntityBlock {
 
     @Override
     public void setPlacedBy(Level level, BlockPos pos, BlockState state, LivingEntity placer, ItemStack stack) {
-        if (!level.isClientSide() && placer instanceof Player player && level.getBlockEntity(pos) instanceof Entity controller) {
-            controller.setOwner(player.getUUID());
+        if (level instanceof ServerLevel server && placer instanceof Player player) {
+            var controller = loaded(server, pos);
+            if (controller != null) controller.claim(player.getUUID());
         }
     }
 
@@ -67,11 +78,9 @@ public final class FactoryController extends BaseEntityBlock {
             } else {
                 var controller = loaded(serverLevel, pos);
                 if (controller == null) return InteractionResult.PASS;
-                if (controller.owner == null) controller.setOwner(actor.getUUID());
+                if (controller.ownerId() == null) controller.claim(actor.getUUID());
                 if (controller.ownedBy(actor.getUUID())) {
                     ControllerLifecycle.activate(actor, pos);
-                } else if (actor.hasPermissions(2)) {
-                    ControllerLifecycle.openConsole(actor, LiveLineData.get(serverLevel).editLines(actor.getUUID()));
                 } else {
                     actor.displayClientMessage(Component.translatable("autoui.controller.not_owner"), true);
                 }
@@ -83,51 +92,83 @@ public final class FactoryController extends BaseEntityBlock {
     @Override
     protected void onRemove(BlockState state, Level level, BlockPos pos, BlockState replacement, boolean moving) {
         if (!state.is(replacement.getBlock()) && level instanceof ServerLevel serverLevel) {
-            var owner = level.getBlockEntity(pos) instanceof Entity controller ? controller.owner : null;
-            ControllerLifecycle.removed(serverLevel, pos, owner);
+            var controller = level.getBlockEntity(pos) instanceof Entity entity ? entity : null;
+            ControllerLifecycle.removed(serverLevel, pos, controller);
         }
         super.onRemove(state, level, pos, replacement, moving);
     }
 
-    static Entity loaded(ServerLevel level, BlockPos pos) {
+    public static Entity loaded(ServerLevel level, BlockPos pos) {
         return pos != null && level.hasChunkAt(pos) && level.getBlockState(pos).is(BLOCK.get())
                 && level.getBlockEntity(pos) instanceof Entity controller && !controller.isRemoved() ? controller : null;
     }
 
-    static final class Entity extends BlockEntity {
-        private UUID owner;
+    public static final class Entity extends BlockEntity {
+        private static final String ID = "controller_id", OWNER = "owner";
+        private UUID controllerId = UUID.randomUUID();
+        private UUID ownerId;
+        private boolean identityLoaded, needsIdentitySave = true;
 
         Entity(BlockPos pos, BlockState state) { super(TYPE.get(), pos, state); }
-        boolean ownedBy(UUID id) { return id.equals(owner); }
+        public UUID controllerId() { return controllerId; }
+        public UUID ownerId() { return ownerId; }
+        boolean ownedBy(UUID id) { return id.equals(ownerId); }
 
-        private void setOwner(UUID owner) {
-            this.owner = owner;
+        private void claim(UUID owner) {
+            if (ownerId != null) return;
+            ownerId = owner;
             setChanged();
-            trackOwner();
+            trackController();
         }
 
         @Override
         protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
             super.loadAdditional(tag, registries);
-            owner = tag.hasUUID("owner") ? tag.getUUID("owner") : null;
+            if (identityLoaded) return;
+            if (tag.hasUUID(ID)) {
+                controllerId = tag.getUUID(ID);
+                needsIdentitySave = false;
+            }
+            ownerId = tag.hasUUID(OWNER) ? tag.getUUID(OWNER) : null;
         }
 
         @Override
         protected void saveAdditional(CompoundTag tag, HolderLookup.Provider registries) {
             super.saveAdditional(tag, registries);
-            if (owner != null) tag.putUUID("owner", owner);
+            if (level == null || !level.isClientSide()) {
+                tag.putUUID(ID, controllerId);
+                if (ownerId != null) tag.putUUID(OWNER, ownerId);
+            }
         }
 
         @Override
-        public void onLoad() { trackOwner(); }
+        public void removeComponentsFromTag(CompoundTag tag) {
+            tag.remove(ID);
+            tag.remove(OWNER);
+        }
 
-        private void trackOwner() {
-            if (level instanceof ServerLevel serverLevel && owner != null) FactoryScheduler.track(serverLevel, worldPosition, owner);
+        @Override
+        public void onLoad() {
+            identityLoaded = true;
+            if (level instanceof ServerLevel && needsIdentitySave) {
+                setChanged();
+                needsIdentitySave = false;
+            }
+            trackController();
+        }
+
+        private void trackController() {
+            if (level instanceof ServerLevel server && ownerId != null
+                    && LiveLineData.get(server).registerController(controllerId, ownerId, worldPosition) != null) {
+                FactoryScheduler.track(server, worldPosition, controllerId);
+            }
         }
 
         @Override
         public void setRemoved() {
-            if (level instanceof ServerLevel serverLevel) FactoryScheduler.untrack(serverLevel, worldPosition);
+            if (level instanceof ServerLevel server && server.getBlockEntity(worldPosition) == this) {
+                FactoryScheduler.untrack(server, worldPosition);
+            }
             super.setRemoved();
         }
     }

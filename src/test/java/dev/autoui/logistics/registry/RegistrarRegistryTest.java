@@ -54,24 +54,45 @@ class RegistrarRegistryTest {
         var stranger = registry.library(OTHER);
         var original = device(ID, LINE, BlockPos.ZERO);
         owner.put(original);
-        assertEquals(original, registry.at(BlockPos.ZERO).device());
+        assertEquals(original, owner.at(BlockPos.ZERO).device());
         assertNull(stranger.device(ID));
 
-        assertThrows(IllegalArgumentException.class, () -> stranger.put(device(OTHER, GLOBAL, BlockPos.ZERO)));
         owner.put(original.withBinding(BlockPos.ZERO, Direction.NORTH, true));
         assertTrue(owner.device(ID).lost());
-        assertNull(registry.at(BlockPos.ZERO));
+        assertTrue(registry.registrationsAt(BlockPos.ZERO).isEmpty());
         assertEquals(0, registry.activeCount());
         assertThrows(IllegalArgumentException.class, () -> stranger.put(device(ID, GLOBAL, BlockPos.ZERO)));
         stranger.put(device(OTHER, GLOBAL, BlockPos.ZERO));
         owner.put(original.withBinding(BlockPos.ZERO.east(), Direction.WEST, false));
         assertEquals(2, registry.activeCount());
-        assertEquals(OTHER, registry.at(BlockPos.ZERO).device().id());
+        assertEquals(OTHER, stranger.at(BlockPos.ZERO).device().id());
         assertEquals(Direction.WEST, owner.device(ID).front());
 
         owner.put(owner.device(ID).withBinding(BlockPos.ZERO, Direction.NORTH, true));
         owner.remove(ID);
         assertEquals(OTHER, registry.nextActive().device().id());
+    }
+
+    @Test
+    void twoLibrariesIndependentlyReserveTheSamePhysicalBuffer() {
+        var registry = new RegistrarRegistry();
+        var north = registry.library(OWNER);
+        var south = registry.library(OTHER);
+        var first = device(ID, GLOBAL, BlockPos.ZERO);
+        var second = device(OTHER, LINE, BlockPos.ZERO);
+        north.put(first);
+        south.put(second);
+
+        assertEquals(first, north.device(ID));
+        assertEquals(second, south.device(OTHER));
+        assertEquals(first, north.at(BlockPos.ZERO).device());
+        assertEquals(second, south.at(BlockPos.ZERO).device());
+        assertEquals(2, registry.activeCount());
+        assertThrows(IllegalArgumentException.class, () -> north.put(device(new UUID(0, 4), LINE, BlockPos.ZERO)));
+        north.destroy();
+        assertNull(north.at(BlockPos.ZERO));
+        assertEquals(List.of(south.at(BlockPos.ZERO)), registry.registrationsAt(BlockPos.ZERO));
+        assertEquals(second, registry.nextActive().device());
     }
 
     @Test
@@ -173,7 +194,7 @@ class RegistrarRegistryTest {
         loaded.load(saved, Set.of(LINE));
         assertFalse(loaded.storageAvailable());
         assertNull(loaded.device(ID));
-        assertNull(registry.at(BlockPos.ZERO));
+        assertNull(loaded.at(BlockPos.ZERO));
         assertFalse(registry.hasDevice(ID));
         assertThrows(RegistrarRegistry.StorageLimitExceeded.class, () -> loaded.put(device(OTHER, LINE, BlockPos.ZERO)));
         assertEquals(saved, loaded.save());

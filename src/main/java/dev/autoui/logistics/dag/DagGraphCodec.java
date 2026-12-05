@@ -16,10 +16,10 @@ import java.util.HashMap;
 
 /**
  * Versioned binary form for logical graphs; world bindings and transit are stored separately.
- * Version 11 stores stable IDs independently of list order and dense execution indices.
+ * Version 12 belongs to controller-hosted graphs; stable IDs are independent of execution indices.
  */
 public final class DagGraphCodec {
-    private static final int VERSION = 11;
+    private static final int VERSION = 12;
     private static final MediaType[] MEDIA = MediaType.values();
     private static final EdgeRole[] ROLES = EdgeRole.values();
     private static final ThresholdRule.Mode[] MODES = ThresholdRule.Mode.values();
