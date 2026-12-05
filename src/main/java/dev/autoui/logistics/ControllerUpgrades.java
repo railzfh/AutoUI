@@ -147,6 +147,7 @@ public final class ControllerUpgrades {
         stored.card = nextCard;
         stored.revision++;
         graph.data().setDirty();
+        ControllerAccess.refreshProfile(level, entity);
         return Result.APPLIED;
     }
 

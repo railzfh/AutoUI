@@ -24,7 +24,6 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.item.component.CustomData;
-import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
@@ -38,6 +37,7 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.common.util.BlockSnapshot;
 import net.neoforged.neoforge.common.util.FakePlayer;
 import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
+import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.gametest.GameTestHolder;
@@ -56,6 +56,7 @@ import static dev.autoui.logistics.ControllerUpgrades.Result.*;
 public final class ControllerUpgradeGameTests {
     private static final BlockPos HOST = new BlockPos(3, 1, 3);
     private static BlockPos refuseDropsAt;
+    private static BlockPos refusePlacementAt;
     private static Runnable duringPayout;
 
     @SubscribeEvent
@@ -67,6 +68,11 @@ public final class ControllerUpgradeGameTests {
             duringPayout = null;
             callback.run();
         }
+    }
+
+    @SubscribeEvent
+    public static void refusePlacement(BlockEvent.EntityPlaceEvent event) {
+        if (event.getPos().equals(refusePlacementAt)) event.setCanceled(true);
     }
 
     @GameTest(template = "line_test")
@@ -132,6 +138,12 @@ public final class ControllerUpgradeGameTests {
             helper.assertTrue(collaborator.getInventory().getItem(0).isEmpty(), "consume final hotbar chip");
             helper.assertValueEqual(collaborator.getInventory().getItem(9).getCount(), 1, "consume just one backpack chip");
             helper.assertValueEqual(physical.upgrades(), new State(new Levels(2, 0, 0), 0, 2), "only one track and its revision change");
+            collaborator.getInventory().setItem(10, new ItemStack(FactoryUpgrades.CHIP.get(), 16));
+            helper.assertValueEqual(act(collaborator, physical, UPGRADE_SPEED), APPLIED, "buy third level for four chips");
+            helper.assertValueEqual(act(collaborator, physical, UPGRADE_SPEED), APPLIED, "buy fourth level for eight chips");
+            helper.assertValueEqual(act(collaborator, physical, UPGRADE_SPEED), MAX_LEVEL, "capped track refuses a fifth purchase");
+            helper.assertValueEqual(collaborator.getInventory().getItem(10).getCount(), 5, "rejection at max does not spend");
+            helper.assertValueEqual(physical.upgrades(), new State(new Levels(4, 0, 0), 0, 4), "rejection at max does not bump revision");
             helper.succeed();
         } finally {
             level.removeBlock(pos, false);
@@ -165,12 +177,15 @@ public final class ControllerUpgradeGameTests {
         var owner = new Actor(level, 0);
         var physical = place(level, pos, owner);
         try {
+            var line = LiveLineData.get(level).controllerAt(pos).active();
+            var graph = line.dag;
             var named = namedCard();
             var inventory = owner.getInventory();
             helper.assertTrue(ControllerAccess.openLocal(owner, level, pos), "owner opens host");
             inventory.setItem(0, named.copy());
             helper.assertValueEqual(act(owner, physical, INSTALL_T1), APPLIED, "installing a card takes the real stack");
             helper.assertTrue(inventory.getItem(0).isEmpty(), "the inserted card left the inventory");
+            helper.assertValueEqual(line.profile.controllerRadius(), 32, "the actual loaded host sees T1 immediately");
             for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) inventory.setItem(i, new ItemStack(Items.COBBLESTONE, 64));
 
             helper.assertValueEqual(act(owner, physical, REMOVE_CARD), INVENTORY_FULL, "no emergency world drop on full inventory");
@@ -184,9 +199,12 @@ public final class ControllerUpgradeGameTests {
             helper.assertValueEqual(act(owner, physical, INSTALL_T2), APPLIED, "consuming the last incoming card makes room");
             helper.assertTrue(ItemStack.matches(inventory.getItem(9), named), "return the original card stack with exact components");
             helper.assertValueEqual(physical.upgrades(), new State(Levels.ZERO, 2, 2), "the swap applies once");
+            helper.assertValueEqual(line.profile.controllerRadius(), 64, "the actual loaded host sees T2 immediately");
             inventory.setItem(10, ItemStack.EMPTY);
             helper.assertValueEqual(act(owner, physical, REMOVE_CARD), APPLIED, "the now empty slot can receive the removed card");
             helper.assertTrue(ItemStack.matches(inventory.getItem(10), incoming.copyWithCount(1)), "the incoming card kept its components");
+            helper.assertValueEqual(line.profile.controllerRadius(), 16, "the actual loaded host has the base range again");
+            helper.assertTrue(line.dag == graph, "profile refresh must not replace the program");
             helper.assertTrue(drops(level, pos).isEmpty(), "no swap silently drops cards in the world");
             helper.succeed();
         } finally {
@@ -235,20 +253,32 @@ public final class ControllerUpgradeGameTests {
             var injection = original.saveWithFullMetadata(level.registryAccess());
             BlockItem.setBlockEntityData(replacing, original.getType(), injection);
             owner.getInventory().setItem(0, replacing);
-            var context = new BlockPlaceContext(new UseOnContext(owner, InteractionHand.MAIN_HAND, hit(pos)));
-            helper.assertTrue(((BlockItem) replacing.getItem()).place(context).consumesAction(), "vanilla BlockItem places the salvage");
+            var before = replacing.copy();
+            refusePlacementAt = pos;
+            helper.assertFalse(replacing.useOn(new UseOnContext(owner, InteractionHand.MAIN_HAND, hit(pos))).consumesAction(),
+                    "NeoForge placement cancellation rejects the controller");
+            helper.assertTrue(ItemStack.matches(replacing, before), "canceled placement preserves the exact item");
+            helper.assertTrue(FactoryController.loaded(level, pos) == null && data.controllerAt(pos) == null,
+                    "canceled placement never registers a host");
+            refusePlacementAt = null;
+            helper.assertTrue(replacing.useOn(new UseOnContext(owner, InteractionHand.MAIN_HAND, hit(pos))).consumesAction(),
+                    "vanilla BlockItem places the salvage");
             helper.assertTrue(replacing.isEmpty(), "survival placement consumes the actual stack");
             var restored = FactoryController.loaded(level, pos);
+            restored.trackController();
             helper.assertFalse(restored.controllerId().equals(original.controllerId()), "item cannot import a world identity");
             helper.assertValueEqual(restored.upgrades(), new State(new Levels(1, 1, 1), 0, 0), "only the levels restore");
             var fresh = data.controllerAt(pos).active();
             helper.assertValueEqual(fresh.name, "Line 1", "replacement gets the default canvas");
             helper.assertTrue(fresh.dag.graph.nodes().isEmpty() && fresh.pendingCount() == 0, "replacement has no graph or escrow");
+            helper.assertValueEqual(fresh.profile.intervalTicks(), 15, "the newly registered world host uses the carried speed");
+            helper.assertValueEqual(fresh.profile.maxParallelMembersPerNode(), 32, "the newly registered world host uses the carried array level");
             var pickedAgain = FactoryController.BLOCK.get().asItem().getDefaultInstance();
             restored.saveToItem(pickedAgain, level.registryAccess());
             helper.assertTrue(pickedAgain.getComponentsPatch().isEmpty(), "placement never stores the carried component as pick data");
             helper.succeed();
         } finally {
+            refusePlacementAt = null;
             level.removeBlock(pos, false);
         }
     }

@@ -78,6 +78,7 @@ public final class FactoryController extends BaseEntityBlock {
 
             @Override
             public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
+                super.appendHoverText(stack, context, tooltip, flag);
                 var levels = stack.get(ControllerUpgrades.LEVELS.get());
                 if (levels != null) tooltip.add(Component.translatable("item.autoui.factory_controller.saved_levels",
                         levels.speed(), levels.throughput(), levels.array()).withStyle(ChatFormatting.GRAY));
@@ -260,6 +261,7 @@ public final class FactoryController extends BaseEntityBlock {
 
         @Override
         protected void applyImplicitComponents(DataComponentInput components) {
+            super.applyImplicitComponents(components);
             // Consume it from the generic BE component map; setPlacedBy imports it only for a fresh host.
             components.get(ControllerUpgrades.LEVELS.get());
         }
@@ -334,6 +336,7 @@ public final class FactoryController extends BaseEntityBlock {
                     placementLevels = ControllerUpgrades.Levels.ZERO;
                     server.blockEntityChanged(worldPosition);
                 }
+                ControllerAccess.refreshProfile(server, this);
                 FactoryScheduler.track(server, worldPosition, controllerId);
                 if (needsIdentitySave) {
                     needsIdentitySave = false;
