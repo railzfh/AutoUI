@@ -68,5 +68,7 @@ tasks.named('test', Test) {
 }
 
 tasks.named('jar', Jar) {
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
     manifest.attributes('Implementation-Version': project.version)
 }

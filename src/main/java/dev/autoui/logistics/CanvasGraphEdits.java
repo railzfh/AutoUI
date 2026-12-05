@@ -76,6 +76,13 @@ final class CanvasGraphEdits {
         var next = GraphWorkQueue.prepareState(budget, target.graph(), target.devices(), target.members());
         for (int node : next.graph.nodes()) {
             budget.work(1);
+            var restored = next.members.get(node);
+            if (restored != null && restored.size() + 1 > profile.maxParallelMembersPerNode()) {
+                // A lower pack limit grandfathers existing bindings. An undo cannot enroll removed ones again.
+                var previous = current.members.getOrDefault(node, Map.of());
+                budget.work(restored.size());
+                if (!previous.entrySet().containsAll(restored.entrySet())) throw new Refused("limit");
+            }
             boolean bindingChanged = !Objects.equals(next.devices.get(node), current.devices.get(node))
                     || !Objects.equals(next.ports.get(node), current.ports.get(node))
                     || !Objects.equals(next.members.get(node), current.members.get(node));

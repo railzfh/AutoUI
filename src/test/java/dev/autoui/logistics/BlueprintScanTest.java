@@ -127,10 +127,12 @@ class BlueprintScanTest {
         var ports = List.of(new Need(ITEM, NORTH, false, true));
         var primary = new Slot(0, false, new Placement(BlockPos.ZERO, CHEST, ports), null);
         var member = new Slot(0, 7, false, new Placement(BlockPos.ZERO.east(), CHEST, ports), null);
+        roundTrip(Reply.CODEC, new Reply(REQUEST, Status.READY, TOKEN, false, List.of(primary,
+                new Slot(0, 63, false, member.placement(), null))));
         for (var slots : List.of(
                 List.of(member),
                 List.of(primary, member, new Slot(0, 7, false, new Placement(BlockPos.ZERO.west(), CHEST, ports), null)),
-                List.of(primary, new Slot(0, 16, false, member.placement(), null)),
+                List.of(primary, new Slot(0, 64, false, member.placement(), null)),
                 List.of(primary, new Slot(2, false, primary.placement(), null)),
                 List.of(primary, new Slot(0, 7, false,
                         new Placement(new BlockPos(30_000_000, 0, 0), CHEST, ports), null)),
