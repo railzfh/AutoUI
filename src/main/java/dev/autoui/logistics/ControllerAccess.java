@@ -237,12 +237,20 @@ public final class ControllerAccess {
         return new ProbeScope(scope, oldLine);
     }
 
+    /** Reconcile after registration or a committed upgrade; do not publish packets from here. */
+    static void refreshProfile(ServerLevel level, FactoryController.Entity entity) {
+        if (entity != null && entity.getLevel() == level && FactoryController.loaded(level, entity.getBlockPos()) == entity) {
+            resolve(level, entity.getBlockPos(), entity.controllerId());
+        }
+    }
+
     private static LoadedHost resolve(ServerLevel level, BlockPos pos, UUID expected) {
         var entity = FactoryController.loaded(level, pos);
         if (entity == null || entity.ownerId() == null || expected != null && !entity.controllerId().equals(expected)) return null;
         var data = LiveLineData.existing(level);
         var lines = data == null ? null : data.findController(entity.controllerId());
         if (lines == null || !lines.matches(entity.controllerId(), entity.ownerId(), pos)) return null;
+        if (data.balanceManaged) lines.refreshProfile(FactoryBalance.current(), entity.upgrades());
         return new LoadedHost(level, new HostRef(level.dimension(), pos, entity.controllerId()), entity.ownerId(), data, lines);
     }
 

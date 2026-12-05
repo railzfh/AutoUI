@@ -50,13 +50,15 @@ public final class LiveLineData extends SavedData {
     private boolean retryingDrops;
     final RegistrarRegistry registrar = new RegistrarRegistry();
     final ExecutionProfile profile;
+    final boolean balanceManaged;
 
-    public LiveLineData() { this(ExecutionProfile.DEFAULT); }
-    LiveLineData(ExecutionProfile profile) { this(profile, null); }
+    public LiveLineData() { this(ExecutionProfile.DEFAULT, null, true); }
+    LiveLineData(ExecutionProfile profile) { this(profile, null, false); }
 
-    private LiveLineData(ExecutionProfile profile, CompoundTag quarantined) {
+    private LiveLineData(ExecutionProfile profile, CompoundTag quarantined, boolean balanceManaged) {
         this.profile = Objects.requireNonNull(profile);
         this.quarantined = quarantined;
+        this.balanceManaged = balanceManaged;
     }
 
     @Override
@@ -171,6 +173,8 @@ public final class LiveLineData extends SavedData {
 
     static final class PlayerLines {
         private ExecutionProfile profile, deferredProfile;
+        private FactoryBalance appliedBalance;
+        private ControllerUpgrades.State appliedUpgrades;
         private final ArrayList<Line> lines = new ArrayList<>();
         final DagHandoffIndex handoffs = new DagHandoffIndex();
         final RegistrarRegistry.Library registrar;
@@ -198,6 +202,15 @@ public final class LiveLineData extends SavedData {
         }
 
         ExecutionProfile profile() { return profile; }
+
+        void refreshProfile(FactoryBalance balance, ControllerUpgrades.State upgrades) {
+            if (balance == appliedBalance && upgrades.equals(appliedUpgrades)) return;
+            var levels = upgrades.levels();
+            updateProfile(ExecutionProfile.controller(balance.speedTicks(levels.speed()), balance.throughputMultiplier(levels.throughput()),
+                    balance.arrayMembers(levels.array()), balance.radius(upgrades.rangeTier())));
+            appliedBalance = balance;
+            appliedUpgrades = upgrades;
+        }
 
         void updateProfile(ExecutionProfile next) {
             if (profile.equals(next)) {
@@ -438,7 +451,7 @@ public final class LiveLineData extends SavedData {
                             + "Controllers are disabled in this dimension; the original data will not be overwritten.",
                     FILE_ID, hasVersion ? version : "non-integer", WAVE_25_VERSION, VERSION);
             // Minecraft treats a failed deserializer as absent data and allows a new table to replace it.
-            return new LiveLineData(ExecutionProfile.DEFAULT, tag.copy());
+            return new LiveLineData(ExecutionProfile.DEFAULT, tag.copy(), false);
         }
         var data = new LiveLineData();
         if (version < WAVE_25_VERSION) {
