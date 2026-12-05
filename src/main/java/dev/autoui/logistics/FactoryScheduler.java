@@ -130,14 +130,15 @@ public final class FactoryScheduler {
                 idle++;
                 continue;
             }
-            boolean first = attempted.isEmpty();
+            boolean first = !intervalFixture && attempted.isEmpty();
             var hosts = first ? owner.first : owner.spare;
             var host = hosts.getFirst();
             String dimension = host.dimension.location().toString();
             try (var selection = intervalFixture ? Work.UNLIMITED : governor.work(new Context(id, dimension, host.id, null))) {
                 if (!selection.maintenance(1)) break;
-                // Spare visits cannot move the next first-access grant at any of the three tiers.
-                if (first) rotation.owners.putLast(id, owner);
+                // Metered spare visits cannot move the next first-access grant.
+                // Full intervals have no spare lane; the next interval follows the last visit.
+                if (first || intervalFixture) rotation.owners.putLast(id, owner);
                 hosts.addLast(host);
                 var candidate = candidate(server, host);
                 if (candidate == null) {

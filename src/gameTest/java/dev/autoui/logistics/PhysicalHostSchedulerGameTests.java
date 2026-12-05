@@ -19,6 +19,7 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -136,6 +137,47 @@ public final class PhysicalHostSchedulerGameTests {
         } finally {
             level.removeBlock(anchor, false);
             level.removeBlock(second, false);
+            level.removeBlock(from, false);
+            level.removeBlock(to, false);
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void fullIntervalPicksUpAtTheFirstDeferredOwner(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var origin = helper.absolutePos(new BlockPos(1, 2, 1));
+        var from = origin.above();
+        var to = from.east();
+        var anchors = new ArrayList<BlockPos>();
+        var lines = new ArrayList<LiveLineData.Line>();
+        var data = LiveLineData.get(level);
+        try {
+            barrel(level, from);
+            barrel(level, to);
+            for (int i = 0; i < 9; i++) {
+                var anchor = origin.offset(i % 3 * 2, 0, i / 3 * 2);
+                anchors.add(anchor);
+                var id = place(level, anchor, owner(level));
+                install(level, id, from, to, i);
+                lines.add(data.findController(id).active());
+            }
+
+            var firstHost = data.controllerAt(anchors.getFirst());
+            helper.assertTrue(firstHost.create(), "the first host has another running line");
+            install(level, firstHost.controllerId, from, to, 20);
+            var extra = firstHost.active();
+
+            FactoryScheduler.runInterval(level.getServer());
+            helper.assertTrue(lines.subList(0, 8).stream().allMatch(line -> line.timingSnapshot().samples() == 1),
+                    "one turn for each of the first eight physical owners");
+            helper.assertFalse(lines.getLast().timingSnapshot().sampled() || extra.timingSnapshot().sampled(),
+                    "the turn limit defers the ninth owner and the first owner's next line");
+            FactoryScheduler.runInterval(level.getServer());
+            helper.assertTrue(lines.getLast().timingSnapshot().sampled(), "the ninth owner runs next");
+            helper.assertTrue(extra.timingSnapshot().sampled(), "then the first owner's second line gets a turn");
+            helper.succeed();
+        } finally {
+            anchors.forEach(pos -> level.removeBlock(pos, false));
             level.removeBlock(from, false);
             level.removeBlock(to, false);
         }
