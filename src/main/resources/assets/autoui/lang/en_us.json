@@ -109,7 +109,7 @@
   "autoui.blueprint.export_short": "Export",
   "autoui.blueprint.export_unavailable": "Cannot copy this blueprint. Check for changed device bindings.",
   "autoui.blueprint.copied": "Blueprint copied to the clipboard.",
-  "autoui.blueprint.legacy_version": "Blueprint versions v1 through v10 are no longer supported. Rebuild the line and export it as v11.",
+  "autoui.blueprint.legacy_version": "Blueprint versions v1 through v11 are no longer supported. Rebuild the line and export it as v12.",
   "autoui.blueprint.invalid": "Invalid blueprint [%s] at %s: %s",
   "autoui.live.title": "Factory Console",
   "autoui.live.open": "Factory console",

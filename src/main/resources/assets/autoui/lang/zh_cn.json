@@ -109,7 +109,7 @@
   "autoui.blueprint.export_short": "导出",
   "autoui.blueprint.export_unavailable": "无法复制蓝图，请检查设备绑定是否已改变。",
   "autoui.blueprint.copied": "蓝图已复制到剪贴板。",
-  "autoui.blueprint.legacy_version": "无法导入 v1 至 v10 的旧蓝图。请重新搭建产线并导出为 v11。",
+  "autoui.blueprint.legacy_version": "无法导入 v1 至 v11 的旧蓝图。请重新搭建产线并导出为 v12。",
   "autoui.blueprint.invalid": "无效蓝图 [%s]，位置 %s：%s",
   "autoui.live.title": "工厂中控台",
   "autoui.live.open": "工厂中控",
