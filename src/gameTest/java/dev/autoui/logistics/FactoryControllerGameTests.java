@@ -86,23 +86,22 @@ public final class FactoryControllerGameTests {
         var player = new Owner(level);
         var anchor = helper.absolutePos(ANCHOR);
         var source = helper.absolutePos(ANCHOR.west());
-        var edge = anchor.above(64);
-        var outside = edge.above();
+        var edge = anchor.offset(16, 16, 16);
+        var outside = edge.east();
         helper.assertFalse(consoleAllowed(player), "a permission-zero player needs a controller");
-        var controller = controller(helper);
         try {
             helper.setBlock(ANCHOR.west(), Blocks.CHEST);
             level.setBlockAndUpdate(edge, Blocks.CHEST.defaultBlockState());
             level.setBlockAndUpdate(outside, Blocks.CHEST.defaultBlockState());
-            place(level, anchor, controller, player);
+            var controller = place(level, anchor, player);
             click(player, anchor);
             helper.assertTrue(consoleAllowed(player), "survival permission was unlocked by right-click");
 
             var data = LiveLineData.get(level);
-            var line = data.find(player.getUUID());
+            var line = data.find(controller.controllerId());
             helper.assertValueEqual(add(player, line, source, Direction.NORTH), "ok", "in-area input");
-            helper.assertValueEqual(add(player, line, outside, Direction.NORTH), "denied", "65 blocks is outside");
-            helper.assertValueEqual(add(player, line, edge, Direction.NORTH), "ok", "64 blocks is included");
+            helper.assertValueEqual(add(player, line, outside, Direction.NORTH), "denied", "17 on one axis is outside");
+            helper.assertValueEqual(add(player, line, edge, Direction.NORTH), "ok", "16 on all three axes is included");
             helper.assertValueEqual(edit(player, line, DagNetwork.Op.ADD_EDGE, 0, 1).diagnostic(), "ok", "bind a real edge");
             chest(level, source).setItem(0, new ItemStack(Items.IRON_INGOT, 12));
             helper.assertTrue(startItems(player, data, line), "configured line can start");
@@ -141,24 +140,16 @@ public final class FactoryControllerGameTests {
             helper.assertFalse(consoleAllowed(guest), "someone else's controller cannot unlock survival access");
             helper.assertValueEqual(guest.message, Component.translatable("autoui.controller.not_owner"), "ownership feedback");
             helper.assertTrue(consoleAllowed(owner), "the original owner can activate it");
-            guest.permission = 2;
             var data = LiveLineData.get(level);
-            var guestLines = data.editLines(guest.getUUID());
-            var guestLine = guestLines.active();
-            helper.setBlock(ANCHOR.west(), Blocks.BARREL);
-            helper.setBlock(ANCHOR.east(), Blocks.BARREL);
-            helper.assertValueEqual(add(guest, guestLine, anchor.west(), Direction.NORTH), "ok", "direct source");
-            helper.assertValueEqual(add(guest, guestLine, anchor.east(), Direction.NORTH), "ok", "direct target");
-            helper.assertValueEqual(edit(guest, guestLine, DagNetwork.Op.ADD_EDGE, 0, 1).diagnostic(), "ok", "direct edge");
-            guestLine.dag.edge(0).pending = new ItemStack(Items.IRON_INGOT, 3);
+            var owned = data.controllerAt(anchor);
+            guest.permission = 2;
+            helper.assertFalse(consoleAllowed(guest), "OP has no personal direct path");
+            guest.permission = 0;
+            owned.permissions = owned.permissions.withExplicit(guest.getUUID(), ControllerRole.VIEWER);
             click(guest, anchor);
-            helper.assertTrue(consoleAllowed(guest), "an OP keeps direct access");
-            helper.assertTrue(guestLines.controllerPos == null, "opening a foreign console must preserve direct access");
-            helper.assertValueEqual(LiveLineService.toggleAutoResume(guest, LiveLineData.get(level), "line-1"),
-                    "controller_required", "an OP cannot resume through another owner's controller");
-            level.removeBlock(anchor, false);
-            helper.assertTrue(LiveLineService.recover(guest, data, guestLine) && !guestLine.hasPendingItems(),
-                    "the OP can still retrieve held stock after the foreign console is removed");
+            var guestView = ControllerAccess.activeGraph(guest);
+            helper.assertTrue(guestView.owner() == owned && !guestView.scope().canWrite(), "viewer sees exactly the owner's graph");
+            helper.assertTrue(data.findController(guest.getUUID()) == null, "viewing never creates a personal factory");
             helper.succeed();
         } finally {
             level.removeBlock(anchor, false);
@@ -166,23 +157,23 @@ public final class FactoryControllerGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void removingControllerImmediatelyStopsEveryLineWithoutChangingItsGraph(GameTestHelper helper) {
+    public static void removingControllerStopsEveryLineAndReplacementStartsBlank(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var first = fixture.configure();
             fixture.enableResume(first);
             fixture.start(first);
-            fixture.owned.create();
+            fixture.createLine();
             var second = fixture.configure();
             fixture.start(second);
-            var graph = first.dag.graph;
-
             fixture.level.removeBlock(fixture.anchor, false);
-            helper.assertTrue(fixture.owned.controllerPos == null, "anchor pointer cleared synchronously");
+            helper.assertTrue(fixture.data.findController(fixture.hostId) == null, "host table removed synchronously");
             helper.assertFalse(first.running || second.running, "every graph stopped, including the nonselected one");
             helper.assertFalse(first.desiredRunning, "removal cancels recorded intent");
-            helper.assertValueEqual(first.dag.graph, graph, "controller removal does not rewrite topology");
-            place(fixture.level, fixture.anchor, controller(helper), fixture.owner);
+            var replacement = place(fixture.level, fixture.anchor, fixture.owner);
             click(fixture.owner, fixture.anchor);
+            helper.assertFalse(fixture.hostId.equals(replacement.controllerId()), "same position receives a different host ID");
+            helper.assertTrue(fixture.data.find(replacement.controllerId()).dag.graph.nodes().isEmpty(),
+                    "replacement cannot inherit the removed program");
             FactoryScheduler.runInterval(fixture.level.getServer(), List.of());
             fixture.assertStock(32, 0);
             helper.succeed();
@@ -190,7 +181,7 @@ public final class FactoryControllerGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void onlyOptedInGraphAndEnabledEdgesSurviveLeavingAndReload(GameTestHelper helper) {
+    public static void playerTravelDoesNotPauseLiveControllersButOnlyOptedInGraphsResumeAfterReload(GameTestHelper helper) {
         try (var fixture = new Fixture(helper, 80_000, 4000)) {
             fixture.seedItems(640);
             var running = fixture.configure();
@@ -199,13 +190,13 @@ public final class FactoryControllerGameTests {
                     "ok", "disable only the fluid edge before starting");
             fixture.start(running);
 
-            fixture.owned.create();
+            fixture.createLine();
             var paused = fixture.configure();
             fixture.enableResume(paused);
             fixture.start(paused);
             LiveLineService.stop(fixture.data, paused);
 
-            fixture.owned.create();
+            fixture.createLine();
             var ordinary = fixture.configure();
             fixture.start(ordinary);
             var registries = fixture.level.registryAccess();
@@ -215,7 +206,8 @@ public final class FactoryControllerGameTests {
             var traveler = new Owner(server.getLevel(Level.NETHER), fixture.owner.getGameProfile());
             NeoForge.EVENT_BUS.post(new PlayerEvent.PlayerChangedDimensionEvent(traveler, fixture.level.dimension(), Level.NETHER));
             helper.assertTrue(running.running, "opted-in graph keeps running in the original dimension");
-            helper.assertFalse(ordinary.running, "unopted graph stops on dimension change");
+            helper.assertTrue(ordinary.running, "loaded controller keeps running independently of the owner");
+            LiveLineService.stop(fixture.data, ordinary);
             FactoryScheduler.runInterval(server, List.of(traveler));
             fixture.assertDelivery(384, 32_768);
 
@@ -223,8 +215,8 @@ public final class FactoryControllerGameTests {
             var storage = fixture.level.getDataStorage();
             storage.set(LiveLineData.FILE_ID, reloaded);
             try {
-                var restored = reloaded.findLines(fixture.owner.getUUID());
-                helper.assertValueEqual(restored.controllerPos, fixture.anchor, "player's dimension anchor persisted");
+                var restored = reloaded.findController(fixture.hostId);
+                helper.assertValueEqual(restored.controllerPos, fixture.anchor, "the physical controller position persisted");
                 helper.assertFalse(restored.byId(running.id).running, "loading NBT does not itself start transport");
                 var controller = fixture.level.getBlockEntity(fixture.anchor);
                 var controllerTag = controller.saveWithFullMetadata(registries);
@@ -278,11 +270,11 @@ public final class FactoryControllerGameTests {
             target.loadWithComponents(unlocked, registries);
 
             var far = new BlockPos(28_000_000, fixture.source.getY(), 28_000_000);
-            var scope = ControllerAccess.world(fixture.level, fixture.owner.getUUID(), fixture.anchor);
+            var scope = ControllerAccess.world(fixture.level, fixture.hostId, fixture.anchor);
             helper.assertFalse(fixture.level.hasChunkAt(far), "far endpoint starts unloaded");
             helper.assertValueEqual(UniversalDeviceAdapter.probeContainer(scope, far, Direction.NORTH).status(),
                     Availability.UNLOADED, "offline probe refuses unloaded endpoint");
-            var missing = ControllerAccess.world(fixture.level, fixture.owner.getUUID(), far);
+            var missing = ControllerAccess.world(fixture.level, fixture.hostId, far);
             helper.assertFalse(UniversalDeviceAdapter.probeContainer(missing, fixture.source, Direction.NORTH).isAvailable(),
                     "an unloaded anchor gives no world access");
             helper.assertFalse(fixture.level.hasChunkAt(far), "neither probe loaded the chunk");
@@ -293,7 +285,7 @@ public final class FactoryControllerGameTests {
 
             fixture.level.removeBlockEntity(fixture.anchor);
             fixture.level.removeBlock(fixture.anchor, false);
-            helper.assertTrue(fixture.owned.controllerPos == null && !line.desiredRunning,
+            helper.assertTrue(fixture.data.findController(fixture.hostId) == null && !line.desiredRunning,
                     "removal must cancel the position's saved intent even if the block entity is already gone");
             FactoryScheduler.runInterval(server, List.of());
             fixture.assertStock(32, 0);
@@ -302,7 +294,7 @@ public final class FactoryControllerGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void controllerFieldsAndCommandsRoundTripWithV20(GameTestHelper helper) {
+    public static void controllerFieldsAndCommandsRoundTrip(GameTestHelper helper) {
         try (var fixture = new Fixture(helper)) {
             var line = fixture.configure();
             helper.assertValueEqual(LiveLineService.toggleAutoResume(fixture.owner, fixture.data, "line-99"),
@@ -325,10 +317,6 @@ public final class FactoryControllerGameTests {
                 var request = new LiveLineNetwork.Request(Action.TOGGLE_AUTO_RESUME, line.id);
                 LiveLineNetwork.Request.CODEC.encode(buf, request);
                 helper.assertValueEqual(LiveLineNetwork.Request.CODEC.decode(buf), request, "expected line ID and action roundtrip");
-                buf.clear();
-                var open = new LiveLineNetwork.OpenConsolePayload();
-                LiveLineNetwork.OpenConsolePayload.CODEC.encode(buf, open);
-                helper.assertValueEqual(LiveLineNetwork.OpenConsolePayload.CODEC.decode(buf), open, "console open roundtrip");
                 helper.assertValueEqual(buf.readableBytes(), 0, "payload is consumed exactly");
             } finally {
                 buf.release();
@@ -343,10 +331,17 @@ public final class FactoryControllerGameTests {
         return block;
     }
 
-    private static void place(ServerLevel level, BlockPos pos, Block block, Owner owner) {
+    static FactoryController.Entity place(ServerLevel level, BlockPos pos, ServerPlayer owner) {
+        var block = FactoryController.BLOCK.get();
         var state = block.defaultBlockState();
         level.setBlockAndUpdate(pos, state);
         block.setPlacedBy(level, pos, state, owner, new ItemStack(block));
+        return FactoryController.loaded(level, pos);
+    }
+
+    static boolean open(ServerPlayer player, BlockPos pos) {
+        player.setPos(pos.getX() + 0.5, pos.getY() + 1, pos.getZ() + 0.5);
+        return ControllerAccess.openLocal(player, player.serverLevel(), pos);
     }
 
     private static void click(Owner player, BlockPos pos) {
@@ -380,8 +375,9 @@ public final class FactoryControllerGameTests {
     }
 
     static boolean startItems(Owner owner, LiveLineData data, LiveLineData.Line line) {
-        var scope = ControllerAccess.graph(owner, data.findLines(owner.getUUID()).controllerPos);
-        return (data.find(owner.getUUID()) == line ? LiveLineService.start(scope, data, line)
+        var graph = ControllerAccess.activeGraph(owner);
+        var scope = graph.scope();
+        return scope != null && (graph.line() == line ? LiveLineService.start(scope, data, line)
                 : LiveLineService.resume(scope, data, line)).runnable();
     }
 
@@ -390,10 +386,10 @@ public final class FactoryControllerGameTests {
     }
 
     private static boolean consoleAllowed(ServerPlayer player) {
-        return ControllerAccess.denial(player, ControllerAccess.position(player)) == null;
+        return ControllerAccess.activeGraph(player).scope() != null;
     }
 
-    static final class Owner extends ServerPlayer {
+    static class Owner extends ServerPlayer {
         Component message;
         BlockHitResult aimed;
         int permission;
@@ -418,6 +414,7 @@ public final class FactoryControllerGameTests {
         final ServerLevel level;
         final Owner owner;
         final BlockPos anchor, source, target;
+        final UUID hostId;
         final LiveLineData data;
         final LiveLineData.PlayerLines owned;
         final Ports from, to;
@@ -439,9 +436,8 @@ public final class FactoryControllerGameTests {
             anchor = helper.absolutePos(ANCHOR);
             source = anchor.west();
             target = anchor.east(2);
-            var controller = controller(helper);
-            place(level, anchor, controller, owner);
-            click(owner, anchor);
+            hostId = place(level, anchor, owner).controllerId();
+            helper.assertTrue(open(owner, anchor), "fixture installs an authorized controller session");
             level.setBlockAndUpdate(source, Blocks.CHEST.defaultBlockState());
             level.setBlockAndUpdate(target, Blocks.CHEST.defaultBlockState());
             seedItems(32);
@@ -449,7 +445,7 @@ public final class FactoryControllerGameTests {
             PORTS.put(source, from);
             PORTS.put(target, to);
             data = LiveLineData.get(level);
-            owned = data.findLines(owner.getUUID());
+            owned = data.findController(hostId);
         }
 
         void seedItems(int count) {
@@ -465,9 +461,17 @@ public final class FactoryControllerGameTests {
 
         LiveLineData.Line configure() {
             var line = owned.active();
+            helper.assertTrue(ControllerAccess.selectLine(owner, line.id), "fixture selects the controller's canvas in the actor session");
             bindItems(line, source, target);
             bindMedia(line, ENERGY);
             bindMedia(line, FLUID);
+            return line;
+        }
+
+        LiveLineData.Line createLine() {
+            helper.assertTrue(owned.create(), "fixture creates another canvas on the same controller");
+            var line = owned.active();
+            helper.assertTrue(ControllerAccess.selectLine(owner, line.id), "fixture selects the new canvas in the actor session");
             return line;
         }
 
