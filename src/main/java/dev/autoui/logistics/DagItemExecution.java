@@ -128,7 +128,9 @@ final class DagItemExecution {
         boolean probedTarget = false, retryTarget = false;
         boolean fairCandidate = false;
         Deferred deferred = null;
-        int extraPackets = TransferSlots.PER_STEP - 1;
+        // Keep the slot scan bounded, but let a productive high-stack slot use the upgraded
+        // allowance. Each additional packet still reserves work and rechecks live access.
+        int extraPackets = Math.max(TransferSlots.PER_STEP, Math.ceilDiv(budget, PACKET_LIMIT)) - 1;
         var outcome = Status.EMPTY;
         try {
             scan:

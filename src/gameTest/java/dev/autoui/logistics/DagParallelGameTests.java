@@ -681,6 +681,31 @@ public final class DagParallelGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void upgradedSingleHighStackRouteCanSpendItsWholeEightfoldAllowance(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.controller(20, 8, 16, 16))) {
+            var source = new ItemStackHandler() {
+                @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                    helper.assertTrue(amount <= 64, "upgrade must not ask a handler for oversized packets");
+                    return super.extractItem(slot, amount, simulate);
+                }
+            };
+            var sink = new ItemStackHandler() {
+                @Override protected int getStackLimit(int slot, ItemStack stack) { return 4096; }
+                @Override public int getSlotLimit(int slot) { return 4096; }
+            };
+            source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 2100));
+            f.install(ITEM, List.of(edge(0, 0, 1, ITEM)),
+                    Map.of(0, f.port(2, new Ports(source, null, null)), 1, f.port(3, new Ports(sink, null, null))), Map.of());
+            f.start();
+            f.turn();
+            helper.assertValueEqual(sink.getStackInSlot(0).getCount(), 2048, "32 legal packets in a funded upgraded turn");
+            helper.assertValueEqual(source.getStackInSlot(0).getCount(), 52, "the source paid exactly that amount");
+            helper.assertValueEqual(f.line.pendingCount(), 0, "no remainder was stranded");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void machineConsumptionBetweenPacketsCannotSpendTheSourceReserve(GameTestHelper helper) {
         try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
             var source = new ItemStackHandler(2) {
