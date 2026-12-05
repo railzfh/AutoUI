@@ -654,7 +654,8 @@ public final class LiveLineNetwork {
         if (token(graph) != null) sendSnapshot(player, graph, true, false);
         else {
             var host = OPENED.get(player);
-            if (host != null) sendEmpty(player, host.token(), BlockingReason.CONTROLLER_REQUIRED);
+            if (host != null) sendEmpty(player, host.token(),
+                    ControllerAccess.canAct(player) ? BlockingReason.CONTROLLER_REQUIRED : BlockingReason.UNAUTHORIZED);
         }
     }
 
@@ -674,7 +675,8 @@ public final class LiveLineNetwork {
             return null;
         }
         if (error == null) return target;
-        if (lane != CONSOLE_SYNC) feedback(player, host.equals(token(target)) ? "line_changed" : "session_expired");
+        if (lane != CONSOLE_SYNC) feedback(player, !ControllerAccess.canAct(player) ? "unauthorized"
+                : host.equals(token(target)) ? "line_changed" : "session_expired");
         var opened = OPENED.get(player);
         if (opened != null && opened.token().equals(host)) syncActive(player);
         return null;

@@ -43,6 +43,7 @@ import net.minecraft.network.ConnectionProtocol;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
 import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
 import net.minecraft.resources.ResourceLocation;
@@ -75,6 +76,7 @@ import net.neoforged.neoforge.items.ItemStackHandler;
 import net.neoforged.neoforge.network.registration.ChannelAttributes;
 import net.neoforged.neoforge.network.registration.NetworkChannel;
 import net.neoforged.neoforge.network.registration.NetworkPayloadSetup;
+import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
@@ -476,6 +478,8 @@ public final class BlueprintScanGameTests {
         var host = new HostToken(UUID.randomUUID(), UUID.randomUUID(), level.dimension().location());
         var page = batch.page(PagedWire.Kind.READ, 1, host,
                 null, null, UUID.randomUUID(), 0);
+        helper.assertTrue(NetworkRegistry.getCodec(ResourceLocation.parse("autoui:view_page_v27"), ConnectionProtocol.PLAY,
+                PacketFlow.CLIENTBOUND) == null, "no v27 graph transport is registered");
         var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), level.registryAccess());
         try {
             var codec = ClientboundCustomPayloadPacket.GAMEPLAY_STREAM_CODEC;

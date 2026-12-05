@@ -1,7 +1,9 @@
 package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
+import dev.autoui.canvas.blueprint.WorkflowBlueprint;
 import dev.autoui.logistics.BlueprintScanNetwork.ConfirmRequest;
+import dev.autoui.logistics.BlueprintScanNetwork.ScanRequest;
 import dev.autoui.logistics.BlueprintScanNetwork.Status;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.MediaType;
@@ -41,6 +43,9 @@ public final class HostBoundWireGameTests {
             var first = open(helper, actor, level, p1);
             var oldToken = LiveLineNetwork.token(first);
             var stop = new Request(oldToken, UUID.randomUUID(), first.line().id, first.line().graphRevision, new Run(false));
+            var empty = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Empty", List.of(), List.of());
+            var preview = BlueprintScanService.scan(actor, ScanRequest.forBlueprint(oldToken, UUID.randomUUID(), first.line().id, empty));
+            helper.assertValueEqual(preview.status(), Status.READY, "the first host issued a real blueprint preview");
             var second = open(helper, actor, level, p2);
             second.line().graphRevision = first.line().graphRevision;
             second.line().running = true;
@@ -48,6 +53,9 @@ public final class HostBoundWireGameTests {
             helper.assertValueEqual(first.line().id, second.line().id, "the local IDs deliberately collide");
             helper.assertValueEqual(CanvasEditService.apply(actor, stop).view().diagnostic(), "stale", "host switch rejects the old stop");
             helper.assertTrue(second.line().running, "the other factory was not stopped");
+            helper.assertValueEqual(BlueprintScanService.confirm(actor,
+                    new ConfirmRequest(oldToken, UUID.randomUUID(), first.line().id, preview.token())).status(),
+                    Status.STALE_PREVIEW, "host switch also invalidates the blueprint confirmation");
             helper.assertTrue(ControllerAccess.openLocal(actor, level, p1), "the original host can be reopened");
             helper.assertValueEqual(CanvasEditService.apply(actor, stop).view().diagnostic(), "stale", "reopening issues a fresh session");
             var reopen = ControllerAccess.activeGraph(actor);
@@ -97,9 +105,11 @@ public final class HostBoundWireGameTests {
             level.setBlockAndUpdate(destination, Blocks.BARREL.defaultBlockState());
             var block = ResourceLocation.withDefaultNamespace("barrel");
             var face = Direction.NORTH;
-            var edge = new DagGraph.Edge(0, 0, 1, List.of(), true, DagGraph.NO_RELAY, MediaType.ITEM,
-                    face.get3DDataValue(), face.get3DDataValue());
-            first.installGraph(new DagLineState(new DagGraph(List.of(0, 1), List.of(edge)),
+            int north = face.get3DDataValue();
+            var edge = new DagGraph.Edge(0, 0, 1, List.of(), true, DagGraph.NO_RELAY, MediaType.ITEM, north, north);
+            first.installGraph(new DagLineState(new DagGraph(List.of(0, 1), List.of(edge),
+                    List.of(new DagGraph.Port(0, MediaType.ITEM, north, DagGraph.Port.OUTPUT),
+                            new DagGraph.Port(1, MediaType.ITEM, north, DagGraph.Port.INPUT))),
                     Map.of(0, new DagLineState.Device(source, block, face, face),
                             1, new DagLineState.Device(destination, block, face, face))));
             first.dag.edge(0).pending = new ItemStack(Items.IRON_INGOT, 3);
@@ -115,6 +125,41 @@ public final class HostBoundWireGameTests {
             level.removeBlock(pos, false);
             level.removeBlock(pos.north(), false);
             level.removeBlock(pos.south(), false);
+        }
+        helper.succeed();
+    }
+
+    @GameTest(template = "line_test")
+    public static void viewerXrayJumpFocusesThePeerWithoutChangingTheFactoryOrOwnersSelection(GameTestHelper helper) {
+        try (var factory = new FactoryControllerGameTests.Fixture(helper)) {
+            var buffer = factory.anchor.east();
+            factory.level.setBlockAndUpdate(buffer, Blocks.BARREL.defaultBlockState());
+            try {
+                var producer = factory.owned.active();
+                factory.bindItems(producer, factory.source, buffer);
+                helper.assertValueEqual(FactoryControllerGameTests.edit(factory.owner, producer, DagNetwork.Op.TOGGLE_HANDOFF,
+                        1, -1).diagnostic(), "ok", "producer exposes the real buffer");
+                var consumer = factory.createLine();
+                factory.bindItems(consumer, buffer, factory.target);
+                helper.assertValueEqual(FactoryControllerGameTests.edit(factory.owner, consumer, DagNetwork.Op.TOGGLE_HANDOFF,
+                        0, -1).diagnostic(), "ok", "consumer connects to the same buffer");
+                var viewer = new FactoryControllerGameTests.Owner(factory.level);
+                helper.assertValueEqual(ControllerAccess.grant(factory.owner, factory.hostId, viewer.getUUID(), ControllerRole.VIEWER),
+                        ControllerAccess.AclResult.APPLIED, "allow viewing without editing");
+                helper.assertTrue(FactoryControllerGameTests.open(viewer, factory.anchor), "open the consumer canvas as viewer");
+                var host = LiveLineNetwork.token(ControllerAccess.activeGraph(viewer));
+                var revision = producer.graphRevision;
+                var result = CanvasEditService.jump(viewer,
+                        new DagNetwork.JumpRequest(host, UUID.randomUUID(), consumer.id, 0, producer.id, 1));
+                helper.assertValueEqual(producer.id, result.lineId(), "the live link supplies the peer's canvas");
+                helper.assertValueEqual(1, result.focusedNode(), "the peer's shared node gets focus");
+                helper.assertTrue(ControllerAccess.activeGraph(viewer).line() == producer, "only the viewer navigated");
+                helper.assertTrue(ControllerAccess.activeGraph(factory.owner).line() == consumer && factory.owned.active() == consumer,
+                        "neither the owner nor the saved default selection moved");
+                helper.assertValueEqual(revision, producer.graphRevision, "read-only navigation did not invalidate another actor's graph revision");
+            } finally {
+                factory.level.removeBlock(buffer, false);
+            }
         }
         helper.succeed();
     }
