@@ -123,6 +123,7 @@ public final class FactoryScheduler {
         governor.beginTick(tick);
         var attempted = new HashSet<Line>();
         long dispatchNanos = 0;
+        boolean findingFirstRunnable = true;
         int width = Math.min(OWNER_VISITS, Math.min(governor.limits().maintenance(), rotation.owners.size()));
         var order = new ArrayList<UUID>(width);
         for (var id : rotation.owners.keySet()) {
@@ -138,8 +139,9 @@ public final class FactoryScheduler {
             }
             try (var selection = governor.work(new Context(id, null, null))) {
                 if (!selection.maintenance(1)) break;
-                // Rotate who gets a fresh tick independently of who we can visit on the remainder of this tick.
-                if (visits == 0) rotation.owners.putLast(id, owner);
+                // Pass idle owners as well as the first runnable owner. Otherwise a long idle prefix can
+                // repeatedly give the same busy owner the entire commit lane on adjacent ticks.
+                if (findingFirstRunnable && visits < width) rotation.owners.putLast(id, owner);
                 var player = online.apply(id);
                 owner.playerDimension(player == null ? null : player.serverLevel().dimension());
                 if (owner.dimensions.isEmpty()) {
@@ -162,6 +164,7 @@ public final class FactoryScheduler {
                     idle++;
                     continue;
                 }
+                findingFirstRunnable = false;
                 attempted.add(line);
                 idle = 0;
                 try (var work = governor.work(new Context(id, dimension.location().toString(), line.id))) {

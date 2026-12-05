@@ -21,6 +21,10 @@ import java.util.List;
 public final class WorkBudgetSchedulerGameTests {
     @GameTest(template = "line_test")
     public static void eachOwnerGetsFirstAccessWhenOneSettlementConsumesTheWriteLane(GameTestHelper helper) {
+        var idle = new Owner(helper.getLevel());
+        var governor = new WorkBudgetGovernor(new WorkBudgetGovernor.Limits(
+                256, 16, 2, 4, 64, 100, 100, 100, 100, 100, 10, 32, 32, 32), () -> 0);
+        FactoryScheduler.runTick(helper.getLevel().getServer(), List.of(idle), 0, governor);
         try (var f = new Fixture(helper)) {
             f.seedItems(1024);
             f.bindItems(f.owned.active(), f.source, f.target);
@@ -42,13 +46,11 @@ public final class WorkBudgetSchedulerGameTests {
                     "ok", "direct edge");
             helper.assertTrue(FactoryControllerGameTests.startItems(other, f.data, line), "direct owner may start");
             try {
-                var governor = new WorkBudgetGovernor(new WorkBudgetGovernor.Limits(
-                        256, 16, 2, 4, 64, 100, 100, 100, 100, 100, 10, 32, 32, 32), () -> 0);
                 var first = new WorkBudgetGovernor.Context(f.owner.getUUID(), f.level.dimension().location().toString(), f.owned.active().id);
                 var second = new WorkBudgetGovernor.Context(other.getUUID(), f.level.dimension().location().toString(), line.id);
                 var server = f.level.getServer();
                 for (int tick = 1; tick <= 2; tick++) {
-                    FactoryScheduler.runTick(server, List.of(f.owner, other), tick, governor);
+                    FactoryScheduler.runTick(server, List.of(idle, f.owner, other), tick, governor);
                     helper.assertValueEqual(governor.snapshot().current().commit().units(), 2L, "one indivisible item settlement per tick");
                 }
                 helper.assertTrue(governor.snapshot(first).total().moved() > 0, "anchored owner got a settlement");
