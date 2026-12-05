@@ -1,5 +1,7 @@
 package dev.autoui.logistics;
 
+import dev.autoui.logistics.WorkBudgetGovernor.Context;
+
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.MinecraftServer;
@@ -7,33 +9,37 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.neoforged.neoforge.energy.IEnergyStorage;
 
-import java.util.Collections;
-import java.util.List;
+import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.WeakHashMap;
 
 /** The host's private FE balance, shared by all sides and all of its lines. */
 public final class FactoryEnergy {
     private static final String STORED = "factory_energy_fe", IDLE_TICK = "factory_energy_idle_tick";
-    private static final WeakHashMap<ServerLevel, Set<FactoryController.Entity>> LOADED = new WeakHashMap<>();
-    private static final WeakHashMap<MinecraftServer, Settings> SETTINGS = new WeakHashMap<>();
+    private static final int RECONCILES_PER_TICK = 16;
+    private static final Context CONFIG_WORK = new Context(null, null, null);
+    private static final WeakHashMap<ServerLevel, Set<FactoryEnergy>> LOADED = new WeakHashMap<>();
+    private static final WeakHashMap<MinecraftServer, Reconciliation> RECONCILIATIONS = new WeakHashMap<>();
 
     public record Snapshot(boolean enabled, int storedFe, int capacityFe) {}
 
-    private record Settings(boolean enabled, int capacity) {}
     private enum Charge { CHECK, IDLE, OPERATION }
 
     private final FactoryController.Entity host;
     private int stored;
     private long idlePaidTick = Long.MIN_VALUE;
+    private ServerLevel trackedLevel;
+    private Reconciliation reconciliation;
+    private long reconciledEpoch;
     private final IEnergyStorage input = new IEnergyStorage() {
         @Override public int receiveEnergy(int amount, boolean simulate) {
             var balance = FactoryBalance.current();
+            int capacity = capacity(balance);
             if (!balance.powerEnabled() || amount <= 0) return 0;
             var chunk = writableChunk();
             if (chunk == null) return 0;
-            int usable = Math.min(stored, balance.capacityFe());
-            int accepted = Math.min(amount, balance.capacityFe() - usable);
+            int usable = Math.min(stored, capacity);
+            int accepted = Math.min(amount, capacity - usable);
             if (!simulate && accepted > 0) update(chunk, usable + accepted);
             return accepted;
         }
@@ -42,7 +48,8 @@ public final class FactoryEnergy {
         @Override public int getEnergyStored() { return Math.min(stored, getMaxEnergyStored()); }
         @Override public int getMaxEnergyStored() {
             var balance = FactoryBalance.current();
-            return balance.powerEnabled() && writableChunk() != null ? balance.capacityFe() : 0;
+            int capacity = capacity(balance);
+            return balance.powerEnabled() && writableChunk() != null ? capacity : 0;
         }
         @Override public boolean canExtract() { return false; }
         @Override public boolean canReceive() { return getMaxEnergyStored() > 0; }
@@ -58,8 +65,9 @@ public final class FactoryEnergy {
 
     Snapshot snapshot() {
         var balance = FactoryBalance.current();
+        int capacity = capacity(balance);
         return balance.powerEnabled()
-                ? new Snapshot(true, Math.min(stored, balance.capacityFe()), balance.capacityFe())
+                ? new Snapshot(true, Math.min(stored, capacity), capacity)
                 : new Snapshot(false, 0, 0);
     }
 
@@ -69,6 +77,7 @@ public final class FactoryEnergy {
 
     private boolean charge(long tick, Charge charge) {
         var balance = FactoryBalance.current();
+        int capacity = capacity(balance);
         if (!balance.powerEnabled()) return true;
         if (!(host.getLevel() instanceof ServerLevel level)) return false;
         // Persist on the world clock; the scheduler's server tick counter resets on restart.
@@ -77,7 +86,7 @@ public final class FactoryEnergy {
         var levels = host.upgrades().levels();
         long operation = balance.operationFe()
                 + ((long) levels.speed() + levels.throughput() + levels.array()) * balance.upgradeSurchargeFe();
-        int usable = Math.min(stored, balance.capacityFe());
+        int usable = Math.min(stored, capacity);
         // Do not burn a trickle refill on idle while no indivisible operation can be funded.
         if (operation + idle > usable) return false;
         if (charge == Charge.CHECK) return true;
@@ -115,7 +124,7 @@ public final class FactoryEnergy {
     }
 
     void save(CompoundTag tag) {
-        if (stored != 0) tag.putInt(STORED, Math.min(stored, FactoryBalance.current().capacityFe()));
+        if (stored != 0) tag.putInt(STORED, Math.min(stored, capacity(FactoryBalance.current())));
         if (idlePaidTick != Long.MIN_VALUE) tag.putLong(IDLE_TICK, idlePaidTick);
     }
 
@@ -144,33 +153,111 @@ public final class FactoryEnergy {
     }
 
     void track(ServerLevel level) {
-        LOADED.computeIfAbsent(level, ignored -> Collections.newSetFromMap(new WeakHashMap<>())).add(host);
+        if (trackedLevel != null && trackedLevel != level) untrack(trackedLevel);
+        if (reconciliation == null) {
+            trackedLevel = level;
+            reconciliation = RECONCILIATIONS.computeIfAbsent(level.getServer(), ignored -> new Reconciliation());
+            reconciliation.observe(FactoryBalance.current());
+            reconciliation.add(this);
+            LOADED.computeIfAbsent(level, ignored -> new LinkedHashSet<>()).add(this);
+        } else {
+            reconciliation.observe(FactoryBalance.current());
+        }
     }
 
     void untrack(ServerLevel level) {
+        if (trackedLevel != level) return;
+        unlink();
         var entities = LOADED.get(level);
-        if (entities != null && entities.remove(host) && entities.isEmpty()) LOADED.remove(level);
+        if (entities != null && entities.remove(this) && entities.isEmpty()) LOADED.remove(level);
     }
 
-    static void forget(ServerLevel level) { LOADED.remove(level); }
-    static void forget(MinecraftServer server) { SETTINGS.remove(server); }
+    private void unlink() {
+        reconciliation.remove(this);
+        reconciliation = null;
+        trackedLevel = null;
+    }
 
-    static void reconcileConfig(MinecraftServer server) {
-        var balance = FactoryBalance.current();
-        var previous = SETTINGS.get(server);
-        if (previous != null && previous.enabled() == balance.powerEnabled()
-                && previous.capacity() == balance.capacityFe()) return;
-        SETTINGS.put(server, new Settings(balance.powerEnabled(), balance.capacityFe()));
-        boolean invalidate = (previous != null && previous.enabled()) != balance.powerEnabled();
-        for (var level : server.getAllLevels()) {
-            var entities = LOADED.get(level);
-            if (entities == null) continue;
-            for (var host : List.copyOf(entities)) {
-                var buffer = host.energy();
-                var chunk = buffer.currentChunk();
-                if (chunk == null) continue;
-                buffer.update(chunk, Math.min(buffer.stored, balance.capacityFe()));
-                if (invalidate) level.invalidateCapabilities(host.getBlockPos());
+    static void forget(ServerLevel level) {
+        var entities = LOADED.remove(level);
+        if (entities != null) entities.forEach(FactoryEnergy::unlink);
+    }
+
+    static void forget(MinecraftServer server) {
+        for (var level : server.getAllLevels()) forget(level);
+        RECONCILIATIONS.remove(server);
+    }
+
+    private int capacity(FactoryBalance balance) {
+        if (!(host.getLevel() instanceof ServerLevel level) || !level.getServer().isSameThread()
+                || reconciliation == null) return balance.capacityFe();
+        reconciliation.observe(balance);
+        return reconciliation.capacity;
+    }
+
+    static void reconcileConfig(MinecraftServer server, long tick, WorkBudgetGovernor governor) {
+        var reconciliation = RECONCILIATIONS.get(server);
+        if (reconciliation != null) reconciliation.run(tick, governor);
+    }
+
+    private static final class Reconciliation {
+        private final LinkedHashSet<FactoryEnergy> buffers = new LinkedHashSet<>();
+        private FactoryBalance observed = FactoryBalance.current();
+        private int capacity = observed.capacityFe(), pending, visited;
+        private long epoch, tick = Long.MIN_VALUE;
+        private boolean running;
+
+        void observe(FactoryBalance balance) {
+            // Snapshot identity also catches enable/disable/enable between scheduler ticks.
+            if (observed == balance) return;
+            observed = balance;
+            epoch++;
+            pending = buffers.size();
+            // Do not expose discarded FE if a capacity increase overtakes an unfinished shrink.
+            capacity = pending == 0 ? balance.capacityFe() : Math.min(capacity, balance.capacityFe());
+        }
+
+        void add(FactoryEnergy buffer) {
+            buffers.add(buffer);
+            buffer.reconciledEpoch = epoch;
+            if (buffer.stored > capacity) {
+                buffer.reconciledEpoch--;
+                pending++;
+            }
+        }
+
+        void remove(FactoryEnergy buffer) {
+            if (buffers.remove(buffer) && buffer.reconciledEpoch != epoch && --pending == 0) {
+                capacity = observed.capacityFe();
+            }
+        }
+
+        void run(long now, WorkBudgetGovernor governor) {
+            if (running) return;
+            observe(FactoryBalance.current());
+            if (tick != now) {
+                tick = now;
+                visited = 0;
+            }
+            if (pending == 0 || visited == RECONCILES_PER_TICK) return;
+            running = true;
+            try (var work = governor.work(CONFIG_WORK)) {
+                int limit = Math.min(RECONCILES_PER_TICK - visited, buffers.size());
+                for (int i = 0; i < limit && pending > 0 && work.maintenance(1); i++) {
+                    visited++;
+                    var buffer = buffers.getFirst();
+                    // New publications invalidate the generation, not the position of this cursor.
+                    buffers.addLast(buffer);
+                    if (buffer.reconciledEpoch == epoch) continue;
+                    var chunk = buffer.writableChunk();
+                    if (chunk == null) continue; // onLoad can arrive before the host is published.
+                    buffer.update(chunk, Math.min(buffer.stored, capacity));
+                    buffer.reconciledEpoch = epoch;
+                    if (--pending == 0) capacity = observed.capacityFe();
+                    buffer.trackedLevel.invalidateCapabilities(buffer.host.getBlockPos());
+                }
+            } finally {
+                running = false;
             }
         }
     }

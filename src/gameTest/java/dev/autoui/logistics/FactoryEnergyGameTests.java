@@ -27,6 +27,7 @@ import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import net.neoforged.neoforge.items.ItemStackHandler;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -102,6 +103,98 @@ public final class FactoryEnergyGameTests {
             Config.apply(true, 120, 2, 7, 1);
             tick(f, 6, governor);
             helper.assertValueEqual(cache.getCapability().getEnergyStored(), 40, "raising capacity cannot restore dropped FE");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void capabilityReloadUsesTheMaintenanceLaneAndKeepsItsPlaceAcrossNewEpochs(GameTestHelper helper) {
+        try (var power = new Config(false, 100, 2, 7); var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var positions = new ArrayList<BlockPos>();
+            var caches = new ArrayList<BlockCapabilityCache<IEnergyStorage, Direction>>();
+            var invalidations = new AtomicInteger();
+            try {
+                for (int i = 1; i <= 40; i++) {
+                    var pos = f.anchor.above(i);
+                    f.level.setBlockAndUpdate(pos, FactoryController.BLOCK.get().defaultBlockState());
+                    positions.add(pos);
+                    var cache = BlockCapabilityCache.create(Capabilities.EnergyStorage.BLOCK, f.level, pos, Direction.SOUTH,
+                            () -> true, invalidations::incrementAndGet);
+                    caches.add(cache);
+                    helper.assertTrue(cache.getCapability() == null, "unclaimed controller cached no FE while disabled");
+                }
+                tick(f, 1, budget(256, 4096));
+                Config.apply(true, 100, 2, 7, 1);
+                tick(f, 2, budget(256, 0));
+                helper.assertValueEqual(invalidations.get(), 0, "a closed maintenance lane cannot invalidate FE capabilities");
+
+                var generous = budget(256, 4096);
+                tick(f, 3, generous);
+                int first = invalidations.get();
+                helper.assertTrue(first > 0 && first < caches.size(), "one tick does bounded work even with ample lane budget");
+                tick(f, 3, generous);
+                helper.assertValueEqual(invalidations.get(), first, "another call in the same tick cannot repeat the burst");
+
+                var single = budget(256, 1);
+                for (int time = 4; time <= 4 + positions.size(); time++) {
+                    // Keep publishing while the sweep is behind. It must not return to the first host.
+                    Config.apply(true, 100, 3 + time % 2, 7, 1);
+                    int before = invalidations.get();
+                    tick(f, time, single);
+                    helper.assertTrue(invalidations.get() - before <= 1, "a single maintenance unit cannot publish multiple hosts");
+                }
+                helper.assertValueEqual(invalidations.get(), caches.size(), "every loaded controller converges despite repeated reloads");
+                for (var cache : caches) {
+                    var port = cache.getCapability();
+                    helper.assertTrue(port != null, "all cached absences can refresh");
+                    helper.assertValueEqual(port.receiveEnergy(100, false), 100, "charge every receiver before shrinking");
+                }
+
+                long shrink = 5L + positions.size();
+                Config.apply(true, 40, 2, 7, 1);
+                tick(f, shrink, budget(256, 0));
+                Config.apply(true, 100, 2, 7, 1);
+                for (long time = shrink + 1; time <= shrink + 1 + positions.size(); time++) tick(f, time, single);
+                for (var cache : caches) {
+                    var port = cache.getCapability();
+                    helper.assertValueEqual(port.getMaxEnergyStored(), 100, "raising capacity takes effect when the sweep finishes");
+                    helper.assertValueEqual(port.getEnergyStored(), 40, "unvisited stock cannot reappear after a skipped shrink");
+                }
+                helper.succeed();
+            } finally {
+                positions.forEach(pos -> f.level.removeBlock(pos, false));
+            }
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void reloadConvergesWhenCapabilityDiscoveryHappensBetweenSchedulerTicks(GameTestHelper helper) {
+        try (var power = new Config(true, 100, 2, 7); var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var governor = budget(256, 4096);
+            tick(f, 1, governor);
+            var old = input(f);
+            helper.assertValueEqual(old.receiveEnergy(70, false), 70, "charge before a transient disable");
+            Config.apply(false, 100, 2, 7, 1);
+            helper.assertValueEqual(old.receiveEnergy(30, false), 0, "retained handler fails closed before maintenance");
+            helper.assertValueEqual(old.getEnergyStored(), 0, "disabled handler exposes no stored charge");
+            var late = BlockCapabilityCache.create(Capabilities.EnergyStorage.BLOCK, f.level, f.anchor, Direction.SOUTH);
+            helper.assertTrue(late.getCapability() == null, "a late consumer caches the disabled publication");
+            Config.apply(true, 100, 2, 7, 1);
+            tick(f, 2, governor);
+            var enabled = late.getCapability();
+            helper.assertTrue(enabled != null, "the scheduler still invalidates discovery after a skipped disable");
+            helper.assertValueEqual(enabled.getEnergyStored(), 70, "temporary disable neither loses nor adds FE");
+
+            Config.apply(false, 100, 2, 7, 1);
+            tick(f, 3, governor);
+            Config.apply(true, 100, 2, 7, 1);
+            var transientCache = BlockCapabilityCache.create(Capabilities.EnergyStorage.BLOCK, f.level, f.anchor, Direction.WEST);
+            var transientHandle = transientCache.getCapability();
+            helper.assertTrue(transientHandle != null, "a consumer discovers the short-lived enable");
+            Config.apply(false, 100, 2, 7, 1);
+            helper.assertFalse(transientHandle.canReceive(), "the retained input cannot stay live after disable");
+            tick(f, 4, governor);
+            helper.assertTrue(transientCache.getCapability() == null, "cached availability converges after a skipped enable");
             helper.succeed();
         }
     }

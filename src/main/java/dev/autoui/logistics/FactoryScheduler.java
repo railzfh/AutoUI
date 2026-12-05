@@ -14,6 +14,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.level.LevelEvent;
@@ -74,6 +75,16 @@ public final class FactoryScheduler {
         return controllers == null ? List.of() : Collections.unmodifiableSet(controllers.keySet());
     }
 
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void reconcilePower(ServerTickEvent.Pre event) {
+        // Claim this bounded share before post-tick maintenance (registrar and graph work).
+        var server = event.getServer();
+        var governor = workBudget(server);
+        long tick = server.getTickCount();
+        governor.beginTick(tick);
+        FactoryEnergy.reconcileConfig(server, tick, governor);
+    }
+
     @SubscribeEvent
     public static void tick(ServerTickEvent.Post event) {
         var server = event.getServer();
@@ -105,8 +116,8 @@ public final class FactoryScheduler {
 
     static void runTick(MinecraftServer server, long tick, WorkBudgetGovernor governor) {
         var rotation = rotation(server);
-        FactoryEnergy.reconcileConfig(server);
         governor.beginTick(tick);
+        FactoryEnergy.reconcileConfig(server, tick, governor);
         rotation.tickCosts.recordNanos(run(server, rotation, governor, tick));
     }
 
