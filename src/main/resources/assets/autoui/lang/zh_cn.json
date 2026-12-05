@@ -574,5 +574,9 @@
   "autoui.dag.status.edit_applied_refresh": "编辑已应用，请刷新画布。",
   "autoui.blueprint.status.transfer_busy": "预览传输繁忙，请重新扫描。",
   "autoui.blueprint.status.transfer_limit": "预览超出传输上限。",
-  "autoui.dag.status.edit_reply_unknown": "未收到编辑回执，编辑可能已生效；重试前请刷新。"
+  "autoui.dag.status.edit_reply_unknown": "未收到编辑回执，编辑可能已生效；重试前请刷新。",
+  "autoui.registrar.feedback.registry_storage_limit": "设备库超出存储字节预算。",
+  "autoui.registrar.feedback.registry_view_limit": "完整设备库超出同步预算，未打开不完整的列表。",
+  "autoui.registrar.feedback.registry_view_busy": "设备库同步繁忙，稍后重试。",
+  "autoui.registrar.feedback.registry_upgrade": "请升级至 AutoUI 0.4.0-alpha.2 或更新版本以打开扩展设备库。"
 }

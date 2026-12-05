@@ -54,15 +54,16 @@ final class RegistrarService {
         }
     }
 
-    static String click(Context ctx, BlockPos pos, Direction side, boolean sneak) {
+    static String click(Context ctx, BlockPos pos, Direction side, boolean sneak, GraphWorkQueue.Compiler compiler) {
+        if (!ctx.library().storageAvailable()) return "registry_storage_limit";
         try {
-            return editBinding(ctx, pos, side, sneak);
+            return editBinding(ctx, pos, side, sneak, compiler);
         } catch (IllegalArgumentException rejected) {
             return diagnostic(rejected);
         }
     }
 
-    private static String editBinding(Context ctx, BlockPos pos, Direction face, boolean sneak) {
+    private static String editBinding(Context ctx, BlockPos pos, Direction face, boolean sneak, GraphWorkQueue.Compiler compiler) {
         requireAvailable(ctx.access(), pos);
         var level = ctx.access().level();
         var block = UniversalDeviceAdapter.blockId(level, pos);
@@ -73,7 +74,7 @@ final class RegistrarService {
         var config = ctx.config().state();
         var target = ctx.selected();
         var kind = RegistrarClick.choose(ctx.config().deleting(), config.rebind() != null, found != null, sneak);
-        var batch = new RegistrarGraphEdits.Batch(ctx.owner());
+        var batch = new RegistrarGraphEdits.Batch(ctx.owner(), compiler);
         if (kind == RegistrarClick.Kind.DELETE_HINT) return "delete_hint";
         if (kind == RegistrarClick.Kind.UNREGISTER) {
             require(found != null, "unavailable");
@@ -135,9 +136,14 @@ final class RegistrarService {
     }
 
     static String apply(ServerPlayer player, Context ctx, Request request) {
+        return apply(player, ctx, request, GraphWorkQueue.Compiler.DIRECT);
+    }
+
+    static String apply(ServerPlayer player, Context ctx, Request request, GraphWorkQueue.Compiler compiler) {
         if (ctx == null) return "denied";
         var op = request.op();
         if (op == Op.SYNC) return null;
+        if (!ctx.library().storageAvailable()) return "registry_storage_limit";
         var selected = ctx.selected();
         var target = request.scope().isEmpty() ? selected : request.scope();
         if (op == Op.SELECT_SCOPE && !request.value().isEmpty()) target = request.value();
@@ -147,7 +153,7 @@ final class RegistrarService {
         if (canvas && !target.equals(ctx.owner().active().id)) return "stale";
         try {
             if (op.canvasEdit()) {
-                graphEdit(ctx, request);
+                graphEdit(ctx, request, compiler);
                 return null;
             }
             configure(ctx, request, target);
@@ -242,9 +248,9 @@ final class RegistrarService {
         config.filter(mode, argument);
     }
 
-    private static void graphEdit(Context ctx, Request request) {
+    private static void graphEdit(Context ctx, Request request, GraphWorkQueue.Compiler compiler) {
         var line = ctx.owner().active();
-        var batch = new RegistrarGraphEdits.Batch(ctx.owner());
+        var batch = new RegistrarGraphEdits.Batch(ctx.owner(), compiler);
         Device removed = null;
         switch (request.op()) {
             case REFERENCE -> {
@@ -291,13 +297,16 @@ final class RegistrarService {
     }
 
     static CompoundTag snapshot(Context ctx) {
-        if (ctx == null) return RegistrarSnapshot.empty();
+        if (ctx == null || !ctx.library().storageAvailable()) return RegistrarSnapshot.empty();
+        return RegistrarSnapshot.write(ctx.library(), lineNames(ctx), ctx.owner().active().id, ctx.access().level().dimension().location(),
+                device -> access(ctx.access(), device.pos()) == Availability.AVAILABLE,
+                device -> RegistrarGraphEdits.refs(ctx.owner(), device));
+    }
+
+    static Map<String, String> lineNames(Context ctx) {
         var names = new LinkedHashMap<String, String>();
         ctx.owner().all().forEach(line -> names.put(line.id, line.name));
-        var refs = RegistrarGraphEdits.refs(ctx.owner());
-        return RegistrarSnapshot.write(ctx.library(), names, ctx.owner().active().id, ctx.access().level().dimension().location(),
-                device -> access(ctx.access(), device.pos()) == Availability.AVAILABLE,
-                device -> refs.getOrDefault(device.id(), List.of()));
+        return names;
     }
 
     static boolean held(ServerPlayer player) {
@@ -316,7 +325,7 @@ final class RegistrarService {
 
     private static boolean visible(Context ctx, String scope, Device device) {
         List<Ref> refs = device.shared() && !GLOBAL.equals(scope)
-                ? RegistrarGraphEdits.refs(ctx.owner()).getOrDefault(device.id(), List.of()) : List.of();
+                ? RegistrarGraphEdits.refs(ctx.owner(), device) : List.of();
         return RegistrarRegistry.visibleIn(device, scope, refs);
     }
 
@@ -370,7 +379,11 @@ final class RegistrarService {
 
     static void feedback(ServerPlayer player, String key) {
         if (key == null) return;
-        var message = Component.translatable("autoui.registrar.feedback." + key);
+        var translation = switch (key) {
+            case "throttled", "edit_reply_unknown" -> "autoui.dag.status." + key;
+            default -> "autoui.registrar.feedback." + key;
+        };
+        var message = Component.translatable(translation);
         if ("type_mismatch".equals(key) || "horizontal_only".equals(key)) message.withStyle(ChatFormatting.RED);
         player.displayClientMessage(message, true);
     }

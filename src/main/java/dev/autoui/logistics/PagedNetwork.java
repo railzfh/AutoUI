@@ -34,6 +34,7 @@ import java.util.WeakHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
+import java.util.function.IntFunction;
 
 import static dev.autoui.logistics.PagedWire.IDLE_TICKS;
 import static dev.autoui.logistics.PagedWire.MAX_PENDING;
@@ -95,12 +96,19 @@ public final class PagedNetwork {
         return send(player, kind, line, revision, request, authorized, batch, ignored -> {});
     }
 
-    enum Failure { BUSY, STALE }
+    enum Failure { BUSY, STALE, REVOKED }
+    enum PageGate { SEND, DEFER, REVOKED }
 
     static boolean send(ServerPlayer player, Kind kind, String line, UUID revision, UUID request,
                         BooleanSupplier authorized, Batch batch, Consumer<Failure> abort) {
         var delivery = Delivery.create(player, kind, request);
         return delivery != null && delivery.bulk(line, revision, batch, authorized, abort);
+    }
+
+    static boolean sendGuarded(ServerPlayer player, Kind kind, String line, UUID revision, BooleanSupplier authorized,
+                               Batch batch, IntFunction<PageGate> beforePage, Runnable complete, Consumer<Failure> abort) {
+        var delivery = Delivery.create(player, kind, null);
+        return delivery != null && delivery.bulk(line, revision, batch, authorized, beforePage, complete, abort);
     }
 
     static void sendLive(ServerPlayer player, DagGraphPages.LiveDelivery view, BooleanSupplier statusGuard,
@@ -111,15 +119,17 @@ public final class PagedNetwork {
         var busy = status.selection() == null ? status : status.withoutTopology(GraphState.BUSY);
         var denied = LiveLineNetwork.Snapshot.empty(LiveLineNetwork.BlockingReason.CONTROLLER_REQUIRED, null);
         var redacted = send.live(denied);
+        BooleanSupplier mayRetainTopology = status.graphState() == GraphState.PENDING
+                ? () -> statusGuard.getAsBoolean() && graphGuard.getAsBoolean() : statusGuard;
         if (view.bulk() == null) {
-            send.control(send.live(status), statusGuard, redacted);
+            send.control(send.live(status), mayRetainTopology, redacted);
             return;
         }
         var noGraph = status.selection() == null ? redacted : send.live(status.withoutGraphAuthority());
         if (send.bulk(status.lineId(), status.graphRevision(), view.bulk(), graphGuard, reason ->
                 send.control(reason == Failure.BUSY ? send.live(busy) : noGraph, statusGuard, redacted))) {
             if (send.outbox.current(player, Kind.LIVE, status.lineId(), status.graphRevision())) {
-                send.control(send.live(status), statusGuard, redacted);
+                send.control(send.live(status), mayRetainTopology, redacted);
             }
         } else {
             send.control(graphGuard.getAsBoolean() ? send.live(busy) : noGraph, statusGuard, redacted);
@@ -201,8 +211,16 @@ public final class PagedNetwork {
         }
 
         boolean bulk(String line, UUID revision, Batch batch, BooleanSupplier allowed, Consumer<Failure> abort) {
+            return bulk(line, revision, batch, allowed, null, () -> {}, abort);
+        }
+
+        boolean bulk(String line, UUID revision, Batch batch, BooleanSupplier allowed, IntFunction<PageGate> beforePage,
+                     Runnable complete, Consumer<Failure> abort) {
             return outbox.offer(player, kind, line, revision, batch, tick(), () -> current() && allowed.getAsBoolean(),
-                    this::writable, i -> deliver(batch.page(kind, sequence, dimension(), line, revision, request, i)),
+                    this::writable, beforePage, i -> {
+                        deliver(batch.page(kind, sequence, dimension(), line, revision, request, i));
+                        if (i == batch.size() - 1) complete.run();
+                    },
                     failure -> { if (current()) abort.accept(failure); });
         }
 
@@ -341,15 +359,28 @@ public final class PagedNetwork {
     @SubscribeEvent
     public static void tick(ServerTickEvent.Post event) {
         var server = event.getServer();
+        GraphWorkQueue.tick(server);
         var outbox = OUTBOXES.get(server);
-        if (outbox != null) outbox.pump(server.getTickCount());
-        BlueprintUploads.expire(server, server.getTickCount());
+        int tick = server.getTickCount();
+        Outbox.Maintenance<ServerPlayer> maintenance = (player, line, units, operation) -> {
+            try (var work = GraphWorkQueue.budget(server).work(
+                    GraphWorkQueue.context(player.serverLevel(), player.getUUID(), line))) {
+                if (!work.maintenance(units)) return false;
+                operation.run();
+                return true;
+            }
+        };
+        if ((tick & 1) == 0) BlueprintUploads.expire(server, tick, maintenance);
+        if (outbox != null) outbox.pump(tick, maintenance);
+        if ((tick & 1) != 0) BlueprintUploads.expire(server, tick, maintenance);
     }
 
     @SubscribeEvent
     public static void stopped(ServerStoppedEvent event) {
         OUTBOXES.remove(event.getServer());
         BlueprintUploads.stop(event.getServer());
+        GraphWorkQueue.stop(event.getServer());
+        LiveLineNetwork.stopRefreshes(event.getServer());
     }
 
     @SubscribeEvent
@@ -371,6 +402,8 @@ public final class PagedNetwork {
         var outbox = OUTBOXES.get(player.serverLevel().getServer());
         if (outbox != null) outbox.drop(player);
         BlueprintUploads.drop(player);
+        GraphWorkQueue.drop(player);
+        LiveLineNetwork.dropRefresh(player);
     }
 
     static final class Outbox<P> {
@@ -383,6 +416,10 @@ public final class PagedNetwork {
         private final Map<P, Integer> controlSent = new HashMap<>();
         private long sequence;
         private int cost, tick, totalSent, totalControlSent;
+
+        interface Maintenance<P> {
+            boolean run(P owner, String line, int units, Runnable operation);
+        }
 
         long nextSequence() { return ++sequence; }
 
@@ -399,12 +436,18 @@ public final class PagedNetwork {
 
         boolean offer(P player, Kind kind, String line, UUID revision, Batch batch, int now,
                       BooleanSupplier authorized, BooleanSupplier writable, IntConsumer send, Consumer<Failure> abort) {
+            return offer(player, kind, line, revision, batch, now, authorized, writable, null, send, abort);
+        }
+
+        boolean offer(P player, Kind kind, String line, UUID revision, Batch batch, int now, BooleanSupplier authorized,
+                      BooleanSupplier writable, IntFunction<PageGate> beforePage, IntConsumer send, Consumer<Failure> abort) {
             var key = new Key<>(player, kind);
             remove(key);
             if (!authorized.getAsBoolean()) return false;
             startTick(now);
-            var transfer = new Transfer(line, revision, batch.size(), batch.cost(), now, authorized, writable, send, abort);
-            boolean immediate = pending.isEmpty() && canSend(player, transfer);
+            var transfer = new Transfer(line, revision, batch, now, authorized, writable, beforePage, send, abort);
+            // Guarded pages always use the metered pump, including their first page.
+            boolean immediate = beforePage == null && pending.isEmpty() && canSend(player, transfer);
             if (transfer.pages == 1 && immediate) {
                 sendOne(player, transfer);
                 return true;
@@ -420,7 +463,7 @@ public final class PagedNetwork {
         boolean sendOneNow(P player, Batch batch, int now, BooleanSupplier authorized, BooleanSupplier writable, IntConsumer send) {
             startTick(now);
             if (batch.size() != 1 || !pending.isEmpty() || !authorized.getAsBoolean()) return false;
-            var transfer = new Transfer(null, null, 1, 0, now, authorized, writable, send, ignored -> {});
+            var transfer = new Transfer(null, null, batch, now, authorized, writable, null, send, ignored -> {});
             if (!canSend(player, transfer)) return false;
             sendOne(player, transfer);
             return true;
@@ -449,9 +492,18 @@ public final class PagedNetwork {
         }
 
         void pump(int now) {
+            pump(now, (owner, line, units, operation) -> {
+                operation.run();
+                return true;
+            });
+        }
+
+        void pump(int now, Maintenance<P> maintenance) {
             startTick(now);
+            // Compact corrective receipts retain their separately bounded lane regardless of bulk maintenance.
             for (var key : new ArrayList<>(controls.keySet())) {
                 var notice = controls.get(key);
+                if (notice == null) continue;
                 if (now - notice.created >= IDLE_TICKS || !notice.current.getAsBoolean()) controls.remove(key);
                 else if (canSendControl(key.player, notice)) {
                     controls.remove(key);
@@ -459,21 +511,43 @@ public final class PagedNetwork {
                 }
             }
             for (int round = 0; round < PER_PLAYER_TICK; round++) {
-                for (var key : new ArrayList<>(pending.keySet())) {
-                    var transfer = pending.get(key);
-                    boolean authorized = transfer.authorized.getAsBoolean();
-                    if (!authorized || now - transfer.last >= IDLE_TICKS
-                            || now - transfer.created >= PagedWire.hardTicks(transfer.pages)) {
+                int sentBefore = totalSent;
+                int visits = pending.size();
+                for (int i = 0; i < visits && totalSent < PER_SERVER_TICK && !pending.isEmpty(); i++) {
+                    var entry = pending.firstEntry();
+                    var key = entry.getKey();
+                    var transfer = entry.getValue();
+                    if (!maintenance.run(key.player, transfer.line, transfer.batch.maintenanceUnits(transfer.next),
+                            () -> pumpTransfer(key, transfer, now))) return;
+                }
+                if (sentBefore == totalSent) break;
+            }
+        }
+
+        private void pumpTransfer(Key<P> key, Transfer transfer, int now) {
+            boolean authorized = transfer.authorized.getAsBoolean();
+            if (pending.get(key) != transfer) return; // Authorization hooks can revoke or replace a queued view.
+            if (!authorized || now - transfer.last >= IDLE_TICKS
+                    || now - transfer.created >= PagedWire.hardTicks(transfer.pages)) {
+                remove(key);
+                transfer.abort.accept(authorized ? Failure.BUSY : Failure.STALE);
+                return;
+            }
+            pending.putLast(key, transfer);
+            if (canSend(key.player, transfer)) {
+                if (transfer.beforePage != null) {
+                    var gate = transfer.beforePage.apply(transfer.next);
+                    if (pending.get(key) != transfer) return;
+                    if (gate == PageGate.REVOKED) {
                         remove(key);
-                        transfer.abort.accept(authorized ? Failure.BUSY : Failure.STALE);
-                    } else if (canSend(key.player, transfer)) {
-                        sendOne(key.player, transfer);
-                        remove(key);
-                        if (transfer.next < transfer.pages) {
-                            pending.put(key, transfer);
-                            cost += transfer.cost;
-                        }
+                        transfer.abort.accept(Failure.REVOKED);
                     }
+                    if (gate != PageGate.SEND) return;
+                }
+                try {
+                    sendOne(key.player, transfer);
+                } finally {
+                    if (transfer.next == transfer.pages && pending.get(key) == transfer) remove(key);
                 }
             }
         }
@@ -537,21 +611,26 @@ public final class PagedNetwork {
         private static final class Transfer {
             final String line;
             final UUID revision;
+            final Batch batch;
             final int pages, cost, created;
             final BooleanSupplier authorized, writable;
+            final IntFunction<PageGate> beforePage;
             final IntConsumer send;
             final Consumer<Failure> abort;
             int next, last;
 
-            Transfer(String line, UUID revision, int pages, int cost, int created,
-                     BooleanSupplier authorized, BooleanSupplier writable, IntConsumer send, Consumer<Failure> abort) {
+            Transfer(String line, UUID revision, Batch batch, int created,
+                     BooleanSupplier authorized, BooleanSupplier writable, IntFunction<PageGate> beforePage,
+                     IntConsumer send, Consumer<Failure> abort) {
                 this.line = line;
                 this.revision = revision;
-                this.pages = pages;
-                this.cost = cost;
+                this.batch = batch;
+                this.pages = batch.size();
+                this.cost = batch.cost();
                 this.created = last = created;
                 this.authorized = authorized;
                 this.writable = writable;
+                this.beforePage = beforePage;
                 this.send = send;
                 this.abort = abort;
             }

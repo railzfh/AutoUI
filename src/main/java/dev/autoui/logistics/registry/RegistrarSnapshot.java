@@ -46,6 +46,19 @@ public final class RegistrarSnapshot {
 
     public static CompoundTag write(Library owner, Map<String, String> lines, String active, ResourceLocation dimension,
                                     Predicate<Device> accessible, Function<Device, List<Ref>> references) {
+        var tag = header(owner, lines, active, dimension, references);
+        var devices = new ListTag();
+        for (var device : owner.devices()) {
+            // A tombstone describes its owner's saved binding, not the new contents of that location.
+            if (!device.lost() && !accessible.test(device)) continue;
+            devices.add(writeDevice(device, dimension.toString(), active, references.apply(device)));
+        }
+        tag.put("devices", devices);
+        return tag;
+    }
+
+    static CompoundTag header(Library owner, Map<String, String> lines, String active, ResourceLocation dimension,
+                              Function<Device, List<Ref>> references) {
         var tag = empty();
         var config = owner.config();
         var state = config.state();
@@ -57,6 +70,10 @@ public final class RegistrarSnapshot {
         tag.putString("dimension", dimension.toString());
         tag.put("selectedTags", writeNames(state.tags().stream().filter(scope.tags()::contains).toList()));
         if (scope.array(state.array()) != null) tag.putInt("array", state.array());
+        var rebind = owner.device(state.rebind());
+        if (rebind != null && rebind.lost() && visibleIn(rebind, target, references.apply(rebind))) {
+            tag.putString("rebind", rebind.id().toString());
+        }
         tag.putBoolean("delete", config.deleting());
         tag.putBoolean("highlight", state.highlight());
         var filter = state.filter();
@@ -73,17 +90,6 @@ public final class RegistrarSnapshot {
         lines.forEach((id, name) -> scopes.add(writeScope(id, name, owner.scope(id))));
         scopes.add(writeScope(GLOBAL, GLOBAL, owner.scope(GLOBAL)));
         tag.put("scopes", scopes);
-        var devices = new ListTag();
-        for (var device : owner.devices()) {
-            // A tombstone describes its owner's saved binding, not the new contents of that location.
-            if (!device.lost() && !accessible.test(device)) continue;
-            var refs = references.apply(device);
-            devices.add(writeDevice(device, dimension, active, refs));
-            if (device.lost() && device.id().equals(state.rebind()) && visibleIn(device, target, refs)) {
-                tag.putString("rebind", device.id().toString());
-            }
-        }
-        tag.put("devices", devices);
         return tag;
     }
 
@@ -112,11 +118,11 @@ public final class RegistrarSnapshot {
         return tag;
     }
 
-    private static CompoundTag writeDevice(Device device, ResourceLocation dimension, String active, List<Ref> refs) {
+    static CompoundTag writeDevice(Device device, String dimension, String active, List<Ref> refs) {
         var tag = new CompoundTag();
         tag.putString("id", device.id().toString());
         tag.putString("scope", device.scope());
-        tag.putString("dimension", dimension.toString());
+        tag.putString("dimension", dimension);
         tag.putLong("pos", device.pos().asLong());
         tag.putString("front", device.front().getName());
         tag.putString("block", device.block().toString());
@@ -140,32 +146,34 @@ public final class RegistrarSnapshot {
     static CompoundTag pack(CompoundTag snapshot) {
         var packet = snapshot.copy();
         var presets = presets(packet);
-        for (var raw : compounds(packet, "devices", MAX_DEVICES)) {
-            var row = (CompoundTag) raw;
-            row.remove("dimension");
-            var tags = row.getCompound("tags");
-            var encoded = new CompoundTag();
-            for (var key : tags.getAllKeys()) {
-                var available = presets.get(key);
-                if (available == null) throw invalid();
-                var selected = names(tags, key);
-                var indices = new byte[selected.size()];
-                for (int i = 0; i < indices.length; i++) {
-                    int index = available.indexOf(selected.get(i));
-                    if (index == -1) throw invalid();
-                    indices[i] = (byte) index;
-                }
-                encoded.putByteArray(key, indices);
-            }
-            row.put("tags", encoded);
-        }
+        for (var raw : compounds(packet, "devices")) packDevice((CompoundTag) raw, presets);
         return packet;
+    }
+
+    static CompoundTag packDevice(CompoundTag row, Map<String, List<String>> presets) {
+        row.remove("dimension");
+        var tags = row.getCompound("tags");
+        var encoded = new CompoundTag();
+        for (var key : tags.getAllKeys()) {
+            var available = presets.get(key);
+            if (available == null) throw invalid();
+            var selected = names(tags, key);
+            var indices = new byte[selected.size()];
+            for (int i = 0; i < indices.length; i++) {
+                int index = available.indexOf(selected.get(i));
+                if (index == -1) throw invalid();
+                indices[i] = (byte) index;
+            }
+            encoded.putByteArray(key, indices);
+        }
+        row.put("tags", encoded);
+        return row;
     }
 
     static CompoundTag unpack(CompoundTag packet) {
         var presets = presets(packet);
         var dimension = text(packet, "dimension", MAX_RESOURCE);
-        for (var raw : compounds(packet, "devices", MAX_DEVICES)) {
+        for (var raw : compounds(packet, "devices")) {
             var row = (CompoundTag) raw;
             row.putString("dimension", dimension);
             if (!(row.get("tags") instanceof CompoundTag encoded) || encoded.size() > MAX_SCOPES) throw invalid();
@@ -192,7 +200,7 @@ public final class RegistrarSnapshot {
         return packet;
     }
 
-    private static Map<String, List<String>> presets(CompoundTag packet) {
+    static Map<String, List<String>> presets(CompoundTag packet) {
         var tags = new HashMap<String, List<String>>();
         for (var raw : compounds(packet, "scopes", MAX_SCOPES)) {
             var scope = (CompoundTag) raw;
@@ -216,7 +224,7 @@ public final class RegistrarSnapshot {
         var selectedTags = names(tag, "selectedTags");
         int array = number(tag, "array", -1, Integer.MAX_VALUE - 1);
         var scopes = compounds(tag, "scopes", MAX_SCOPES);
-        var devices = compounds(tag, "devices", MAX_DEVICES);
+        var devices = compounds(tag, "devices");
         if (scopes.isEmpty()) {
             if (!scope.isEmpty() || !active.isEmpty() || !dimension.isEmpty() || !devices.isEmpty()
                     || !selectedTags.isEmpty() || array != -1 || !rebind.isEmpty()) throw invalid();
@@ -287,7 +295,13 @@ public final class RegistrarSnapshot {
     }
 
     private static ListTag compounds(CompoundTag parent, String key, int max) {
-        if (!(parent.get(key) instanceof ListTag list) || list.size() > max
+        var list = compounds(parent, key);
+        if (list.size() > max) throw invalid();
+        return list;
+    }
+
+    private static ListTag compounds(CompoundTag parent, String key) {
+        if (!(parent.get(key) instanceof ListTag list)
                 || !list.isEmpty() && list.getElementType() != Tag.TAG_COMPOUND) throw invalid();
         return list;
     }

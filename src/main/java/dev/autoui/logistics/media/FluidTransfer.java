@@ -56,17 +56,15 @@ public final class FluidTransfer {
         }
 
         private void beginTarget(F variant, StackOps<F> stacks) {
-            if (remaining > 0 && stacks.sameFluid(targetVariant, variant)) return;
+            if (targetVariant != null && stacks.sameFluid(targetVariant, variant)) return;
             targetVariant = variant;
             remaining = tanks;
             rejected = false;
         }
 
-        private int nextTank() {
-            int tank = next;
-            next = after(tank, tanks);
+        private void completeTarget() {
+            next = after(next, tanks);
             remaining--;
-            return tank;
         }
 
         private void clearTarget() {
@@ -172,12 +170,14 @@ public final class FluidTransfer {
             int sampledAmount = amount(stacks, sample);
             if (sampledAmount == 0) {
                 cursor.completeSource(next, EMPTY);
+                access.beginProbeSequence();
                 continue;
             }
             // Keep this routed identity private, even if a provider reuses its simulated reply on execute.
             F identity = stacks.withAmount(sample, sampledAmount);
             if (filter != null && !filter.test(identity)) {
                 cursor.completeSource(next, EMPTY);
+                access.beginProbeSequence();
                 continue;
             }
             if (to == null) {
@@ -200,6 +200,7 @@ public final class FluidTransfer {
             int offered = amount(stacks, drained);
             if (offered == 0) {
                 cursor.completeSource(next, EMPTY);
+                access.beginProbeSequence();
                 if (aggregateSource) break;
                 continue;
             }
@@ -209,12 +210,29 @@ public final class FluidTransfer {
             cursor.beginTarget(identity, stacks);
             boolean aggregateTarget = !indexedTarget && cursor.tanks > 1;
             while (cursor.remaining > 0 && targetLeft > 0) {
-                int target = cursor.nextTank();
+                int target = cursor.next;
                 targetLeft--;
                 int fit = fill(to, indexedTarget, target, stacks.withAmount(identity, offered), true);
                 if (fit < 0 || fit > offered) throw new IllegalStateException("Invalid simulated fluid insertion");
                 if (fit > 0) {
-                    var result = commit(from, indexedSource, source, to, indexedTarget, target, stacks, identity, fit, next, access);
+                    if (access.budgeted() && rule.mode() != ThresholdRule.Mode.NONE) {
+                        boolean reserve = rule.mode() == ThresholdRule.Mode.SOURCE_ABOVE;
+                        if (!access.current(reserve)) return cursor.stop(UNAVAILABLE, next);
+                        var buffer = reserve ? from : to;
+                        fit = clip(buffer, stacks, rule, fit, buffer.tanks());
+                        if (fit <= 0) return cursor.stop(fit == 0 ? THRESHOLD_MET : UNAVAILABLE, next);
+                    }
+                    boolean recheckTarget = access.budgeted() && rule.mode() == ThresholdRule.Mode.TARGET_BELOW;
+                    int probes = recheckTarget ? 1 + cursor.tanks * (rule.unit() == ThresholdRule.Unit.PERCENT ? 2 : 1) : 0;
+                    if (!access.reserve(3, probes)) throw MediaCommitAccess.Deferred.BUDGET;
+                    Result result;
+                    try {
+                        result = commit(from, indexedSource, source, to, indexedTarget, target, stacks, identity, fit,
+                                next, access, recheckTarget ? rule : ThresholdRule.NONE, cursor.tanks);
+                    } finally {
+                        access.settle();
+                    }
+                    cursor.completeTarget();
                     if (result.status() == EMPTY) {
                         cursor.completeSource(next, EMPTY);
                         return cursor.observed(EMPTY);
@@ -222,18 +240,23 @@ public final class FluidTransfer {
                     cursor.restartSource(next);
                     return result;
                 }
+                access.endProbeSequence();
                 if (aggregateTarget) {
+                    cursor.remaining = 0;
                     // This typed simulation covered the whole face. Do not repeat it for each tank.
-                    for (int i = 0; i < cursor.tanks; i++) {
+                    for (int i = 0; !access.budgeted() && i < cursor.tanks; i++) {
                         if (amount(stacks, to.fluidInTank(i)) == 0 && to.tankCapacity(i) > 0) {
                             cursor.rejected = true;
                             break;
                         }
                     }
-                    cursor.remaining = 0;
-                } else if (amount(stacks, to.fluidInTank(target)) == 0 && to.tankCapacity(target) > 0) {
-                    cursor.rejected = true;
+                } else {
+                    cursor.completeTarget();
+                    if (amount(stacks, to.fluidInTank(target)) == 0 && to.tankCapacity(target) > 0) {
+                        cursor.rejected = true;
+                    }
                 }
+                access.beginProbeSequence();
             }
             var refusal = cursor.rejected ? REJECTED : BLOCKED;
             // Keep the candidate pinned until its receiver sweep is complete.
@@ -245,7 +268,7 @@ public final class FluidTransfer {
     }
 
     private static <F> int clip(Handler<F> buffer, StackOps<F> stacks, ThresholdRule rule, int budget, int tanks) {
-        if (tanks > TANKS_PER_STEP) return -1;
+        if (tanks <= 0 || tanks > TANKS_PER_STEP) return -1;
         long contents = 0, capacity = 0;
         for (int tank = 0; tank < tanks; tank++) {
             F fluid = buffer.fluidInTank(tank);
@@ -263,7 +286,7 @@ public final class FluidTransfer {
 
     private static <F> Result commit(Handler<F> from, boolean indexedSource, int source,
                                     Handler<F> to, boolean indexedTarget, int target, StackOps<F> stacks, F identity,
-                                    int fit, int next, MediaCommitAccess access) {
+                                    int fit, int next, MediaCommitAccess access, ThresholdRule targetRule, int approvedTanks) {
         F request = stacks.withAmount(identity, fit);
         if (!access.beforeExtract()) return new Result(UNAVAILABLE, 0, 0, 0, next);
         F actual;
@@ -274,10 +297,25 @@ public final class FluidTransfer {
         } catch (RuntimeException uncertainDrain) {
             return new Result(UNAVAILABLE, 0, 0, fit, next);
         }
+        if (extracted > fit) return new Result(UNAVAILABLE, 0, 0, fit, next);
         if (extracted == 0) return new Result(EMPTY, 0, 0, 0, next);
         F delivery = null;
+        int deliverable = 0;
         try {
-            if (extracted <= fit && stacks.sameFluid(identity, actual)) delivery = stacks.withAmount(actual, extracted);
+            if (stacks.sameFluid(identity, actual)) {
+                int allowed = extracted;
+                if (targetRule.mode() == ThresholdRule.Mode.TARGET_BELOW) {
+                    allowed = 0;
+                    if (access.current(false)) {
+                        int tanks = to.tanks();
+                        if (tanks == approvedTanks) allowed = clip(to, stacks, targetRule, extracted, tanks);
+                    }
+                }
+                if (allowed > 0) {
+                    delivery = stacks.withAmount(actual, allowed);
+                    deliverable = allowed;
+                }
+            }
         } catch (RuntimeException unreadableVariant) {
             // The amount is known, so only the original tank may receive a refund.
         }
@@ -289,7 +327,9 @@ public final class FluidTransfer {
             // Retrying or refunding an unaccounted write could duplicate fluid.
             return new Result(UNAVAILABLE, 0, 0, extracted, next);
         }
-        if (moved < 0 || moved > extracted) return new Result(UNAVAILABLE, 0, 0, extracted, next);
+        if (moved < 0 || moved > deliverable) {
+            return new Result(UNAVAILABLE, 0, 0, extracted, next);
+        }
         int leftover = extracted - moved;
         int returned = 0;
         try {

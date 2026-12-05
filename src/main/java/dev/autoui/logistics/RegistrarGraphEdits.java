@@ -3,8 +3,8 @@ package dev.autoui.logistics;
 import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.LiveLineData.PlayerLines;
+import dev.autoui.logistics.dag.CompileBudget;
 import dev.autoui.logistics.registry.RegistrarPorts;
-import dev.autoui.logistics.registry.RegistrarRegistry;
 import dev.autoui.logistics.registry.RegistrarRegistry.Device;
 import dev.autoui.logistics.registry.RegistrarRegistry.Ref;
 import dev.autoui.logistics.registry.RegistrarScope;
@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 /** References are projected from the actual graph slots, including after promotion of a primary. */
 final class RegistrarGraphEdits {
@@ -53,6 +54,17 @@ final class RegistrarGraphEdits {
                 refs.computeIfAbsent(device.id(), id -> new ArrayList<>()).add(
                         new Ref(line.id, slot.node(), slot.member(), array == null ? -1 : array.id()));
             });
+        }
+        return refs;
+    }
+
+    static List<Ref> refs(PlayerLines owner, Device device) {
+        var refs = new ArrayList<Ref>();
+        for (var line : owner.all()) {
+            var slot = find(line.dag, device.id());
+            if (slot == null || !matches(device, line.dag.device(slot.node(), slot.member())) || !usableIn(device, line)) continue;
+            var array = owner.registrar.scope(line.id).atNode(slot.node());
+            refs.add(new Ref(line.id, slot.node(), slot.member(), array == null ? -1 : array.id()));
         }
         return refs;
     }
@@ -114,6 +126,8 @@ final class RegistrarGraphEdits {
 
     static final class Batch {
         private final PlayerLines owner;
+        private final GraphWorkQueue.Compiler compiler;
+        private final CompileBudget graphBudget = CompileBudget.candidate();
         private final Line selection;
         private final long registryRevision;
         private final Map<Line, Base> base = new LinkedHashMap<>();
@@ -126,7 +140,12 @@ final class RegistrarGraphEdits {
         private record ArrayMove(RegistrarScope.Array original, int node, ResourceLocation block) {}
 
         Batch(PlayerLines owner) {
+            this(owner, GraphWorkQueue.Compiler.DIRECT);
+        }
+
+        Batch(PlayerLines owner, GraphWorkQueue.Compiler compiler) {
             this.owner = owner;
+            this.compiler = compiler;
             selection = owner.active();
             registryRevision = owner.registrar.revision();
             for (var line : owner.all()) base.put(line, new Base(line.dag, line.graphRevision));
@@ -141,23 +160,19 @@ final class RegistrarGraphEdits {
                 if (slot == null) continue;
                 requireMatch(line, slot, before);
                 if (!rehome) sync(stage(line), slot, after);
-                else if (usableIn(after, line)) RegistrarGraph.reassign(stage(line), slot.node(), slot.member(), after);
+                else if (usableIn(after, line)) reassign(stage(line), slot, after);
                 else {
                     var tags = before.tags().getOrDefault(line.id, List.of());
                     var tombstone = new Device(UUID.randomUUID(), line.id, before.pos(), before.front(), before.block(), true,
                             tags.isEmpty() ? Map.of() : Map.of(line.id, tags)).withPorts(line.id, modes(line.dag, slot.node()));
                     put(tombstone);
-                    RegistrarGraph.reassign(stage(line), slot.node(), slot.member(), tombstone);
+                    reassign(stage(line), slot, tombstone);
                 }
             }
         }
 
         void put(Device next) {
-            var rejection = owner.registrar.rejection(next);
-            if (rejection != null) throw new Rejected(rejection);
             devices.put(next.id(), next);
-            if (owner.registrar.devices().size() + devices.keySet().stream().filter(id -> owner.registrar.device(id) == null).count()
-                    > RegistrarRegistry.MAX_DEVICES) throw new Rejected("limit");
         }
 
         void attach(Line line, int arrayId, Device device, boolean moveExisting) {
@@ -209,7 +224,7 @@ final class RegistrarGraphEdits {
                 draft = common;
             }
             sync(work, new Slot(node, member), device);
-            if (member == 0) RegistrarGraph.ports(work, node, draft);
+            if (member == 0) ports(work, node, draft);
             put(device.withPorts(line.id, draft));
         }
 
@@ -218,7 +233,7 @@ final class RegistrarGraphEdits {
             var slot = find(work.dag, device.id());
             if (slot == null) throw new Rejected("stale");
             requireMatch(work, slot, device);
-            RegistrarGraph.remove(work, slot.node(), slot.member());
+            prepare(work, budget -> RegistrarGraph.remove(work, slot.node(), slot.member(), budget));
             if (work.dag.devices.get(slot.node()) == null) {
                 var scope = owner.registrar.scope(line.id);
                 var array = scope.atNode(slot.node());
@@ -242,7 +257,7 @@ final class RegistrarGraphEdits {
             requireMatch(line, slot, device);
             var work = stage(line);
             var draft = modes(work.dag, slot.node()).with(index, mode);
-            RegistrarGraph.ports(work, slot.node(), draft);
+            ports(work, slot.node(), draft);
             for (int member : work.dag.memberIds(slot.node())) {
                 var binding = work.dag.device(slot.node(), member);
                 var entry = owner.registrar.device(binding.deviceId());
@@ -276,7 +291,11 @@ final class RegistrarGraphEdits {
                 var line = entry.getKey();
                 var next = entry.getValue().dag;
                 // A world probe may have permitted a dispatch without changing the graph revision.
-                if (line.dag != next) RegistrarGraph.refreshTransit(line.dag, next);
+                if (line.dag != next) prepare(line, budget -> {
+                    budget.reserve(line.dag.transit.size());
+                    RegistrarGraph.refreshTransit(line.dag, next);
+                    budget.checkpoint();
+                });
             }
             boolean changed = !arrays.isEmpty();
             for (var entry : prepared.entrySet()) {
@@ -290,8 +309,8 @@ final class RegistrarGraphEdits {
             arrays.forEach((key, move) -> key.scope().bindArray(key.id(), move.node(), move.block()));
             for (var next : devices.values()) {
                 changed |= !next.equals(owner.registrar.device(next.id()));
-                owner.registrar.put(next);
             }
+            owner.registrar.putAll(devices.values());
             return changed;
         }
 
@@ -332,11 +351,10 @@ final class RegistrarGraphEdits {
                 nodes.remove(current.node());
                 if (move.node() >= 0 && nodes.putIfAbsent(move.node(), key.id()) != null) throw new Rejected("occupied");
             }
-            var targetPositions = new HashSet<BlockPos>();
-            for (var device : devices.values()) {
-                var rejection = owner.registrar.rejection(device);
-                if (rejection != null) throw new Rejected(rejection);
-                if (!device.lost() && !targetPositions.add(device.pos())) throw new Rejected("occupied");
+            try {
+                owner.registrar.validateWrites(devices.values());
+            } catch (IllegalArgumentException rejected) {
+                throw new Rejected(rejected.getMessage());
             }
         }
 
@@ -346,9 +364,24 @@ final class RegistrarGraphEdits {
             }
         }
 
-        private static void sync(Line line, Slot slot, Device device) {
-            RegistrarGraph.sync(line, slot.node(), slot.member(), device.id(), device.pos(), device.block(),
-                    device.front(), device.lost(), device.shared());
+        private void sync(Line line, Slot slot, Device device) {
+            prepare(line, budget -> RegistrarGraph.sync(line, slot.node(), slot.member(), device.id(), device.pos(), device.block(),
+                    device.front(), device.lost(), device.shared(), budget));
+        }
+
+        private void reassign(Line line, Slot slot, Device device) {
+            prepare(line, budget -> RegistrarGraph.reassign(line, slot.node(), slot.member(), device, budget));
+        }
+
+        private void ports(Line line, int node, RegistrarPorts draft) {
+            prepare(line, budget -> RegistrarGraph.ports(line, node, draft, budget));
+        }
+
+        private void prepare(Line line, Consumer<CompileBudget> operation) {
+            compiler.prepare(line.id, graphBudget, budget -> {
+                operation.accept(budget);
+                return null;
+            });
         }
 
         private static int newNode(Line line) {

@@ -1,8 +1,11 @@
 package dev.autoui.logistics.media;
 
+import java.util.function.IntUnaryOperator;
+
 import static dev.autoui.logistics.media.MediaTransferStatus.BLOCKED;
 import static dev.autoui.logistics.media.MediaTransferStatus.EMPTY;
 import static dev.autoui.logistics.media.MediaTransferStatus.MOVED;
+import static dev.autoui.logistics.media.MediaTransferStatus.THRESHOLD_MET;
 import static dev.autoui.logistics.media.MediaTransferStatus.UNAVAILABLE;
 
 /** One bounded energy transfer between a source and a target. */
@@ -32,6 +35,12 @@ public final class EnergyTransfer {
 
     static Result step(int budget, boolean canExtract, boolean canReceive, Extract extract, Receive receive,
                        Receive returnToSource, MediaCommitAccess access) {
+        return step(budget, canExtract, canReceive, extract, receive, returnToSource, access, null, null, 0);
+    }
+
+    static Result step(int budget, boolean canExtract, boolean canReceive, Extract extract, Receive receive,
+                       Receive returnToSource, MediaCommitAccess access, IntUnaryOperator extractionLimit,
+                       IntUnaryOperator deliveryLimit, int deliveryProbes) {
         if (budget <= 0) return new Result(EMPTY, 0, 0, 0);
         if (!canExtract) return new Result(UNAVAILABLE, 0, 0, 0);
         int offered = Math.clamp(extract.extract(budget, true), 0, budget);
@@ -39,7 +48,23 @@ public final class EnergyTransfer {
         if (!canReceive) return new Result(BLOCKED, 0, 0, 0);
         int fit = Math.clamp(receive.receive(offered, true), 0, offered);
         if (fit == 0) return new Result(BLOCKED, 0, 0, 0);
+        if (extractionLimit != null) {
+            fit = extractionLimit.applyAsInt(fit);
+            if (fit <= 0) return new Result(fit == 0 ? THRESHOLD_MET : UNAVAILABLE, 0, 0, 0);
+        }
 
+        if (!access.reserve(returnToSource == null ? 2 : 3, deliveryProbes + (returnToSource == null ? 0 : 1))) {
+            throw MediaCommitAccess.Deferred.BUDGET;
+        }
+        try {
+            return commit(fit, extract, receive, returnToSource, access, deliveryLimit);
+        } finally {
+            access.settle();
+        }
+    }
+
+    private static Result commit(int fit, Extract extract, Receive receive, Receive returnToSource,
+                                 MediaCommitAccess access, IntUnaryOperator deliveryLimit) {
         if (!access.beforeExtract()) return new Result(UNAVAILABLE, 0, 0, 0);
         int extracted;
         try {
@@ -47,13 +72,26 @@ public final class EnergyTransfer {
         } catch (RuntimeException uncertainExtract) {
             return new Result(UNAVAILABLE, 0, 0, fit);
         }
-        if (extracted < 0) return new Result(UNAVAILABLE, 0, 0, fit);
+        if (extracted < 0 || extracted > fit) return new Result(UNAVAILABLE, 0, 0, fit);
         if (extracted == 0) return new Result(EMPTY, 0, 0, 0);
-        int deliverable = Math.min(extracted, fit);
-        boolean targetCurrent = access.beforeWrite(false);
+        int deliverable = extracted;
+        boolean targetCurrent = true;
+        if (deliveryLimit != null) {
+            targetCurrent = access.current(false);
+            if (targetCurrent) {
+                try {
+                    deliverable = Math.max(0, deliveryLimit.applyAsInt(deliverable));
+                } catch (RuntimeException unreadableStock) {
+                    targetCurrent = false;
+                }
+            }
+        }
         int moved = 0;
         try {
-            if (targetCurrent) moved = receive.receive(deliverable, false);
+            if (targetCurrent && deliverable > 0) {
+                targetCurrent = access.beforeWrite(false);
+                if (targetCurrent) moved = receive.receive(deliverable, false);
+            }
         } catch (RuntimeException uncertainReceive) {
             return new Result(UNAVAILABLE, 0, 0, extracted);
         }

@@ -2,6 +2,7 @@ package dev.autoui.logistics;
 
 import dev.autoui.logistics.DagLineState.Device;
 import dev.autoui.logistics.LiveLineData.Line;
+import dev.autoui.logistics.dag.CompileBudget;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.DagGraphCodec;
@@ -26,6 +27,11 @@ final class RegistrarGraph {
 
     static void sync(Line line, int node, int member, UUID id, BlockPos pos, ResourceLocation block,
                      Direction front, boolean lost, boolean shared) {
+        sync(line, node, member, id, pos, block, front, lost, shared, CompileBudget.candidate());
+    }
+
+    static void sync(Line line, int node, int member, UUID id, BlockPos pos, ResourceLocation block,
+                     Direction front, boolean lost, boolean shared, CompileBudget budget) {
         var current = editable(line);
         if (node < 0 || member < 0 || member > NodePolicy.MAX_MEMBER_ID
                 || id == null || pos == null || !DagLineStore.validPosition(pos)) {
@@ -41,10 +47,10 @@ final class RegistrarGraph {
         var binding = previous == null ? new Device(pos, block, id, front, false, shared)
                 : new Device(pos, block, rotated(previous, previous.input(), front), rotated(previous, previous.output(), front),
                         id, front, lost, shared);
-        bind(line, node, member, current, previous, binding);
+        bind(line, node, member, current, previous, binding, budget);
     }
 
-    static void reassign(Line line, int node, int member, RegistrarRegistry.Device next) {
+    static void reassign(Line line, int node, int member, RegistrarRegistry.Device next, CompileBudget budget) {
         var current = editable(line);
         var previous = requireRegistered(current, node, member);
         if (previous.lost() || !previous.pos().equals(next.pos()) || !previous.block().equals(next.block())
@@ -53,13 +59,16 @@ final class RegistrarGraph {
         }
         var binding = new Device(next.pos(), next.block(), rotated(previous, previous.input(), next.front()),
                 rotated(previous, previous.output(), next.front()), next.id(), next.front(), next.lost(), next.shared());
-        bind(line, node, member, current, previous, binding);
+        bind(line, node, member, current, previous, binding, budget);
     }
 
-    private static void bind(Line line, int node, int member, DagLineState current, Device previous, Device binding) {
+    private static void bind(Line line, int node, int member, DagLineState current, Device previous, Device binding,
+                             CompileBudget budget) {
         if (binding.equals(previous)) return;
 
         var graph = current.graph;
+        budget.reserve(2L * graph.nodes().size() + graph.policies().size() + current.members.size()
+                + graph.policy(node).members().size());
         var nodes = new ArrayList<>(graph.nodes());
         var devices = new HashMap<>(current.devices);
         var members = new HashMap<>(current.members);
@@ -76,14 +85,20 @@ final class RegistrarGraph {
             if (previous == null) ids.add(member);
             updateMembers(policies, node, graph.policy(node), ids);
         }
-        install(line, new DagLineState(DagGraph.compileCandidate(nodes, graph.edges(), graph.ports(), policies, graph.layout(), line.profile),
-                devices, members));
+        var compiled = DagGraph.compileCandidate(nodes, graph.edges(), graph.ports(), policies, graph.layout(), line.profile, budget);
+        install(line, GraphWorkQueue.prepareState(budget, compiled, devices, members), budget);
     }
 
     static void remove(Line line, int node, int member) {
+        remove(line, node, member, CompileBudget.candidate());
+    }
+
+    static void remove(Line line, int node, int member, CompileBudget budget) {
         var current = editable(line);
         requireRegistered(current, node, member);
         var graph = current.graph;
+        budget.reserve(3 * GraphWorkQueue.geometry(graph) + graph.policies().size() + graph.layout().size()
+                + current.members.size() + graph.policy(node).members().size());
         var nodes = new ArrayList<>(graph.nodes());
         var edges = new ArrayList<>(graph.edges());
         var ports = new ArrayList<>(graph.ports());
@@ -113,15 +128,21 @@ final class RegistrarGraph {
                     edge.allow(), false, DagGraph.NO_RELAY, edge.type(), edge.fromFace(), edge.toFace(),
                     edge.role(), edge.priority(), edge.threshold(), edge.filter()));
         }
-        install(line, new DagLineState(DagGraph.compileCandidate(nodes, edges, ports, policies, layout, line.profile), devices, members));
+        var compiled = DagGraph.compileCandidate(nodes, edges, ports, policies, layout, line.profile, budget);
+        install(line, GraphWorkQueue.prepareState(budget, compiled, devices, members), budget);
     }
 
     static void ports(Line line, int node, RegistrarPorts draft) {
+        ports(line, node, draft, CompileBudget.candidate());
+    }
+
+    static void ports(Line line, int node, RegistrarPorts draft, CompileBudget budget) {
         var current = editable(line);
         var device = requireRegistered(current, node, 0);
         if (draft.equals(RegistrarPorts.fromGraph(current.ports.getOrDefault(node, List.of())))) return;
         if (device.relay()) throw new IllegalArgumentException("Relay cannot declare media");
         var graph = current.graph;
+        budget.reserve(current.incidentEdges(node).size() + 2L * graph.ports().size());
         for (var edge : current.incidentEdges(node)) {
             if ((edge.from() == node && !draft.allows(edge.type(), edge.fromFace(), true))
                     || (edge.to() == node && !draft.allows(edge.type(), edge.toFace(), false))) {
@@ -131,8 +152,8 @@ final class RegistrarGraph {
         var ports = new ArrayList<>(graph.ports());
         ports.removeIf(port -> port.node() == node);
         ports.addAll(draft.project(node));
-        install(line, new DagLineState(DagGraph.compileCandidate(graph.nodes(), graph.edges(), ports, graph.policies(), graph.layout(), line.profile),
-                current.devices, current.members));
+        var compiled = DagGraph.compileCandidate(graph.nodes(), graph.edges(), ports, graph.policies(), graph.layout(), line.profile, budget);
+        install(line, GraphWorkQueue.prepareState(budget, compiled, current.devices, current.members), budget);
     }
 
     private static Direction rotated(Device device, Direction side, Direction front) {
@@ -157,9 +178,11 @@ final class RegistrarGraph {
         else policies.put(node, policy);
     }
 
-    private static void install(Line line, DagLineState next) {
+    private static void install(Line line, DagLineState next, CompileBudget budget) {
+        budget.reserve(GraphWorkQueue.publicationUnits(next.graph) + line.dag.transit.size());
         DagGraphCodec.checkBudget(next.graph);
         refreshTransit(line.dag, next);
+        budget.checkpoint();
         // A new state refreshes handoffs, backoff and capability scan cursors without pausing the line.
         line.installGraph(next);
     }

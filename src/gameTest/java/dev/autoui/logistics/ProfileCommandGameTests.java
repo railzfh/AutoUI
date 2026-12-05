@@ -21,6 +21,24 @@ import java.util.UUID;
 @PrefixGameTestTemplate(false)
 public final class ProfileCommandGameTests {
     @GameTest(template = "line_test")
+    public static void largeLineProfilePagesStoredEdgesWithoutDumpingTheWholeGraph(GameTestHelper helper) {
+        try (var f = new Fixture(helper)) {
+            DagScaleGameTests.installScaleGraph(f, f.anchor.above(2));
+            var line = f.owned.active();
+            var id = "\"" + f.level.dimension().location() + "/" + f.owner.getUUID() + "/" + line.id + "\"";
+            var output = new Output();
+            var operator = f.level.getServer().createCommandSourceStack().withLevel(f.level).withSource(output).withPermission(2);
+            String first = command(operator, output, "line " + id);
+            String last = command(operator, output, "line " + id + " 20");
+            helper.assertTrue(first.contains("page 1/20") && last.contains("page 20/20"), "report names the selected page");
+            helper.assertValueEqual(first.lines().filter(s -> s.startsWith("edge=")).count(), 50L, "bounded first page");
+            helper.assertValueEqual(last.lines().filter(s -> s.startsWith("edge=")).count(), 50L, "bounded last page");
+            helper.assertTrue(!first.equals(last) && line.dag.graph.edges().size() == 1000, "paging only changes the read view");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void installedCommandChecksPermissionReportsRealSamplesAndResetsOnlyTiming(GameTestHelper helper) {
         try (var f = new Fixture(helper)) {
             var line = f.owned.active();

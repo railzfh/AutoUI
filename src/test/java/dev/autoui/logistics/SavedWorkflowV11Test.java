@@ -70,6 +70,43 @@ class SavedWorkflowV11Test {
     }
 
     @Test
+    void expandedRegistrarRoundTripsV11WithExactIdentitiesAndWorldIndexes(@TempDir Path dir) throws IOException {
+        var data = new LiveLineData();
+        var owner = data.editLines(OWNER);
+        var line = owner.active();
+        owner.registrar.scope(line.id).createTag("stock");
+        var draft = RegistrarPorts.EMPTY.with(4, DagGraph.Port.INPUT);
+        for (int i = 1; i <= 1103; i++) {
+            var device = new RegistrarRegistry.Device(new UUID(1, i), i == 513 ? line.id : RegistrarRegistry.GLOBAL,
+                    new BlockPos(i, 64, 0), Direction.WEST, BARREL, i == 1103, Map.of(line.id, List.of("stock")));
+            owner.registrar.put(device.withPorts(line.id, draft));
+        }
+        var last = owner.registrar.device(new UUID(1, 1103));
+        var binding = new DagLineState.Device(last.pos(), last.block(), last.id(), last.front(), true, true);
+        line.installGraph(new DagLineState(new DagGraph(List.of(START), List.of(),
+                List.of(new DagGraph.Port(START, MediaType.ITEM, 4, DagGraph.Port.INPUT))), Map.of(START, binding)));
+        var path = dir.resolve("autoui_item_lines.dat");
+        data.setDirty();
+        data.save(path.toFile(), RegistryAccess.EMPTY);
+        IOUtilities.waitUntilIOWorkerComplete();
+
+        var saved = NbtIo.readCompressed(path, NbtAccounter.create(16L * 1024 * 1024)).getCompound("data");
+        assertEquals(11, saved.getInt("version"));
+        var restored = LiveLineData.load(saved, RegistryAccess.EMPTY);
+        var registry = restored.findLines(OWNER).registrar;
+        assertEquals(List.copyOf(owner.registrar.devices()), List.copyOf(registry.devices()));
+        assertEquals(binding, restored.find(OWNER).dag.device(START, 0));
+        assertTrue(restored.find(OWNER).dag.valid());
+        assertEquals(1102, restored.registrar.activeCount());
+        var live = registry.device(new UUID(1, 513));
+        assertSame(live, restored.registrar.at(live.pos()).device());
+        assertNull(restored.registrar.at(last.pos()));
+        assertTrue(restored.registrar.hasDevice(last.id()));
+        assertEquals("occupied", restored.registrar.library(UUID.randomUUID()).rejection(last));
+        assertEquals(saved, restored.save(new CompoundTag(), RegistryAccess.EMPTY));
+    }
+
+    @Test
     void diskReloadAndPortableExportKeepSparseIdsWhileEscrowFollowsTheOriginalEdge(@TempDir Path dir) throws IOException {
         var data = new LiveLineData();
         var owned = data.editLines(OWNER);

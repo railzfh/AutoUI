@@ -96,7 +96,7 @@ public final class LiveLineData extends SavedData {
         BlockPos controllerPos;
         private int activeIndex;
         private long nextId = 1;
-        private int cursor;
+        private int cursor, freshCursor;
 
         PlayerLines(ExecutionProfile profile, RegistrarRegistry.Library registrar, Map<BlockPos, Set<Line>> nativePositions) {
             this.profile = profile;
@@ -152,6 +152,8 @@ public final class LiveLineData extends SavedData {
             removed.releaseTiming();
             if (activeIndex < cursor) cursor--;
             cursor %= size();
+            if (activeIndex < freshCursor) freshCursor--;
+            freshCursor %= size();
             activeIndex = Math.min(activeIndex, size() - 1);
             active().graphRevision = UUID.randomUUID();
         }
@@ -164,10 +166,20 @@ public final class LiveLineData extends SavedData {
         }
 
         Line nextLine(Set<Line> scheduled, Predicate<Line> eligible) {
+            return nextLine(scheduled, eligible, false);
+        }
+
+        Line nextLine(Set<Line> scheduled, Predicate<Line> eligible, boolean firstAccess) {
+            // Empty-budget visits later in the tick must not advance the next first-access grant.
+            int pos = firstAccess ? freshCursor : cursor;
             for (int i = 0; i < size(); i++) {
-                var line = lines.get(cursor);
-                cursor = (cursor + 1) % size();
-                if (!scheduled.contains(line) && eligible.test(line)) return line;
+                var line = lines.get(pos);
+                pos = (pos + 1) % size();
+                if (!scheduled.contains(line) && eligible.test(line)) {
+                    if (firstAccess) freshCursor = pos;
+                    else cursor = pos;
+                    return line;
+                }
             }
             return null;
         }
@@ -186,6 +198,7 @@ public final class LiveLineData extends SavedData {
         final LineTelemetry telemetry = new LineTelemetry();
         LineTimingRegistry.Binding timing;
         long nextTurn;
+        DagStart start;
         boolean running, autoResume, desiredRunning;
 
         Line(long number, String name) { this(number, name, ExecutionProfile.DEFAULT); }
@@ -234,9 +247,8 @@ public final class LiveLineData extends SavedData {
         }
 
         void markLost(int node, int member) {
-            if (handoffs != null) handoffs.remove(this, dag);
+            if (member == 0 && handoffs != null) handoffs.removeNode(this, node, dag.devices.get(node).pos());
             dag.markLost(node, member);
-            if (handoffs != null) handoffs.add(this, dag);
             graphRevision = UUID.randomUUID();
         }
 
@@ -258,6 +270,10 @@ public final class LiveLineData extends SavedData {
 
         void handoffWritten(ProbeScope scope, DagGraph.Edge edge, long tick) {
             if (handoffs != null) handoffs.written(scope, this, edge, tick);
+        }
+
+        void handoffHint(DagGraph.Edge edge, long tick) {
+            if (handoffs != null) handoffs.hintWritten(this, edge, tick);
         }
 
         void releaseTiming() {

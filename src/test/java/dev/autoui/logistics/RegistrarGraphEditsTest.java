@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 import static dev.autoui.logistics.registry.RegistrarRegistry.GLOBAL;
 import static org.junit.jupiter.api.Assertions.*;
@@ -188,6 +189,49 @@ class RegistrarGraphEditsTest {
                 Map.of(0, new DagLineState.Device(START, BARREL, Direction.NORTH, Direction.NORTH)));
         assertThrows(DagGraphEditing.Refused.class, () -> CanvasEditService.validateRegisteredBindings(data, outsider.dag, foreign));
         assertTrue(outsider.dag.devices.isEmpty());
+    }
+
+    @Test
+    void aBatchThatExceedsTheCombinedRegistryStorageBudgetCannotPublishItsGraph() {
+        var owner = new LiveLineData().editLines(OWNER);
+        var first = owner.active();
+        assertTrue(owner.create());
+        var line = owner.active();
+        var names = IntStream.range(0, 12).mapToObj(i -> "\u4e2d".repeat(30) + (10 + i)).toList();
+        names.forEach(owner.registrar.scope(first.id)::createTag);
+        names.forEach(owner.registrar.scope(line.id)::createTag);
+        var tags = Map.of(first.id, names, line.id, names.subList(0, 8));
+        var longBlock = ResourceLocation.parse("test:" + "x".repeat(251));
+        Device mostRecent = null;
+        for (int i = 1; i < 10_000; i++) {
+            var row = new Device(new UUID(1, i), GLOBAL, START.east(i), Direction.NORTH, longBlock, false, tags);
+            var reason = owner.registrar.rejection(row);
+            if (reason != null) {
+                assertEquals("registry_storage_limit", reason);
+                break;
+            }
+            owner.registrar.put(row);
+            mostRecent = row;
+        }
+        assertTrue(owner.registrar.devices().size() > 1000);
+        assertNotNull(mostRecent);
+        owner.registrar.remove(mostRecent.id()); // Exactly one more row of this size fits.
+        var second = new Device(new UUID(2, 1), GLOBAL, START, Direction.NORTH, longBlock, false, tags);
+        assertNull(owner.registrar.rejection(mostRecent));
+        assertNull(owner.registrar.rejection(second));
+        var before = line.dag;
+        var revision = line.graphRevision;
+        var registryRevision = owner.registrar.revision();
+        var edit = new RegistrarGraphEdits.Batch(owner);
+        edit.attach(line, -1, mostRecent, false);
+        edit.put(second);
+        var rejection = assertThrows(RegistrarGraphEdits.Rejected.class, edit::commit);
+        assertEquals("registry_storage_limit", rejection.getMessage());
+        assertSame(before, line.dag);
+        assertEquals(revision, line.graphRevision);
+        assertEquals(registryRevision, owner.registrar.revision());
+        assertNull(owner.registrar.device(mostRecent.id()));
+        assertNull(owner.registrar.device(second.id()));
     }
 
     @Test

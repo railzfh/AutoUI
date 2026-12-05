@@ -63,6 +63,26 @@ class RegistrarNetworkTest {
     }
 
     @Test
+    void alphaOnePeerDoesNotGetExpandedLibrariesAndTheOptionalRequestRetainsTheSameValidation() {
+        assertTrue(RegistrarNetwork.supportsLibrary(512, false));
+        assertFalse(RegistrarNetwork.supportsLibrary(513, false));
+        assertTrue(RegistrarNetwork.supportsLibrary(1121, true));
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            var request = new RegistrarNetwork.Request(RegistrarNetwork.Op.SYNC, "line-7", "", 0, VIEW);
+            var expanded = new RegistrarNetwork.ExpandedRequest(request);
+            assertEquals("autoui:registrar_expanded_request_v27", expanded.type().id().toString());
+            RegistrarNetwork.ExpandedRequest.CODEC.encode(buf, expanded);
+            assertEquals(request, RegistrarNetwork.Request.CODEC.decode(buf));
+            RegistrarNetwork.Request.CODEC.encode(buf, request);
+            buf.writeByte(1);
+            assertThrows(DecoderException.class, () -> RegistrarNetwork.ExpandedRequest.CODEC.decode(buf));
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
     void responseKeepsOpenAndViewButRejectsMalformedSnapshots() {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
@@ -133,7 +153,7 @@ class RegistrarNetworkTest {
             tags.put(line, selected.subList(0, i < 4 ? 3 : 2).reversed());
         }
         var id = ResourceLocation.parse("test:" + "x".repeat(251));
-        for (int i = 0; i < RegistrarRegistry.MAX_DEVICES; i++) {
+        for (int i = 0; i < 513; i++) {
             library.put(new RegistrarRegistry.Device(new UUID(0, i + 1), GLOBAL, BlockPos.ZERO.east(i),
                     Direction.WEST, id, false, tags));
         }
@@ -145,7 +165,7 @@ class RegistrarNetworkTest {
             codec.encode(buf, new RegistrarNetwork.Response(false, VIEW, state));
             assertTrue(buf.readableBytes() < 1024 * 1024);
             var decoded = codec.decode(buf);
-            assertEquals(512, decoded.state().getList("devices", Tag.TAG_COMPOUND).size());
+            assertEquals(513, decoded.state().getList("devices", Tag.TAG_COMPOUND).size());
             assertEquals(state, decoded.state());
         } finally {
             buf.release();

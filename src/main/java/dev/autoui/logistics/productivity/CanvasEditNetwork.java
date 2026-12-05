@@ -15,8 +15,7 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 import java.util.Objects;
 import java.util.UUID;
-import java.util.function.BiFunction;
-import java.util.function.Consumer;
+import java.util.function.BiConsumer;
 
 /** Version-checked canvas writes and correlated, server-authored receipts. */
 public final class CanvasEditNetwork {
@@ -167,13 +166,10 @@ public final class CanvasEditNetwork {
         if (latest == null && expects(result.id(), result.view().lineId())) latest = result;
     }
 
-    public static void register(PayloadRegistrar registrar, BiFunction<ServerPlayer, Request, Result> edit,
-                                Consumer<ServerPlayer> sync) {
+    public static void register(PayloadRegistrar registrar, BiConsumer<ServerPlayer, Request> edit) {
         registrar.playToServer(Request.ID, Request.CODEC, (request, context) -> {
             if (context.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, PagedWire.Page.ID)) {
-                var result = edit.apply(player, request);
-                PagedNetwork.sendEdit(player, result);
-                if (result.applied() && !(request.change() instanceof Copy)) sync.accept(player);
+                edit.accept(player, request);
             }
         });
     }

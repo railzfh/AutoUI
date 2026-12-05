@@ -17,6 +17,7 @@ import net.neoforged.neoforge.fluids.capability.IFluidHandler;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler.FluidAction;
 
 import java.util.function.Consumer;
+import java.util.function.IntUnaryOperator;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -105,11 +106,14 @@ public final class MediaCapabilityAdapter {
         if (from == null || to == null || from == to) {
             return new EnergyTransfer.Result(MediaTransferStatus.UNAVAILABLE, 0, 0, 0);
         }
-        if (budget > 0 && rule.mode() != ThresholdRule.Mode.NONE) {
-            boolean reserve = rule.mode() == ThresholdRule.Mode.SOURCE_ABOVE;
+        boolean reserve = rule.mode() == ThresholdRule.Mode.SOURCE_ABOVE;
+        boolean percent = rule.unit() == ThresholdRule.Unit.PERCENT;
+        IntUnaryOperator limit = rule.mode() == ThresholdRule.Mode.NONE ? null : amount -> {
             var buffer = accessing(reserve ? from : to, accessingSource, reserve);
-            budget = rule.clip(budget, buffer.getEnergyStored(),
-                    rule.unit() == ThresholdRule.Unit.PERCENT ? buffer.getMaxEnergyStored() : 0);
+            return rule.clip(amount, buffer.getEnergyStored(), percent ? buffer.getMaxEnergyStored() : 0);
+        };
+        if (budget > 0 && limit != null) {
+            budget = limit.applyAsInt(budget);
             if (budget <= 0) {
                 return new EnergyTransfer.Result(budget == 0 ? MediaTransferStatus.THRESHOLD_MET
                         : MediaTransferStatus.UNAVAILABLE, 0, 0, 0);
@@ -119,7 +123,9 @@ public final class MediaCapabilityAdapter {
         var target = new EnergyPort(to, accessingSource, false);
         boolean extract = budget > 0 && source.access().canExtract();
         boolean receive = extract && target.canReceive();
-        return EnergyTransfer.step(budget, extract, receive, source, target, source, commits);
+        IntUnaryOperator live = commits.budgeted() ? limit : null;
+        return EnergyTransfer.step(budget, extract, receive, source, target, source, commits, live,
+                reserve ? null : live, live != null && !reserve ? percent ? 2 : 1 : 0);
     }
 
     public static FluidTransfer.Result transferFluid(IFluidHandler from, int budgetMb, Predicate<FluidStack> filter,

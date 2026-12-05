@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 /** The server-thread lifecycle for a line's graph and its run intent. */
 final class LiveLineService {
@@ -107,17 +108,12 @@ final class LiveLineService {
     }
 
     static Readiness readiness(ProbeScope scope, Line line) {
-        if (scope == null || line.autoResume && !scope.anchored() || scope.anchored() && !scope.anchorAvailable()) {
-            return new Readiness(BlockingReason.CONTROLLER_REQUIRED);
-        }
+        var blocker = structuralBlocker(scope, line);
+        if (blocker != null && blocker.reason() != BlockingReason.NO_ENABLED_EDGE) return blocker;
         var dag = line.dag;
-        if (!dag.valid()) return new Readiness(BlockingReason.INVALID_GRAPH);
-        if (dag.ordered.isEmpty()) return new Readiness(BlockingReason.EMPTY_GRAPH);
         int lossEdge = dag.lossEdge();
         if (lossEdge >= 0) return new Readiness(BlockingReason.EDGE_FAULT, -1, lossEdge);
-        if (line.profile.maxEdgeAttempts() == 0) {
-            return new Readiness(BlockingReason.NO_ENABLED_EDGE, -1, dag.ordered.getFirst().id());
-        }
+        if (blocker != null) return blocker;
         Readiness first = null;
         for (var edge : dag.ordered) {
             if (!edge.enabled() || DagDispatch.budget(line.profile, edge.type()) == 0) continue;
@@ -126,6 +122,19 @@ final class LiveLineService {
             if (first == null) first = result;
         }
         return first == null ? new Readiness(BlockingReason.NO_ENABLED_EDGE, -1, dag.ordered.getFirst().id()) : first;
+    }
+
+    static Readiness structuralBlocker(ProbeScope scope, Line line) {
+        if (scope == null || line.autoResume && !scope.anchored() || scope.anchored() && !scope.anchorAvailable()) {
+            return new Readiness(BlockingReason.CONTROLLER_REQUIRED);
+        }
+        var dag = line.dag;
+        if (!dag.valid()) return new Readiness(BlockingReason.INVALID_GRAPH);
+        if (dag.ordered.isEmpty()) return new Readiness(BlockingReason.EMPTY_GRAPH);
+        if (line.profile.maxEdgeAttempts() == 0 || dag.nextEnabled(0) == dag.ordered.size()) {
+            return new Readiness(BlockingReason.NO_ENABLED_EDGE, -1, dag.ordered.getFirst().id());
+        }
+        return null;
     }
 
     static Readiness checkEdge(ProbeScope scope, DagLineState dag, Edge edge) {
@@ -229,7 +238,7 @@ final class LiveLineService {
         return Readiness.READY;
     }
 
-    private static Readiness blocked(Availability status, int node, int edge) {
+    static Readiness blocked(Availability status, int node, int edge) {
         var reason = switch (status) {
             case UNLOADED -> BlockingReason.UNLOADED;
             case INACCESSIBLE -> BlockingReason.INACCESSIBLE;
@@ -246,7 +255,15 @@ final class LiveLineService {
         return start(scope, data, line, false);
     }
 
+    static Readiness resume(ProbeScope scope, LiveLineData data, Line line, Supplier<Readiness> probe) {
+        return start(scope, data, line, false, probe);
+    }
+
     private static Readiness start(ProbeScope scope, LiveLineData data, Line line, boolean selected) {
+        return start(scope, data, line, selected, () -> readiness(scope, line));
+    }
+
+    private static Readiness start(ProbeScope scope, LiveLineData data, Line line, boolean selected, Supplier<Readiness> probe) {
         if (scope == null) return new Readiness(BlockingReason.CONTROLLER_REQUIRED);
         var owner = data.findLines(scope.owner());
         if (owner == null || (selected ? owner.active() : data.find(scope.owner(), line.id)) != line)
@@ -255,7 +272,7 @@ final class LiveLineService {
         var controller = anchor == null ? null : FactoryController.loaded(scope.level(), anchor);
         var graph = line.dag;
         var revision = line.graphRevision;
-        var ready = readiness(scope, line);
+        var ready = probe.get();
         // canReceive/canExtract and permission checks can call back into the world.
         // Compare the original generation after the last external call, before publishing intent.
         boolean allowed = scope.player() == null ? scope.anchorAvailable()
@@ -265,29 +282,27 @@ final class LiveLineService {
                 || !Objects.equals(anchor, owner.controllerPos)
                 || anchor != null && FactoryController.loaded(scope.level(), anchor) != controller
                 || line.dag != graph || !revision.equals(line.graphRevision)) return new Readiness(BlockingReason.UNAUTHORIZED);
-        if (!ready.runnable() || line.running) return ready;
-        resetMoves(line);
-        line.running = line.desiredRunning = true;
-        if (line.autoResume) data.setDirty();
+        if (ready == null || !ready.runnable() || line.running) return ready;
+        publishStart(data, line);
         return ready;
     }
 
-    static void stop(LiveLineData data, Line line) {
-        if (line.autoResume && line.desiredRunning) data.setDirty();
-        line.running = line.desiredRunning = false;
-        resetMoves(line);
+    static void publishStart(LiveLineData data, Line line) {
+        line.dag.resetBackoff();
+        line.running = line.desiredRunning = true;
+        if (line.autoResume) data.setDirty();
     }
 
-    private static void resetMoves(Line line) {
+    static void stop(LiveLineData data, Line line) {
+        line.start = null;
+        if (line.autoResume && line.desiredRunning) data.setDirty();
+        line.running = line.desiredRunning = false;
         line.dag.resetBackoff();
-        for (var transit : line.dag.transit.values()) {
-            transit.state = "waiting";
-            transit.moved = 0;
-        }
     }
 
     static void pause(LiveLineData data, PlayerLines owned, boolean keepResume) {
         for (var line : owned.all()) {
+            line.start = null;
             if (keepResume && line.autoResume) continue;
             stop(data, line);
             line.releaseTiming();
@@ -304,7 +319,7 @@ final class LiveLineService {
         installEditedGraph(data, line, candidate);
     }
 
-    static void editGraph(LiveLineData data, Line line, DagLineState expected, DagLineState candidate) {
+    static void editGraph(LiveLineData data, Line line, DagLineState expected, DagLineState candidate, Runnable beforePublish) {
         if (line.dag != expected || expected.dispatching) throw new DagGraphEditing.Refused("edit_conflict");
         if (!candidate.valid()) throw new DagGraphEditing.Refused("invalid");
         if (expected.invalidTransit != null || candidate.invalidTransit != null || candidate.pendingCount() > 0) {
@@ -312,6 +327,7 @@ final class LiveLineService {
         }
         validateCandidate(line, candidate);
         CanvasGraphEdits.retainEscrow(expected, candidate);
+        beforePublish.run();
         installEditedGraph(data, line, candidate);
     }
 

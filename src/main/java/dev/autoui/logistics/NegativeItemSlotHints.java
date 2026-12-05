@@ -57,7 +57,10 @@ final class NegativeItemSlotHints {
         if (memo == null || memo.item() != item || !memo.patch().equals(patch)) rejects[index] = new Rejection(item, patch);
     }
 
-    private static boolean plain(IItemHandler source) { return source != null && source.getClass() == ItemStackHandler.class; }
+    private static boolean plain(IItemHandler source) {
+        var raw = DagEndpointWork.raw(source);
+        return raw != null && raw.getClass() == ItemStackHandler.class;
+    }
 
     private static int index(Item item) { return System.identityHashCode(item) & (VARIANTS - 1); }
 

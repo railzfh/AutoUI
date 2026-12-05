@@ -269,7 +269,7 @@ public final class RegistrarRuntimeGameTests {
         var hit = Vec3.atCenterOf(pos).add(0, 0, -.5);
         f.owner.setPos(hit.x, hit.y - f.owner.getEyeHeight(), hit.z - 2);
         f.owner.aimed = new BlockHitResult(hit, NORTH, pos, false);
-        RegistrarSessions.click(f.owner, pos, NORTH, false);
+        DeviceRegistrarGameTests.registrarClick(f, pos, NORTH, false);
         var at = f.data.registrar.at(pos);
         f.helper.assertTrue(at != null && at.library() == f.owned.registrar && at.device().scope().equals(scope),
                 "registration for " + pos + " failed: " + f.owner.message);

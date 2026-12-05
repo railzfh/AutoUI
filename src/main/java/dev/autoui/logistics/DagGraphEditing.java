@@ -5,6 +5,7 @@ import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.DagLineState.Device;
 import dev.autoui.logistics.DagNetwork.Op;
 import dev.autoui.logistics.DagNetwork.Request;
+import dev.autoui.logistics.dag.CompileBudget;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.DagGraph.Port;
@@ -34,6 +35,13 @@ final class DagGraphEditing {
     private DagGraphEditing() {}
 
     static DagLineState edit(ProbeScope scope, ServerPlayer player, DagLineState current, Request request, ExecutionProfile profile) {
+        return edit(scope, player, current, request, profile, CompileBudget.candidate());
+    }
+
+    static DagLineState edit(ProbeScope scope, ServerPlayer player, DagLineState current, Request request, ExecutionProfile profile,
+                             CompileBudget budget) {
+        budget.reserve(2 * GraphWorkQueue.geometry(current.graph) + current.graph.policies().size()
+                + current.graph.layout().size() + current.members.size());
         var nodes = new ArrayList<>(current.graph.nodes());
         var ports = new ArrayList<>(current.graph.ports());
         var edges = new ArrayList<>(current.graph.edges());
@@ -77,7 +85,7 @@ final class DagGraphEditing {
                 var edge = current.graph.edgeById(a);
                 if (edge == null) throw new Refused("invalid");
                 if (request.op() == Op.CLEAR_FILTER && !edge.filter().isEmpty()) {
-                    return editFilter(scope, current, edge, EdgeFilter.Selection.EMPTY, false, profile);
+                    return editFilter(scope, current, edge, EdgeFilter.Selection.EMPTY, false, null, profile, budget);
                 }
                 if (request.op() == Op.REMOVE_EDGE) edges.remove(edge);
                 else {
@@ -90,11 +98,13 @@ final class DagGraphEditing {
                 }
             }
         }
-        var next = new DagLineState(DagGraph.compileCandidate(nodes, edges, ports, policies, layout, profile), devices, members);
+        var graph = DagGraph.compileCandidate(nodes, edges, ports, policies, layout, profile, budget);
+        var next = GraphWorkQueue.prepareState(budget, graph, devices, members);
         if (request.op() == Op.ADD_EDGE) requireRoute(scope, next, profile, edges.getLast());
         if (request.op() == Op.SET_HELD || request.op() == Op.CLEAR_FILTER) {
             requireFilterAccess(scope, current, current.graph.edgeById(a));
         }
+        budget.reserve(current.transit.size());
         CanvasGraphEdits.retainFaults(current, next, acknowledge);
         return next;
     }
@@ -106,6 +116,13 @@ final class DagGraphEditing {
 
     static DagLineState editFilter(ProbeScope scope, DagLineState current, Edge edge, EdgeFilter.Selection selection,
                                    boolean captureHeld, InventoryFilterSample.Source sample, ExecutionProfile profile) {
+        return editFilter(scope, current, edge, selection, captureHeld, sample, profile, CompileBudget.candidate());
+    }
+
+    static DagLineState editFilter(ProbeScope scope, DagLineState current, Edge edge, EdgeFilter.Selection selection,
+                                   boolean captureHeld, InventoryFilterSample.Source sample, ExecutionProfile profile,
+                                   CompileBudget budget) {
+        budget.checkpoint();
         requireFilterAccess(scope, current, edge);
 
         EdgeFilter filter;
@@ -130,13 +147,16 @@ final class DagGraphEditing {
         var after = new Edge(edge.id(), edge.from(), edge.to(), List.of(), edge.enabled(), edge.relay(), edge.type(),
                 edge.fromFace(), edge.toFace(), edge.role(), edge.priority(), edge.threshold(), filter);
         if (after.equals(edge)) return current;
+        budget.reserve(2L * current.graph.edges().size());
         var edges = new ArrayList<>(current.graph.edges());
         edges.set(edges.indexOf(edge), after);
-        var next = new DagLineState(DagGraph.compileCandidate(current.graph.nodes(), edges, current.graph.ports(), current.graph.policies(),
-                current.graph.layout(), profile), current.devices, current.members);
+        var graph = DagGraph.compileCandidate(current.graph.nodes(), edges, current.graph.ports(), current.graph.policies(),
+                current.graph.layout(), profile, budget);
+        var next = GraphWorkQueue.prepareState(budget, graph, current.devices, current.members);
         requireFilterAccess(scope, current, edge);
         if (sample != null && sample.resolve(edge.type(), scope.player().getInventory()::getItem,
                 scope.level().registryAccess()).isEmpty()) throw new Refused("filter_sample_changed");
+        budget.reserve(current.transit.size());
         CanvasGraphEdits.retainFaults(current, next, -1);
         return next;
     }

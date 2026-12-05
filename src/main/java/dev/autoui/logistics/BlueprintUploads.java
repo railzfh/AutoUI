@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -29,7 +30,7 @@ final class BlueprintUploads {
     static final int MAX_BYTES = 2 * 1024 * 1024, PAGE_BYTES = 24 * 1024, FRAGMENT_BYTES = PAGE_BYTES - 128;
     private static final int ASSEMBLY_BYTES = 16 * 1024 * 1024, IDLE_TICKS = 40, HARD_TICKS = 320, BURST = 8;
     private static final Map<MinecraftServer, QueuedFragments> fragmentQueues = new HashMap<>();
-    private static final Map<ServerPlayer, Incoming> incoming = new HashMap<>();
+    private static final Map<MinecraftServer, LinkedHashMap<ServerPlayer, Incoming>> incoming = new HashMap<>();
     private static int reserved;
     private static Outgoing outgoing;
 
@@ -70,8 +71,10 @@ final class BlueprintUploads {
     }
 
     static void receive(ServerPlayer player, ScanPage page) {
-        int now = player.serverLevel().getServer().getTickCount();
-        var session = incoming.get(player);
+        var server = player.serverLevel().getServer();
+        var uploads = incoming.computeIfAbsent(server, ignored -> new LinkedHashMap<>());
+        int now = server.getTickCount();
+        var session = uploads.get(player);
         if (session == null || !session.matches(page)) {
             if (page.index() != 0 || !LineRequestLimits.admit(player, LineRequestLimits.Lane.BLUEPRINT_UPLOAD)) return;
             drop(player);
@@ -87,7 +90,7 @@ final class BlueprintUploads {
             }
             var guard = PagedNetwork.graphGuard(player, page.line(), target.line().graphRevision);
             session = new Incoming(page, now, guard);
-            incoming.put(player, session);
+            uploads.put(player, session);
             reserved += page.length();
         }
         if (!session.authorized.getAsBoolean() || !session.accept(page, now)) {
@@ -96,42 +99,49 @@ final class BlueprintUploads {
             return;
         }
         if (!session.done()) return;
-        incoming.remove(player);
-        try {
-            var request = new ScanRequest(page.request(), page.line(), session.json());
-            BlueprintScanNetwork.sendPreview(player, page.line(), BlueprintScanService.scan(player, request));
-        } catch (CharacterCodingException malformed) {
-            BlueprintScanNetwork.sendStatus(player, page.request(), Status.INVALID_REQUIREMENTS);
-        } finally {
-            reserved -= session.bytes.length;
-        }
+        uploads.remove(player);
+        reserved -= session.bytes.length;
+        BlueprintScanService.enqueueScan(player, session);
     }
 
     static void refuse(ServerPlayer player, UUID request) {
-        var upload = incoming.get(player);
+        var uploads = incoming.get(player.serverLevel().getServer());
+        var upload = uploads == null ? null : uploads.get(player);
         if (upload != null && upload.request.equals(request)) drop(player);
         BlueprintScanNetwork.sendStatus(player, request, Status.THROTTLED);
     }
 
-    static void expire(MinecraftServer server, int now) {
-        var iterator = incoming.entrySet().iterator();
-        while (iterator.hasNext()) {
-            var entry = iterator.next();
+    static void expire(MinecraftServer server, int now, PagedNetwork.Outbox.Maintenance<ServerPlayer> maintenance) {
+        var uploads = incoming.get(server);
+        if (uploads == null) return;
+        int visits = Math.min(16, uploads.size());
+        for (int i = 0; i < visits && !uploads.isEmpty(); i++) {
+            var entry = uploads.firstEntry();
+            var player = entry.getKey();
             var upload = entry.getValue();
-            if (entry.getKey().serverLevel().getServer() == server && (upload.expired(now) || !upload.authorized.getAsBoolean())) {
-                reserved -= upload.bytes.length;
-                iterator.remove();
-            }
+            if (!maintenance.run(player, upload.line, 1, () -> {
+                var status = upload.expired(now) ? Status.THROTTLED
+                        : !upload.authorized.getAsBoolean() ? Status.STALE_PREVIEW : null;
+                if (uploads.get(player) != upload) return;
+                if (status != null) {
+                    drop(player);
+                    BlueprintScanNetwork.sendStatus(player, upload.request, status);
+                } else {
+                    uploads.putLast(player, upload);
+                }
+            })) break;
         }
     }
 
     static void drop(ServerPlayer player) {
-        var upload = incoming.remove(player);
+        var uploads = incoming.get(player.serverLevel().getServer());
+        var upload = uploads == null ? null : uploads.remove(player);
         if (upload != null) reserved -= upload.bytes.length;
     }
 
     static void stop(MinecraftServer server) {
-        for (var player : incoming.keySet().stream().filter(player -> player.serverLevel().getServer() == server).toList()) drop(player);
+        var uploads = incoming.remove(server);
+        if (uploads != null) for (var upload : uploads.values()) reserved -= upload.bytes.length;
         QueuedFragments queue;
         synchronized (fragmentQueues) {
             queue = fragmentQueues.remove(server);

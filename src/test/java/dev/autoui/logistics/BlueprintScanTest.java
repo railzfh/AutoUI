@@ -8,6 +8,7 @@ import dev.autoui.canvas.blueprint.WorkflowBlueprint;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.MemberSpec;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.NodeSpec;
 import dev.autoui.logistics.BlueprintScanNetwork.ConfirmRequest;
+import dev.autoui.logistics.BlueprintScanNetwork.Progress;
 import dev.autoui.logistics.BlueprintScanNetwork.Reply;
 import dev.autoui.logistics.BlueprintScanNetwork.ScanPage;
 import dev.autoui.logistics.BlueprintScanNetwork.ScanRequest;
@@ -67,6 +68,20 @@ class BlueprintScanTest {
         rejectsTrailing(ScanPage.CODEC, new ScanPage(REQUEST, "line-3", 2, 0, new byte[]{'{', '}'}));
         rejectsTrailing(ConfirmRequest.CODEC, new ConfirmRequest(REQUEST, "line-3", TOKEN));
         rejectsTrailing(Reply.CODEC, new Reply(REQUEST, Status.APPLIED, null, false, List.of()));
+    }
+
+    @Test
+    void progressIsOnlyTheCorrelatedRequestId() {
+        var progress = new Progress(REQUEST);
+        roundTrip(Progress.CODEC, progress);
+        rejectsTrailing(Progress.CODEC, progress);
+        var buf = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            Progress.CODEC.encode(buf, progress);
+            assertEquals(16, buf.readableBytes());
+        } finally {
+            buf.release();
+        }
     }
 
     @Test

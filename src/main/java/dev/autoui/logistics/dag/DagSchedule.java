@@ -57,5 +57,5 @@ record DagSchedule(List<Edge> ordered, int[] scheduleIndices, int[] buckets,
         return role * (MAX_PRIORITY + 1) + MAX_PRIORITY - edge.priority();
     }
 
-    DagContention newContention() { return new DagContention(sourceRows, targetRows, rowCount); }
+    DagContention newContention() { return new DagContention(ordered, sourceRows, targetRows, rowCount); }
 }

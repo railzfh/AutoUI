@@ -19,12 +19,13 @@ final class DagGraphCompiler {
     record Compiled(List<Integer> nodes, List<Edge> edges, List<Port> ports, Map<Integer, NodePolicy> policies,
                     Map<Integer, CanvasPosition> layout, Map<Integer, Integer> nodeIndices,
                     Map<Integer, Integer> edgeIndices, Topology topology, DagSchedule schedule, DagRouting routing,
-                    ExecutionProfile profile) {}
+                    ExecutionProfile profile, long materialRuleWork) {}
 
     record Topology(List<Integer> order, List<List<Integer>> layers) {}
 
     private record Structure(Map<Integer, Integer> nodeIndices, Map<Integer, Integer> edgeIndices, int[] sources,
-                             int[] targets, DagAdjacency outgoing, int[] orderedNodes, Topology topology) {}
+                             int[] targets, DagAdjacency outgoing, int[] orderedNodes, Topology topology,
+                             long materialRuleWork) {}
 
     private static final byte DIRECTIONAL_ITEM = 1, IMPLICIT_ITEM = 2, EXPLICIT_ITEM = 4;
     private static final int IMPLICIT_CONNECTION = MediaType.values().length * FACE_COUNT * FACE_COUNT;
@@ -46,7 +47,8 @@ final class DagGraphCompiler {
         var routing = DagRouting.compile(nodes.size(), schedule.ordered(), structure.nodeIndices(), budget);
         budget.checkpoint();
         return new Compiled(nodes, edges, ports, policyOverrides, positions, Collections.unmodifiableMap(structure.nodeIndices()),
-                Collections.unmodifiableMap(structure.edgeIndices()), structure.topology(), schedule, routing, profile);
+                Collections.unmodifiableMap(structure.edgeIndices()), structure.topology(), schedule, routing, profile,
+                structure.materialRuleWork());
     }
 
     static void validateTopology(List<Integer> nodes, List<Edge> edges, List<Port> ports,
@@ -92,6 +94,7 @@ final class DagGraphCompiler {
         var sources = budget.ints(edges.size());
         var targets = budget.ints(edges.size());
         var incoming = budget.ints(size);
+        long materialRuleWork = 0;
         for (int i = 0; i < edges.size(); i++) {
             budget.work(1);
             var edge = edges.get(i);
@@ -106,6 +109,10 @@ final class DagGraphCompiler {
             sources[i] = from;
             targets[i] = to;
             if (edge.role() != EdgeRole.FEEDBACK) incoming[to]++;
+            var selectors = edge.allow().isEmpty() ? edge.filter().selection().selectors() : edge.allow();
+            budget.work(selectors.size());
+            for (var selector : selectors) materialRuleWork += 1L + selector.length();
+            materialRuleWork += Math.ceilDiv(edge.filter().patchBytes(), 16);
         }
         var outgoing = DagAdjacency.group(size, sources, stableOrder(edgeIds, budget), budget);
         validateConnections(edges, targets, size, outgoing, budget);
@@ -113,7 +120,7 @@ final class DagGraphCompiler {
         var topology = topology(nodes, edges, outgoing, targets, incoming, stableOrder(nodeIds, budget),
                 orderedNodes, profile.maxDepth(), budget);
         budget.checkpoint();
-        return new Structure(nodeIndices, edgeIndices, sources, targets, outgoing, orderedNodes, topology);
+        return new Structure(nodeIndices, edgeIndices, sources, targets, outgoing, orderedNodes, topology, materialRuleWork);
     }
 
     private static void validateEndpoints(Edge edge, int from, int to, Map<Integer, Integer> nodeIndices,

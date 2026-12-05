@@ -70,12 +70,16 @@ final class DagHandoffIndex {
     void remove(Line line, DagLineState graph) {
         for (int node : graph.graph.nodes()) {
             if (!graph.graph.policy(node).handoff()) continue;
-            var pos = graph.devices.get(node).pos();
-            var bucket = positions.get(pos);
-            if (bucket == null) continue;
-            bucket.remove(line);
-            if (bucket.isEmpty()) positions.remove(pos);
+            removeNode(line, node, graph.devices.get(node).pos());
         }
+    }
+
+    void removeNode(Line line, int node, BlockPos pos) {
+        var bucket = positions.get(pos);
+        var endpoint = bucket == null ? null : bucket.get(line);
+        if (endpoint == null || endpoint.node() != node) return;
+        bucket.remove(line);
+        if (bucket.isEmpty()) positions.remove(pos);
     }
 
     void written(ProbeScope scope, Line writer, Edge edge, long tick) {
@@ -117,6 +121,24 @@ final class DagHandoffIndex {
                     }
                     if ((sharedFaces & faceBit) != 0 && line.dag == dag) dag.backoff.wakeNext(index, tick);
                 }
+            }
+        }
+    }
+
+    void hintWritten(Line writer, Edge edge, long tick) {
+        var dag = writer.dag;
+        if (dag.graph.edgeById(edge.id()) != edge || !dag.graph.policy(edge.to()).handoff()) return;
+        var device = dag.devices.get(edge.to());
+        var bucket = positions.get(device.pos());
+        if (bucket == null || bucket.size() < 2 || !bucket.containsKey(writer)) return;
+        // At most one hint per peer, independent of its fanout. A hint cannot assert shared stock or authorize a probe.
+        for (var reader : bucket.values()) {
+            var line = reader.line();
+            var binding = line.dag.devices.get(reader.node());
+            if (line != writer && line.running && binding != null && !binding.lost()
+                    && device.block().equals(reader.device().block()) && sameIdentity(device, reader.device())
+                    && (reader.reads() & medium(edge.type())) != 0) {
+                line.dag.handoffHint(reader.node(), edge.type(), tick);
             }
         }
     }

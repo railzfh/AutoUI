@@ -97,22 +97,29 @@ public final class DagFilterNetwork {
     }
 
     static Result apply(ServerPlayer player, Request request) {
-        return CanvasEditService.applyExternal(player, new Ticket(request.id(), request.line(), request.expected()),
-                (scope, current, profile) -> {
+        return apply(player, request, GraphWorkQueue.Compiler.DIRECT);
+    }
+
+    private static Result apply(ServerPlayer player, Request request, GraphWorkQueue.Compiler compiler) {
+        return CanvasEditService.applyExternal(player, new Ticket(request.id(), request.line(), request.expected()), compiler,
+                (scope, current, profile, budget) -> {
                     var edge = CanvasGraphEdits.edge(current, request.edge());
                     if (edge.type() != request.media()) throw new DagGraphEditing.Refused("filter_conflict");
                     return DagGraphEditing.editFilter(scope, current, edge, request.selection(), request.captureHeld(),
-                            request.sample(), profile);
+                            request.sample(), profile, budget);
                 });
     }
 
     static void register(PayloadRegistrar registrar) {
         registrar.playToServer(Request.ID, Request.CODEC, (request, context) -> {
             if (context.player() instanceof ServerPlayer player && LiveLineNetwork.supports(player, PagedWire.Page.ID)) {
-                var result = LineRequestLimits.admit(player, LineRequestLimits.Lane.GRAPH_WRITE) ? apply(player, request)
-                        : CanvasEditService.failure(new Ticket(request.id(), request.line(), request.expected()), "throttled");
-                PagedNetwork.sendEdit(player, result);
-                if (result.applied()) LiveLineNetwork.syncActive(player);
+                var ticket = new Ticket(request.id(), request.line(), request.expected());
+                if (!LineRequestLimits.admit(player, LineRequestLimits.Lane.GRAPH_WRITE)) {
+                    PagedNetwork.sendEdit(player, CanvasEditService.failure(ticket, "throttled"));
+                    return;
+                }
+                CanvasEditService.enqueue(player, ticket, false, request.captureHeld(),
+                        compiler -> CanvasEditService.deliver(player, apply(player, request, compiler), true));
             }
         });
     }

@@ -173,6 +173,11 @@ public final class PagedWire {
         Builder(int maxPages) { this.maxPages = maxPages; }
 
         public void add(Consumer<FriendlyByteBuf> writer) {
+            addIndexed(writer);
+        }
+
+        /** Returns the zero-based page that owns this record. */
+        public int addIndexed(Consumer<FriendlyByteBuf> writer) {
             scratch.clear();
             int size;
             try {
@@ -188,6 +193,7 @@ public final class PagedWire {
             }
             current.add(writer);
             bytes += size;
+            return parts.size();
         }
 
         private void flush() {
@@ -215,6 +221,11 @@ public final class PagedWire {
         int size() { return parts.size(); }
         int cost() { return cost; }
 
+        int maintenanceUnits(int index) {
+            var part = parts.get(index);
+            return 1 + part.writers.size() + Math.ceilDiv(part.bytes, 1024);
+        }
+
         Page page(Kind kind, long sequence, String dimension, String line, UUID revision, UUID request, int index) {
             var part = parts.get(index);
             var buf = new FriendlyByteBuf(Unpooled.buffer(part.bytes, part.bytes));
@@ -238,6 +249,18 @@ public final class PagedWire {
                 if (buf.isReadable()) throw new DecoderException("Trailing view record bytes");
             } finally {
                 buf.release();
+            }
+        }
+    }
+
+    public static void requireComplete(List<Page> pages) {
+        if (pages.isEmpty() || pages.size() != pages.getFirst().total) throw new DecoderException("Incomplete view batch");
+        var first = pages.getFirst();
+        int cost = 0;
+        for (int i = 0; i < pages.size(); i++) {
+            var page = pages.get(i);
+            if (page.index != i || !first.sameBatch(page) || (cost += page.cost()) > MAX_BATCH_COST) {
+                throw new DecoderException("Invalid view batch");
             }
         }
     }

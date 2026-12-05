@@ -314,7 +314,9 @@ public final class DagScreen extends Screen {
         else if (ok && (op == Op.ADD_EDGE || op == Op.SET_POLICY || change instanceof Restore)) {
             editor.cancel();
         }
-        receive(result.view());
+        var view = result.view();
+        if (view.graphState() != GraphState.PENDING || editor.snapshot() == null
+                || !editor.snapshot().hasTopology() || editor.revisionChanged(view)) receive(view);
         if (ok && op == Op.ADD_EDGE) {
             result.view().edges().stream().filter(edge -> edge.from() == request.a() && edge.to() == request.b()
                     && edge.type() == request.mediaType() && edge.fromFace() == request.fromFace()

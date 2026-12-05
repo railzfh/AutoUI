@@ -406,6 +406,8 @@ public final class DeviceRegistrarGameTests {
             var event = new PlayerInteractEvent.RightClickBlock(f.owner, InteractionHand.MAIN_HAND, f.target, hit);
             NeoForge.EVENT_BUS.post(event);
             helper.assertTrue(event.isCanceled() && event.getCancellationResult().consumesAction(), "offhand wand consumes the first interaction before a chest opens");
+            helper.assertTrue(f.data.registrar.at(f.target) == null, "disconnected fixture cannot schedule a production write");
+            registrarClick(f, f.target, NORTH, false);
             var registered = deviceAt(f, f.target);
             helper.assertValueEqual(registered.getString("front"), "north", "side from the first packet registered once");
             String invalid = registrarEdit(f.owner, "PORT", line.id,
@@ -480,6 +482,11 @@ public final class DeviceRegistrarGameTests {
             f.level.removeBlock(f.target, false);
             f.level.setBlockAndUpdate(f.target, Blocks.CHEST.defaultBlockState());
             apply(f, "TAG_DELETE", line.id, "old", 0); // changes metadata, not the identity observed by the event
+            var slot = line.dag.registeredSlot(UUID.fromString(second));
+            var access = DagDeviceAccess.access(ControllerAccess.graph(f.owner, f.anchor),
+                    line.dag.device(slot.node(), slot.member()), line.dag);
+            helper.assertTrue(access != dev.autoui.logistics.model.Availability.AVAILABLE,
+                    "same-tick replacement is denied before the background break queue reaches it");
             // World edits need not emit a player break event. The independent loaded-block sweep must handle this.
             f.level.setBlockAndUpdate(f.source, Blocks.BARREL.defaultBlockState());
             // The shared server world can contain earlier test runs. Wait for the real bounded scan
@@ -565,8 +572,15 @@ public final class DeviceRegistrarGameTests {
         f.owner.setPos(eye.x, eye.y - f.owner.getEyeHeight(), eye.z);
         f.owner.setShiftKeyDown(sneak);
         f.owner.aimed = new BlockHitResult(hit, face, pos, false);
-        RegistrarSessions.click(f.owner, pos, face, sneak);
+        registrarClick(f, pos, face, sneak);
         f.owner.setShiftKeyDown(false);
+    }
+
+    static void registrarClick(FactoryControllerGameTests.Fixture f, BlockPos pos, Direction face, boolean sneak) {
+        f.helper.assertTrue(RegistrarService.held(f.owner) && f.owner.canInteractWithBlock(pos, 1.0), "fixture can use wand at clicked block");
+        var context = RegistrarService.context(f.owner, true);
+        f.helper.assertTrue(context != null, "fixture retains graph authority");
+        RegistrarService.feedback(f.owner, RegistrarService.click(context, pos, face, sneak, GraphWorkQueue.Compiler.DIRECT));
     }
 
     private static void apply(FactoryControllerGameTests.Fixture f, String op, String scope, String value, int number) {

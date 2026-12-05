@@ -5,6 +5,7 @@ import dev.autoui.logistics.ControllerAccess.ProbeScope;
 import dev.autoui.logistics.DagGraphEditing.Refused;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
 import dev.autoui.logistics.dag.CanvasPosition;
+import dev.autoui.logistics.dag.CompileBudget;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.DagGraph.Edge;
 import dev.autoui.logistics.dag.EdgeRole;
@@ -24,27 +25,34 @@ final class CanvasGraphEdits {
     private CanvasGraphEdits() {}
 
     static DagLineState move(DagLineState current, ExecutionProfile profile, int node, CanvasPosition position) {
+        return move(current, profile, node, position, CompileBudget.candidate());
+    }
+
+    static DagLineState move(DagLineState current, ExecutionProfile profile, int node, CanvasPosition position, CompileBudget budget) {
         if (!current.devices.containsKey(node)) throw new Refused("invalid");
         if (position.equals(current.graph.position(node))) return current;
+        budget.reserve(current.graph.layout().size());
         var layout = new HashMap<>(current.graph.layout());
         layout.put(node, position);
-        return rebuild(current, profile, current.graph.edges(), layout);
+        return rebuild(current, profile, current.graph.edges(), layout, budget);
     }
 
-    static DagLineState autoLayout(DagLineState current, ExecutionProfile profile) {
-        return current.graph.layout().isEmpty() ? current : rebuild(current, profile, current.graph.edges(), Map.of());
+    static DagLineState autoLayout(DagLineState current, ExecutionProfile profile, CompileBudget budget) {
+        return current.graph.layout().isEmpty() ? current : rebuild(current, profile, current.graph.edges(), Map.of(), budget);
     }
 
-    static DagLineState paste(ProbeScope scope, DagLineState current, ExecutionProfile profile, int id, Edge source) {
+    static DagLineState paste(ProbeScope scope, DagLineState current, ExecutionProfile profile, int id, Edge source,
+                              CompileBudget budget) {
         var target = edge(current, id);
         if (target.type() != source.type()) throw new Refused("clipboard_medium");
         var changed = withRules(target, source);
         if (changed.equals(target)) return current;
         boolean checkFilter = filterChanged(target, changed);
+        budget.reserve(2L * current.graph.edges().size());
         if (checkFilter) DagGraphEditing.requireFilterAccess(scope, current, target);
         var edges = new ArrayList<>(current.graph.edges());
         edges.set(edges.indexOf(target), changed);
-        var next = rebuild(current, profile, edges, current.graph.layout());
+        var next = rebuild(current, profile, edges, current.graph.layout(), budget);
         if (changed.role() == EdgeRole.FEEDBACK) DagGraphEditing.requireReady(scope, next.devices, changed);
         if (checkFilter) DagGraphEditing.requireFilterAccess(scope, current, target);
         return next;
@@ -61,10 +69,13 @@ final class CanvasGraphEdits {
         return edge;
     }
 
-    static DagLineState restore(ProbeScope scope, DagLineState current, ExecutionProfile profile, Configuration target) {
+    static DagLineState restore(ProbeScope scope, DagLineState current, ExecutionProfile profile, Configuration target,
+                                 CompileBudget budget) {
+        budget.reserve(GraphWorkQueue.geometry(target.graph()));
         target.graph().validate(profile);
-        var next = new DagLineState(target.graph(), target.devices(), target.members());
+        var next = GraphWorkQueue.prepareState(budget, target.graph(), target.devices(), target.members());
         for (int node : next.graph.nodes()) {
+            budget.work(1);
             boolean bindingChanged = !Objects.equals(next.devices.get(node), current.devices.get(node))
                     || !Objects.equals(next.ports.get(node), current.ports.get(node))
                     || !Objects.equals(next.members.get(node), current.members.get(node));
@@ -75,12 +86,14 @@ final class CanvasGraphEdits {
             }
         }
         for (var after : next.graph.edges()) {
+            budget.work(1);
             var before = current.graph.edgeById(after.id());
             if (filterChanged(before, after)) DagGraphEditing.requireFilterAccess(scope, next, after);
             if (!sameRoute(current, before, next, after) || after.role() == EdgeRole.FEEDBACK && !after.equals(before)) {
                 DagGraphEditing.requireRoute(scope, next, profile, after);
             }
         }
+        budget.reserve(current.transit.size());
         retainFaults(current, next, -1);
         return next;
     }
@@ -91,10 +104,11 @@ final class CanvasGraphEdits {
     }
 
     private static DagLineState rebuild(DagLineState current, ExecutionProfile profile, List<Edge> edges,
-                                        Map<Integer, CanvasPosition> layout) {
+                                        Map<Integer, CanvasPosition> layout, CompileBudget budget) {
         var graph = current.graph;
-        var next = new DagLineState(DagGraph.compileCandidate(graph.nodes(), edges, graph.ports(), graph.policies(), layout, profile),
-                current.devices, current.members);
+        var compiled = DagGraph.compileCandidate(graph.nodes(), edges, graph.ports(), graph.policies(), layout, profile, budget);
+        var next = GraphWorkQueue.prepareState(budget, compiled, current.devices, current.members);
+        budget.reserve(current.transit.size());
         retainFaults(current, next, -1);
         return next;
     }

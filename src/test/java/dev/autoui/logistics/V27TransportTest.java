@@ -26,6 +26,7 @@ import dev.autoui.logistics.productivity.CanvasEditNetwork.Result;
 import dev.autoui.logistics.productivity.CanvasEditNetwork.Step;
 import dev.autoui.logistics.profiling.LineTimingSnapshot;
 import dev.autoui.logistics.registry.RegistrarNetwork;
+import dev.autoui.logistics.registry.RegistrarPorts;
 import dev.autoui.logistics.registry.RegistrarRegistry;
 import dev.autoui.logistics.registry.RegistrarSnapshot;
 import dev.autoui.logistics.telemetry.LineTelemetry.RateSnapshot;
@@ -34,6 +35,8 @@ import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.RegistryAccess;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
@@ -145,6 +148,81 @@ class V27TransportTest {
         outbox.pump(4);
         assertEquals(4, sent.size());
         assertFalse(outbox.current("owner", READ, LINE, REV));
+    }
+
+    @Test
+    void maintenancePausesBeforeAuthorizationAndResumesTheNextUnsentPage() {
+        var outbox = new PagedNetwork.Outbox<String>();
+        var writable = new AtomicBoolean();
+        var authorized = new AtomicBoolean(true);
+        var checked = new AtomicInteger();
+        var sent = new ArrayList<Integer>();
+        var aborted = new ArrayList<PagedNetwork.Failure>();
+        assertTrue(outbox.offer("owner", READ, LINE, REV, transfer(3, 18_000), 1, () -> {
+            checked.incrementAndGet();
+            return authorized.get();
+        }, writable::get, sent::add, aborted::add));
+        writable.set(true);
+
+        outbox.pump(1, (owner, line, units, work) -> false);
+        assertEquals(1, checked.get(), "do not probe the blocked backlog before charging");
+        assertTrue(sent.isEmpty());
+
+        var credit = new AtomicInteger(1);
+        PagedNetwork.Outbox.Maintenance<String> budget = (owner, line, units, work) -> {
+            assertEquals("owner", owner);
+            assertEquals(LINE, line);
+            assertTrue(units > 0);
+            if (credit.getAndDecrement() <= 0) return false;
+            work.run();
+            return true;
+        };
+        outbox.pump(2, budget);
+        assertEquals(List.of(0), sent);
+        credit.set(1);
+        outbox.pump(3, budget);
+        assertEquals(List.of(0, 1), sent);
+
+        authorized.set(false);
+        credit.set(1);
+        outbox.pump(4, budget);
+        assertEquals(List.of(0, 1), sent);
+        assertEquals(List.of(PagedNetwork.Failure.STALE), aborted);
+    }
+
+    @Test
+    void guardedPagesWaitForBudgetAndWritabilityAndDropTheRevokedSuffix() {
+        var outbox = new PagedNetwork.Outbox<String>();
+        var writable = new AtomicBoolean(true);
+        var deferred = new AtomicBoolean(true);
+        var checked = new ArrayList<Integer>();
+        var sent = new ArrayList<Integer>();
+        var aborted = new ArrayList<PagedNetwork.Failure>();
+        assertTrue(outbox.offer("owner", REGISTRAR, LINE, REV, transfer(3, 18_000), 1, () -> true, writable::get,
+                index -> {
+                    checked.add(index);
+                    if (index == 2) return PagedNetwork.PageGate.REVOKED;
+                    if (index == 1 && deferred.get()) return PagedNetwork.PageGate.DEFER;
+                    return PagedNetwork.PageGate.SEND;
+                }, sent::add, aborted::add));
+        outbox.pump(1, (owner, line, units, work) -> false);
+        writable.set(false);
+        outbox.pump(2);
+        assertTrue(checked.isEmpty());
+        assertTrue(sent.isEmpty());
+
+        writable.set(true);
+        outbox.pump(3);
+        assertEquals(List.of(0, 1), checked);
+        assertEquals(List.of(0), sent);
+        assertTrue(aborted.isEmpty());
+
+        deferred.set(false);
+        outbox.pump(4);
+        assertEquals(List.of(0, 1, 1, 2), checked);
+        assertEquals(List.of(0, 1), sent);
+        assertEquals(List.of(PagedNetwork.Failure.REVOKED), aborted);
+        assertFalse(outbox.current("owner", REGISTRAR, LINE, REV));
     }
 
     @Test
@@ -346,18 +424,36 @@ class V27TransportTest {
     @Test
     void registrarPagesCarryOnlyCompleteRowsAndKeepTheCurrentViewToken() {
         var registry = new RegistrarRegistry().library(REQUEST);
-        for (int i = 0; i < 300; i++) {
-            registry.put(new RegistrarRegistry.Device(new UUID(0, i + 1), LINE, new BlockPos(i, 64, 1), Direction.NORTH,
-                    BARREL, false, Map.of()));
+        for (int i = 1; i <= 1121; i++) {
+            var row = new RegistrarRegistry.Device(new UUID(0, i), LINE, new BlockPos(i, 64, 1), Direction.NORTH,
+                    BARREL, i == 1121, Map.of());
+            registry.put(row.withPorts(LINE, RegistrarPorts.EMPTY.with(4, 2)));
         }
+        var hidden = new UUID(0, 1120).toString();
         var state = RegistrarSnapshot.write(registry, Map.of(LINE, "Main"), LINE, ResourceLocation.parse(WORLD),
-                device -> true, device -> List.of(new RegistrarRegistry.Ref(LINE, 5, 0, -1)));
+                device -> !device.id().toString().equals(hidden), device -> List.of(new RegistrarRegistry.Ref(LINE, 5, 13, -1)));
         var response = new RegistrarNetwork.Response(true, REQUEST, state);
-        var batch = RegistrarNetwork.pages(response);
+        Batch batch;
+        try (var writer = RegistrarNetwork.PageWriter.start(true, REQUEST, null, registry, Map.of(LINE, "Main"),
+                LINE, ResourceLocation.parse(WORLD), device -> List.of(new RegistrarRegistry.Ref(LINE, 5, 13, -1)))) {
+            for (var row : registry.devices()) {
+                if (!row.id().toString().equals(hidden)) writer.device(row, List.of(new RegistrarRegistry.Ref(LINE, 5, 13, -1)));
+            }
+            batch = writer.finish();
+        }
         assertTrue(batch.size() > 1);
         try {
             RegistrarNetwork.receive(roundTrip(batch, REGISTRAR, LINE, REV, null), RegistryAccess.EMPTY);
             assertEquals(response, RegistrarNetwork.received());
+            var devices = RegistrarNetwork.received().state().getList("devices", Tag.TAG_COMPOUND);
+            assertEquals(1120, devices.size());
+            assertTrue(devices.stream().noneMatch(row -> ((CompoundTag) row).getString("id").equals(hidden)));
+            assertEquals(new UUID(0, 513).toString(), devices.getCompound(512).getString("id"));
+            var last = devices.getCompound(1119);
+            assertEquals(new UUID(0, 1121).toString(), last.getString("id"));
+            assertEquals("LOST", last.getString("status"));
+            assertEquals(2, last.getByteArray("ports")[4]);
+            assertEquals(13, last.getList("refs", Tag.TAG_COMPOUND).getCompound(0).getInt("member"));
             assertTrue(RegistrarNetwork.takeOpen());
             assertFalse(RegistrarNetwork.takeOpen());
             var intent = UUID.randomUUID();
@@ -368,6 +464,38 @@ class V27TransportTest {
             assertTrue(RegistrarNetwork.takeOpen());
             RegistrarNetwork.receive(pages, RegistryAccess.EMPTY);
             assertFalse(RegistrarNetwork.takeOpen());
+            var malformed = new ArrayList<>(pages);
+            var end = malformed.getLast();
+            malformed.set(malformed.size() - 1, new Page(end.kind(), end.sequence(), end.dimension(), end.line(),
+                    end.revision(), end.request(), end.index(), end.total(), end.entries(), new byte[end.entries()]));
+            assertThrows(DecoderException.class, () -> RegistrarNetwork.receive(malformed, RegistryAccess.EMPTY));
+            assertThrows(DecoderException.class, () -> RegistrarNetwork.receive(pages.subList(0, pages.size() - 1), RegistryAccess.EMPTY));
+            assertEquals(intent, RegistrarNetwork.received().openIntent(), "a rejected late row must not clear or replace the prior view");
+        } finally {
+            RegistrarNetwork.clear();
+        }
+    }
+
+    @Test
+    void registrarRedactionPreservesAnUnconsumedOpenIntentButDoesNotReopenAConsumedOne() {
+        var library = new RegistrarRegistry().library(UUID.randomUUID());
+        var state = RegistrarSnapshot.write(library, Map.of(LINE, "Main"), LINE, ResourceLocation.parse(WORLD),
+                row -> true, row -> List.of());
+        var intent = UUID.randomUUID();
+        var allowed = roundTrip(RegistrarNetwork.pages(new RegistrarNetwork.Response(false, REQUEST, state, intent)),
+                REGISTRAR, LINE, REV, null);
+        var redacted = roundTrip(RegistrarNetwork.pages(new RegistrarNetwork.Response(false,
+                RegistrarNetwork.NO_VIEW, RegistrarSnapshot.empty())), REGISTRAR, null, null, null);
+        try {
+            RegistrarNetwork.receive(allowed, RegistryAccess.EMPTY);
+            RegistrarNetwork.receive(redacted, RegistryAccess.EMPTY);
+            assertFalse(RegistrarNetwork.takeOpen());
+            RegistrarNetwork.receive(allowed, RegistryAccess.EMPTY);
+            assertTrue(RegistrarNetwork.takeOpen());
+
+            RegistrarNetwork.receive(redacted, RegistryAccess.EMPTY);
+            RegistrarNetwork.receive(allowed, RegistryAccess.EMPTY);
+            assertFalse(RegistrarNetwork.takeOpen(), "refreshing the same open intent must not reopen the UI");
         } finally {
             RegistrarNetwork.clear();
         }

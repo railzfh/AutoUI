@@ -58,13 +58,17 @@ final class DagGraphPages {
     static Batch live(Snapshot snap) {
         snap.validate();
         try (var pages = new PagedWire.Builder()) {
-            pages.add(buf -> {
-                buf.writeByte(HEADER);
-                Snapshot.writeMetadata(buf, snap, ignored -> {});
-            });
+            addLiveHeader(pages, snap);
             topology(pages, snap.nodes(), snap.edges());
             return pages.finish();
         }
+    }
+
+    static void addLiveHeader(PagedWire.Builder pages, Snapshot snap) {
+        pages.add(buf -> {
+            buf.writeByte(HEADER);
+            Snapshot.writeMetadata(buf, snap, ignored -> {});
+        });
     }
 
     record LiveDelivery(Snapshot control, Batch bulk) {}
@@ -83,8 +87,16 @@ final class DagGraphPages {
     }
 
     private static void topology(PagedWire.Builder pages, List<NodeView> nodes, List<EdgeView> edges) {
-        for (var node : nodes) pages.add(buf -> { buf.writeByte(NODE); DagNetwork.writeNode(buf, node); });
-        for (var edge : edges) pages.add(buf -> { buf.writeByte(EDGE); DagNetwork.writeEdge(buf, edge); });
+        for (var node : nodes) addNode(pages, node);
+        for (var edge : edges) addEdge(pages, edge);
+    }
+
+    static void addNode(PagedWire.Builder pages, NodeView node) {
+        pages.add(buf -> { buf.writeByte(NODE); DagNetwork.writeNode(buf, node); });
+    }
+
+    static void addEdge(PagedWire.Builder pages, EdgeView edge) {
+        pages.add(buf -> { buf.writeByte(EDGE); DagNetwork.writeEdge(buf, edge); });
     }
 
     private static void writeReceipt(FriendlyByteBuf buf, Result receipt) {
