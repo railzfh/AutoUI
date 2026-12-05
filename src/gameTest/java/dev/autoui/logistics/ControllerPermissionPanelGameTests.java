@@ -21,6 +21,31 @@ public final class ControllerPermissionPanelGameTests {
     private static final UUID NONE = new UUID(0, 0);
 
     @GameTest(template = "line_test")
+    public static void viewerDiagnosticsAndDeletingAnotherLineDoNotAlterTheObservedGraph(GameTestHelper helper) {
+        try (var f = new FactoryControllerGameTests.Fixture(helper)) {
+            var first = f.owned.active();
+            f.bindItems(first, f.source, f.target);
+            var second = f.createLine();
+            var revision = first.graphRevision;
+            var viewer = new FactoryControllerGameTests.Owner(f.level);
+            ControllerAccess.grant(f.owner, f.hostId, viewer.getUUID(), VIEWER);
+            helper.assertTrue(FactoryControllerGameTests.open(viewer, f.anchor), "viewer opens host");
+            helper.assertTrue(ControllerAccess.selectLine(viewer, first.id), "independent selection");
+            var chest = (net.minecraft.world.level.block.entity.ChestBlockEntity) f.level.getBlockEntity(f.target);
+            chest.lockKey = new net.minecraft.world.LockCode("Owner's test key");
+            var before = first.dag.memberStatus(1, 0);
+            var reply = DagLineView.read(viewer, token(viewer), first.id);
+            helper.assertValueEqual(reply.blockedNode(), 1, "viewer learns why the target is unavailable");
+            helper.assertValueEqual(first.dag.memberStatus(1, 0), before, "viewer-specific lock state did not change the executor");
+            helper.assertValueEqual(LiveLineService.manageLine(f.data, f.owned, second, LiveLineNetwork.Action.DELETE_LINE),
+                    "line_deleted", "a different canvas was deleted");
+            helper.assertValueEqual(first.graphRevision, revision, "the surviving canvas kept its revision");
+            helper.assertTrue(ControllerAccess.activeGraph(viewer).line() == first, "viewer remained on their canvas");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void grantsRequireTheSameOwnerSessionAndPermissionRevision(GameTestHelper helper) {
         var level = helper.getLevel();
         var owner = new FactoryControllerGameTests.Owner(level);

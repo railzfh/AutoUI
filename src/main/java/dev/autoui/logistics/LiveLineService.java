@@ -75,9 +75,7 @@ final class LiveLineService {
                 if (owned.size() <= 1) yield "line_last";
                 if (selected.running) yield "line_running";
                 if (selected.hasPendingItems()) yield "pending";
-                if (!owned.select(selected.id)) yield "line_changed";
-                owned.deleteActive();
-                owned.active().telemetry.reset();
+                if (!owned.delete(selected)) yield "line_changed";
                 data.setDirty();
                 yield "line_deleted";
             }
@@ -177,10 +175,8 @@ final class LiveLineService {
             // Power level is a runtime gate, not a condition for starting the line.
             try {
                 var status = DagDeviceAccess.relayAvailability(scope, dag.devices.get(edge.relay()));
-                dag.observeMember(edge.relay(), 0, status);
                 if (status != Availability.AVAILABLE) return blocked(status, edge.relay(), edge.id());
             } catch (RuntimeException unusableRelay) {
-                dag.memberFault(edge.relay(), 0, edge.id(), true);
                 return blocked(Availability.MISSING, edge.relay(), edge.id());
             }
         }
@@ -194,7 +190,14 @@ final class LiveLineService {
         var ports = new ArrayList<DagDeviceAccess.Port>();
         Availability first = null;
         for (int member : dag.memberIds(node)) {
-            var port = DagDeviceAccess.probeMember(scope, dag, edge, output, member);
+            DagDeviceAccess.Port port;
+            try {
+                // Diagnostics may see different locks from the executor; do not publish this actor's observation.
+                port = DagDeviceAccess.port(scope, dag, edge, output, member);
+            } catch (RuntimeException unavailable) {
+                if (first == null) first = Availability.MISSING;
+                continue;
+            }
             var status = port.status();
             if (status == Availability.AVAILABLE) {
                 try {
@@ -202,11 +205,9 @@ final class LiveLineService {
                             && !(output ? energy.canExtract() : energy.canReceive())
                             || needsBuffer && !BufferCapacity.present(edge.type(), port.handler())) {
                         status = Availability.MISSING;
-                        dag.observeMember(node, member, status);
                     }
                 } catch (RuntimeException unusableCapability) {
                     status = Availability.MISSING;
-                    dag.memberFault(node, member, edge.id(), true);
                 }
             }
             if (status == Availability.AVAILABLE) ports.add(port);

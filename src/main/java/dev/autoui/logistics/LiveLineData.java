@@ -205,19 +205,23 @@ public final class LiveLineData extends SavedData {
             return true;
         }
 
-        void deleteActive() {
-            var removed = lines.remove(activeIndex);
+        void deleteActive() { delete(active()); }
+
+        boolean delete(Line removed) {
+            int index = lines.indexOf(removed);
+            if (index < 0 || lines.size() == 1) return false;
+            lines.remove(index);
             registrar.removeLine(removed.id);
             RegistrarGraphEdits.dropUnreferencedLosses(this);
             handoffs.remove(removed, removed.dag);
             removed.indexNative(removed.dag, false);
             removed.releaseTiming();
-            if (activeIndex < cursor) cursor--;
+            if (index < cursor) cursor--;
             cursor %= size();
-            if (activeIndex < freshCursor) freshCursor--;
+            if (index < freshCursor) freshCursor--;
             freshCursor %= size();
-            activeIndex = Math.min(activeIndex, size() - 1);
-            active().graphRevision = UUID.randomUUID();
+            activeIndex = Math.min(activeIndex - (index < activeIndex ? 1 : 0), size() - 1);
+            return true;
         }
 
         private void activate(int index) {
