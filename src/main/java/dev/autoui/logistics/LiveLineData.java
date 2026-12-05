@@ -15,9 +15,12 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.saveddata.SavedData;
 import org.slf4j.Logger;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -43,6 +46,7 @@ public final class LiveLineData extends SavedData {
     private static final Map<ServerLevel, LiveLineData> ACTIVE = new WeakHashMap<>();
     private final Map<UUID, PlayerLines> controllers = new HashMap<>();
     private final Map<BlockPos, PlayerLines> controllerPositions = new HashMap<>();
+    private final ArrayDeque<DismantleDrop> drops = new ArrayDeque<>();
     final RegistrarRegistry registrar = new RegistrarRegistry();
     final ExecutionProfile profile;
 
@@ -77,7 +81,7 @@ public final class LiveLineData extends SavedData {
     }
 
     boolean removeController(PlayerLines hosted) {
-        if (!controllers.remove(hosted.controllerId, hosted)) return false;
+        if (controllerPositions.get(hosted.controllerPos) != hosted || !controllers.remove(hosted.controllerId, hosted)) return false;
         controllerPositions.remove(hosted.controllerPos, hosted);
         hosted.registrar.destroy();
         hosted.nativePositions.clear();
@@ -87,6 +91,32 @@ public final class LiveLineData extends SavedData {
         }
         setDirty();
         return true;
+    }
+
+    private record DismantleDrop(BlockPos pos, ItemStack stack) {
+        boolean spawn(ServerLevel level) {
+            if (!level.hasChunkAt(pos) || level.restoringBlockSnapshots) return false;
+            var item = new ItemEntity(level, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, stack.copy());
+            item.setDefaultPickUpDelay();
+            return level.addFreshEntity(item);
+        }
+    }
+
+    void dropAt(ServerLevel level, BlockPos pos, ItemStack stack) {
+        var drop = new DismantleDrop(pos, stack);
+        if (!drop.spawn(level)) {
+            // A canceled spawn or unloaded chunk does not destroy confirmed escrow.
+            drops.addLast(drop);
+            setDirty();
+        }
+    }
+
+    void retryDrops(ServerLevel level) {
+        for (int attempts = Math.min(drops.size(), 16); attempts > 0; attempts--) {
+            var drop = drops.removeFirst();
+            if (drop.spawn(level)) setDirty();
+            else drops.addLast(drop);
+        }
     }
 
     // Kept while the independent scheduler and wire changes move their callers to controller IDs.
@@ -234,6 +264,7 @@ public final class LiveLineData extends SavedData {
         LineTimingRegistry.Binding timing;
         long nextTurn;
         DagStart start;
+        ControllerLifecycle.Dismantle dismantle;
         boolean running, autoResume, desiredRunning;
 
         Line(long number, String name) { this(number, name, ExecutionProfile.DEFAULT); }
@@ -266,6 +297,10 @@ public final class LiveLineData extends SavedData {
         }
 
         Line detached() { return new Line(this); }
+
+        void settleDismantle() {
+            if (dismantle != null) dismantle.settle(this);
+        }
 
         int pendingCount() { return dag.pendingCount(); }
         boolean hasPendingItems() { return pendingCount() > 0 || dag.invalidTransit != null; }
@@ -399,6 +434,14 @@ public final class LiveLineData extends SavedData {
                 }
             }
         });
+        for (var element : tag.getList("dismantle_drops", Tag.TAG_COMPOUND)) {
+            var row = (CompoundTag) element;
+            if (!row.contains("pos", Tag.TAG_LONG)) continue;
+            var pos = BlockPos.of(row.getLong("pos"));
+            if (!DagLineStore.validPosition(pos)) continue;
+            var stack = ItemStack.parseOptional(registries, row.getCompound("stack"));
+            if (!stack.isEmpty()) data.drops.addLast(new DismantleDrop(pos, stack));
+        }
         return data;
     }
 
@@ -430,6 +473,16 @@ public final class LiveLineData extends SavedData {
             hosts.add(hostTag);
         });
         tag.put("controllers", hosts);
+        if (!drops.isEmpty()) {
+            var pending = new ListTag();
+            for (var drop : drops) {
+                var row = new CompoundTag();
+                row.putLong("pos", drop.pos().asLong());
+                row.put("stack", drop.stack().saveOptional(registries));
+                pending.add(row);
+            }
+            tag.put("dismantle_drops", pending);
+        }
         return tag;
     }
 

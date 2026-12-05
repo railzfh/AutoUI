@@ -350,15 +350,23 @@ final class LiveLineService {
                 || ControllerAccess.graph(player, owned.controllerPos) == null) {
             return false;
         }
+        var dag = line.dag;
+        dag.dispatching = true;
         boolean recovered = false;
-        for (var transit : line.dag.transit.values()) {
-            if (transit.pending.isEmpty()) continue;
-            var entity = new ItemEntity(player.serverLevel(), player.getX(), player.getY(), player.getZ(), transit.pending.copy());
-            entity.setTarget(player.getUUID());
-            if (player.serverLevel().addFreshEntity(entity)) {
-                transit.pending = ItemStack.EMPTY;
-                recovered = true;
+        try {
+            for (var transit : dag.transit.values()) {
+                if (transit.pending.isEmpty()) continue;
+                var entity = new ItemEntity(player.serverLevel(), player.getX(), player.getY(), player.getZ(), transit.pending.copy());
+                entity.setTarget(player.getUUID());
+                if (player.serverLevel().addFreshEntity(entity)) {
+                    transit.pending = ItemStack.EMPTY;
+                    recovered = true;
+                }
+                if (line.dismantle != null) break;
             }
+        } finally {
+            dag.dispatching = false;
+            line.settleDismantle();
         }
         if (recovered) {
             stop(data, line);

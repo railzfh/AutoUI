@@ -15,6 +15,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Explosion;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.BaseEntityBlock;
 import net.minecraft.world.level.block.RenderShape;
@@ -29,6 +30,7 @@ import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredRegister;
 
 import java.util.UUID;
+import java.util.function.BiConsumer;
 
 public final class FactoryController extends BaseEntityBlock {
     private static final String NAME = "factory_controller";
@@ -91,11 +93,22 @@ public final class FactoryController extends BaseEntityBlock {
 
     @Override
     protected void onRemove(BlockState state, Level level, BlockPos pos, BlockState replacement, boolean moving) {
+        ControllerLifecycle.Dismantle dismantle = null;
         if (!state.is(replacement.getBlock()) && level instanceof ServerLevel serverLevel) {
-            var controller = level.getBlockEntity(pos) instanceof Entity entity ? entity : null;
-            ControllerLifecycle.removed(serverLevel, pos, controller);
+            // The chunk changes its block state first, while the old block entity is still installed.
+            if (level.getBlockState(pos).is(this)) return;
+            var entity = level.getBlockEntity(pos);
+            if (entity != null && !(entity instanceof Entity)) return;
+            dismantle = ControllerLifecycle.detach(serverLevel, pos, (Entity) entity);
         }
         super.onRemove(state, level, pos, replacement, moving);
+        if (dismantle != null) dismantle.finish();
+    }
+
+    @Override
+    protected void onExplosionHit(BlockState state, Level level, BlockPos pos, Explosion explosion,
+                                  BiConsumer<ItemStack, BlockPos> drops) {
+        // Explosions are not an owner-authorized dismantle.
     }
 
     public static Entity loaded(ServerLevel level, BlockPos pos) {
@@ -166,8 +179,9 @@ public final class FactoryController extends BaseEntityBlock {
 
         @Override
         public void setRemoved() {
-            if (level instanceof ServerLevel server && server.getBlockEntity(worldPosition) == this) {
-                FactoryScheduler.untrack(server, worldPosition);
+            if (level instanceof ServerLevel server) {
+                var installed = loaded(server, worldPosition);
+                if (installed == null || installed == this) FactoryScheduler.untrack(server, worldPosition);
             }
             super.setRemoved();
         }

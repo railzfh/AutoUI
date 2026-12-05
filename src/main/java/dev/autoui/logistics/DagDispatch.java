@@ -98,6 +98,7 @@ final class DagDispatch {
             dag.dispatchWork = Work.UNLIMITED;
             work.rechecking(false);
             dag.dispatching = false;
+            line.settleDismantle();
         }
     }
 
