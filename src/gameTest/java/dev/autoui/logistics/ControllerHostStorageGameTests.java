@@ -371,9 +371,19 @@ public final class ControllerHostStorageGameTests {
         line.dag.edge(0).pending = new ItemStack(Items.GOLD_INGOT, 5);
         line.dag.edge(1).pending = new ItemStack(Items.IRON_INGOT, 7);
         helper.assertTrue(ControllerAccess.openLocal(owner, level, pos), "owner has an authenticated session on the original host");
-        whenRecovering = () -> helper.assertTrue(ControllerAccess.openLocal(owner, level, other), "spawn callback opens another host");
+        owner.getInventory().setItem(0, new ItemStack(dev.autoui.item.FactoryUpgrades.CHIP.get(), FactoryBalance.current().speedCost(0)));
+        whenRecovering = () -> {
+            var active = ControllerAccess.activeGraph(owner);
+            helper.assertValueEqual(ControllerUpgrades.apply(owner, active.hostId(), active.sessionId(),
+                    original.upgrades().revision(), ControllerUpgrades.Action.UPGRADE_SPEED),
+                    ControllerUpgrades.Result.APPLIED, "purchase during payout was committed");
+            helper.assertTrue(active.owner().profilePending(), "new schedule waits until the spawn settles");
+            helper.assertTrue(ControllerAccess.openLocal(owner, level, other), "spawn callback opens another host");
+        };
         try {
             helper.assertTrue(LiveLineService.recover(owner, data, line), "the first escrow entry was authorized");
+            helper.assertValueEqual(line.profile.intervalTicks(), FactoryBalance.current().speedTicks(1),
+                    "the stopped original line adopts its deferred profile without another dispatch");
             var dropped = drops(level, pos);
             helper.assertValueEqual(dropped.size(), 1, "no second spawn from the now stale session");
             helper.assertValueEqual(dropped.getFirst().getItem().getCount() + line.pendingCount(), 12, "recoverable stocks are conserved");

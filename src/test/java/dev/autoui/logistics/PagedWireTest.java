@@ -94,7 +94,7 @@ class PagedWireTest {
     }
 
     @Test
-    void v28RejectsAnOtherwiseValidUnboundV27Page() {
+    void v29RejectsAnOtherwiseValidUnboundV27Page() {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             buf.writeEnum(LIVE).writeLong(1).writeUtf(WORLD);

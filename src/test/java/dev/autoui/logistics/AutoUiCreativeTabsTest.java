@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class AutoUiCreativeTabsTest {
     @Test
-    void registersOneCreativeTabWithAllThreeEntriesInPlayerOrder() {
+    void registersOneCreativeTabWithAllSixEntriesInPlayerOrder() {
         LoadingModList.of(List.of(), List.of(), List.of(), List.of(), Map.of());
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
@@ -22,7 +22,8 @@ class AutoUiCreativeTabsTest {
         var tab = tabs.iterator().next().getKey();
         assertEquals(Registries.CREATIVE_MODE_TAB.location(), tab.registry());
         assertEquals("autoui:main", tab.location().toString());
-        assertEquals(List.of("autoui:factory_controller", "autoui:device_registrar", "autoui:stock_relay"),
+        assertEquals(List.of("autoui:factory_controller", "autoui:device_registrar", "autoui:stock_relay",
+                        "autoui:upgrade_chip", "autoui:range_card_t1", "autoui:range_card_t2"),
                 AutoUiCreativeTabs.CONTENTS.stream().map(holder -> holder.unwrapKey().orElseThrow().location().toString()).toList());
     }
 }

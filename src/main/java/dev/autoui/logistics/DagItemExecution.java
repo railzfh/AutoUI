@@ -71,7 +71,12 @@ final class DagItemExecution {
                 probe.reset();
                 cursor.deliveryStart = transit.pending.isEmpty() ? 0 : delivered.moved() > 0 ? slot : (slot + 1) % slots;
             } else {
-                delivered = deliver(data, transit, target, outputs, budget, destination, rule, slots);
+                if (!destination.reserve(1, 0)) throw Deferred.BUDGET;
+                try {
+                    delivered = deliver(data, transit, target, outputs, budget, destination, rule, slots);
+                } finally {
+                    destination.settle();
+                }
                 if (transit.pending.isEmpty()) cursor.deliveryStart = 0;
                 else cursor.deliveryStart = delivered.moved() > 0 ? start : next == slots ? 0 : next;
             }
@@ -123,7 +128,9 @@ final class DagItemExecution {
         boolean probedTarget = false, retryTarget = false;
         boolean fairCandidate = false;
         Deferred deferred = null;
-        int extraPackets = TransferSlots.PER_STEP - 1;
+        // Keep the slot scan bounded, but let a productive high-stack slot use the upgraded
+        // allowance. Each additional packet still reserves work and rechecks live access.
+        int extraPackets = Math.max(TransferSlots.PER_STEP, Math.ceilDiv(budget, PACKET_LIMIT)) - 1;
         var outcome = Status.EMPTY;
         try {
             scan:
@@ -230,8 +237,8 @@ final class DagItemExecution {
                     int amount;
                     try {
                         ItemStack extracted;
+                        destination.attemptedWrite(true);
                         try {
-                            destination.attemptedWrite(true);
                             extracted = source.extractItem(slot, room, false);
                         } catch (RuntimeException unknownCommit) {
                             extracted = null;
@@ -386,9 +393,9 @@ final class DagItemExecution {
                 break;
             }
             int leftover;
+            var offered = stack.copyWithCount(request);
+            if (!simulate) destination.attemptedWrite(false);
             try {
-                var offered = stack.copyWithCount(request);
-                if (!simulate) destination.attemptedWrite(false);
                 var rest = target.insertItem(slot, offered, simulate);
                 if (rest == null || !rest.isEmpty() && (!ItemStack.isSameItemSameComponents(stack, rest)
                         || rest.getCount() > request)) {

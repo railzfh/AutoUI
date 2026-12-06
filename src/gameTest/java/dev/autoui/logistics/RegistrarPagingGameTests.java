@@ -418,7 +418,9 @@ public final class RegistrarPagingGameTests {
         }
 
         long maintenance() {
-            return FactoryScheduler.workBudget(helper.getLevel().getServer()).ownerSnapshot(player.getUUID())
+            // Host-selection work is billed to the same owner but cannot have encoded this row.
+            var context = GraphWorkQueue.context(helper.getLevel(), owner.ownerId, owner.controllerId, line);
+            return FactoryScheduler.workBudget(helper.getLevel().getServer()).snapshot(context)
                     .total().maintenance().units();
         }
 

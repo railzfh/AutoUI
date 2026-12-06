@@ -95,7 +95,8 @@ final class CanvasEditService {
         if (request.change() instanceof Run run) {
             var result = run(player, request.ticket(), run);
             PagedNetwork.sendEdit(player, request.host(), result, true);
-            if (result.applied() || DagStart.WAITING.equals(result.view().diagnostic())) {
+            if (result.applied() || DagStart.WAITING.equals(result.view().diagnostic())
+                    || LiveLineService.NO_POWER.equals(result.view().diagnostic())) {
                 GraphWorkQueue.refreshAfterReceipt(player);
             }
             return;

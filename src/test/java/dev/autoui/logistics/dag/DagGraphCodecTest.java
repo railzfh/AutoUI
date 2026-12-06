@@ -24,7 +24,7 @@ class DagGraphCodecTest {
     private static final int EDGE_START = 35, ALLOW_COUNT = EDGE_START + 20, EDGE_POLICY = ALLOW_COUNT + 1;
 
     @Test
-    void refusesPriorGraphVersionsEvenWhenEmpty() {
+    void refusesPreV12GraphVersionsEvenWhenEmpty() {
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] { 1, 0, 0 }));
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] { 2, 0, 0, 0, 0 }));
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] { 3, 0, 0, 0, 0 }));
@@ -40,7 +40,7 @@ class DagGraphCodecTest {
 
     @Test
     void roundTripsTheTypedFormatAndRetainsListOrder() {
-        byte[] encoded = hex("""
+        byte[] previous = hex("""
                 0c 00000003 00000005 0000001f 00000008
                 00000002 00000008 01 04 01 0000001f 01 05 02
                 00000001 0000002f 0000001f 00000008 01 05 04 00 00000005 01 0003 613a78 00000000 00000000
@@ -50,8 +50,11 @@ class DagGraphCodecTest {
                 List.of(new DagGraph.Edge(47, 31, 8, List.of("a:x"), false, 5, FLUID, 5, 4)),
                 List.of(new DagGraph.Port(8, FLUID, 4, 1), new DagGraph.Port(31, FLUID, 5, 2)));
 
-        assertEquals(graph, DagGraphCodec.decode(encoded));
-        assertArrayEquals(encoded, DagGraphCodec.encode(graph));
+        var current = previous.clone();
+        current[0] = 13;
+        assertEquals(graph, DagGraphCodec.decode(previous));
+        assertEquals(graph, DagGraphCodec.decode(current));
+        assertArrayEquals(current, DagGraphCodec.encode(graph));
     }
 
     @Test
@@ -103,7 +106,7 @@ class DagGraphCodecTest {
     @Test
     void roundTripsHandoffAndSparseDispatchOrder() {
         byte[] encoded = hex("""
-                0c 00000002 00000007 00000005
+                0d 00000002 00000007 00000005
                 00000002 00000007 00 02 03 00000005 00 02 03
                 00000000
                 00000002 00000007 01 00 00 00000005 00 01 02 0f03
@@ -121,11 +124,31 @@ class DagGraphCodecTest {
     }
 
     @Test
+    void upgradeFromShippingV12PreservesOrderAndCanStoreSixtyFourMembersUnderTheBaseProfile() {
+        byte[] shipping = hex("""
+                0c 00000001 00000005 00000000 00000000
+                00000001 00000005 00 01 0f 0f0102030405060708090a0b0c0d0e
+                00000000
+                """);
+        var original = DagGraphCodec.decode(shipping);
+        assertEquals(List.of(15, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14), original.policy(5).members());
+        var upgraded = new ArrayList<>(original.policy(5).members());
+        IntStream.rangeClosed(16, 63).forEach(upgraded::add);
+        var policy = new NodePolicy(false, ParallelDispatchMode.PRIORITY_FILL, upgraded);
+        var wide = new DagGraph(original.nodes(), original.edges(), original.ports(), Map.of(5, policy),
+                ExecutionProfile.DEFAULT);
+
+        assertEquals(policy, DagGraphCodec.decode(DagGraphCodec.encode(wide)).policy(5));
+        assertThrows(IllegalArgumentException.class,
+                () -> new NodePolicy(false, ParallelDispatchMode.ROUND_ROBIN, List.of(63, 63)));
+    }
+
+    @Test
     void refusesMalformedNodePolicies() {
         var lonePort = "0c 00000001 00000005 00000001 00000005 00 02 03 00000000 ";
         for (String suffix : List.of(
                 "00000001 00000004 01 00 00", "00000001 00000005 02 00 00", "00000001 00000005 00 ff 00",
-                "00000001 00000005 00 00 10", "00000001 00000005 00 00 01 00", "00000001 00000005 00 00 01 10",
+                "00000001 00000005 00 00 40", "00000001 00000005 00 00 01 00", "00000001 00000005 00 00 01 40",
                 "00000001 00000005 00 00 02 0303", "00000002 00000005 01 00 00 00000005 00 01 01 03")) {
             assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(hex(lonePort + suffix + " 00000000")));
         }
@@ -151,9 +174,12 @@ class DagGraphCodecTest {
             assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(truncated));
         }
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(Arrays.copyOf(encoded, encoded.length + 1)));
-        assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(new byte[] { 13, 0, 0, 0, 0, 0, 0 }));
+        byte[] future = encoded.clone();
+        future[0] = 14;
+        assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(future));
         assertThrows(IllegalArgumentException.class, () -> DagGraphCodec.decode(null));
         assertEquals(new DagGraph(List.of(), List.of()), DagGraphCodec.decode(hex("0c 00000000 00000000 00000000 00000000 00000000")));
+        assertEquals(new DagGraph(List.of(), List.of()), DagGraphCodec.decode(hex("0d 00000000 00000000 00000000 00000000 00000000")));
     }
 
     @Test

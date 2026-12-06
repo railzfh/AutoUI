@@ -61,7 +61,7 @@ class LiveLineDataTest {
         var original = new LiveLineData();
         assertNotNull(host(original).active().dag, "new lines must have a graph");
         var tag = original.save(new CompoundTag(), RegistryAccess.EMPTY);
-        assertEquals(12, tag.getInt("version"));
+        assertEquals(13, tag.getInt("version"));
         var reloaded = LiveLineData.load(tag, RegistryAccess.EMPTY);
         var line = reloaded.find(CONTROLLER);
         assertEquals("line-1", line.id);
@@ -141,8 +141,8 @@ class LiveLineDataTest {
     }
 
     @Test
-    void unsupportedTablesResetInsteadOfImportingSavedOwnersOrResumeIntent() {
-        for (int version : new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13}) {
+    void legacyTablesResetInsteadOfImportingSavedOwnersOrResumeIntent() {
+        for (int version : new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}) {
             var root = new CompoundTag();
             if (version != 0) root.putInt("version", version);
             var player = new CompoundTag();
@@ -162,7 +162,9 @@ class LiveLineDataTest {
             var reset = LiveLineData.load(root, RegistryAccess.EMPTY);
             assertTrue(reset.controllers().isEmpty());
             assertTrue(reset.isDirty(), "reset table must be rewritten on the next save");
-            assertTrue(reset.save(new CompoundTag(), RegistryAccess.EMPTY).getList("controllers", Tag.TAG_COMPOUND).isEmpty());
+            var rewritten = reset.save(new CompoundTag(), RegistryAccess.EMPTY);
+            assertEquals(13, rewritten.getInt("version"));
+            assertTrue(rewritten.getList("controllers", Tag.TAG_COMPOUND).isEmpty());
         }
     }
 
@@ -196,7 +198,7 @@ class LiveLineDataTest {
                 0, new DagLineState.Device(BlockPos.ZERO, barrel, Direction.NORTH, Direction.NORTH),
                 1, new DagLineState.Device(BlockPos.ZERO.east(), barrel, Direction.SOUTH, Direction.SOUTH))));
         var tag = data.save(new CompoundTag(), RegistryAccess.EMPTY);
-        assertEquals(12, savedLine(tag).getCompound("dag").getByteArray("logical")[0]);
+        assertEquals(13, savedLine(tag).getCompound("dag").getByteArray("logical")[0]);
         var restored = LiveLineData.load(tag, RegistryAccess.EMPTY).find(CONTROLLER);
         assertEquals(graph, restored.dag.graph);
         assertFalse(restored.running);

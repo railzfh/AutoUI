@@ -186,6 +186,7 @@ final class DagXray {
             case THRESHOLD_IDLE -> SIGNAL;
             case GATED_OFF -> MUTED;
             case FAULTED -> ALERT;
+            case OUT_OF_RANGE -> SIGNAL;
         };
     }
 
@@ -325,7 +326,7 @@ final class DagXray {
 
     private static int order(State state) {
         return switch (state) {
-            case FAULTED -> 0;
+            case FAULTED, OUT_OF_RANGE -> 0;
             case BACKPRESSURED -> 1;
             case STARVED -> 2;
             case THRESHOLD_IDLE -> 3;

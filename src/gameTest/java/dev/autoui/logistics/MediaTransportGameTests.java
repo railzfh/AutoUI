@@ -450,7 +450,7 @@ public final class MediaTransportGameTests {
 
             var registries = helper.getLevel().registryAccess();
             var tag = fixture.data.save(new CompoundTag(), registries);
-            helper.assertValueEqual(tag.getInt("version"), 12, "saved port graph uses v12");
+            helper.assertValueEqual(tag.getInt("version"), 13, "saved port graph uses v13");
             var loaded = LiveLineData.load(tag, registries).find(fixture.hostId);
             helper.assertValueEqual(loaded.dag.graph, fixture.line().dag.graph, "both ports and the exact filter persisted");
             helper.assertValueEqual(loaded.dag.devices, fixture.line().dag.devices, "world positions, block identity and faces persisted");
@@ -466,7 +466,7 @@ public final class MediaTransportGameTests {
     }
 
     @GameTest(template = "line_test")
-    public static void typedV28RoundTripRejectsMalformedAndStaleWrites(GameTestHelper helper) {
+    public static void typedV29RoundTripRejectsMalformedAndStaleWrites(GameTestHelper helper) {
         try (var fixture = new Fixture(helper, battery(5000), new EnergyStorage(10000),
                 tank(4000, Fluids.WATER, 2000), new FluidTank(4000))) {
             fixture.bind(ENERGY);
@@ -483,7 +483,7 @@ public final class MediaTransportGameTests {
                 var snapshot = fixture.snapshot().withHost(new LiveLineNetwork.HostView(GraphGameTestEdits.token(fixture.player),
                         fixture.anchor, FactoryController.BLOCK.get().getName().getString(), graph.role()));
                 LiveLineNetwork.Snapshot.CODEC.encode(buf, snapshot);
-                helper.assertValueEqual(LiveLineNetwork.Snapshot.CODEC.decode(buf), snapshot, "v28 host and snapshot roundtrip");
+                helper.assertValueEqual(LiveLineNetwork.Snapshot.CODEC.decode(buf), snapshot, "v29 host and snapshot roundtrip");
                 helper.assertValueEqual(buf.readableBytes(), 0, "snapshot consumed exactly");
                 buf.clear();
                 DagNetwork.Reply.CODEC.encode(buf, reply);

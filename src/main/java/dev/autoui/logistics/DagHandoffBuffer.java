@@ -154,6 +154,7 @@ final class DagHandoffBuffer {
         try {
             var access = DagDeviceAccess.access(scope, device, dag);
             if (access == Availability.INACCESSIBLE) return BlockingReason.INACCESSIBLE;
+            if (access == Availability.OUT_OF_RANGE) return BlockingReason.OUT_OF_RANGE;
             if (access == Availability.UNLOADED) return BlockingReason.UNLOADED;
             if (access != Availability.AVAILABLE) return BlockingReason.MISSING;
             var entity = scope.level().getBlockEntity(device.pos());

@@ -482,7 +482,7 @@ public final class DagNetwork {
         }
         boolean handoff = readFlag(buf, "DAG handoff");
         var mode = DISPATCH[readRange(buf, 0, DISPATCH.length - 1, "DAG dispatch mode")];
-        int memberCount = readRange(buf, 1, profile.maxParallelMembersPerNode(), "DAG member count");
+        int memberCount = readRange(buf, 1, ExecutionProfile.MAX_PARALLEL_MEMBERS_PER_NODE, "DAG member count");
         var members = new ArrayList<MemberView>(memberCount);
         for (int m = 0; m < memberCount; m++) {
             int member = readRange(buf, 0, NodePolicy.MAX_MEMBER_ID, "DAG member id");
@@ -567,22 +567,22 @@ public final class DagNetwork {
 
     private static void validateNodeBindings(NodeView node, HashSet<BlockPos> positions, HashSet<UUID> deviceIds,
                                              ExecutionProfile profile) {
-        if (node.mode() == null || node.members().isEmpty() || node.members().size() > profile.maxParallelMembersPerNode()
+        if (node.mode() == null || node.members().isEmpty() || node.members().size() > ExecutionProfile.MAX_PARALLEL_MEMBERS_PER_NODE
                 || node.members().getFirst().id() != 0 || !node.pos().equals(node.members().getFirst().pos())
                 || node.handoff() && !profile.allowCrossCanvasHandoff() || !node.handoff() && !node.peers().isEmpty()
                 || node.peers().size() > profile.maxHandoffPeersPerBuffer()) {
             throw new IllegalArgumentException("Invalid DAG node bindings");
         }
-        int ids = 0;
+        long ids = 0;
         for (var member : node.members()) {
             var pos = member.pos();
             if (!validMemberId(member.id()) || pos == null || !DagLineStore.validPosition(pos) || (!member.lost() && !positions.add(pos))
-                    || (ids & 1 << member.id()) != 0 || !validKey(member.status())
+                    || (ids & (1L << member.id())) != 0 || !validKey(member.status())
                     || member.frontFace() == null || !member.frontFace().getAxis().isHorizontal()
                     || (member.deviceId() == null ? member.shared() || member.lost() : !deviceIds.add(member.deviceId()))) {
                 throw new IllegalArgumentException("Invalid DAG member");
             }
-            ids |= 1 << member.id();
+            ids |= 1L << member.id();
         }
         var peers = new HashSet<String>();
         for (var peer : node.peers()) {

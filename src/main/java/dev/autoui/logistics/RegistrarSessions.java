@@ -2,6 +2,7 @@ package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
 import dev.autoui.item.DeviceRegistrar;
+import dev.autoui.logistics.ControllerAccess.HostRef;
 import dev.autoui.logistics.RegistrarService.Context;
 import dev.autoui.logistics.adapter.UniversalDeviceAdapter;
 import dev.autoui.logistics.model.Availability;
@@ -88,10 +89,10 @@ public final class RegistrarSessions {
         boolean current(LiveLineData.Line next) { return next == line && name.equals(next.name) && graph.equals(next.graphRevision); }
     }
 
-    private record View(UUID token, LiveLineData data, RegistrarService.Authority authority,
+    private record View(UUID token, LiveLineData data, RegistrarService.Authority authority, int radius,
                         UUID graph, long revision, List<LineStamp> lines) {
         View(Context ctx) {
-            this(UUID.randomUUID(), ctx.data(), ctx.authority(), ctx.line().graphRevision,
+            this(UUID.randomUUID(), ctx.data(), ctx.authority(), ctx.access().controllerRadius(), ctx.line().graphRevision,
                     ctx.library().revision(), ctx.owner().all().stream().map(LineStamp::new).toList());
         }
 
@@ -105,7 +106,8 @@ public final class RegistrarSessions {
         }
 
         boolean current(Context ctx) {
-            if (!sameAuthority(ctx) || !graph.equals(ctx.line().graphRevision) || revision != ctx.library().revision()) return false;
+            if (!sameAuthority(ctx) || radius != ctx.access().controllerRadius()
+                    || !graph.equals(ctx.line().graphRevision) || revision != ctx.library().revision()) return false;
             var current = ctx.owner().all();
             if (current.size() != lines.size()) return false;
             for (int i = 0; i < lines.size(); i++) if (!lines.get(i).current(current.get(i))) return false;
@@ -321,6 +323,12 @@ public final class RegistrarSessions {
         var session = lane.startSession();
         if (!session.admit(player.serverLevel().getServer().getTickCount(), sync)) return;
         var ctx = lane.resolve();
+        if (sync && lane.source() == Source.WAND) {
+            var host = DeviceRegistrar.binding(DeviceRegistrar.held(player));
+            if (host != null && host.hostId().equals(request.host())) {
+                WandRangeNetwork.send(player, host, ctx == null ? null : ctx.graph());
+            }
+        }
         if (ctx == null) {
             if (!sync) RegistrarService.feedback(player, "denied");
             send(lane, null, false);
@@ -454,7 +462,7 @@ public final class RegistrarSessions {
         var ctx = lane.resolve();
         if (!projection.current(ctx, player, session)) {
             if (session != null && session.view == projection.view) {
-                if (projection.view.sameAuthority(ctx)) send(lane, ctx, false);
+                if (projection.view.sameAuthority(ctx)) send(lane, ctx, projection.open);
                 else retire(lane, queue, session, null);
             }
             return false;
@@ -555,6 +563,10 @@ public final class RegistrarSessions {
                 retire(lane, queue, session, null);
                 return false;
             }
+            if (view.view.radius() != ctx.access().controllerRadius()) {
+                retire(lane, queue, session, ctx);
+                return false;
+            }
             int end = Math.min(view.positions.size(), view.next + ROWS_PER_SLICE);
             for (; view.next < end; view.next++) {
                 if (System.nanoTime() - start >= RECHECK_SLICE_NANOS || !work.recheck(1)) return true;
@@ -573,6 +585,7 @@ public final class RegistrarSessions {
     }
 
     private static void retire(Lane lane, ProjectionQueue queue, Session session, Context refresh) {
+        var pending = queue.waiting.get(lane);
         queue.cancel(lane);
         var published = queue.published.remove(lane);
         if (session == null) return;
@@ -584,7 +597,7 @@ public final class RegistrarSessions {
         session.refused = null;
         if (refresh == null) session.openIntent = null;
         if (session.redaction != null) sendEmpty(lane, session.redaction);
-        if (refresh != null) send(lane, refresh, false);
+        if (refresh != null) send(lane, refresh, pending != null && pending.open);
     }
 
     private static void refuse(Lane lane, Session session, View view, Viewer viewer, Unavailable reason, boolean open) {
@@ -635,6 +648,21 @@ public final class RegistrarSessions {
                 send(lane, ctx, false);
                 if (lane.source() == Source.CONSOLE) LiveLineNetwork.syncActive(lane.player());
             }
+        }
+    }
+
+    static void rangeChanged(ServerLevel level, HostRef host) {
+        WandRangeNetwork.changed(level, host);
+        var queue = PROJECTIONS.get(level.getServer());
+        if (queue == null) return;
+        for (var lane : lanes(level, host.hostId())) {
+            var session = lane.session();
+            var view = session == null ? null : session.view != null ? session.view
+                    : session.refused == null ? null : session.refused.view();
+            if (view == null) continue;
+            var ctx = lane.resolve();
+            if (!view.sameAuthority(ctx)) retire(lane, queue, session, null);
+            else if (view.radius() != ctx.access().controllerRadius()) retire(lane, queue, session, ctx);
         }
     }
 

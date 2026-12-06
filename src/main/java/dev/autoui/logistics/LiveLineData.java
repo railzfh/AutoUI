@@ -38,7 +38,7 @@ import java.util.stream.Collectors;
 public final class LiveLineData extends SavedData {
     static final String FILE_ID = "autoui_item_lines";
     static final int MAX_LINES = 8;
-    private static final int VERSION = 12;
+    private static final int WAVE_25_VERSION = 12, VERSION = 13;
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Factory<LiveLineData> FACTORY = new Factory<>(LiveLineData::new, LiveLineData::load);
     // The diagnostics path must never load (and therefore migrate) a dormant dimension's table.
@@ -46,11 +46,23 @@ public final class LiveLineData extends SavedData {
     private final Map<UUID, PlayerLines> controllers = new HashMap<>();
     private final Map<BlockPos, PlayerLines> controllerPositions = new HashMap<>();
     private final ArrayDeque<DismantleDrop> drops = new ArrayDeque<>();
+    private final CompoundTag quarantined;
+    private boolean retryingDrops;
     final RegistrarRegistry registrar = new RegistrarRegistry();
     final ExecutionProfile profile;
+    final boolean balanceManaged;
 
-    public LiveLineData() { this(ExecutionProfile.DEFAULT); }
-    LiveLineData(ExecutionProfile profile) { this.profile = Objects.requireNonNull(profile); }
+    public LiveLineData() { this(ExecutionProfile.DEFAULT, null, true); }
+    LiveLineData(ExecutionProfile profile) { this(profile, null, false); }
+
+    private LiveLineData(ExecutionProfile profile, CompoundTag quarantined, boolean balanceManaged) {
+        this.profile = Objects.requireNonNull(profile);
+        this.quarantined = quarantined;
+        this.balanceManaged = balanceManaged;
+    }
+
+    @Override
+    public void setDirty(boolean dirty) { super.setDirty(dirty && quarantined == null); }
 
     public static LiveLineData get(ServerLevel level) {
         var data = level.getDataStorage().computeIfAbsent(FACTORY, FILE_ID);
@@ -66,6 +78,7 @@ public final class LiveLineData extends SavedData {
     PlayerLines controllerAt(BlockPos pos) { return controllerPositions.get(pos); }
 
     PlayerLines registerController(UUID controllerId, UUID ownerId, BlockPos pos) {
+        if (quarantined != null) return null;
         Objects.requireNonNull(controllerId);
         Objects.requireNonNull(ownerId);
         Objects.requireNonNull(pos);
@@ -130,15 +143,21 @@ public final class LiveLineData extends SavedData {
     }
 
     void retryDrops(ServerLevel level) {
-        for (int attempts = Math.min(drops.size(), 16); attempts > 0; attempts--) {
-            var drop = drops.removeFirst();
-            int before = drop.stack().getCount();
-            if (drop.pay(level)) {
-                setDirty();
-            } else {
-                drops.addLast(drop);
-                if (before != drop.stack().getCount()) setDirty();
+        if (retryingDrops) return;
+        retryingDrops = true;
+        try {
+            for (int attempts = Math.min(drops.size(), 16); attempts > 0; attempts--) {
+                var drop = drops.removeFirst();
+                int before = drop.stack().getCount();
+                if (drop.pay(level)) {
+                    setDirty();
+                } else {
+                    drops.addLast(drop);
+                    if (before != drop.stack().getCount()) setDirty();
+                }
             }
+        } finally {
+            retryingDrops = false;
         }
     }
 
@@ -153,14 +172,19 @@ public final class LiveLineData extends SavedData {
     }
 
     static final class PlayerLines {
-        private final ExecutionProfile profile;
+        private ExecutionProfile profile, deferredProfile;
+        private FactoryBalance appliedBalance;
+        private ControllerUpgrades.State appliedUpgrades;
         private final ArrayList<Line> lines = new ArrayList<>();
         final DagHandoffIndex handoffs = new DagHandoffIndex();
         final RegistrarRegistry.Library registrar;
         private final Map<BlockPos, Set<Line>> nativePositions = new HashMap<>();
         final UUID controllerId, ownerId;
         final BlockPos controllerPos;
+        final ControllerUpgrades.Stored upgrades = new ControllerUpgrades.Stored();
         ControllerAcl permissions = ControllerAcl.EMPTY;
+        ControllerLifecycle.PendingDismantle pendingDismantle = ControllerLifecycle.PendingDismantle.NONE;
+        ItemStack pendingControllerDrop = ItemStack.EMPTY;
         private int activeIndex;
         private long nextId = 1;
         private int cursor, freshCursor;
@@ -177,6 +201,36 @@ public final class LiveLineData extends SavedData {
         boolean matches(UUID id, UUID owner, BlockPos pos) {
             return controllerId.equals(id) && ownerId.equals(owner) && controllerPos.equals(pos);
         }
+
+        ExecutionProfile profile() { return profile; }
+
+        void refreshProfile(FactoryBalance balance, ControllerUpgrades.State upgrades) {
+            if (balance == appliedBalance && upgrades.equals(appliedUpgrades)) return;
+            var levels = upgrades.levels();
+            updateProfile(ExecutionProfile.controller(balance.speedTicks(levels.speed()), balance.throughputMultiplier(levels.throughput()),
+                    balance.arrayMembers(levels.array()), balance.radius(upgrades.rangeTier())));
+            appliedBalance = balance;
+            appliedUpgrades = upgrades;
+        }
+
+        void updateProfile(ExecutionProfile next) {
+            if (profile.equals(next)) {
+                deferredProfile = null;
+            } else if (lines.stream().anyMatch(line -> line.dag.dispatching)) {
+                // A capability can reenter the server mid-write. Let the admitted settlement finish.
+                deferredProfile = next;
+            } else {
+                profile = next;
+                deferredProfile = null;
+                for (var line : lines) line.updateProfile(next);
+            }
+        }
+
+        void settleProfile() {
+            if (deferredProfile != null) updateProfile(deferredProfile);
+        }
+
+        boolean profilePending() { return deferredProfile != null; }
 
         boolean nativeBound(BlockPos pos, Line except) { return bound(nativePositions, pos, except); }
 
@@ -207,7 +261,11 @@ public final class LiveLineData extends SavedData {
         }
 
         List<LineOverview> overview(long tick) {
-            return lines.stream().map(line -> new LineOverview(line.id, line.name, line.running,
+            return overview(tick, false);
+        }
+
+        List<LineOverview> overview(long tick, boolean starved) {
+            return lines.stream().map(line -> new LineOverview(line.id, line.name, line.running && !starved,
                     line.hasFault(), line.telemetry.snapshot(tick).outputPerMin(), line.timingSnapshot())).toList();
         }
 
@@ -273,7 +331,7 @@ public final class LiveLineData extends SavedData {
 
     static final class Line {
         final String id;
-        final ExecutionProfile profile;
+        ExecutionProfile profile;
         private final DagHandoffIndex handoffs;
         private final Map<BlockPos, Set<Line>> nativePositions;
         String name;
@@ -284,7 +342,7 @@ public final class LiveLineData extends SavedData {
         long nextTurn;
         DagStart start;
         ControllerLifecycle.Dismantle dismantle;
-        boolean running, autoResume, desiredRunning;
+        boolean running, autoResume, desiredRunning, powerPaused;
 
         Line(long number, String name) { this(number, name, ExecutionProfile.DEFAULT); }
 
@@ -313,9 +371,17 @@ public final class LiveLineData extends SavedData {
             running = original.running;
             autoResume = original.autoResume;
             desiredRunning = original.desiredRunning;
+            powerPaused = original.powerPaused;
         }
 
         Line detached() { return new Line(this); }
+
+        private void updateProfile(ExecutionProfile next) {
+            int delay = next.intervalTicks() - profile.intervalTicks();
+            if (nextTurn > 0) nextTurn = Math.max(0, nextTurn + delay);
+            profile = next;
+            dag.resetProfileObservations();
+        }
 
         void settleDismantle() {
             if (dismantle != null) dismantle.settle(this);
@@ -379,10 +445,20 @@ public final class LiveLineData extends SavedData {
     }
 
     static LiveLineData load(CompoundTag tag, HolderLookup.Provider registries) {
+        boolean hasVersion = tag.contains("version", Tag.TAG_INT);
+        int version = hasVersion ? tag.getInt("version") : 0;
+        if (version > VERSION || !hasVersion && tag.contains("version")) {
+            LOGGER.error("Quarantining AutoUI SavedData '{}': unreadable schema {} (supported: {} and {}). "
+                            + "Controllers are disabled in this dimension; the original data will not be overwritten.",
+                    FILE_ID, hasVersion ? version : "non-integer", WAVE_25_VERSION, VERSION);
+            // Minecraft treats a failed deserializer as absent data and allows a new table to replace it.
+            return new LiveLineData(ExecutionProfile.DEFAULT, tag.copy(), false);
+        }
         var data = new LiveLineData();
-        if (!tag.contains("version", Tag.TAG_INT) || tag.getInt("version") != VERSION) {
-            LOGGER.warn("Resetting AutoUI SavedData '{}': unsupported schema {} (expected {}). No world blocks or player inventory were changed.",
-                    FILE_ID, tag.contains("version", Tag.TAG_INT) ? tag.getInt("version") : "unversioned", VERSION);
+        if (version < WAVE_25_VERSION) {
+            LOGGER.warn("Resetting AutoUI SavedData '{}': legacy schema {} (supported: {} and {}). "
+                            + "No world blocks or player inventory were changed.",
+                    FILE_ID, hasVersion ? version : "unversioned", WAVE_25_VERSION, VERSION);
             data.setDirty();
             return data;
         }
@@ -399,6 +475,12 @@ public final class LiveLineData extends SavedData {
                 continue;
             }
             var owned = new PlayerLines(data.profile, data.registrar.library(controllerId), controllerId, owner, pos);
+            owned.upgrades.load(hostTag.getCompound("upgrades"), registries);
+            owned.pendingDismantle = ControllerLifecycle.PendingDismantle.read(hostTag.getString("pending_dismantle"));
+            if (owned.pendingDismantle == ControllerLifecycle.PendingDismantle.WORLD) {
+                var stack = ItemStack.parseOptional(registries, hostTag.getCompound("pending_controller_drop"));
+                if (stack.getCount() == 1 && ControllerLevelLoot.isController(stack)) owned.pendingControllerDrop = stack;
+            }
             owned.permissions = ControllerAcl.read(hostTag.getCompound("acl"));
             var saved = hostTag.getList("lines", Tag.TAG_COMPOUND);
             if (!saved.isEmpty()) {
@@ -464,6 +546,7 @@ public final class LiveLineData extends SavedData {
             var owner = row.hasUUID("recovery_owner") ? row.getUUID("recovery_owner") : null;
             if (!stack.isEmpty()) data.drops.addLast(new DismantleDrop(pos, stack, owner));
         }
+        if (version == WAVE_25_VERSION) data.setDirty();
         return data;
     }
 
@@ -479,6 +562,7 @@ public final class LiveLineData extends SavedData {
 
     @Override
     public CompoundTag save(CompoundTag tag, HolderLookup.Provider registries) {
+        if (quarantined != null) return quarantined.copy();
         tag.putInt("version", VERSION);
         var hosts = new ListTag();
         controllers.forEach((id, lines) -> {
@@ -488,6 +572,11 @@ public final class LiveLineData extends SavedData {
             hostTag.putLong("controller_pos", lines.controllerPos.asLong());
             hostTag.putInt("active_index", lines.activeIndex);
             hostTag.putLong("next_id", lines.nextId);
+            hostTag.put("upgrades", lines.upgrades.save(registries));
+            if (lines.pendingDismantle != ControllerLifecycle.PendingDismantle.NONE)
+                hostTag.putString("pending_dismantle", lines.pendingDismantle.tag);
+            if (lines.pendingDismantle == ControllerLifecycle.PendingDismantle.WORLD && !lines.pendingControllerDrop.isEmpty())
+                hostTag.put("pending_controller_drop", lines.pendingControllerDrop.saveOptional(registries));
             hostTag.put("acl", lines.permissions.save());
             hostTag.put("registrar", lines.registrar.save());
             var saved = new ListTag();

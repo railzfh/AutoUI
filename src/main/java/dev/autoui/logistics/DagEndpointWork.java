@@ -35,6 +35,7 @@ final class DagEndpointWork {
 
     boolean budgeted() { return work != WorkBudgetGovernor.Work.UNLIMITED; }
     boolean wrote() { return wrote; }
+    boolean writeReserved() { return !budgeted() || reservedWrites > writes; }
 
     Meter meter(BlockPos pos, Direction face, MediaType type) {
         return new Meter(budgeted()

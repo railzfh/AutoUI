@@ -35,7 +35,7 @@ final class ScaleRoundTrip {
         var token = GraphGameTestEdits.token(f.owner);
         var reply = DagLineView.reply(scope, owner, line, "ok", LiveLineService.Readiness.READY, -1);
         var batch = DagGraphPages.reply(reply, null);
-        helper.assertTrue(batch.size() > 1, "the persisted large graph spans multiple real v28 pages");
+        helper.assertTrue(batch.size() > 1, "the persisted large graph spans multiple real v29 pages");
         var inbox = new PagedWire.Inbox();
         var ticket = UUID.randomUUID();
         List<PagedWire.Page> complete = null;

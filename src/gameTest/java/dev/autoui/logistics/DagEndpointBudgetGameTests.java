@@ -275,7 +275,7 @@ public final class DagEndpointBudgetGameTests {
             var governor = new WorkBudgetGovernor(new WorkBudgetGovernor.Limits(0, 0, 0, 0, 1,
                     0, 0, 0, 0, 100, 750_000, 8, 8, 16), () -> 0);
             DagGraphPages.LiveDelivery delivery = null;
-            try (var refresh = new LiveGraphRefresh(control, f.line)) {
+            try (var refresh = new LiveGraphRefresh(control, f.line, graph.scope())) {
                 for (int tick = 1; tick <= 64 && delivery == null; tick++) {
                     governor.beginTick(tick);
                     try (var work = governor.work(f.context)) {

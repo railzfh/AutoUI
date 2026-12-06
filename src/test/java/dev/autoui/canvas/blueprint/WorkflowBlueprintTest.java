@@ -1,5 +1,6 @@
 package dev.autoui.canvas.blueprint;
 
+import com.google.gson.JsonParser;
 import dev.autoui.canvas.blueprint.WorkflowBlueprint.ErrorCode;
 import dev.autoui.logistics.DagNetwork.EdgeView;
 import dev.autoui.logistics.DagNetwork.MemberView;
@@ -66,7 +67,7 @@ class WorkflowBlueprintTest {
         assertError(ErrorCode.LEGACY_VERSION, envelope("9", "[]", "[]"));
         assertError(ErrorCode.LEGACY_VERSION, envelope("10", "[{\"worldPos\":[1,2,3]}]", "[]"));
         assertError(ErrorCode.LEGACY_VERSION, envelope("11", "[]", "[]"));
-        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("13", "[]", "[]"));
+        assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("14", "[]", "[]"));
         assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("\"9\"", "[]", "[]"));
         assertError(ErrorCode.UNSUPPORTED_VERSION, envelope("9.000000000000000000001", "[]", "[]"));
     }
@@ -90,7 +91,7 @@ class WorkflowBlueprintTest {
     void rejectsMalformedOrDuplicateMemberOffsetsBeforeAnyScan() {
         for (var members : List.of(
                 "[{\"id\":0,\"offset\":[1,0,0]}]",
-                "[{\"id\":16,\"offset\":[1,0,0]}]",
+                "[{\"id\":64,\"offset\":[1,0,0]}]",
                 "[{\"id\":1,\"offset\":[0,0,0]}]",
                 "[{\"id\":1,\"offset\":[1,0]}]",
                 "[{\"id\":1,\"offset\":[1,0,0,0]}]",
@@ -113,6 +114,9 @@ class WorkflowBlueprintTest {
     void roundTripsNativePortsAndTypedRoutes() {
         var blueprint = decoded(BRANCH);
 
+        assertEquals(13, blueprint.schemaVersion());
+        assertEquals(13, blueprint.toGsonObject().get("schemaVersion").getAsInt());
+        assertEquals(blueprint, WorkflowBlueprint.fromGsonObject(JsonParser.parseString(BRANCH).getAsJsonObject()).blueprint());
         assertEquals(List.of(0, 2, 3, 4, 6), blueprint.graph().nodes());
         assertEquals(List.of(new DagGraph.Port(0, MediaType.ITEM, 2, 2), new DagGraph.Port(0, MediaType.FLUID, 4, 2),
                 new DagGraph.Port(0, MediaType.FLUID, 5, 2), new DagGraph.Port(0, MediaType.ENERGY, 3, 2)),
@@ -131,7 +135,7 @@ class WorkflowBlueprintTest {
     }
 
     @Test
-    void bundledExampleUsesV12AndRejectsLegacyExamples() throws IOException {
+    void bundledExamplesUseV12AndV13AndRejectLegacyExamples() throws IOException {
         net.neoforged.fml.loading.LoadingModList.of(List.of(), List.of(), List.of(), List.of(), java.util.Map.of());
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
@@ -148,6 +152,9 @@ class WorkflowBlueprintTest {
         assertTrue(example.graph().policy(3).handoff());
         assertEquals(List.of(1), example.graph().policy(2).members());
         assertEquals(example, decoded(example.toCompactJson()));
+        var current = Files.readString(Path.of("examples", "branched-workflow-v13.json"));
+        assertEquals(13, JsonParser.parseString(current).getAsJsonObject().get("schemaVersion").getAsInt());
+        assertEquals(example, decoded(current));
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v2.json")));
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v3.json")));
         assertError(ErrorCode.LEGACY_VERSION, Files.readString(Path.of("examples", "branched-workflow-v4.json")));
@@ -194,6 +201,7 @@ class WorkflowBlueprintTest {
                 normal.replace(NORMAL, RETURN_POLICY.replace("\"percent\"", "\"invalid\"")),
                 normal.replace(NORMAL, RETURN_POLICY.replace("\"target_below\"", "\"invalid\"")))) {
             assertError(ErrorCode.INVALID_EDGE, envelope(pair, array(List.of(invalid))));
+            assertError(ErrorCode.INVALID_EDGE, envelope("12", pair, array(List.of(invalid))));
         }
         assertError(ErrorCode.UNKNOWN_FIELD, envelope(pair, array(List.of(
                 normal.replace("\"value\":0", "\"value\":0,\"extra\":false")))));

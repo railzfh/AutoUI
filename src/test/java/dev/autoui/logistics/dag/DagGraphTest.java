@@ -38,7 +38,7 @@ class DagGraphTest {
                 () -> assertThrows(IllegalArgumentException.class,
                         () -> new NodePolicy(false, ParallelDispatchMode.ROUND_ROBIN, List.of(0))),
                 () -> assertThrows(IllegalArgumentException.class,
-                        () -> new NodePolicy(false, ParallelDispatchMode.ROUND_ROBIN, List.of(16))),
+                        () -> new NodePolicy(false, ParallelDispatchMode.ROUND_ROBIN, List.of(64))),
                 () -> assertThrows(IllegalArgumentException.class,
                         () -> new NodePolicy(false, ParallelDispatchMode.ROUND_ROBIN, List.of(1, 1))),
                 () -> assertThrows(IllegalArgumentException.class,

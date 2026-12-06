@@ -1,3 +1,8 @@
 {
-  "variants": { "": { "model": "autoui:block/factory_controller" } }
+  "variants": {
+    "facing=north": { "model": "autoui:block/factory_controller" },
+    "facing=east": { "model": "autoui:block/factory_controller", "y": 90 },
+    "facing=south": { "model": "autoui:block/factory_controller", "y": 180 },
+    "facing=west": { "model": "autoui:block/factory_controller", "y": 270 }
+  }
 }

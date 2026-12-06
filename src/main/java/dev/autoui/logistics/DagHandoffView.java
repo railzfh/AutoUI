@@ -33,6 +33,7 @@ final class DagHandoffView {
         var dag = line.dag;
         if (dag.lossEdge() >= 0) return BlockingReason.EDGE_FAULT;
         if (!line.running && !line.desiredRunning) return BlockingReason.NONE;
+        if (FactoryEnergy.starved(scope)) return BlockingReason.NO_POWER;
         var reason = BlockingReason.NO_ENABLED_EDGE;
         if (line.profile.maxEdgeAttempts() == 0) return reason;
         for (var edge : endpoint.edges()) {

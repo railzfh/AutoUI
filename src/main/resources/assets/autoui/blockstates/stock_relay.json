@@ -1,3 +1,12 @@
 {
-  "variants": { "": { "model": "autoui:block/stock_relay" } }
+  "variants": {
+    "facing=north,powered=false": { "model": "autoui:block/stock_relay" },
+    "facing=north,powered=true": { "model": "autoui:block/stock_relay_on" },
+    "facing=east,powered=false": { "model": "autoui:block/stock_relay", "y": 90 },
+    "facing=east,powered=true": { "model": "autoui:block/stock_relay_on", "y": 90 },
+    "facing=south,powered=false": { "model": "autoui:block/stock_relay", "y": 180 },
+    "facing=south,powered=true": { "model": "autoui:block/stock_relay_on", "y": 180 },
+    "facing=west,powered=false": { "model": "autoui:block/stock_relay", "y": 270 },
+    "facing=west,powered=true": { "model": "autoui:block/stock_relay_on", "y": 270 }
+  }
 }

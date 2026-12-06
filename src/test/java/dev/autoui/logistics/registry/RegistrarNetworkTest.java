@@ -32,13 +32,13 @@ class RegistrarNetworkTest {
     }
 
     @Test
-    void v28RequestCarriesHostAndSessionAndRejectsStaleFormat() {
+    void v29RequestCarriesHostAndSessionAndRejectsStaleFormat() {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             var device = new UUID(0, 9).toString();
             var request = new RegistrarNetwork.Request(RegistrarNetwork.Op.PORT, "line-7", device, 95, VIEW,
                     RegistrarNetwork.Source.CONSOLE, HOST, SESSION);
-            assertEquals("autoui:registrar_request_v28", request.type().id().toString());
+            assertEquals("autoui:registrar_request_v29", request.type().id().toString());
             var codec = RegistrarNetwork.Request.CODEC;
             codec.encode(buf, request);
             assertEquals(request, codec.decode(buf));
@@ -83,7 +83,7 @@ class RegistrarNetworkTest {
             var request = new RegistrarNetwork.Request(RegistrarNetwork.Op.SYNC, "line-7", "", 0, VIEW,
                     RegistrarNetwork.Source.WAND, HOST, null);
             var expanded = new RegistrarNetwork.ExpandedRequest(request);
-            assertEquals("autoui:registrar_expanded_request_v28", expanded.type().id().toString());
+            assertEquals("autoui:registrar_expanded_request_v29", expanded.type().id().toString());
             RegistrarNetwork.ExpandedRequest.CODEC.encode(buf, expanded);
             assertEquals(request, RegistrarNetwork.Request.CODEC.decode(buf));
             RegistrarNetwork.Request.CODEC.encode(buf, request);

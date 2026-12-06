@@ -330,7 +330,7 @@ class V27TransportTest {
     }
 
     @Test
-    void aRepresentableV12GraphKeepsItsControlStateWhenItExceedsTheV28BulkBudget() {
+    void aRepresentableV13GraphKeepsItsControlStateWhenItExceedsTheV29BulkBudget() {
         var ids = IntStream.range(0, 100).boxed().toList();
         var logicalPorts = ids.stream().map(id -> new Port(id, ITEM, 0, Port.INPUT | Port.OUTPUT)).toList();
         var filters = IntStream.range(0, 16).mapToObj(id -> "minecraft:" + "a".repeat(114) + (10 + id)).toList();
@@ -341,7 +341,7 @@ class V27TransportTest {
         var graph = new DagGraph(ids, logicalEdges, logicalPorts, Map.of(), Map.of(), ExecutionProfile.DEFAULT);
         var saved = DagGraphCodec.encode(graph);
         assertEquals(8_350_661, saved.length);
-        assertEquals(12, saved[0]);
+        assertEquals(13, saved[0]);
         assertEquals(graph, DagGraphCodec.decode(saved));
         var nodes = ids.stream().map(id -> new NodeView(id, "Barrel", new BlockPos(id, 64, 0), BARREL,
                 Direction.DOWN, Direction.DOWN, List.of(logicalPorts.get(id)))).toList();

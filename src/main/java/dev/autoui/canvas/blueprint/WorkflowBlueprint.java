@@ -26,7 +26,8 @@ import java.util.Optional;
 /** Portable native graph with block and array layout hints, but without absolute bindings or run state. */
 public record WorkflowBlueprint(int schemaVersion, String name, List<NodeSpec> nodes,
                                 List<DagGraph.Edge> edges) {
-    public static final int SCHEMA_VERSION = 12;
+    static final int WAVE_25_SCHEMA_VERSION = 12;
+    public static final int SCHEMA_VERSION = 13;
     // Portable document budgets, not stable ID or execution graph limits.
     public static final int MAX_NODES = 4_096, MAX_EDGES = 16_384, MAX_BINDINGS = 4_096;
     public static final int MAX_SCAN_BINDINGS = 1_024;

@@ -21,6 +21,13 @@ final class ParallelDispatch {
 
     void cancelSuspension() { suspended = null; }
 
+    void resetSearch() {
+        cancelSuspension();
+        retrying = false;
+        rowTargets = null;
+        rowVisits = 0;
+    }
+
     private enum Pass { PREFERRED, RETRY, MATRIX }
 
     /** Only compact member IDs and the unfinished pair survive a budget pause. */

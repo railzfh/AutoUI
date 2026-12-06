@@ -1,8 +1,9 @@
 {
-  "parent": "minecraft:block/cube_bottom_top",
+  "parent": "minecraft:block/orientable_with_bottom",
   "textures": {
-    "top": "minecraft:block/observer_front",
-    "side": "minecraft:block/deepslate_tiles",
-    "bottom": "minecraft:block/iron_block"
+    "front": "autoui:block/factory_controller_front",
+    "top": "autoui:block/factory_controller_top",
+    "side": "autoui:block/factory_controller_side",
+    "bottom": "autoui:block/factory_controller_bottom"
   }
 }

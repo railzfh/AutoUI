@@ -56,8 +56,8 @@ class DagNetworkTest {
 
     @Test
     void allDagOperationsRoundTripWithSparseIds() {
-        assertEquals("autoui:dag_read_v28", DagNetwork.ReadRequest.ID.id().toString());
-        assertEquals("autoui:view_page_v28", PagedWire.Page.ID.id().toString());
+        assertEquals("autoui:dag_read_v29", DagNetwork.ReadRequest.ID.id().toString());
+        assertEquals("autoui:view_page_v29", PagedWire.Page.ID.id().toString());
         for (var op : Op.values()) {
             var request = switch (op) {
                 case ADD_NODE -> new Request("line-42", op, -1, -1, CHEMICAL, -1, -1);
@@ -82,7 +82,7 @@ class DagNetworkTest {
 
     @Test
     void jumpHasABoundedDedicatedPacketWithTwoDistinctLinesAndNodeIds() {
-        assertEquals("autoui:dag_jump_v28", JumpRequest.ID.id().toString());
+        assertEquals("autoui:dag_jump_v29", JumpRequest.ID.id().toString());
         var jump = jump("line-9223372036854775807", Integer.MAX_VALUE, "line-9223372036854775806", 65536);
         withBuffer(buf -> {
             JumpRequest.CODEC.encode(buf, jump);
@@ -171,7 +171,7 @@ class DagNetworkTest {
                 new Request("line-1", Op.TOGGLE_HANDOFF, 1, 0),
                 new Request("line-1", Op.ADD_MEMBER, 1, 1),
                 new Request("line-1", Op.REMOVE_MEMBER, 1, 0),
-                new Request("line-1", Op.REMOVE_MEMBER, 1, 16),
+                new Request("line-1", Op.REMOVE_MEMBER, 1, 64),
                 new Request("line-1", Op.SET_DISPATCH, 1, ParallelDispatchMode.values().length))) {
             withBuffer(buf -> {
                 assertThrows(IllegalArgumentException.class, () -> Request.CODEC.encode(buf, bad));
@@ -287,6 +287,25 @@ class DagNetworkTest {
     }
 
     @Test
+    void baseProfileReceivesRetainedWideArraysWithoutAliasingTheHighMemberBits() {
+        var base = node(0, "Array");
+        var members = IntStream.range(0, 64)
+                .mapToObj(id -> new MemberView(id, base.pos().offset(id, 0, 0), "available")).toList();
+        var wide = new Reply("line-1", false, List.of(handoff(base, members, List.of())), List.of(), "ok");
+        withBuffer(buf -> {
+            Reply.CODEC.encode(buf, wide);
+            var decoded = Reply.CODEC.decode(buf);
+            assertEquals(16, decoded.profile().maxParallelMembersPerNode());
+            assertEquals(63, decoded.nodes().getFirst().members().getLast().id());
+            assertEquals(63, decoded.graph().policy(0).members().size());
+            assertEquals(wide, decoded);
+        });
+        var duplicate = new ArrayList<>(members);
+        duplicate.set(32, new MemberView(63, base.pos().offset(32, 0, 0), "available"));
+        reject(new Reply("line-1", false, List.of(handoff(base, duplicate, List.of())), List.of(), "ok"));
+    }
+
+    @Test
     void refusesAMemberPositionThatWouldWrapOnTheWire() {
         var base = node(0, "Buffer");
         var wrapped = new MemberView(1, new BlockPos(1 << 25, 5, 0), "healthy");
@@ -364,7 +383,7 @@ class DagNetworkTest {
         withBuffer(buf -> {
             header(buf).writeVarInt(1);
             writeNodeHeader(buf, node(0, "source"));
-            buf.writeVarInt(0).writeBoolean(false).writeVarInt(0).writeVarInt(17);
+            buf.writeVarInt(0).writeBoolean(false).writeVarInt(0).writeVarInt(65);
             var failure = assertThrows(DecoderException.class, () -> Reply.CODEC.decode(buf));
             assertTrue(failure.getMessage().contains("member count"));
         });

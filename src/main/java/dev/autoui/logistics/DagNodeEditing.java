@@ -78,10 +78,7 @@ final class DagNodeEditing {
                 if (bindings.isEmpty()) members.remove(node);
                 else members.put(node, bindings);
             }
-            case SET_DISPATCH -> {
-                mode = ParallelDispatchMode.values()[request.b()];
-                if (mode != ParallelDispatchMode.ROUND_ROBIN && profile.maxParallelMembersPerNode() == 1) throw new Refused("limit");
-            }
+            case SET_DISPATCH -> mode = ParallelDispatchMode.values()[request.b()];
             default -> throw new Refused("invalid");
         }
         var next = new NodePolicy(handoff, mode, ids);

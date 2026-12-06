@@ -3,7 +3,13 @@
   "pools": [
     {
       "rolls": 1,
-      "entries": [{ "type": "minecraft:item", "name": "autoui:factory_controller" }],
+      "entries": [
+        {
+          "type": "minecraft:item",
+          "name": "autoui:factory_controller",
+          "functions": [{ "function": "autoui:copy_controller_levels" }]
+        }
+      ],
       "conditions": [{ "condition": "minecraft:survives_explosion" }]
     }
   ]

@@ -31,6 +31,7 @@ import org.slf4j.Logger;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -80,7 +81,7 @@ final class DagDispatch {
                                   EdgeStep transfer) {
         var dag = line.dag;
         var work = slice.work;
-        if (dag.dispatching) return false;
+        if (dag.dispatching || line.powerPaused) return false;
         if (!line.running || dag.ordered.isEmpty() || line.profile.maxEdgeAttempts() == 0) {
             dag.turn = null;
             return true;
@@ -99,6 +100,7 @@ final class DagDispatch {
             work.rechecking(false);
             dag.dispatching = false;
             line.settleDismantle();
+            if (scope != null) scope.settleProfile();
         }
     }
 
@@ -161,14 +163,15 @@ final class DagDispatch {
             if (maxBackoff > 0) dag.backoff.advance(tick);
         }
 
-        private boolean valid(Line line) {
-            return line.running && line.dag == dag && dag.turn == this;
+        private boolean current(Line line, ProbeScope scope) {
+            return line.dag == dag && dag.turn == this && (scope == null || !scope.profilePending());
         }
 
         boolean run(ProbeScope scope, LiveLineData data, Line line, long tick, Slice slice, EdgeStep transfer) {
             if (mediaMask == 0) return true;
             if (!prepared && !prepare(scope, slice)) return false;
-            if (!valid(line)) return true;
+            if (!current(line, scope)) return true;
+            if (!line.running) return !line.powerPaused;
             while (attempts > 0) {
                 if (bucket == DagGraph.SCHEDULE_BUCKETS) {
                     if (pass != 0 || !excludedQuiet) return true;
@@ -193,8 +196,9 @@ final class DagDispatch {
                     }
                     if (!slice.getAsBoolean()) return false;
                     if (!visit(scope, data, line, tick, at, slice, transfer)) return false;
-                    if (!valid(line)) return true;
                     slot++;
+                    if (!current(line, scope)) return true;
+                    if (!line.running) return !line.powerPaused;
                 }
                 startWindow();
             }
@@ -363,7 +367,7 @@ final class DagDispatch {
             try {
                 int available = allowance - edgeSpent;
                 spent = step == null ? worldStep(scope, data, line, at, edge, observation, available,
-                        dag.hasSharedSources() ? slice.sourceRound() : null)
+                        dag.hasSharedSources() ? slice.sourceRound() : null, tick)
                         : step.step(scope, data, line, edge, observation, available);
             } catch (RuntimeException unusableCapability) {
                 observation.state = "unavailable";
@@ -374,7 +378,8 @@ final class DagDispatch {
             edgeSpent += spent;
             edgeMoved += moved;
             remaining[media] = Math.max(0, remaining[media] - spent);
-            boolean paused = slice.work.paused() && edgeSpent < allowance && valid(line) && observation.fault == null;
+            boolean paused = (line.powerPaused || line.running && slice.work.paused()) && edgeSpent < allowance
+                    && current(line, scope) && observation.fault == null;
             if (paused && spent == 0 && moved == 0) {
                 observation.moved = edgeMoved;
                 observation.state = before;
@@ -449,10 +454,11 @@ final class DagDispatch {
             case BACKPRESSURED -> edge.to();
             case THRESHOLD_IDLE -> edge.threshold().mode() == ThresholdRule.Mode.SOURCE_ABOVE ? edge.from() : edge.to();
             case GATED_OFF -> edge.relay();
-            case FAULTED -> observation.telemetryFaultNode >= 0 ? observation.telemetryFaultNode : edge.to();
+            case FAULTED, OUT_OF_RANGE -> observation.telemetryFaultNode >= 0 ? observation.telemetryFaultNode : edge.to();
         };
         dag.edgeTelemetry(edge.id()).record(tick, state, observation.moved, node,
-                state == EdgeDiagnostic.State.FAULTED ? observation.telemetryFaultMember : 0);
+                state == EdgeDiagnostic.State.FAULTED || state == EdgeDiagnostic.State.OUT_OF_RANGE
+                        ? observation.telemetryFaultMember : 0);
     }
 
     static int budget(ExecutionProfile profile, MediaType type) {
@@ -465,13 +471,14 @@ final class DagDispatch {
     }
 
     private static int worldStep(ProbeScope scope, LiveLineData data, Line line, int index, Edge edge, Transit observation,
-                                 int budget, DagSourceRound sources) {
+                                 int budget, DagSourceRound sources, long tick) {
         var dag = line.dag;
-        int spent = dag.worldStep.transfer(scope, data, line, index, edge, observation, budget, sources);
+        int spent = dag.worldStep.transfer(scope, data, line, index, edge, observation, budget, sources,
+                dag.dispatchWork, tick);
         if (edge.type() == MediaType.ITEM && observation.moved > 0) {
-            long tick = scope.level().getGameTime();
-            if (dag.itemOutput(edge.to())) line.telemetry.recordFeed(tick, observation.moved);
-            else line.telemetry.recordOutput(tick, observation.moved);
+            long now = scope.level().getGameTime();
+            if (dag.itemOutput(edge.to())) line.telemetry.recordFeed(now, observation.moved);
+            else line.telemetry.recordOutput(now, observation.moved);
         }
         return spent;
     }
@@ -506,6 +513,11 @@ final class DagDispatch {
         private LiveLineData data;
         private Line line;
         private DagLineState dag;
+        private Turn turn;
+        private UUID revision;
+        private FactoryController.Entity controller;
+        private long tick;
+        private boolean operationStarted;
         private Edge edge;
         private Transit observation;
         private DagDeviceAccess.Port source, target;
@@ -520,17 +532,23 @@ final class DagDispatch {
         private int bestFaultNode, bestFaultMember;
         private ParallelDispatch.Outcome targetFailure;
 
-        private int transfer(ProbeScope scope, LiveLineData data, Line line, int index, Edge edge, Transit observation,
-                             int budget, DagSourceRound sources) {
-            return transfer(scope, data, line, index, edge, observation, budget, sources, line.dag.dispatchWork);
-        }
-
         int transfer(ProbeScope scope, LiveLineData data, Line line, int index, Edge edge, Transit observation,
                      int budget, DagSourceRound sources, WorkBudgetGovernor.Work work) {
+            return transfer(scope, data, line, index, edge, observation, budget, sources, work,
+                    scope.level().getServer().getTickCount());
+        }
+
+        private int transfer(ProbeScope scope, LiveLineData data, Line line, int index, Edge edge, Transit observation,
+                             int budget, DagSourceRound sources, WorkBudgetGovernor.Work work, long tick) {
             this.scope = scope;
             this.data = data;
             this.line = line;
             this.dag = line.dag;
+            this.turn = dag.turn;
+            this.revision = line.graphRevision;
+            this.controller = FactoryEnergy.controller(scope);
+            this.tick = tick;
+            operationStarted = false;
             this.index = index;
             this.edge = edge;
             this.observation = observation;
@@ -549,6 +567,12 @@ final class DagDispatch {
                     || selection.selectors().stream().anyMatch(selector -> selector.startsWith("!@")));
             endpointWork.begin(work, scope);
             try {
+                int outside = LiveLineService.outsideNode(scope, dag, edge);
+                if (outside >= 0) {
+                    observation.state = "out_of_range";
+                    observation.faultLocation(outside, -1);
+                    return 0;
+                }
                 if ((edge.type() == MediaType.ENERGY || edge.type() == MediaType.CHEMICAL) && !relayOpen()) return 0;
                 var inputs = observation.pending.isEmpty() ? dag.memberIds(edge.from()) : ESCROW;
                 observation.dispatch.run(inputs, dag.graph.policy(edge.from()).mode(),
@@ -566,6 +590,9 @@ final class DagDispatch {
                 this.data = null;
                 this.line = null;
                 this.dag = null;
+                this.turn = null;
+                this.revision = null;
+                this.controller = null;
                 this.edge = null;
                 this.observation = null;
                 this.work = null;
@@ -578,7 +605,7 @@ final class DagDispatch {
 
         private ParallelDispatch.Outcome settlePairVisit(int from, int to) {
             var result = tryPair(from, to);
-            if (result == DEFERRED || (spent > 0 && work.paused() && observation.fault == null)) {
+            if (result == DEFERRED || (spent > 0 && (line.powerPaused || work.paused()) && observation.fault == null)) {
                 observation.committedDuringPause |= spent > 0;
                 return DEFERRED;
             }
@@ -589,6 +616,7 @@ final class DagDispatch {
         }
 
         private ParallelDispatch.Outcome tryPair(int from, int to) {
+            if (!line.running || line.dag != dag || dag.turn != turn) return STOP;
             fromMember = from;
             toMember = to;
             observation.state = "waiting";
@@ -648,7 +676,7 @@ final class DagDispatch {
                     case CHEMICAL -> {
                         var handler = reuse == null ? (ChemicalPort) source.handler() : reuse.chemical();
                         var result = ChemicalTransfer.step(handler, chemicalTarget, budget,
-                                chemicalRoute, observation.chemicalPair(from, to, array), edge.threshold(), mediaAccess, mediaCommits);
+                                chemicalRoute, observation.chemicalPair(from, to), edge.threshold(), mediaAccess, mediaCommits);
                         if (result.unobserved()) {
                             observation.partialScan = true;
                             yield 0;
@@ -659,6 +687,8 @@ final class DagDispatch {
                     }
                 };
             } catch (MediaCommitAccess.Deferred deferred) {
+                if (deferred == MediaCommitAccess.Deferred.NO_POWER) return DEFERRED;
+                if (deferred == MediaCommitAccess.Deferred.CANCELLED) return STOP;
                 observation.partialScan = deferred == MediaCommitAccess.Deferred.BUDGET;
                 observation.state = observation.partialScan ? "waiting" : "unavailable";
                 if (!observation.partialScan) pointToAccessedMember();
@@ -707,7 +737,8 @@ final class DagDispatch {
 
         private static int stateRank(String state) {
             return switch (state) {
-                case "gated" -> 8;
+                case "gated" -> 9;
+                case "out_of_range" -> 8;
                 case "held" -> 7;
                 case "threshold_met" -> 6;
                 case "blocked" -> 5;
@@ -766,6 +797,7 @@ final class DagDispatch {
         @Override public void endProbeSequence() { endpointWork.probeSequence(false); }
 
         @Override public boolean reserve(int writes, int probes) {
+            if (scope.profilePending()) return false;
             if (budgeted()) {
                 if (writes > 1) {
                     accessing(true);
@@ -777,7 +809,10 @@ final class DagDispatch {
             return endpointWork.reserve(writes, probes);
         }
 
-        @Override public void settle() { endpointWork.settle(); }
+        @Override public void settle() {
+            endpointWork.settle();
+            operationStarted = false;
+        }
 
         @Override public boolean portCurrent(boolean sourcePort) {
             var port = sourcePort ? source : target;
@@ -785,10 +820,12 @@ final class DagDispatch {
             int node = sourcePort ? edge.from() : edge.to();
             int member = sourcePort ? fromMember : toMember;
             // Providers can change a lock or replace a binding during another handler's callback.
-            return line.dismantle == null && line.dag == dag && port != null && port.status() == Availability.AVAILABLE
+            return (operationStarted || !scope.profilePending()) && line.dismantle == null && line.dag == dag
+                    && port != null && port.status() == Availability.AVAILABLE
                     && current(port) && binding != null && dag.device(node, member) == binding
                     && DagDeviceAccess.access(scope, binding, dag) == Availability.AVAILABLE
-                    && line.dismantle == null && line.dag == dag && current(port) && dag.device(node, member) == binding;
+                    && line.dismantle == null && line.dag == dag && current(port) && dag.device(node, member) == binding
+                    && (operationStarted || !scope.profilePending());
         }
 
         private TransferSlots.HintScope hintScope() {
@@ -808,12 +845,27 @@ final class DagDispatch {
 
         @Override
         public void attemptedWrite(boolean sourcePort) {
+            if (!operationStarted) {
+                // A simulation may stop this line, reload its profile, or replace its controller.
+                if (!endpointWork.writeReserved() || controller == null || !scope.anchorAvailable()
+                        || scope.profilePending() || ControllerLifecycle.capturing(scope.level())
+                        || !line.running || line.dismantle != null || line.dag != dag || dag.turn != turn
+                        || !revision.equals(line.graphRevision) || FactoryEnergy.controller(scope) != controller
+                        || !current(source) || !current(target)) throw MediaCommitAccess.Deferred.CANCELLED;
+                if (!controller.energy().admitOperation(tick)) {
+                    LiveLineService.pauseForPower(line);
+                    throw MediaCommitAccess.Deferred.NO_POWER;
+                }
+                // The same reservation owns delivery/refund, even if its first provider stops the line.
+                operationStarted = true;
+            }
             accessing(sourcePort);
             if (round != null) round.attemptedWrite(sourcePort ? source : target);
         }
 
         @Override
         public void failed() {
+            if (!operationStarted && scope.profilePending()) return;
             faults |= lastAccessSource ? SOURCE : TARGET;
             pointToAccessedMember();
             if (lastAccessSource) {

@@ -2,6 +2,7 @@ package dev.autoui.client;
 
 import dev.autoui.client.dag.DagText;
 import dev.autoui.client.highlight.HighlightTarget;
+import dev.autoui.logistics.ControllerRole;
 import dev.autoui.logistics.DagNetwork.NodeView;
 import dev.autoui.logistics.LiveLineNetwork.Action;
 import dev.autoui.logistics.LiveLineNetwork.BlockingReason;
@@ -30,7 +31,7 @@ abstract class LiveLineScreen extends ControllerScreen {
     protected UiTheme theme;
     private Snapshot state;
     private Button themeButton, permissions, previous, next, lineCounter, create, delete, rename;
-    private Button dag, copy, scan, autoResume, locateController, run, recover, locateFault;
+    private Button dag, copy, scan, upgrades, autoResume, locateController, run, recover, locateFault;
     private Component note;
     private int left, top, panelWidth, ticks, noteUntil;
 
@@ -64,8 +65,8 @@ abstract class LiveLineScreen extends ControllerScreen {
             if (line != null && currentRole().canWrite()) showChild(new RenameLineScreen(this, theme, line));
         });
 
-        int actionWidth = (end - x - 8) / 3;
-        dag = button(Component.translatable("autoui.dag.entry"), x, 46, actionWidth,
+        int actionWidth = (end - x - 12) / 4;
+        dag = button(graphEntry(currentRole()), x, 46, actionWidth,
                 () -> AutoUiClient.openDag(this, selection()));
         copy = button(Component.translatable("autoui.blueprint.export_short"), x + actionWidth + 4, 46,
                 actionWidth, () -> {
@@ -75,6 +76,9 @@ abstract class LiveLineScreen extends ControllerScreen {
         copy.setTooltip(Tooltip.create(Component.translatable("autoui.blueprint.copy")));
         scan = button(t("scan_short"), x + 2 * (actionWidth + 4), 46, actionWidth, () -> openPreview(selection()));
         scan.setTooltip(Tooltip.create(BlueprintPreviewScreen.entryLabel()));
+        upgrades = button(ControllerUpgradesScreen.text("entry"), x + 3 * (actionWidth + 4), 46, actionWidth, () -> {
+            if (AutoUiClient.hasUpgrades()) showChild(new ControllerUpgradesScreen(this, theme));
+        });
 
         autoResume = button(ControllerUi.resume(null), end - 154, 75, 104, () -> send(Action.TOGGLE_AUTO_RESUME));
         locateController = button(ControllerUi.text("locate"), end - 46, 75, 46, this::locateController);
@@ -195,6 +199,8 @@ abstract class LiveLineScreen extends ControllerScreen {
         lineCounter.setTooltip(Tooltip.create(line == null ? t("overview.title")
                 : t("line.current", line.name()).copy().append("\n").append(t("overview.title"))));
         dag.active = line != null && AutoUiClient.hasDag();
+        dag.setMessage(graphEntry(role));
+        upgrades.active = role.canRead() && AutoUiClient.hasUpgrades();
         copy.active = line != null && state.hasTopology() && !state.nodes().isEmpty();
         var graphNotice = graphNotice();
         copy.setTooltip(Tooltip.create(graphNotice == null ? Component.translatable("autoui.blueprint.copy") : graphNotice));
@@ -343,5 +349,8 @@ abstract class LiveLineScreen extends ControllerScreen {
     }
 
     private int c(UiTheme.Color color) { return theme.get(color); }
+    static Component graphEntry(ControllerRole role) {
+        return Component.translatable(role.canWrite() ? "autoui.dag.entry" : "autoui.dag.view_entry");
+    }
     private static Component t(String key, Object... args) { return Component.translatable("autoui.live." + key, args); }
 }

@@ -38,11 +38,12 @@ class LiveLineProtocolTest {
             ResourceLocation.withDefaultNamespace("overworld"));
 
     @Test
-    void v28UsesTheSameHostBoundPagedChannelForAllLiveViews() {
+    void v29UsesTheSameHostBoundPagedChannelForAllLiveViews() {
         var channels = List.of(LiveLineNetwork.Request.ID, PagedWire.Page.ID, LiveLineNetwork.OpenConsolePayload.ID,
                 LiveLineNetwork.RenameLineRequest.ID, LiveLineNetwork.SelectLineRequest.ID);
-        assertEquals(List.of("autoui:line_request_v28", "autoui:view_page_v28", "autoui:open_console_v28",
-                        "autoui:rename_line_v28", "autoui:select_line_v28"),
+        assertEquals("29", LiveLineNetwork.PROTOCOL);
+        assertEquals(List.of("autoui:line_request_v29", "autoui:view_page_v29", "autoui:open_console_v29",
+                        "autoui:rename_line_v29", "autoui:select_line_v29"),
                 channels.stream().map(CustomPacketPayload.Type::id).map(Object::toString).toList());
     }
 
@@ -105,15 +106,16 @@ class LiveLineProtocolTest {
     }
 
     @Test
-    void rejectsPendingResumeForRunningOrUnoptedLinesAndWithoutSelection() {
+    void acceptsPowerWaitWithoutAutoResumeButRejectsWaitingWhileRunningOrWithoutASelection() {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
             assertThrows(IllegalArgumentException.class,
                     () -> Snapshot.CODEC.encode(buf, blockedSnapshot(true, true, true)));
-            assertThrows(IllegalArgumentException.class,
-                    () -> Snapshot.CODEC.encode(buf, blockedSnapshot(false, false, true)));
-            for (var snap : List.of(blockedSnapshot(true, true, false), blockedSnapshot(false, false, false),
-                    Snapshot.empty(BlockingReason.CONTROLLER_REQUIRED, null))) {
+            buf.clear();
+            var noPower = blockedSnapshot(false, false, true, BlockingReason.NO_POWER);
+            Snapshot.CODEC.encode(buf, noPower);
+            assertEquals(noPower, Snapshot.CODEC.decode(buf));
+            for (var snap : List.of(blockedSnapshot(true, true, false), Snapshot.empty(BlockingReason.CONTROLLER_REQUIRED, null))) {
                 buf.clear();
                 Snapshot.CODEC.encode(buf, snap);
                 buf.setBoolean(buf.writerIndex() - 1, true);
@@ -125,8 +127,12 @@ class LiveLineProtocolTest {
     }
 
     private static Snapshot blockedSnapshot(boolean running, boolean autoResume, boolean resumePending) {
+        return blockedSnapshot(running, autoResume, resumePending, BlockingReason.MISSING);
+    }
+
+    private static Snapshot blockedSnapshot(boolean running, boolean autoResume, boolean resumePending, BlockingReason reason) {
         return new Snapshot(new LineSelection("line-1", "Foundry", 0, 1, false), running, false,
-                BlockingReason.MISSING, -1, -1, List.of(), List.of(), 0, RateSnapshot.EMPTY,
+                reason, -1, -1, List.of(), List.of(), 0, RateSnapshot.EMPTY,
                 List.of(new LineOverview("line-1", "Foundry", running, false, 0, LineTimingSnapshot.EMPTY)),
                 ExecutionProfile.DEFAULT, new BlockPos(5, 79, 0), true, autoResume, resumePending);
     }
@@ -249,7 +255,7 @@ class LiveLineProtocolTest {
             DagNetwork.PROFILE_CODEC.encode(buf, DagNetworkTest.widestHandoffProfile());
             int newLimits = buf.writerIndex() - profile - 5;
             for (int[] forged : List.of(new int[] {3, 16}, new int[] {4, 2}, new int[] {5, 2},
-                    new int[] {6, 9}, new int[] {newLimits, 17}, new int[] {newLimits + 1, 9})) {
+                    new int[] {6, 9}, new int[] {newLimits, 65}, new int[] {newLimits + 1, 9})) {
                 buf.readerIndex(0);
                 int index = profile + forged[0];
                 byte original = buf.getByte(index);
@@ -267,7 +273,7 @@ class LiveLineProtocolTest {
     void sharedProfileCodecConsumesChemicalAndBackoffLimitsAndRejectsMalformedValues() {
         var buf = new FriendlyByteBuf(Unpooled.buffer());
         try {
-            for (int[] limits : new int[][] {{321, 4}, {8001, 4}, {-1, 4}, {321, 0}, {321, 9}, {321, 16}}) {
+            for (int[] limits : new int[][] {{321, 4}, {128_001, 4}, {-1, 4}, {321, 0}, {321, 9}, {321, 16}}) {
                 buf.clear();
                 buf.writeVarInt(32).writeVarInt(48).writeVarInt(8).writeVarInt(7)
                         .writeBoolean(true).writeBoolean(true)

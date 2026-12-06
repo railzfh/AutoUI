@@ -74,7 +74,7 @@ class SavedWorkflowV12Test {
     }
 
     @Test
-    void expandedRegistrarRoundTripsV12WithExactIdentitiesAndWorldIndexes(@TempDir Path dir) throws IOException {
+    void expandedRegistrarRoundTripsWithExactIdentitiesAndWorldIndexes(@TempDir Path dir) throws IOException {
         var data = new LiveLineData();
         var owner = data.registerController(HOST, OWNER, ANCHOR);
         var line = owner.active();
@@ -96,7 +96,7 @@ class SavedWorkflowV12Test {
         IOUtilities.waitUntilIOWorkerComplete();
 
         var saved = NbtIo.readCompressed(path, NbtAccounter.create(16L * 1024 * 1024)).getCompound("data");
-        assertEquals(12, saved.getInt("version"));
+        assertEquals(13, saved.getInt("version"));
         var restored = LiveLineData.load(saved, RegistryAccess.EMPTY);
         var host = restored.findController(HOST);
         assertEquals(OWNER, host.ownerId);
@@ -160,7 +160,7 @@ class SavedWorkflowV12Test {
         data.save(path.toFile(), RegistryAccess.EMPTY);
         IOUtilities.waitUntilIOWorkerComplete();
         var saved = NbtIo.readCompressed(path, NbtAccounter.create(16L * 1024 * 1024)).getCompound("data");
-        assertEquals(12, saved.getInt("version"));
+        assertEquals(13, saved.getInt("version"));
         var restored = LiveLineData.load(saved, RegistryAccess.EMPTY);
         var host = restored.findController(HOST);
         assertEquals(originalGraph, host.active().dag.graph);

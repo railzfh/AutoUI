@@ -11,12 +11,12 @@ public record NodePolicy(boolean handoff, ParallelDispatchMode mode, List<Intege
         if (mode == null || members == null || members.size() > MAX_MEMBER_ID) {
             throw new IllegalArgumentException("Invalid node policy");
         }
-        int seen = 0;
+        long seen = 0;
         for (var member : members) {
-            if (member == null || member <= 0 || member > MAX_MEMBER_ID || (seen & 1 << member) != 0) {
+            if (member == null || member <= 0 || member > MAX_MEMBER_ID || (seen & (1L << member)) != 0) {
                 throw new IllegalArgumentException("Invalid or duplicate parallel member ID");
             }
-            seen |= 1 << member;
+            seen |= 1L << member;
         }
         members = List.copyOf(members);
     }

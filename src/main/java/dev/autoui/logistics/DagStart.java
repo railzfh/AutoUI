@@ -77,7 +77,7 @@ final class DagStart {
         error = error(scope);
         if (error != null) return error;
         if (ready == null) return null;
-        if (ready.runnable()) LiveLineService.publishStart(target.graph().data(), line);
+        if (ready.runnable()) ready = LiveLineService.publishStart(target.graph().data(), line, controller, tick);
         return ready.diagnostic();
     }
 

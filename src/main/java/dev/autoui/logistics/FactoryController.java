@@ -2,7 +2,9 @@ package dev.autoui.logistics;
 
 import com.mojang.serialization.MapCodec;
 import dev.autoui.AutoUi;
+import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
@@ -16,27 +18,39 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.TooltipFlag;
+import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Explosion;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.BaseEntityBlock;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.StateDefinition;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.DirectionProperty;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.material.PushReaction;
 import net.minecraft.world.phys.BlockHitResult;
 import net.neoforged.bus.api.IEventBus;
+import net.neoforged.neoforge.capabilities.Capabilities;
+import net.neoforged.neoforge.capabilities.RegisterCapabilitiesEvent;
 import net.neoforged.neoforge.registries.DeferredBlock;
 import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredRegister;
 
+import java.util.List;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 
 public final class FactoryController extends BaseEntityBlock {
+    public static final DirectionProperty FACING = BlockStateProperties.HORIZONTAL_FACING;
+
     private static final String NAME = "factory_controller";
     private static final DeferredRegister.Blocks BLOCKS = DeferredRegister.createBlocks(AutoUi.ID);
     private static final DeferredRegister.Items ITEMS = DeferredRegister.createItems(AutoUi.ID);
@@ -49,7 +63,10 @@ public final class FactoryController extends BaseEntityBlock {
             ENTITIES.register(NAME, () -> BlockEntityType.Builder.of(Entity::new, BLOCK.get()).build(null));
     private static final MapCodec<FactoryController> CODEC = simpleCodec(FactoryController::new);
 
-    private FactoryController(Properties properties) { super(properties); }
+    private FactoryController(Properties properties) {
+        super(properties);
+        registerDefaultState(stateDefinition.any().setValue(FACING, Direction.NORTH));
+    }
 
     public static void register(IEventBus bus) {
         ITEMS.register(NAME, () -> new BlockItem(BLOCK.get(), new Item.Properties()) {
@@ -58,10 +75,26 @@ public final class FactoryController extends BaseEntityBlock {
                                                          BlockState state) {
                 return false; // A controller item never imports world identity.
             }
+
+            @Override
+            public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
+                super.appendHoverText(stack, context, tooltip, flag);
+                var levels = stack.get(ControllerUpgrades.LEVELS.get());
+                if (levels != null) tooltip.add(Component.translatable("item.autoui.factory_controller.saved_levels",
+                        levels.speed(), levels.throughput(), levels.array()).withStyle(ChatFormatting.GRAY));
+            }
         });
+        ControllerUpgrades.register(bus);
+        ControllerLevelLoot.register(bus);
         BLOCKS.register(bus);
         ITEMS.register(bus);
         ENTITIES.register(bus);
+        bus.addListener(FactoryController::registerCapabilities);
+    }
+
+    private static void registerCapabilities(RegisterCapabilitiesEvent event) {
+        event.registerBlockEntity(Capabilities.EnergyStorage.BLOCK, TYPE.get(),
+                (entity, side) -> entity.energy().capability());
     }
 
     @Override protected MapCodec<FactoryController> codec() { return CODEC; }
@@ -69,10 +102,33 @@ public final class FactoryController extends BaseEntityBlock {
     @Override public BlockEntity newBlockEntity(BlockPos pos, BlockState state) { return new Entity(pos, state); }
 
     @Override
+    protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
+        builder.add(FACING);
+    }
+
+    @Override
+    public BlockState getStateForPlacement(BlockPlaceContext context) {
+        return defaultBlockState().setValue(FACING, context.getHorizontalDirection().getOpposite());
+    }
+
+    @Override
+    protected BlockState rotate(BlockState state, Rotation rotation) {
+        return state.setValue(FACING, rotation.rotate(state.getValue(FACING)));
+    }
+
+    @Override
+    protected BlockState mirror(BlockState state, Mirror mirror) {
+        return state.rotate(mirror.getRotation(state.getValue(FACING)));
+    }
+
+    @Override
     public void setPlacedBy(Level level, BlockPos pos, BlockState state, LivingEntity placer, ItemStack stack) {
         if (level instanceof ServerLevel server && placer instanceof Player player) {
             var controller = loaded(server, pos);
-            if (controller != null) controller.claim(player.getUUID());
+            if (controller != null && controller.ownerId() == null) {
+                controller.placementLevels = stack.getOrDefault(ControllerUpgrades.LEVELS.get(), ControllerUpgrades.Levels.ZERO);
+                controller.claim(player.getUUID());
+            }
         }
     }
 
@@ -138,18 +194,35 @@ public final class FactoryController extends BaseEntityBlock {
     }
 
     public static final class Entity extends BlockEntity {
-        private static final String ID = "controller_id", OWNER = "owner";
+        private static final String ID = "controller_id", OWNER = "owner", PLACEMENT_LEVELS = "placement_levels";
+        private final FactoryEnergy energy = new FactoryEnergy(this);
         private UUID controllerId = UUID.randomUUID();
         private UUID ownerId;
         private boolean needsIdentitySave = true;
+        private ControllerUpgrades.Levels placementLevels = ControllerUpgrades.Levels.ZERO;
+        private ControllerUpgrades.Levels removedLevels;
 
         Entity(BlockPos pos, BlockState state) { super(TYPE.get(), pos, state); }
         public UUID controllerId() { return controllerId; }
         public UUID ownerId() { return ownerId; }
+        public FactoryEnergy.Snapshot powerSnapshot() { return energy.snapshot(); }
+        FactoryEnergy energy() { return energy; }
         boolean ownedBy(UUID id) { return id.equals(ownerId); }
+
+        public ControllerUpgrades.State upgrades() {
+            var data = level instanceof ServerLevel server ? LiveLineData.existing(server) : null;
+            var hosted = data == null ? null : data.findController(controllerId);
+            return hosted != null && hosted.matches(controllerId, ownerId, worldPosition)
+                    ? hosted.upgrades.state() : new ControllerUpgrades.State(placementLevels, 0, 0);
+        }
+
+        ControllerUpgrades.Levels lootLevels() { return removedLevels == null ? upgrades().levels() : removedLevels; }
+
+        void recordLootLevels(ControllerUpgrades.Levels levels) { removedLevels = levels; }
 
         void renewIdentity() {
             controllerId = UUID.randomUUID();
+            energy.reset();
             needsIdentitySave = true;
             setChanged();
         }
@@ -181,7 +254,16 @@ public final class FactoryController extends BaseEntityBlock {
                 needsIdentitySave = false;
             }
             ownerId = savedOwner;
+            placementLevels = ControllerUpgrades.Levels.read(tag.getCompound(PLACEMENT_LEVELS));
+            energy.load(tag);
             if (level instanceof ServerLevel server) ControllerLifecycle.deferRegistration(server, worldPosition);
+        }
+
+        @Override
+        protected void applyImplicitComponents(DataComponentInput components) {
+            super.applyImplicitComponents(components);
+            // Consume it from the generic BE component map; setPlacedBy imports it only for a fresh host.
+            components.get(ControllerUpgrades.LEVELS.get());
         }
 
         @Override
@@ -202,6 +284,8 @@ public final class FactoryController extends BaseEntityBlock {
             if (level == null || !level.isClientSide()) {
                 tag.putUUID(ID, controllerId);
                 if (ownerId != null) tag.putUUID(OWNER, ownerId);
+                if (!placementLevels.equals(ControllerUpgrades.Levels.ZERO)) tag.put(PLACEMENT_LEVELS, placementLevels.save());
+                energy.save(tag);
             }
         }
 
@@ -209,10 +293,13 @@ public final class FactoryController extends BaseEntityBlock {
         public void removeComponentsFromTag(CompoundTag tag) {
             tag.remove(ID);
             tag.remove(OWNER);
+            tag.remove(PLACEMENT_LEVELS);
+            FactoryEnergy.strip(tag);
         }
 
         @Override
         public void onLoad() {
+            if (level instanceof ServerLevel server) energy.track(server);
             if (level instanceof ServerLevel && needsIdentitySave) {
                 setChanged();
                 needsIdentitySave = false;
@@ -228,17 +315,28 @@ public final class FactoryController extends BaseEntityBlock {
             }
             if (loaded(server, worldPosition) != this) return;
             var data = LiveLineData.get(server);
+            var atPosition = data.controllerAt(worldPosition);
+            if (atPosition != null && !atPosition.matches(controllerId, ownerId, worldPosition)
+                    && ControllerLifecycle.deferPendingDismantle(server, atPosition)) return;
             var existing = data.findController(controllerId);
             if (existing != null && !existing.matches(controllerId, ownerId, worldPosition)) {
                 renewIdentity();
             }
-            var atPosition = data.controllerAt(worldPosition);
+            atPosition = data.controllerAt(worldPosition);
             if (atPosition != null && !atPosition.matches(controllerId, ownerId, worldPosition)) {
                 var retired = ControllerLifecycle.retire(server, data, atPosition, true);
                 if (retired != null) retired.finish();
             }
-            if (loaded(server, worldPosition) == this && LiveLineData.existing(server) == data
-                    && data.registerController(controllerId, ownerId, worldPosition) != null) {
+            if (loaded(server, worldPosition) == this && LiveLineData.existing(server) == data) {
+                boolean fresh = data.findController(controllerId) == null;
+                var hosted = data.registerController(controllerId, ownerId, worldPosition);
+                if (hosted == null) return;
+                if (!placementLevels.equals(ControllerUpgrades.Levels.ZERO)) {
+                    if (fresh) hosted.upgrades.seed(placementLevels);
+                    placementLevels = ControllerUpgrades.Levels.ZERO;
+                    server.blockEntityChanged(worldPosition);
+                }
+                ControllerAccess.refreshProfile(server, this);
                 FactoryScheduler.track(server, worldPosition, controllerId);
                 if (needsIdentitySave) {
                     needsIdentitySave = false;
@@ -252,6 +350,7 @@ public final class FactoryController extends BaseEntityBlock {
         @Override
         public void setRemoved() {
             if (level instanceof ServerLevel server) {
+                energy.untrack(server);
                 var installed = loaded(server, worldPosition);
                 if (installed == null || installed == this) FactoryScheduler.untrack(server, worldPosition, controllerId);
             }

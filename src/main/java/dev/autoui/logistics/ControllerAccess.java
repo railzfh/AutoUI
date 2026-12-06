@@ -224,7 +224,7 @@ public final class ControllerAccess {
     public static ProbeScope world(ServerLevel level, UUID hostId, BlockPos anchor) {
         var ref = level == null || hostId == null || anchor == null ? null : new HostRef(level.dimension(), anchor, hostId);
         var host = ref == null ? null : resolve(level, anchor, hostId);
-        var profile = host == null ? ExecutionProfile.DEFAULT : host.lines.active().profile;
+        var profile = host == null ? ExecutionProfile.DEFAULT : host.lines.profile();
         return new ProbeScope(level, ref, host, null, host == null ? ControllerRole.DENIED : ControllerRole.OWNER,
                 null, profile, null);
     }
@@ -237,12 +237,20 @@ public final class ControllerAccess {
         return new ProbeScope(scope, oldLine);
     }
 
+    /** Reconcile after registration or a committed upgrade; do not publish packets from here. */
+    static void refreshProfile(ServerLevel level, FactoryController.Entity entity) {
+        if (entity != null && entity.getLevel() == level && FactoryController.loaded(level, entity.getBlockPos()) == entity) {
+            resolve(level, entity.getBlockPos(), entity.controllerId());
+        }
+    }
+
     private static LoadedHost resolve(ServerLevel level, BlockPos pos, UUID expected) {
         var entity = FactoryController.loaded(level, pos);
         if (entity == null || entity.ownerId() == null || expected != null && !entity.controllerId().equals(expected)) return null;
         var data = LiveLineData.existing(level);
         var lines = data == null ? null : data.findController(entity.controllerId());
         if (lines == null || !lines.matches(entity.controllerId(), entity.ownerId(), pos)) return null;
+        if (data.balanceManaged) lines.refreshProfile(FactoryBalance.current(), entity.upgrades());
         return new LoadedHost(level, new HostRef(level.dimension(), pos, entity.controllerId()), entity.ownerId(), data, lines);
     }
 
@@ -311,20 +319,29 @@ public final class ControllerAccess {
         public UUID hostId() { return ref == null ? null : ref.hostId(); }
         public UUID owner() { return host == null ? null : host.ownerId; }
         public ControllerRole role() { return role; }
-        public int controllerRadius() { return profile.controllerRadius(); }
-        public boolean contains(BlockPos pos) { return ref != null && inRange(ref.pos(), pos, controllerRadius()); }
+        public int controllerRadius() { return (host == null ? profile : host.lines.profile()).controllerRadius(); }
+        public boolean contains(BlockPos pos) { return contains(pos, 0); }
+        boolean contains(BlockPos pos, int inset) {
+            return ref != null && inRange(ref.pos(), pos, controllerRadius() - inset);
+        }
+
+        void settleProfile() { if (host != null) host.lines.settleProfile(); }
+        boolean profilePending() { return host != null && host.lines.profilePending(); }
         public boolean canWrite() { return role.canWrite() && anchorAvailable(); }
         int linkRadius() { return 2 * controllerRadius(); }
 
         public boolean sameAuthority(ProbeScope other) {
             return other != null && level == other.level && player == other.player && role == other.role
                     && Objects.equals(ref, other.ref) && session == other.session && Objects.equals(selectionId, other.selectionId)
-                    && permissions == other.permissions && host != null && other.host != null && host.lines == other.host.lines;
+                    && permissions == other.permissions && profile == other.profile
+                    && profileCurrent() && host != null && other.host != null && host.lines == other.host.lines;
         }
+
+        boolean profileCurrent() { return host != null && profile == host.lines.profile(); }
 
         public Availability check(BlockPos pos) {
             if (level == null || pos == null) return Availability.UNBOUND;
-            if (!contains(pos)) return Availability.INACCESSIBLE;
+            if (!contains(pos)) return ref == null ? Availability.INACCESSIBLE : Availability.OUT_OF_RANGE;
             if (!level.isInWorldBounds(pos)) return Availability.MISSING;
             if (!anchorAvailable()) return Availability.INACCESSIBLE;
             if (FactoryController.loadedChunk(level, pos) == null) return Availability.UNLOADED;

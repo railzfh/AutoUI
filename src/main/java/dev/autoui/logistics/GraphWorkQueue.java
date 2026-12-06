@@ -7,7 +7,6 @@ import dev.autoui.logistics.LiveLineData.Line;
 import dev.autoui.logistics.WorkBudgetGovernor.Context;
 import dev.autoui.logistics.dag.CompileBudget;
 import dev.autoui.logistics.dag.DagGraph;
-import dev.autoui.logistics.dag.ExecutionProfile;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -144,7 +143,7 @@ final class GraphWorkQueue {
 
         String error(ActiveGraph now, String stale) {
             if (now == null || now.scope() == null) return "denied";
-            if (!sameTarget(now) || !revision.equals(line.graphRevision)) return stale;
+            if (!sameTarget(now) || !revision.equals(line.graphRevision) || !graph.scope().profileCurrent()) return stale;
             return graph.scope().sameAuthority(now.scope()) ? null : "denied";
         }
 
@@ -194,7 +193,8 @@ final class GraphWorkQueue {
 
     static DagLineState prepareState(CompileBudget budget, DagGraph graph, Map<Integer, DagLineState.Device> devices,
                                      Map<Integer, Map<Integer, DagLineState.Device>> members) {
-        budget.reserve(4 * geometry(graph) + (long) members.size() * ExecutionProfile.MAX_PARALLEL_MEMBERS_PER_NODE);
+        budget.reserve(4 * geometry(graph));
+        for (var group : members.values()) budget.reserve(1L + group.size());
         return new DagLineState(graph, devices, members);
     }
 }

@@ -2,6 +2,7 @@ package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
 import dev.autoui.item.DeviceRegistrar;
+import dev.autoui.item.FactoryUpgrades;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
@@ -14,7 +15,8 @@ import java.util.List;
 
 public final class AutoUiCreativeTabs {
     static final DeferredRegister<CreativeModeTab> TABS = DeferredRegister.create(Registries.CREATIVE_MODE_TAB, AutoUi.ID);
-    static final List<Holder<? extends ItemLike>> CONTENTS = List.of(FactoryController.BLOCK, DeviceRegistrar.ITEM, StockRelay.BLOCK);
+    static final List<Holder<? extends ItemLike>> CONTENTS = List.of(FactoryController.BLOCK, DeviceRegistrar.ITEM,
+            StockRelay.BLOCK, FactoryUpgrades.CHIP, FactoryUpgrades.T1, FactoryUpgrades.T2);
 
     static {
         TABS.register("main", () -> CreativeModeTab.builder()

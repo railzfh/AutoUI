@@ -60,6 +60,9 @@ final class RegistrarBlueprint {
         var additions = new ArrayList<Device>();
         var chunks = BlueprintDeviceScan.loadedChunks(level);
         RegistrarGraphEdits.forEach(graph, (slot, binding) -> {
+            if (graph.memberIds(slot.node()).length > line.profile.maxParallelMembersPerNode()) {
+                require(binding.equals(line.dag.device(slot.node(), slot.member())), "limit");
+            }
             var pos = binding.pos();
             var identity = identities.get(pos);
             var epoch = epochs.get(pos);

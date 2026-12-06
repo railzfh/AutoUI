@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 12,
+  "name": "Wave 25 Foundry",
+  "nodes": [
+    {
+      "id": 42,
+      "block": "minecraft:barrel",
+      "layout": [
+        3200,
+        100
+      ],
+      "ports": [
+        {
+          "type": "item",
+          "face": 2,
+          "mode": 3
+        }
+      ],
+      "mode": "priority_fill",
+      "members": [
+        {
+          "id": 15,
+          "offset": [
+            0,
+            0,
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "id": 77,
+      "block": "minecraft:barrel",
+      "layout": [
+        700,
+        4000
+      ],
+      "ports": [
+        {
+          "type": "item",
+          "face": 3,
+          "mode": 3
+        }
+      ],
+      "handoff": true
+    }
+  ],
+  "edges": [
+    {
+      "id": 91,
+      "from": 42,
+      "to": 77,
+      "type": "item",
+      "fromFace": 2,
+      "toFace": 3,
+      "allow": [],
+      "filter": {
+        "mode": "allowlist",
+        "components": "exact_components",
+        "selectors": [
+          "minecraft:iron_ingot"
+        ],
+        "patch": "CgAAAA=="
+      },
+      "enabled": true,
+      "role": "overflow",
+      "priority": 2,
+      "threshold": {
+        "mode": "source_above",
+        "unit": "absolute",
+        "value": 7
+      }
+    },
+    {
+      "id": 67,
+      "from": 77,
+      "to": 42,
+      "type": "item",
+      "fromFace": 3,
+      "toFace": 2,
+      "allow": [
+        "minecraft:gold_ingot"
+      ],
+      "enabled": false,
+      "role": "feedback",
+      "priority": 1,
+      "threshold": {
+        "mode": "none",
+        "unit": "absolute",
+        "value": 0
+      }
+    }
+  ]
+}

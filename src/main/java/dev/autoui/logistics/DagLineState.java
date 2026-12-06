@@ -60,9 +60,10 @@ final class DagLineState {
     /** An edge's in-flight stock and observations. Pair cursors belong only to this graph's bindings. */
     static final class Transit {
         final ParallelDispatch dispatch = new ParallelDispatch();
-        private final TransferSlots.TargetCursor mainTarget = new TransferSlots.TargetCursor();
+        private TransferSlots.TargetCursor mainTarget;
         private TransferSlots.TargetCursor[] extraTargets;
-        private ChemicalTransfer.Cursor[] chemicalPairs;
+        private ChemicalTransfer.Cursor primaryChemicalPair;
+        private Map<Integer, ChemicalTransfer.Cursor> extraChemicalPairs;
         ItemStack pending = ItemStack.EMPTY;
         String fault;
         int lost;
@@ -71,7 +72,7 @@ final class DagLineState {
         boolean partialScan, committedDuringPause;
         long lastAttemptNanos = -1;
         long lastHandoffHint = Long.MIN_VALUE;
-        private long runGeneration;
+        private long runGeneration, profileGeneration;
         int telemetryFaultNode = -1, telemetryFaultMember = -1;
 
         void faultLocation(int node, int member) {
@@ -80,19 +81,23 @@ final class DagLineState {
         }
 
         TransferSlots.TargetCursor target(int member) {
-            if (member == 0) return mainTarget;
+            if (member == 0) {
+                if (mainTarget == null) mainTarget = new TransferSlots.TargetCursor();
+                return mainTarget;
+            }
             if (extraTargets == null) extraTargets = new TransferSlots.TargetCursor[MAX_PARALLEL_MEMBERS_PER_NODE];
             if (extraTargets[member] == null) extraTargets[member] = new TransferSlots.TargetCursor();
             return extraTargets[member];
         }
 
-        ChemicalTransfer.Cursor chemicalPair(int sourceMember, int targetMember, boolean array) {
-            int width = array ? MAX_PARALLEL_MEMBERS_PER_NODE : 1;
-            if (chemicalPairs == null) chemicalPairs = new ChemicalTransfer.Cursor[width * width];
-            int pair = sourceMember * width + targetMember;
-            var cursor = chemicalPairs[pair];
-            if (cursor == null) cursor = chemicalPairs[pair] = new ChemicalTransfer.Cursor();
-            return cursor;
+        ChemicalTransfer.Cursor chemicalPair(int sourceMember, int targetMember) {
+            if (sourceMember == 0 && targetMember == 0) {
+                if (primaryChemicalPair == null) primaryChemicalPair = new ChemicalTransfer.Cursor();
+                return primaryChemicalPair;
+            }
+            if (extraChemicalPairs == null) extraChemicalPairs = new HashMap<>();
+            int pair = sourceMember * MAX_PARALLEL_MEMBERS_PER_NODE + targetMember;
+            return extraChemicalPairs.computeIfAbsent(pair, ignored -> new ChemicalTransfer.Cursor());
         }
     }
 
@@ -128,7 +133,7 @@ final class DagLineState {
     private final Map<Output, HandoffPulse> handoffWakes = new HashMap<>();
     private final Transit[] moved = new Transit[ExecutionProfile.DEFAULT.maxEdgeAttempts()];
     private int movedCount;
-    private long runGeneration;
+    private long runGeneration, profileGeneration;
     final Tag invalidGraph;
     final Tag invalidTransit;
     final NavigableSet<Integer> quietSchedule = new TreeSet<>();
@@ -357,6 +362,7 @@ final class DagLineState {
         String status = switch (availability) {
             case AVAILABLE -> null;
             case INACCESSIBLE -> "inaccessible";
+            case OUT_OF_RANGE -> "out_of_range";
             case UNLOADED -> "unloaded";
             default -> "missing";
         };
@@ -503,6 +509,12 @@ final class DagLineState {
         retryQuiet = false;
     }
 
+    void resetProfileObservations() {
+        resetBackoff();
+        profileGeneration++;
+        Arrays.fill(memberStatuses, null);
+    }
+
     int backoffMultiplier(int edgeId) { return backoff.multiplier(graph.scheduleIndex(edgeId)); }
 
     boolean waitingFor(int scheduleIndex) {
@@ -544,6 +556,17 @@ final class DagLineState {
 
     Transit edge(int id) {
         var observation = transit.computeIfAbsent(id, ignored -> new Transit());
+        if (observation.profileGeneration != profileGeneration) {
+            observation.profileGeneration = profileGeneration;
+            observation.mainTarget = null;
+            observation.extraTargets = null;
+            observation.primaryChemicalPair = null;
+            observation.extraChemicalPairs = null;
+            observation.dispatch.resetSearch();
+            observation.partialScan = false;
+            observation.lastHandoffHint = Long.MIN_VALUE;
+            if (observation.fault == null) observation.faultLocation(-1, -1);
+        }
         if (observation.runGeneration != runGeneration) {
             observation.runGeneration = runGeneration;
             observation.state = "waiting";

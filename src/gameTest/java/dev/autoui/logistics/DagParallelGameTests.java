@@ -1,6 +1,10 @@
 package dev.autoui.logistics;
 
 import dev.autoui.AutoUi;
+import dev.autoui.canvas.blueprint.WorkflowBlueprint;
+import dev.autoui.compat.mekanism.ChemicalCapabilities;
+import dev.autoui.logistics.chemical.ChemicalPort;
+import dev.autoui.logistics.chemical.ChemicalStack;
 import dev.autoui.logistics.dag.DagGraph;
 import dev.autoui.logistics.dag.EdgeRole;
 import dev.autoui.logistics.dag.ExecutionProfile;
@@ -8,15 +12,20 @@ import dev.autoui.logistics.dag.MediaType;
 import dev.autoui.logistics.dag.NodePolicy;
 import dev.autoui.logistics.dag.ParallelDispatchMode;
 import dev.autoui.logistics.dag.ThresholdRule;
+import dev.autoui.logistics.registry.RegistrarRegistry;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.LockCode;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.entity.BaseContainerBlockEntity;
+import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.level.material.Fluids;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -37,8 +46,9 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
-import static dev.autoui.logistics.LiveLineNetwork.BlockingReason.INACCESSIBLE;
+import static dev.autoui.logistics.LiveLineNetwork.BlockingReason.OUT_OF_RANGE;
 import static dev.autoui.logistics.dag.MediaType.*;
 import static dev.autoui.logistics.dag.ParallelDispatchMode.PRIORITY_FILL;
 import static dev.autoui.logistics.dag.ParallelDispatchMode.ROUND_ROBIN;
@@ -62,6 +72,205 @@ public final class DagParallelGameTests {
                 side == NORTH && PORTS.containsKey(pos) ? PORTS.get(pos).fluid() : null, Blocks.GOLD_BLOCK);
         event.registerBlock(Capabilities.EnergyStorage.BLOCK, (level, pos, state, entity, side) ->
                 side == NORTH && PORTS.containsKey(pos) ? PORTS.get(pos).energy() : null, Blocks.GOLD_BLOCK);
+    }
+
+    @GameTest(template = "line_test")
+    public static void retainedWideArrayTransfersViaStableMemberSixtyThree(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.controller(20, 1, 64, 16))) {
+            var source = new ItemStackHandler();
+            source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 7));
+            var sink = new ItemStackHandler();
+            var center = f.base.anchor.above(2);
+            var members = new HashMap<Integer, BlockPos>();
+            var target = f.port(center.north(2), new Ports(sink, null, null));
+            var primary = f.port(center, new Ports(new ItemStackHandler(), null, null));
+            for (int i = 1; i <= 63; i++) {
+                var pos = center.above(i / 8).south(1 + i % 8);
+                members.put(i, f.port(pos, new Ports(i == 63 ? source : new ItemStackHandler(), null, null)));
+            }
+            f.install(ITEM, List.of(edge(7, 0, 1, ITEM)), Map.of(0, primary, 1, target),
+                    Map.of(0, members), PRIORITY_FILL);
+            var dag = f.line.dag;
+            var registered = UUID.randomUUID();
+            var last = dag.device(0, 63);
+            f.base.owned.registrar.put(new RegistrarRegistry.Device(registered, f.line.id, last.pos(),
+                    NORTH, last.block(), false, Map.of()));
+            var bindings = new HashMap<>(dag.members.get(0));
+            bindings.put(63, new DagLineState.Device(last.pos(), last.block(), registered, NORTH, false, false));
+            LiveLineService.replaceGraph(f.base.data, f.line, new DagLineState(dag.graph, dag.devices, Map.of(0, bindings)));
+            var saved = new CompoundTag();
+            DagLineStore.write(saved, f.line.dag, f.base.level.registryAccess());
+            f.base.owned.updateProfile(ExecutionProfile.DEFAULT);
+            var loaded = DagLineStore.read(saved, f.base.level.registryAccess());
+            LiveLineService.replaceGraph(f.base.data, f.line, loaded);
+            helper.assertValueEqual(loaded.registeredSlot(registered), new RegistrarGraphEdits.Slot(0, 63), "stable member lookup");
+            var snapshot = DagLineView.snapshot(f.base.owner, f.base.owned);
+            var blueprint = WorkflowBlueprint.fromSnapshot("Wide array", snapshot);
+            helper.assertValueEqual(WorkflowBlueprint.decode(blueprint.toJson()).blueprint().graph()
+                    .policy(0).members().getLast(), 63, "portable export retains the last binding");
+            f.start();
+            f.turn();
+            helper.assertValueEqual(sink.getStackInSlot(0).getCount(), 7, "real delivery from member 63 despite a lower enrollment limit");
+            helper.assertTrue(source.getStackInSlot(0).isEmpty(), "exact source extraction");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void shrinkPausesRetainedTurnAndDoubleChestEscrowResumesWithinRestoredRange(GameTestHelper helper) {
+        var wider = ExecutionProfile.controller(20, 1, 16, 32);
+        try (var f = new Fixture(helper, wider)) {
+            var inner = f.base.anchor.east(16).above(2);
+            var outer = inner.east();
+            var chest = Blocks.CHEST.defaultBlockState().setValue(ChestBlock.FACING, NORTH);
+            f.base.level.setBlockAndUpdate(inner, chest.setValue(ChestBlock.TYPE, ChestType.LEFT));
+            f.base.level.setBlockAndUpdate(outer, chest.setValue(ChestBlock.TYPE, ChestType.RIGHT));
+            try {
+                var edge = edge(7, 0, 1, ITEM);
+                var source = f.port(2, new Ports(new ItemStackHandler(), null, null));
+                f.install(ITEM, List.of(edge), Map.of(0, source, 1, inner), Map.of());
+                f.start();
+                var dag = f.line.dag;
+                var revision = f.line.graphRevision;
+                var before = f.scope();
+                dag.edge(7).pending = new ItemStack(Items.IRON_INGOT, 9);
+                helper.assertFalse(DagDispatch.resume(before, f.base.data, f.line, 20,
+                        WorkBudgetGovernor.Work.UNLIMITED, 0, null), "retains an unfinished turn before the change");
+                f.base.owned.updateProfile(ExecutionProfile.DEFAULT);
+                helper.assertTrue(dag.turn == null, "retained quota and pair search invalidated");
+                DagDispatch.run(before, f.base.data, f.line); // Even an older scope must not grant the old radius.
+                var snapshot = DagLineView.snapshot(f.base.owner, f.base.owned);
+                helper.assertValueEqual(snapshot.blockingReason(), OUT_OF_RANGE, "explicit range diagnostic");
+                helper.assertValueEqual(snapshot.edges().getFirst().state(), "out_of_range", "held edge has an explicit range state");
+                helper.assertValueEqual(snapshot.nodes().getLast().members().getFirst().status(), "out_of_range", "paired half blocks its in-range half");
+                var graph = ControllerAccess.activeGraph(f.base.owner);
+                var control = DagLineView.control(graph, PagedWire.GraphState.PENDING, true);
+                helper.assertValueEqual(control.blockingReason(), OUT_OF_RANGE, "compact snapshot reports the same range");
+                helper.assertValueEqual(DagLineView.read(f.base.owner, f.line.id).xray().get(7).state(),
+                        EdgeDiagnostic.State.OUT_OF_RANGE, "canvas reports a range hold rather than a fault");
+                helper.assertValueEqual(dag.pendingCount(), 9, "all escrow survives the shrink");
+                helper.assertValueEqual(f.count(inner) + f.count(outer), 0, "no write reaches either half");
+                helper.assertTrue(dag.edge(7).fault == null && f.line.running && f.line.dag == dag
+                        && revision.equals(f.line.graphRevision), "no graph, history, or permanent fault change");
+                f.base.owned.updateProfile(wider);
+                helper.assertTrue(DagLineView.snapshot(f.base.owner, f.base.owned).runnable(), "range restored without rebinding");
+                f.turn();
+                helper.assertValueEqual(f.count(inner) + f.count(outer), 9, "same escrow delivered once");
+                helper.assertValueEqual(dag.pendingCount(), 0, "escrow settled");
+                helper.succeed();
+            } finally {
+                f.base.level.removeBlock(inner, false);
+                f.base.level.removeBlock(outer, false);
+            }
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void profileChangeFromAProviderSettlesOnlyTheAlreadyStartedPacket(GameTestHelper helper) {
+        var wider = ExecutionProfile.controller(20, 1, 16, 32);
+        try (var f = new Fixture(helper, wider)) {
+            var source = new ItemStackHandler(2) {
+                @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                    var taken = super.extractItem(slot, amount, simulate);
+                    if (!simulate && !taken.isEmpty()) f.base.owned.updateProfile(ExecutionProfile.DEFAULT);
+                    return taken;
+                }
+            };
+            source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 64));
+            source.setStackInSlot(1, new ItemStack(Items.IRON_INGOT, 64));
+            var sink = new ItemStackHandler(2);
+            var input = f.port(2, new Ports(source, null, null));
+            var output = f.port(f.base.anchor.east(17).above(2), new Ports(sink, null, null));
+            f.install(ITEM, List.of(edge(7, 0, 1, ITEM)), Map.of(0, input, 1, output), Map.of());
+            f.start();
+            f.turn();
+            helper.assertValueEqual(sink.getStackInSlot(0).getCount() + sink.getStackInSlot(1).getCount(), 64,
+                    "the admitted packet finished, but the narrowed range did not start a second packet");
+            helper.assertValueEqual(source.getStackInSlot(0).getCount() + source.getStackInSlot(1).getCount(), 64,
+                    "unstarted stock remains at its source");
+            helper.assertValueEqual(f.line.pendingCount(), 0, "settlement left no in-transit stock");
+            helper.assertTrue(f.line.running && f.line.dag.edge(7).fault == null && f.scope().controllerRadius() == 16,
+                    "the narrower profile is now active with no graph fault");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void upgradedLiveCadenceAndTurnBudgetsApplyAcrossAllMedia(GameTestHelper helper) {
+        var profile = ExecutionProfile.controller(4, 2, 16, 16);
+        try (var f = new Fixture(helper, profile)) {
+            var items = new ItemStackHandler(24);
+            for (int slot = 0; slot < items.getSlots(); slot++) items.setStackInSlot(slot, new ItemStack(Items.IRON_INGOT, 64));
+            var receiver = new ItemStackHandler(24) {
+                @Override public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+                    if (stack.getCount() > stack.getMaxStackSize()) throw new AssertionError("oversize item packet");
+                    return super.insertItem(slot, stack, simulate);
+                }
+            };
+            var fluid = tank(60_000, new FluidStack(Fluids.WATER, 60_000));
+            var outFluid = new FluidTank(60_000);
+            var energy = new EnergyStorage(300_000, 300_000, 300_000, 300_000);
+            var outEnergy = new EnergyStorage(300_000);
+            var input = f.port(2, new Ports(items, fluid, energy));
+            var output = f.port(3, new Ports(receiver, outFluid, outEnergy));
+            var chemical = new TestChemicalTank(60_000);
+            var outChemical = new TestChemicalTank(0);
+            var ports = new ArrayList<DagGraph.Port>();
+            var edges = new ArrayList<DagGraph.Edge>();
+            for (var medium : MediaType.values()) {
+                ports.add(new DagGraph.Port(0, medium, 0));
+                ports.add(new DagGraph.Port(1, medium, 0));
+                edges.add(edge(medium.ordinal(), 0, 1, medium));
+            }
+            var graph = new DagGraph(List.of(0, 1), edges, ports, profile);
+            LiveLineService.replaceGraph(f.base.data, f.line, new DagLineState(graph, Map.of(0, f.binding(input), 1, f.binding(output))));
+            ChemicalCapabilities.withBridge((level, pos, side) -> side != NORTH ? null
+                    : pos.equals(input) ? chemical : pos.equals(output) ? outChemical : null, () -> {
+                f.start();
+                var governor = new WorkBudgetGovernor(WorkBudgetGovernor.Limits.DEFAULT, () -> 0);
+                var server = f.base.level.getServer();
+                FactoryScheduler.runTick(server, 100, governor);
+                helper.assertValueEqual(f.line.dag.edge(ITEM.ordinal()).moved, 512, "item budget is applied in legal packets");
+                helper.assertValueEqual(outFluid.getFluidAmount(), 16_000, "fluid budget");
+                helper.assertValueEqual(outEnergy.getEnergyStored(), 65_536, "energy budget");
+                helper.assertValueEqual(outChemical.contents(0).amount(), 16_000L, "chemical budget");
+                helper.assertValueEqual(f.line.nextTurn, 104L, "first real dispatch set the upgraded cadence");
+                for (int tick = 101; tick <= 103; tick++) FactoryScheduler.runTick(server, tick, governor);
+                helper.assertValueEqual(outFluid.getFluidAmount(), 16_000, "no new turn inside the upgraded interval");
+                FactoryScheduler.runTick(server, 104, governor);
+                helper.assertValueEqual(f.line.nextTurn, 108L, "new turn exactly four ticks later");
+                for (int tick = 105; tick < 108 && f.line.dag.turn != null; tick++) {
+                    FactoryScheduler.runTick(server, tick, governor);
+                }
+                helper.assertValueEqual(outEnergy.getEnergyStored(), 131_072, "second energy allowance");
+                helper.assertValueEqual(outFluid.getFluidAmount(), 32_000,
+                        "second fluid allowance: " + f.line.dag.edge(FLUID.ordinal()).state);
+                helper.assertValueEqual(outChemical.contents(0).amount(), 32_000L, "second chemical allowance");
+            });
+            helper.succeed();
+        }
+    }
+
+    private static final class TestChemicalTank implements ChemicalPort {
+        private static final ResourceLocation MATERIAL = ResourceLocation.parse("test:oxygen");
+        private long stock;
+
+        TestChemicalTank(long stock) { this.stock = stock; }
+        @Override public int tanks() { return 1; }
+        @Override public long capacity(int tank) { return 60_000; }
+        @Override public ChemicalStack contents(int tank) {
+            return stock == 0 ? ChemicalStack.EMPTY : new ChemicalStack(MATERIAL, stock);
+        }
+        @Override public ChemicalStack extract(int tank, long amount, boolean simulate) {
+            long extracted = Math.min(stock, amount);
+            if (!simulate) stock -= extracted;
+            return extracted == 0 ? ChemicalStack.EMPTY : new ChemicalStack(MATERIAL, extracted);
+        }
+        @Override public ChemicalStack insert(int tank, ChemicalStack offer, boolean simulate) {
+            long accepted = Math.min(capacity(tank) - stock, offer.amount());
+            if (!simulate) stock += accepted;
+            return offer.withAmount(offer.amount() - accepted);
+        }
     }
 
     @GameTest(template = "line_test")
@@ -472,6 +681,31 @@ public final class DagParallelGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void upgradedSingleHighStackRouteCanSpendItsWholeEightfoldAllowance(GameTestHelper helper) {
+        try (var f = new Fixture(helper, ExecutionProfile.controller(20, 8, 16, 16))) {
+            var source = new ItemStackHandler() {
+                @Override public ItemStack extractItem(int slot, int amount, boolean simulate) {
+                    helper.assertTrue(amount <= 64, "upgrade must not ask a handler for oversized packets");
+                    return super.extractItem(slot, amount, simulate);
+                }
+            };
+            var sink = new ItemStackHandler() {
+                @Override protected int getStackLimit(int slot, ItemStack stack) { return 4096; }
+                @Override public int getSlotLimit(int slot) { return 4096; }
+            };
+            source.setStackInSlot(0, new ItemStack(Items.IRON_INGOT, 2100));
+            f.install(ITEM, List.of(edge(0, 0, 1, ITEM)),
+                    Map.of(0, f.port(2, new Ports(source, null, null)), 1, f.port(3, new Ports(sink, null, null))), Map.of());
+            f.start();
+            f.turn();
+            helper.assertValueEqual(sink.getStackInSlot(0).getCount(), 2048, "32 legal packets in a funded upgraded turn");
+            helper.assertValueEqual(source.getStackInSlot(0).getCount(), 52, "the source paid exactly that amount");
+            helper.assertValueEqual(f.line.pendingCount(), 0, "no remainder was stranded");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void machineConsumptionBetweenPacketsCannotSpendTheSourceReserve(GameTestHelper helper) {
         try (var f = new Fixture(helper, ExecutionProfile.DEFAULT)) {
             var source = new ItemStackHandler(2) {
@@ -876,7 +1110,7 @@ public final class DagParallelGameTests {
             helper.assertTrue(receiver.getStackInSlot(0).isEmpty(), "the out-of-range receiver received nothing");
             var snapshot = DagLineView.snapshot(owner, f.base.owned);
             helper.assertFalse(snapshot.runnable(), "readiness must agree with execution about the host boundary");
-            helper.assertValueEqual(snapshot.blockingReason(), INACCESSIBLE, "the surviving receiver is outside the host cube");
+            helper.assertValueEqual(snapshot.blockingReason(), OUT_OF_RANGE, "the surviving receiver is outside the host cube");
             helper.assertValueEqual(snapshot.blockedEdge(), 0, "the unpairable edge is reported");
 
             f.base.level.setBlockAndUpdate(t1, Blocks.GOLD_BLOCK.defaultBlockState());

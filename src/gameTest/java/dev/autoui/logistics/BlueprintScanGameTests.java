@@ -263,8 +263,8 @@ public final class BlueprintScanGameTests {
                     {"schemaVersion":8,"nodes":[{"id":0,"worldPos":[0,90,0],"ports":[]}],"edges":[]}
                     """;
             var previous = """
-                    {"schemaVersion":%d,"name":"Previous release","nodes":[],"edges":[]}
-                    """.formatted(WorkflowBlueprint.SCHEMA_VERSION - 1);
+                    {"schemaVersion":11,"name":"Pre-controller release","nodes":[],"edges":[]}
+                    """;
             var portable = new WorkflowBlueprint(WorkflowBlueprint.SCHEMA_VERSION, "Forged position",
                     List.of(node(0, Blocks.BARREL)), List.of());
             var edited = JsonParser.parseString(portable.toCompactJson()).getAsJsonObject();
@@ -283,10 +283,44 @@ public final class BlueprintScanGameTests {
             var forged = new ScanRequest(Fixture.token(connection), UUID.randomUUID(), fixture.line.id, edited.toString());
             helper.assertValueEqual(BlueprintScanService.scan(connection, forged).status(),
                     Status.INVALID_REQUIREMENTS, "server parses the portable graph itself");
+            edited.addProperty("schemaVersion", 12);
+            var oldConnection = fixture.otherConnection();
+            var forgedV12 = new ScanRequest(Fixture.token(oldConnection), UUID.randomUUID(), fixture.line.id, edited.toString());
+            helper.assertValueEqual(BlueprintScanService.scan(oldConnection, forgedV12).status(),
+                    Status.INVALID_REQUIREMENTS, "v12 compatibility does not permit direct world binding");
             helper.assertTrue(fixture.line.dag == original && fixture.line.running && fixture.line.desiredRunning,
                     "rejected input leaves the old line untouched");
             helper.assertValueEqual(fixture.data.save(new CompoundTag(), fixture.level.registryAccess()), tag,
                     "legacy and forged blueprints change no persistent data");
+            helper.succeed();
+        }
+    }
+
+    @GameTest(template = "line_test")
+    public static void wave25BlueprintStillRequiresAConfirmedHostBoundPreview(GameTestHelper helper) {
+        try (var fixture = new Fixture(helper)) {
+            var original = fixture.bindRunningPair();
+            var json = """
+                    {"schemaVersion":12,"nodes":[
+                      {"id":42,"block":"minecraft:chest","ports":[{"type":"item","face":0,"mode":2}],"layout":[123,456]},
+                      {"id":77,"block":"minecraft:barrel","ports":[{"type":"item","face":0,"mode":1}]}],
+                     "edges":[{"id":91,"from":42,"to":77,"type":"item","fromFace":0,"toFace":0,"allow":[],
+                      "enabled":true,"role":"normal","priority":0,"threshold":{"mode":"none","unit":"absolute","value":0}}]}
+                    """;
+            var request = new ScanRequest(fixture.host, UUID.randomUUID(), fixture.line.id, json);
+            var preview = BlueprintScanService.scan(fixture.owner, request);
+            helper.assertValueEqual(preview.status(), Status.READY, "v12 JSON is accepted by the regular preview path");
+            helper.assertTrue(fixture.line.dag == original && fixture.line.running && fixture.owned.registrar.devices().isEmpty(),
+                    "preview never changes a running line or its registry");
+            var other = fixture.otherConnection();
+            var staleConfirm = new ConfirmRequest(Fixture.token(other), UUID.randomUUID(), fixture.line.id, preview.token());
+            helper.assertValueEqual(BlueprintScanService.confirm(other, staleConfirm).status(), Status.STALE_PREVIEW,
+                    "even another session of the same owner cannot use the token");
+            helper.assertTrue(fixture.line.dag == original, "foreign confirmation does not bind any device");
+            helper.assertValueEqual(fixture.confirm(preview), Status.APPLIED, "the original session can explicitly confirm");
+            helper.assertValueEqual(fixture.line.dag.graph.position(42), new CanvasPosition(123, 456), "layout keeps stable IDs");
+            helper.assertFalse(fixture.line.running || fixture.line.desiredRunning || fixture.line.dag.graph.edgeById(91).enabled(),
+                    "a confirmed import starts with the line and all edges paused");
             helper.succeed();
         }
     }
@@ -479,6 +513,12 @@ public final class BlueprintScanGameTests {
                 null, null, UUID.randomUUID(), 0);
         helper.assertTrue(NetworkRegistry.getCodec(ResourceLocation.parse("autoui:view_page_v27"), ConnectionProtocol.PLAY,
                 PacketFlow.CLIENTBOUND) == null, "no v27 graph transport is registered");
+        helper.assertTrue(NetworkRegistry.getCodec(ResourceLocation.parse("autoui:view_page_v28"), ConnectionProtocol.PLAY,
+                PacketFlow.CLIENTBOUND) == null, "no v28 graph transport is registered");
+        for (var path : List.of("blueprint_scan", "blueprint_confirm")) {
+            helper.assertTrue(NetworkRegistry.getCodec(ResourceLocation.fromNamespaceAndPath("autoui", path + "_v28"),
+                    ConnectionProtocol.PLAY, PacketFlow.SERVERBOUND) == null, "no v28 blueprint upload or confirm is registered");
+        }
         var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), level.registryAccess());
         try {
             var codec = ClientboundCustomPayloadPacket.GAMEPLAY_STREAM_CODEC;

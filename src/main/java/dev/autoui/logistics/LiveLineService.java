@@ -26,6 +26,7 @@ import java.util.function.Supplier;
 
 /** The server-thread lifecycle for a line's graph and its run intent. */
 final class LiveLineService {
+    static final String NO_POWER = "no_power";
     private LiveLineService() {}
 
     static String renameLine(LiveLineData data, PlayerLines owned, String expectedLine, String name) {
@@ -98,13 +99,14 @@ final class LiveLineService {
             return "controller_required";
         }
         line.autoResume = !line.autoResume;
-        if (!line.autoResume) line.desiredRunning = line.running;
+        if (!line.autoResume) line.desiredRunning = line.running || line.powerPaused;
         graph.data().setDirty();
         return null;
     }
 
     record Readiness(BlockingReason reason, int node, int edge) {
         static final Readiness READY = new Readiness(BlockingReason.NONE, -1, -1);
+        static final Readiness NO_POWER = new Readiness(BlockingReason.NO_POWER);
 
         Readiness(BlockingReason reason) { this(reason, -1, -1); }
         boolean runnable() { return reason == BlockingReason.NONE; }
@@ -114,7 +116,9 @@ final class LiveLineService {
                 case NONE -> "ok";
                 case CONTROLLER_REQUIRED -> "controller_required";
                 case UNAUTHORIZED, INACCESSIBLE -> "denied";
+                case OUT_OF_RANGE -> "out_of_range";
                 case UNLOADED, MISSING -> "unavailable";
+                case NO_POWER -> LiveLineService.NO_POWER;
                 case EMPTY_GRAPH, INVALID_GRAPH, NO_ENABLED_EDGE, EDGE_FAULT -> "invalid";
             };
         }
@@ -132,7 +136,7 @@ final class LiveLineService {
             if (!edge.enabled() || DagDispatch.budget(line.profile, edge.type()) == 0) continue;
             var result = checkEdge(scope, dag, edge);
             if (result.runnable()) return result;
-            if (first == null) first = result;
+            if (first == null || result.reason() == BlockingReason.OUT_OF_RANGE) first = result;
         }
         return first == null ? new Readiness(BlockingReason.NO_ENABLED_EDGE, -1, dag.ordered.getFirst().id()) : first;
     }
@@ -153,6 +157,8 @@ final class LiveLineService {
     static Readiness checkEdge(ProbeScope scope, DagLineState dag, Edge edge) {
         var transit = dag.transit.get(edge.id());
         if (transit != null && transit.fault != null) return new Readiness(BlockingReason.EDGE_FAULT, -1, edge.id());
+        int outside = outsideNode(scope, dag, edge);
+        if (outside >= 0) return blocked(Availability.OUT_OF_RANGE, outside, edge.id());
         boolean escrow = transit != null && !transit.pending.isEmpty();
         boolean array = dag.members.containsKey(edge.from()) || dag.members.containsKey(edge.to());
         var sources = escrow ? null : readyPorts(scope, dag, edge, true, false);
@@ -211,14 +217,14 @@ final class LiveLineService {
                 }
             }
             if (status == Availability.AVAILABLE) ports.add(port);
-            else if (first == null) first = status;
+            else if (first == null || status == Availability.OUT_OF_RANGE) first = status;
         }
         return new ReadyPorts(ports, first);
     }
 
     private static boolean hasPair(ProbeScope scope, List<DagDeviceAccess.Port> sources,
                                    List<DagDeviceAccess.Port> targets, boolean array) {
-        // At most sixteen cached ports per side; pairing never probes the world again.
+        // Reuse authorized ports instead of opening capabilities again for each pair.
         for (var from : sources) {
             for (var to : targets) {
                 if (DagDeviceAccess.canPair(scope, from, to, array)) return true;
@@ -258,24 +264,65 @@ final class LiveLineService {
         var reason = switch (status) {
             case UNLOADED -> BlockingReason.UNLOADED;
             case INACCESSIBLE -> BlockingReason.INACCESSIBLE;
+            case OUT_OF_RANGE -> BlockingReason.OUT_OF_RANGE;
             default -> BlockingReason.MISSING;
         };
         return new Readiness(reason, node, edge);
     }
 
+    /** Cheap range-only evidence for a paged projection, without capability calls or loading chunks. */
+    static int outsideNode(ProbeScope scope, DagLineState dag, Edge edge) {
+        if (scope == null || !scope.anchored()) return -1;
+        if (edge.relay() >= 0) {
+            var relay = dag.devices.get(edge.relay());
+            if (!relay.lost() && !scope.contains(relay.pos())) return edge.relay();
+        }
+        var transit = dag.transit.get(edge.id());
+        if ((transit == null || transit.pending.isEmpty()) && allOutside(scope, dag, edge.from())) return edge.from();
+        return allOutside(scope, dag, edge.to()) ? edge.to() : -1;
+    }
+
+    private static boolean allOutside(ProbeScope scope, DagLineState dag, int node) {
+        boolean outside = false;
+        for (int member : dag.memberIds(node)) {
+            var device = dag.device(node, member);
+            if (device.lost()) continue;
+            if (!DagDeviceAccess.outOfRange(scope, device.pos())) return false;
+            outside = true;
+        }
+        return outside;
+    }
+
+    /** Keep the controller header inexpensive; large canvases receive per-edge detail in their pages. */
+    static Readiness compactRangeBlocker(ProbeScope scope, Line line) {
+        var dag = line.dag;
+        Readiness first = null;
+        for (int at = dag.nextEnabled(0), seen = 0; at < dag.ordered.size(); at = dag.nextEnabled(at + 1)) {
+            if (++seen > 4) return null;
+            var edge = dag.ordered.get(at);
+            if (DagDispatch.budget(line.profile, edge.type()) == 0) continue;
+            int outside = outsideNode(scope, dag, edge);
+            if (outside < 0) return null;
+            if (first == null) first = blocked(Availability.OUT_OF_RANGE, outside, edge.id());
+        }
+        return first;
+    }
+
     static Readiness start(ProbeScope scope, LiveLineData data, Line line) {
-        return start(scope, data, line, () -> readiness(scope, line));
+        return start(scope, data, line, () -> readiness(scope, line), false,
+                scope == null ? 0 : scope.level().getServer().getTickCount());
     }
 
-    static Readiness resume(ProbeScope scope, LiveLineData data, Line line) {
-        return start(scope, data, line);
+    static Readiness resume(ProbeScope scope, LiveLineData data, Line line, long tick) {
+        return resume(scope, data, line, () -> readiness(scope, line), tick);
     }
 
-    static Readiness resume(ProbeScope scope, LiveLineData data, Line line, Supplier<Readiness> probe) {
-        return start(scope, data, line, probe);
+    static Readiness resume(ProbeScope scope, LiveLineData data, Line line, Supplier<Readiness> probe, long tick) {
+        return start(scope, data, line, probe, true, tick);
     }
 
-    private static Readiness start(ProbeScope scope, LiveLineData data, Line line, Supplier<Readiness> probe) {
+    private static Readiness start(ProbeScope scope, LiveLineData data, Line line, Supplier<Readiness> probe,
+                                   boolean resuming, long tick) {
         if (scope == null) return new Readiness(BlockingReason.CONTROLLER_REQUIRED);
         var owner = data.findController(scope.hostId());
         if (owner == null || owner.byId(line.id) != line) {
@@ -296,28 +343,54 @@ final class LiveLineService {
         var ready = probe.get();
         // canReceive/canExtract and permission checks can call back into the world.
         // Compare the original generation after the last external call, before publishing intent.
-        boolean allowed = target == null ? scope.anchorAvailable()
+        boolean allowed = target == null ? scope.profileCurrent() && scope.anchorAvailable()
                 : target.error(ControllerAccess.writableGraph(scope.player()), "stale") == null;
         if (!allowed || LiveLineData.existing(scope.level()) != data || data.findController(scope.hostId()) != owner
                 || owner.byId(line.id) != line
                 || !Objects.equals(anchor, owner.controllerPos)
                 || anchor != null && FactoryController.loaded(scope.level(), anchor) != controller
-                || line.dag != graph || !revision.equals(line.graphRevision)) return new Readiness(BlockingReason.UNAUTHORIZED);
+                || line.dag != graph || !revision.equals(line.graphRevision) || resuming && !line.desiredRunning)
+            return new Readiness(BlockingReason.UNAUTHORIZED);
         if (ready == null || !ready.runnable() || line.running) return ready;
-        publishStart(data, line);
-        return ready;
+        return publishStart(data, line, controller, tick);
     }
 
     static void publishStart(LiveLineData data, Line line) {
+        publishStart(data, line, null, 0);
+    }
+
+    static Readiness publishStart(LiveLineData data, Line line, FactoryController.Entity controller, long tick) {
+        if (line.powerPaused) return Readiness.NO_POWER;
         line.dag.resetBackoff();
-        line.running = line.desiredRunning = true;
+        line.desiredRunning = true;
+        line.powerPaused = controller != null && !controller.energy().canRun(tick);
+        line.running = !line.powerPaused;
+        if (line.powerPaused) line.nextTurn = tick;
         if (line.autoResume) data.setDirty();
+        return line.powerPaused ? Readiness.NO_POWER : Readiness.READY;
+    }
+
+    static void pauseForPower(Line line) {
+        if (!line.desiredRunning || line.powerPaused) return;
+        line.running = false;
+        line.powerPaused = true;
+    }
+
+    static boolean resumeFromPower(ProbeScope scope, Line line, FactoryController.Entity controller, long tick) {
+        // This was already an authorized Start. Dispatch reacquires each endpoint before writing.
+        if (!line.powerPaused || !line.desiredRunning || line.dismantle != null
+                || !scope.anchorAvailable() || !scope.profileCurrent() || scope.profilePending()
+                || !controller.energy().admitIdle(tick)) return false;
+        line.powerPaused = false;
+        line.running = true;
+        return true;
     }
 
     static void stop(LiveLineData data, Line line) {
         line.start = null;
         if (line.autoResume && line.desiredRunning) data.setDirty();
         line.running = line.desiredRunning = false;
+        line.powerPaused = false;
         line.dag.resetBackoff();
     }
 
@@ -390,6 +463,7 @@ final class LiveLineService {
         } finally {
             dag.dispatching = false;
             line.settleDismantle();
+            graph.scope().settleProfile();
         }
         if (recovered) {
             stop(data, line);

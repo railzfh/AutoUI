@@ -60,6 +60,7 @@ final class EdgeTelemetry {
             case "blocked", "rejected", "held" -> BACKPRESSURED;
             case "threshold_met" -> THRESHOLD_IDLE;
             case "gated" -> GATED_OFF;
+            case "out_of_range" -> OUT_OF_RANGE;
             default -> null;
         };
     }

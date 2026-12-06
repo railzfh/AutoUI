@@ -48,7 +48,7 @@ import static dev.autoui.logistics.LineRequestLimits.Lane.RUN_STOP;
 
 @EventBusSubscriber(modid = AutoUi.ID)
 public final class LiveLineNetwork {
-    static final String PROTOCOL = "28";
+    static final String PROTOCOL = "29";
     public static final int MAX_LINE_ID_LENGTH = 24;
     private static final int MAX_LINE_ID_BYTES = 2 + MAX_LINE_ID_LENGTH;
     private static final Pattern LINE_ID = Pattern.compile("line-[1-9][0-9]{0,18}");
@@ -76,7 +76,7 @@ public final class LiveLineNetwork {
     public enum Action { SYNC, START, STOP, RECOVER, PREV_LINE, NEXT_LINE, CREATE_LINE, DELETE_LINE, TOGGLE_AUTO_RESUME }
     public enum BlockingReason {
         NONE, UNAUTHORIZED, CONTROLLER_REQUIRED, EMPTY_GRAPH, INVALID_GRAPH, NO_ENABLED_EDGE,
-        UNLOADED, MISSING, INACCESSIBLE, EDGE_FAULT
+        UNLOADED, MISSING, INACCESSIBLE, EDGE_FAULT, OUT_OF_RANGE, NO_POWER
     }
 
     public record LineSelection(String id, String name, int index, int count, boolean canDelete) {
@@ -381,11 +381,11 @@ public final class LiveLineNetwork {
                     || runnable && (blockedNode != -1 || blockedEdge != -1)
                     || pending < 0 || !validRate(rates.feedPerMin()) || !validRate(rates.outputPerMin()) || rates.idleTicks() < -1
                     || host != null && (selection == null || !host.pos().equals(controllerPos))
-                    || controllerAvailable && controllerPos == null || resumePending && (running || !autoResume && !runnable)) {
+                    || controllerAvailable && controllerPos == null || resumePending && running) {
                 throw new IllegalArgumentException("Invalid line snapshot state");
             }
             if (selection == null) {
-                if (running || runnable || autoResume || pending != 0 || graphRevision != null
+                if (running || runnable || autoResume || resumePending || pending != 0 || graphRevision != null
                         || !overview.isEmpty() || !nodes.isEmpty() || !edges.isEmpty()) {
                     throw new IllegalArgumentException("Line state without a selection");
                 }
@@ -451,6 +451,7 @@ public final class LiveLineNetwork {
 
     private static void clearViews() {
         lastSnapshot = null;
+        ControllerUpgradeNetwork.clear();
         PagedNetwork.cancel(PagedWire.Kind.LIVE);
         PagedNetwork.cancel(PagedWire.Kind.REGISTRAR);
         DagNetwork.clearRead();
@@ -463,6 +464,7 @@ public final class LiveLineNetwork {
         var previous = lastSnapshot;
         if (snapshot.graphState() == GraphState.PENDING && previous != null && previous.hasTopology()
                 && sameHost(previous.host(), snapshot.host())
+                && previous.profile().equals(snapshot.profile())
                 && Objects.equals(previous.lineId(), snapshot.lineId())
                 && Objects.equals(previous.graphRevision(), snapshot.graphRevision())) {
             snapshot = snapshot.withTopology(previous.nodes(), previous.edges());
@@ -564,7 +566,7 @@ public final class LiveLineNetwork {
         if (control.graphState() == GraphState.PENDING && (refreshes == null || refreshes.size() < PagedWire.MAX_PENDING)) {
             var context = GraphWorkQueue.context(graph.scope(), line.id);
             var refresh = new LiveRefresh(player.connection, host.token(), line.graphRevision, guard, context,
-                    new LiveGraphRefresh(control, line), now);
+                    new LiveGraphRefresh(control, line, graph.scope()), now);
             if (inline && DagLineView.inlineReceipt(line)) {
                 try (var work = GraphWorkQueue.budget(server).work(context)) {
                     var delivery = refresh.projection().advance(work, REFRESH_ROWS);
@@ -742,6 +744,8 @@ public final class LiveLineNetwork {
         var registrar = event.registrar(PROTOCOL);
         PagedNetwork.register(registrar);
         RegistrarNetwork.register(registrar, RegistrarSessions::request);
+        ControllerUpgradeNetwork.register(registrar);
+        WandRangeNetwork.register(registrar);
         DagNetwork.register(registrar);
         CanvasEditNetwork.register(registrar, CanvasEditService::enqueue);
         registrar.playToClient(StartWaitPayload.ID, StartWaitPayload.CODEC, (payload, ctx) -> {});

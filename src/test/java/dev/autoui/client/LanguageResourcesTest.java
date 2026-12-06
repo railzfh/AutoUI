@@ -31,7 +31,7 @@ class LanguageResourcesTest {
     }
 
     @Test
-    void bothLanguagesExplainGraphBlockersAndTheUnsupportedBlueprintVersion() throws IOException {
+    void bothLanguagesExplainGraphBlockersAndTheSupportedBlueprintVersions() throws IOException {
         for (var locale : List.of("en_us", "zh_cn")) {
             var catalog = language(locale);
             for (var reason : List.of("none", "unauthorized", "controller_required", "empty_graph", "invalid_graph",
@@ -42,8 +42,13 @@ class LanguageResourcesTest {
             var legacy = "autoui.blueprint.legacy_version";
             assertTrue(catalog.has(legacy), locale + ": " + legacy);
             var message = catalog.get(legacy).getAsString();
-            for (var version : List.of("v1", "v11", "v" + dev.autoui.canvas.blueprint.WorkflowBlueprint.SCHEMA_VERSION)) {
+            for (var version : List.of("v1 ", "v11", "v13")) {
                 assertTrue(message.contains(version), locale + ": missing " + version + " in " + legacy);
+            }
+            for (var key : List.of("autoui.blueprint.scan.invalid_clipboard", "autoui.blueprint.scan.status.invalid_requirements")) {
+                assertTrue(catalog.has(key), locale + ": " + key);
+                var formats = catalog.get(key).getAsString();
+                assertTrue(formats.contains("v12") && formats.contains("v13"), locale + ": supported formats missing in " + key);
             }
         }
     }

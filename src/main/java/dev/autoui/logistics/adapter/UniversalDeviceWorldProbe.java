@@ -87,10 +87,9 @@ final class UniversalDeviceWorldProbe {
         var access = scope.check(pos);
         if (access != Availability.AVAILABLE) return access;
         var level = scope.level();
-        if (!isBlockEntityAccessible(level.getBlockEntity(pos))) {
-            return Availability.INACCESSIBLE;
-        }
         var partnerPos = connectedChestPartner(level.getBlockState(pos), pos);
+        if (partnerPos != null && !scope.contains(partnerPos)) return Availability.OUT_OF_RANGE;
+        if (!isBlockEntityAccessible(level.getBlockEntity(pos))) return Availability.INACCESSIBLE;
         if (partnerPos != null) {
             var partnerAccess = scope.check(partnerPos);
             if (partnerAccess != Availability.AVAILABLE) return partnerAccess;

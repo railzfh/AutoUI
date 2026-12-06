@@ -347,7 +347,9 @@ final class DagGraphEditing {
     }
 
     static void requireAvailable(Availability status) {
-        if (status != Availability.AVAILABLE) throw new Refused(DagDeviceAccess.diagnostic(status));
+        if (status != Availability.AVAILABLE) {
+            throw new Refused(status == Availability.OUT_OF_RANGE ? "denied" : DagDeviceAccess.diagnostic(status));
+        }
     }
 
     static final class Refused extends RuntimeException {
