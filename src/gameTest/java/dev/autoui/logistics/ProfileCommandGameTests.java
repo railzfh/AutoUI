@@ -94,9 +94,11 @@ public final class ProfileCommandGameTests {
             var secondHost = FactoryControllerGameTests.place(f.level, secondAnchor, f.owner);
             try {
                 var unqualified = command(operator, output, "line " + line.id);
-                helper.assertTrue(unqualified.contains("Ambiguous") && unqualified.contains("controllerId")
-                        && unqualified.contains(f.hostId.toString()) && unqualified.contains(secondHost.controllerId().toString()),
+                helper.assertTrue(unqualified.contains("Ambiguous") && unqualified.contains("controllerId"),
                         "duplicate line IDs from one owner are disambiguated by controller: " + unqualified);
+                var otherKey = f.level.dimension().location() + "/" + secondHost.controllerId() + "/" + line.id;
+                helper.assertTrue(command(operator, output, "line \"" + otherKey + "\"").contains(otherKey),
+                        "the second host can be addressed even when the bounded suggestions list omits it");
             } finally {
                 f.level.removeBlock(secondAnchor, false);
             }

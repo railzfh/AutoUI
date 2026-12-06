@@ -157,6 +157,25 @@ public final class ControllerHarvestGameTests {
     }
 
     @GameTest(template = "line_test")
+    public static void aSecondNoDropRemovalCannotDiscardAnAlreadyCommittedPayout(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var pos = helper.absolutePos(HOST);
+        var owner = owner(level, GameType.SURVIVAL);
+        place(level, pos, owner);
+        try {
+            capture(helper, pos, () -> owner.gameMode.destroyBlock(pos));
+            place(level, pos, owner);
+            helper.assertTrue(level.destroyBlock(pos, false), "replacement is removed before reconciliation");
+            settle(level);
+            settle(level);
+            assertPayout(helper, pos, upgradedController());
+            helper.succeed();
+        } finally {
+            level.removeBlock(pos, false);
+        }
+    }
+
+    @GameTest(template = "line_test")
     public static void liveDropResourcesDoesNotAuthorizeAnUnrelatedNoDropRemoval(GameTestHelper helper) {
         var level = helper.getLevel();
         var pos = helper.absolutePos(HOST);
@@ -164,7 +183,7 @@ public final class ControllerHarvestGameTests {
         try {
             capture(helper, pos, () -> {
                 Block.dropResources(original.getBlockState(), level, pos, original, null, ItemStack.EMPTY);
-                return level.removeBlock(pos, false);
+                return level.destroyBlock(pos, false);
             });
             settle(level);
             helper.assertTrue(drops(level, pos).isEmpty(), "pre-removal loot only pays after an actual destroyBlock harvest");

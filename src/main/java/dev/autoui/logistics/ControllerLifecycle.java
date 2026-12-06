@@ -9,6 +9,8 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.gameevent.GameEvent;
@@ -37,6 +39,7 @@ final class ControllerLifecycle {
     private static final Map<ServerLevel, LinkedHashMap<BlockPos, Pending>> PENDING = new WeakHashMap<>();
     private static final Map<ServerLevel, ArrayDeque<BlockDropsEvent>> CAPTURED_LOOT = new IdentityHashMap<>();
     private static final Map<FactoryController.Entity, AutomatedLoot> BEFORE_REMOVAL = new WeakHashMap<>();
+    private static final StackWalker PUBLIC_CALLS = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
 
     private ControllerLifecycle() {}
 
@@ -133,6 +136,9 @@ final class ControllerLifecycle {
             }
             return null;
         }
+        // A different physical host may come and go here before the previous capture is reconciled.
+        // Its removal cannot change the earlier harvest's ownership or dispose of its recorded loot.
+        if (conflicting && deferPendingDismantle(level, owned)) return null;
         return retire(level, data, owned, conflicting);
     }
 
@@ -162,13 +168,24 @@ final class ControllerLifecycle {
         if (hosted == null || !hosted.matches(controller.controllerId(), controller.ownerId(), pos)) return;
         var stack = item.getItem().copyWithCount(1);
         if (FactoryController.loaded(level, pos) == controller) {
-            // Level.destroyBlock computes loot before replacing the block.
-            BEFORE_REMOVAL.put(controller, new AutomatedLoot(source.getState(), breakerId(breaker), stack));
+            // The same BLOCK_DESTROY event is emitted for destroyBlock(pos, false).
+            // A separate dropResources call on a live block is not proof of a harvest.
+            if (isVanillaHarvestDrop()) BEFORE_REMOVAL.put(controller, new AutomatedLoot(source.getState(), breakerId(breaker), stack));
         } else {
             var pending = pendingAt(level, pos);
             if (pending != null && pending.detached != null && pending.detached.get() == controller)
                 journalLoot(level, pending, stack);
         }
+    }
+
+    private static boolean isVanillaHarvestDrop() {
+        // Only on pre-removal loot inside a captured transaction. NeoForge 21.1 has no operation
+        // token for this path. Recognize the direct public call; unknown callers fail closed.
+        return PUBLIC_CALLS.walk(frames -> frames
+                .dropWhile(f -> f.getDeclaringClass() != Block.class || !f.getMethodName().equals("dropResources"))
+                .dropWhile(f -> f.getDeclaringClass() == Block.class && f.getMethodName().equals("dropResources"))
+                .findFirst().map(f -> f.getDeclaringClass() == Level.class && f.getMethodName().equals("destroyBlock"))
+                .orElse(false));
     }
 
     private static BlockDropsEvent capturedLoot(ServerLevel level, ItemEntity item) {
@@ -235,11 +252,17 @@ final class ControllerLifecycle {
         void finish() {
             // Only this retired host owns the card; relinquish it before any callback can reenter.
             var card = hosted.upgrades.takeCard();
+            var salvage = hosted.pendingControllerDrop;
+            hosted.pendingControllerDrop = ItemStack.EMPTY;
             try {
                 RegistrarSessions.invalidateHost(level, hosted.controllerId);
             } finally {
                 try {
-                    if (!card.isEmpty()) data.dropAt(level, hosted.controllerPos, card, recoveryOwner);
+                    try {
+                        if (!salvage.isEmpty()) data.dropAt(level, hosted.controllerPos, salvage, recoveryOwner);
+                    } finally {
+                        if (!card.isEmpty()) data.dropAt(level, hosted.controllerPos, card, recoveryOwner);
+                    }
                 } finally {
                     for (var line : hosted.all()) settle(line);
                 }
@@ -277,15 +300,7 @@ final class ControllerLifecycle {
                     boolean collides = current != null && former.controllerId.equals(current.controllerId());
                     var removed = retire(level, data, former, collides);
                     if (collides && FactoryController.loaded(level, pos) == current) current.renewIdentity();
-                    if (removed != null) {
-                        var salvage = former.pendingControllerDrop;
-                        former.pendingControllerDrop = ItemStack.EMPTY;
-                        try {
-                            if (!salvage.isEmpty()) data.dropAt(level, pos, salvage, removed.recoveryOwner());
-                        } finally {
-                            removed.finish();
-                        }
-                    }
+                    if (removed != null) removed.finish();
                 }
             }
             if (current != null) current.trackController();
